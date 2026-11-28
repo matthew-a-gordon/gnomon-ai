@@ -310,6 +310,75 @@ fn write_record(path: &Path, record: &Value) {
     std::fs::write(path, serde_json::to_string_pretty(record).unwrap()).unwrap();
 }
 
+/// One branch of Search alone, for the records. The Store has no call for
+/// one branch, so this opens a transaction as the Store does, with the
+/// caller role and the claims, and calls the branch's SQL function, which
+/// covers Versions, Summaries and Communities as a Search does.
+pub struct Branches {
+    client: tokio_postgres::Client,
+    tenant: gnomon::TenantId,
+}
+
+impl Branches {
+    /// How many results the full-text branch finds.
+    pub async fn full_text(&self, text: &str, limit: i32) -> i64 {
+        self.call(
+            "select count(*) from gnomon.search_full_text_branch($1, $2, $3, null, $4)",
+            (&text, Type::TEXT),
+            limit,
+        )
+        .await
+    }
+
+    /// How many results the vector branch finds.
+    pub async fn vector(&self, embedding: &[f32], limit: i32) -> i64 {
+        self.call(
+            "select count(*) from gnomon.search_vector_branch($1, $2, $3, null, $4)",
+            (&embedding, Type::FLOAT4_ARRAY),
+            limit,
+        )
+        .await
+    }
+
+    async fn call(
+        &self,
+        sql: &str,
+        query: (&(dyn tokio_postgres::types::ToSql + Sync), Type),
+        limit: i32,
+    ) -> i64 {
+        let claims = json!({ "role": "gnomon_worker",
+            "app_metadata": { "tenant_id": self.tenant.0.to_string(), "scopes": [SCOPE] } })
+        .to_string();
+        self.client
+            .batch_execute("begin; set local role gnomon_worker")
+            .await
+            .unwrap();
+        self.client
+            .query_typed(
+                "select set_config('request.jwt.claims', $1, true)",
+                &[(&claims, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+        let found = self
+            .client
+            .query_typed(
+                sql,
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    query,
+                    (&Timestamptz(valid_at()), Type::TIMESTAMPTZ),
+                    (&limit, Type::INT4),
+                ],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        self.client.batch_execute("commit").await.unwrap();
+        found
+    }
+}
+
 /// The words a data set's texts hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vocabulary {
@@ -442,6 +511,19 @@ impl Dataset {
     /// The caller the cases search as: a worker of the data set's Scope.
     pub fn worker<'s>(&self, store: &'s gnomon::Store) -> gnomon::Caller<'s> {
         store.as_worker(self.tenant(), gnomon::Scope::new(SCOPE), None)
+    }
+
+    /// A connection that calls one branch of Search alone, as the worker.
+    pub async fn branches(&self) -> Branches {
+        let (client, connection) =
+            tokio_postgres::connect(&super::login_url_to(&self.db).await, tokio_postgres::NoTls)
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        Branches {
+            client,
+            tenant: self.tenant(),
+        }
     }
 
     /// The subtopic centres of the data set, to draw query vectors near.

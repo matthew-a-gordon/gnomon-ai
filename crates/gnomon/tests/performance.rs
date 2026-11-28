@@ -85,6 +85,7 @@ async fn fused_search_case(case: &str, visible_target: usize, budget_ms: f64) {
     );
     let store = data.store().await;
     let caller = data.worker(&store);
+    let branches = data.branches().await;
     let centres = data.centres().await;
     let mut rng = Rng::new(21);
     let record = Record::start(case, &data.db).await;
@@ -105,16 +106,10 @@ async fn fused_search_case(case: &str, visible_target: usize, budget_ms: f64) {
             // The two branches alone, for the record.
             if i % 4 == 0 {
                 let t = Instant::now();
-                caller
-                    .search_vector(data.tenant(), &q, current, 10)
-                    .await
-                    .unwrap();
+                branches.vector(&q, 10).await;
                 vector_times.push(t.elapsed());
                 let t = Instant::now();
-                caller
-                    .search_full_text(data.tenant(), &text, current, 10)
-                    .await
-                    .unwrap();
+                branches.full_text(&text, 10).await;
                 text_times.push(t.elapsed());
             }
         }
@@ -136,10 +131,7 @@ async fn fused_search_case(case: &str, visible_target: usize, budget_ms: f64) {
             common_times.push(took);
             if i % 2 == 0 {
                 let t = Instant::now();
-                caller
-                    .search_full_text(data.tenant(), COMMON_WORD, current, 10)
-                    .await
-                    .unwrap();
+                branches.full_text(COMMON_WORD, 10).await;
                 common_text_times.push(t.elapsed());
             }
         }
@@ -330,6 +322,7 @@ async fn word_frequency_case(
     );
     let store = data.store().await;
     let caller = data.worker(&store);
+    let branches = data.branches().await;
     let centres = data.centres().await;
     let record = Record::start(case, &data.db).await;
     let current = AsOf::current(perf::valid_at());
@@ -363,13 +356,10 @@ async fn word_frequency_case(
         );
         let branch = Stats::of(
             &time_calls(|i| {
-                let (caller, (text, _)) = (&caller, &queries[i]);
+                let (branches, (text, _)) = (&branches, &queries[i]);
                 async move {
-                    let found = caller
-                        .search_full_text(tenant, text, current, 10)
-                        .await
-                        .unwrap();
-                    assert!(!found.is_empty(), "full text found nothing for {text:?}");
+                    let found = branches.full_text(text, 10).await;
+                    assert!(found > 0, "full text found nothing for {text:?}");
                 }
             })
             .await,

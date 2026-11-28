@@ -7,13 +7,14 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, Precision, ValidTime, VectorCandidate, Versioned,
+    AsOf, Bound, BoundSide, BoundStatement, Precision, SearchHit, SearchRequest, SearchWeights,
+    ValidTime, VectorCandidate, Versioned,
 };
 use jiff::SignedDuration;
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
 use support::timestamptz::Timestamptz;
-use support::vectors::{Rng, cosine_distance, embed_every_version, sentence_hash};
+use support::vectors::{ResultType, Rng, cosine_distance, embed_every_version, sentence_hash};
 
 fn now() -> AsOf {
     AsOf::current(at(2024, 6, 1))
@@ -487,6 +488,11 @@ fn prototype_past() -> AsOf {
     AsOf::at(at(2025, 1, 1), at(2025, 6, 1))
 }
 
+/// The recall@10 prototype 5 measured, and how far below it a recall test
+/// may fall. The recall tests say why.
+const PROTOTYPE_5: f64 = 1.00;
+const TOLERANCE: f64 = 0.05;
+
 /// Mean recall@10 of the Store's vector Search against exact full-precision
 /// search, for `queries`, by a caller who sees `scopes`.
 async fn recall_at_10(
@@ -585,8 +591,6 @@ async fn recall_at_10_matches_prototype_5_for_a_small_scope_inside_a_large_tenan
     // that measurement kept 200. The tolerance is
     // 0.05: synthetic clusters hold many near-equidistant neighbours, and
     // pgvector sums in single precision where the oracle sums in double.
-    const PROTOTYPE_5: f64 = 1.00;
-    const TOLERANCE: f64 = 0.05;
     let mut measured = Vec::new();
     for (label, scopes, as_of) in [
         ("small Scope, now", &["small"][..], prototype_now()),
@@ -606,6 +610,119 @@ async fn recall_at_10_matches_prototype_5_for_a_small_scope_inside_a_large_tenan
         let recall = recall_at_10(&w, &corpus, scopes, &queries, as_of).await;
         println!("recall@10 {label}: {recall:.3} over {visible} visible Versions");
         measured.push((label, recall));
+    }
+    for (label, recall) in measured {
+        assert!(
+            recall >= PROTOTYPE_5 - TOLERANCE,
+            "recall@10 {label} is {recall:.3}, below prototype 5's {PROTOTYPE_5} less {TOLERANCE}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_together() {
+    // Versions, Summaries and Communities of one Scope, about as many of
+    // each, near the same subtopics, so each result type has many rows near
+    // every query and competes with the other two. The one Search call, by
+    // vector alone, is compared with the exact top 10 of all three together,
+    // and then for each type alone: how many of its rows in those top 10s
+    // were found. The threshold is the recall test's above.
+    let w = World::new().await;
+    let mut rng = Rng::new(86);
+    let centres = support::vectors::subtopics(&mut rng, 2, 4);
+    let mut corpus = support::vectors::Corpus::default();
+    support::vectors::load(
+        &w.db,
+        &mut corpus,
+        w.tenant,
+        SCOPE,
+        1_500,
+        &centres,
+        &mut rng,
+    )
+    .await;
+    support::vectors::load_derived(
+        &w.db,
+        &mut corpus,
+        w.tenant,
+        SCOPE,
+        1_000,
+        &centres,
+        &mut rng,
+    )
+    .await;
+    let queries: Vec<Vec<f32>> = (0..24)
+        .map(|_| {
+            let c = &centres[rng.below(centres.len())];
+            rng.near(c, 0.6)
+        })
+        .collect();
+    let by_vector = SearchWeights {
+        vector: 1.0,
+        full_text: 0.0,
+        neighbourhood: 0.0,
+        mentions: 0.0,
+        connectedness: 0.0,
+    };
+
+    let mut measured = Vec::new();
+    for (label, as_of) in [
+        ("now", prototype_now()),
+        ("past known-at", prototype_past()),
+    ] {
+        let visible = corpus.visible_results(SCOPE, as_of.valid_at, as_of.known_at);
+        // How many of the exact results of each type there are, and how many
+        // of them Search found.
+        let mut counts = ResultType::ALL.map(|of| (of, 0, 0));
+        for q in &queries {
+            let truth = corpus.exact_results(q, SCOPE, as_of.valid_at, as_of.known_at, 10);
+            assert_eq!(truth.len(), 10, "at least 10 rows are visible");
+            let request = SearchRequest::text("", as_of)
+                .with_embedding(q)
+                .weights(by_vector);
+            let found: Vec<(ResultType, uuid::Uuid)> = w
+                .caller()
+                .search(w.tenant, &request, 10)
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| match r.hit {
+                    SearchHit::Version { version, .. } => (ResultType::Version, version.0),
+                    SearchHit::Summary { summary, .. } => (ResultType::Summary, summary.0),
+                    SearchHit::Community(community) => (ResultType::Community, community.0),
+                })
+                .collect();
+            assert_eq!(found.len(), 10);
+            for (of, exact, hits) in &mut counts {
+                for t in truth.iter().filter(|t| t.0 == *of) {
+                    *exact += 1;
+                    *hits += usize::from(found.contains(t));
+                }
+            }
+        }
+        let (exact, hits) = counts
+            .iter()
+            .fold((0, 0), |(e, h), (_, exact, hits)| (e + exact, h + hits));
+        let rows = |of| visible.iter().filter(|v| v.0 == of).count();
+        println!(
+            "recall@10 {label}: {:.3} over {} visible rows",
+            hits as f64 / exact as f64,
+            visible.len()
+        );
+        measured.push((format!("{label}, all three"), hits as f64 / exact as f64));
+        for (of, exact, hits) in counts {
+            assert!(
+                exact >= 20,
+                "{label}: only {exact} exact results are a {of:?}, too few to measure"
+            );
+            let recall = hits as f64 / exact as f64;
+            println!(
+                "recall@10 {label}, {of:?}: {recall:.3}, {hits} of {exact} exact results, over {} \
+                 visible rows",
+                rows(of)
+            );
+            measured.push((format!("{label}, {of:?}"), recall));
+        }
     }
     for (label, recall) in measured {
         assert!(
