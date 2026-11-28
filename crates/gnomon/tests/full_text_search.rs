@@ -979,3 +979,90 @@ async fn erasing_a_words_only_text_keeps_the_count_of_a_concurrent_write() {
     // Both texts say "xenon", so the Erasure waits at that word's row.
     erase_the_only_text_during_a_write("xenon argon").await;
 }
+
+// ---- query plans (#122) ----
+//
+// Under RLS the planner can misjudge row counts, so a join of the rows a
+// function computed to a table can become a scan of the whole table after
+// `analyze` or for another query (ADR-0010). Each test below counts one
+// table's reads in one call, at the default settings and with nested loops
+// off, and asserts no time.
+
+#[tokio::test]
+async fn the_full_text_branch_looks_up_scored_versions_by_key_best_first_and_stops_at_the_limit() {
+    // 200 Versions hold `alpha3`, all visible and all scored alike. The
+    // lookup must take them in score order and stop at the tenth visible
+    // one, reading no other Version.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    let reads = support::texts::reads_of_call(
+        &w,
+        "gnomon.version",
+        "select count(*) from gnomon.search_full_text($1, 'alpha3', $2, null, 10)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+        ],
+    )
+    .await;
+    for (setting, r, found) in reads {
+        assert_eq!(found, 10, "with {setting:?}");
+        assert_eq!(
+            (r.sequential_scans, r.index_scans, r.rows_fetched),
+            (0, 10, 10),
+            "with {setting:?}, the branch read gnomon.version by {r:?}, where 10 lookups by key \
+             of one row each are the plan; {} Versions are visible",
+            support::texts::PLAN_NODES
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_full_text_branch_reads_only_the_token_rows_of_the_query_words() {
+    // `alpha3` has 200 token rows and `beta7` 10, among 12,000.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    let reads = support::texts::reads_of_call(
+        &w,
+        "gnomon.search_token",
+        "select count(*) from gnomon.search_full_text($1, 'alpha3 beta7', $2, null, 10)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+        ],
+    )
+    .await;
+    for (setting, r, found) in reads {
+        assert_eq!(found, 10, "with {setting:?}");
+        assert!(
+            r.sequential_scans == 0 && r.index_entries == 210 && r.rows_fetched <= 210,
+            "with {setting:?}, the branch read gnomon.search_token by {r:?}, where the 210 token \
+             rows of the two query words, read by key, are the plan"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_full_text_branch_over_summaries_reads_only_the_token_rows_of_the_query_words() {
+    // `alpha3` has 200 Summary token rows and `gamma7` 10, among 12,000.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    let reads = support::texts::reads_of_call(
+        &w,
+        "gnomon.derived_search_token",
+        "select count(*) from gnomon.search_full_text_derived($1, 'alpha3 gamma7', $2, null, 10)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+        ],
+    )
+    .await;
+    for (setting, r, found) in reads {
+        assert_eq!(found, 10, "with {setting:?}");
+        assert!(
+            r.sequential_scans == 0 && r.index_entries == 210 && r.rows_fetched <= 210,
+            "with {setting:?}, the branch read gnomon.derived_search_token by {r:?}, where the \
+             210 token rows of the two query words, read by key, are the plan"
+        );
+    }
+}

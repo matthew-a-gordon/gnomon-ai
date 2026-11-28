@@ -15,6 +15,20 @@
 -- conditions are index conditions too (ADR-0004, ADR-0005). Prototype 5
 -- measured 4.7 ms at 200,000 visible rows.
 --
+-- The plan (#122). Under RLS the planner can misjudge row counts, so the
+-- full-text functions read by key rather than by a join it may plan as a
+-- scan. Each query word's token rows are read by one lookup in a lateral
+-- subquery with `offset 0`. The scored Versions are then taken best first,
+-- Version ID breaking a tie, and each is looked up by its key and checked at
+-- the As-of instants, until `p_limit` are visible. Joined to the Versions
+-- instead, 49 scored rows that the planner took for 2,868 were hashed
+-- against a sequential scan of 111,346 Versions, 90 of 91 ms. The early stop
+-- costs most when almost no scored Version is visible at the As-of instants,
+-- because it then looks up every one: with none visible, a common word took
+-- 348 ms at 50,000 visible rows against 9 ms joined. The Search functions run
+-- with JIT off, because at 200,000 visible rows the branch's plan cost made
+-- JIT compile it: 218 ms against 3.6 ms without.
+--
 -- What is searched. A Version's searchable text is what its Kind marks as
 -- searchable (ADR-0002): the properties the Kind or an ancestor names, a
 -- Node's `name` and `aliases`, and an Edge Version's Sentence once the
@@ -227,11 +241,13 @@
 -- The full-text half reuses the full-text branch's token table, with no
 -- token table of its own. Every Node Kind marks its name and Aliases as
 -- searchable (see 0002), so the Versions whose token rows hold a word
--- of the mention include every Node whose name or Alias does. Each such
--- Version's current name rows are then read by key, and each name or Alias
--- is scored on its own, by BM25 with k1 = 1.2 and b = 0.75. A word's
--- frequency, the number of texts and their mean length are the counts of
--- the caller's allowed Scopes and the transaction's own changes to them, as
+-- of the mention include every Node whose name or Alias does. Those token
+-- rows are read by key, one lookup for each word of the mention, as the
+-- full-text branch reads them. Each such Version's current name rows are
+-- then read by key, and each name or Alias is scored on its own, by BM25
+-- with k1 = 1.2 and b = 0.75. A word's frequency, the number of texts and
+-- their mean length are the counts of the caller's allowed Scopes and the
+-- transaction's own changes to them, as
 -- `gnomon.search_full_text` reads them. Those counts are of whole Version
 -- texts, closed ones and Sentences among them, so the scores rank names
 -- against each other and are not BM25 over the names alone. The length is
@@ -836,8 +852,10 @@ create constraint trigger search_count_delta_apply after insert on gnomon.search
 -- and each word's frequency are the sums of the counts of the caller's
 -- allowed Scopes, which RLS selects, with the changes the caller's own
 -- transaction has recorded. Every Version of those Scopes is scored from its
--- token rows, and the As-of instants are then checked on each scored
--- Version, so the result is exact. Ties go to the lower Version ID.
+-- token rows, read by key one query word at a time, and the As-of instants
+-- are then checked on each scored Version, best first, by a lookup by key,
+-- until `p_limit` are visible, so the result is exact (see the header). Ties
+-- go to the lower Version ID.
 create function gnomon.search_full_text(
   p_tenant_id uuid,
   p_query text,
@@ -853,7 +871,7 @@ create function gnomon.search_full_text(
     score double precision,
     rank bigint
   )
-  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
   as $$
   begin
     if p_limit is null or p_limit < 1 then
@@ -898,25 +916,36 @@ create function gnomon.search_full_text(
         ) f
         where f.versions > 0
       ),
+      -- The token rows of each query word, read by key.
       scored as materialized (
         select p.version_id,
                pg_catalog.sum(i.idf * p.tf * 2.2
                  / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / (t.words / t.versions)))) as score
         from idf i
         cross join totals t
-        join gnomon.search_token p on p.tenant_id = p_tenant_id and p.token = i.token
+        cross join lateral (
+          select x.version_id, x.tf, x.dl from gnomon.search_token x
+          where x.tenant_id = p_tenant_id and x.token = i.token
+          offset 0
+        ) p
         group by p.version_id
       )
+      -- Each scored Version, best first, looked up by key and checked at the
+      -- As-of instants, until `p_limit` are visible.
       select v.id, v.node_id, v.edge_id, v.scope, s.score,
-             pg_catalog.row_number() over (order by s.score desc, v.id)
-      from scored s
-      join gnomon.version v on v.tenant_id = p_tenant_id and v.id = s.version_id
-      where v.valid_from <= p_valid_at and v.valid_to > p_valid_at
-        and case
-              when p_known_at is null then v.recorded_to = 'infinity'
-              else v.recorded_from <= p_known_at and v.recorded_to > p_known_at
-            end
-      order by s.score desc, v.id
+             pg_catalog.row_number() over (order by s.score desc, s.version_id)
+      from (select o.version_id, o.score from scored o order by o.score desc, o.version_id) s
+      cross join lateral (
+        select x.id, x.node_id, x.edge_id, x.scope from gnomon.version x
+        where x.tenant_id = p_tenant_id and x.id = s.version_id
+          and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
+          and case
+                when p_known_at is null then x.recorded_to = 'infinity'
+                else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
+              end
+        offset 0
+      ) v
+      order by s.score desc, s.version_id
       limit p_limit;
   end
   $$;
@@ -1206,7 +1235,7 @@ create function gnomon.resolve_full_text(
     score double precision,
     rank bigint
   )
-  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  language sql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
   as $$
     with query as materialized (
       select distinct w.lexeme as token
@@ -1245,7 +1274,11 @@ create function gnomon.resolve_full_text(
     hits as materialized (
       select distinct p.scope, p.version_id
       from idf i
-      join gnomon.search_token p on p.tenant_id = p_tenant_id and p.token = i.token
+      cross join lateral (
+        select x.scope, x.version_id from gnomon.search_token x
+        where x.tenant_id = p_tenant_id and x.token = i.token
+        offset 0
+      ) p
     ),
     -- Their current names and Aliases, read by key. `offset 0` keeps the
     -- planner from turning the probe into a join that scans every name row
@@ -1560,7 +1593,7 @@ create trigger derived_search_token_count_deleted after delete on gnomon.derived
 -- `gnomon.search_full_text` computes them.
 create function gnomon.search_query_words(p_tenant_id uuid, p_query text)
   returns table (token text, idf double precision, mean_length double precision)
-  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  language sql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
   as $$
     with query as materialized (
       select distinct w.lexeme as token
@@ -1599,8 +1632,13 @@ create function gnomon.search_query_words(p_tenant_id uuid, p_query text)
 -- The full-text branch over Summaries and Communities: those whose text
 -- holds a word of `p_query`, visible at the As-of instants, best first by
 -- BM25 with k1 = 1.2 and b = 0.75, at most `p_limit`. Every row of the
--- caller's Scopes is scored from its token rows, and the As-of conditions
--- are then checked on each, so the result is exact. Ties go to the lower ID.
+-- caller's Scopes is scored from its token rows, read by key one query word
+-- at a time, and the As-of conditions are then checked on each, so the
+-- result is exact. Ties go to the lower ID. The planner expects 1,000 rows
+-- from `gnomon.search_query_words`, so a join of the words to the token rows
+-- was left to the `analyze` sample: at 50,000 visible rows, 9 of 14 samples
+-- of identical data planned a read of all 433,121 token rows, about 197 ms,
+-- against about 16 ms by key (#122).
 create function gnomon.search_full_text_derived(
   p_tenant_id uuid,
   p_query text,
@@ -1615,7 +1653,7 @@ create function gnomon.search_full_text_derived(
     scope text,
     score double precision
   )
-  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  language sql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
   as $$
     with words as materialized (
       select * from gnomon.search_query_words(p_tenant_id, p_query)
@@ -1625,7 +1663,12 @@ create function gnomon.search_full_text_derived(
              pg_catalog.sum(w.idf * p.tf * 2.2
                / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / w.mean_length))) as score
       from words w
-      join gnomon.derived_search_token p on p.tenant_id = p_tenant_id and p.token = w.token
+      cross join lateral (
+        select x.scope, x.summary_id, x.community_id, x.derived_id, x.tf, x.dl
+        from gnomon.derived_search_token x
+        where x.tenant_id = p_tenant_id and x.token = w.token
+        offset 0
+      ) p
       group by p.scope, p.summary_id, p.community_id, p.derived_id
     )
     select s.summary_id, s.community_id, h.node_id, s.scope, s.score
@@ -1672,7 +1715,7 @@ create function gnomon.search_full_text_branch(
     score double precision,
     rank bigint
   )
-  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  language sql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
   as $$
     select x.kind, x.id, x.node_id, x.edge_id, x.scope, x.score,
            pg_catalog.row_number() over (order by x.score desc, x.id)
@@ -2228,7 +2271,7 @@ create function gnomon.search(
     connectedness bigint,
     connectedness_rank bigint
   )
-  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
   as $$
   declare
     n integer;

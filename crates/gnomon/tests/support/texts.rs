@@ -1,0 +1,236 @@
+//! Searchable texts in bulk, for the plan tests of full-text Search and
+//! Resolution (#122), and the reads a plan makes of a table.
+//!
+//! The plan tests need enough token rows that the planner has a reason to
+//! read a word's rows by key, and texts whose words they choose, so they know
+//! how many token rows each query word has.
+
+use std::ops::Sub;
+
+use tokio_postgres::types::Type;
+use uuid::Uuid;
+
+use super::TestDb;
+
+/// A loaded Node and its one Version.
+#[derive(Debug, Clone, Copy)]
+pub struct Loaded {
+    pub node: Uuid,
+    pub version: Uuid,
+}
+
+/// Loads one `company` Node per name in `scope`, each with one Version that
+/// is valid at every instant and current since 2024-01-01 and whose only
+/// property is that name, and one current Summary of each Node with the text
+/// `summaries` gives, where it gives one. The rows are inserted as the
+/// superuser with `session_replication_role = replica`, which is quicker
+/// than writing them through the Store, so no trigger writes their token rows
+/// or name rows. They are then written by the functions the search index
+/// trigger calls, with the Scope's worker's claims, as
+/// `support::perf::index_search_text` writes them, so the BM25 counts take
+/// them in too. Every table is analyzed after.
+pub async fn load(
+    db: &TestDb,
+    tenant: gnomon::TenantId,
+    scope: &str,
+    names: &[String],
+    summaries: &[Option<String>],
+) -> Vec<Loaded> {
+    assert_eq!(names.len(), summaries.len());
+    let loaded: Vec<Loaded> = names
+        .iter()
+        .map(|_| Loaded {
+            node: Uuid::new_v4(),
+            version: Uuid::new_v4(),
+        })
+        .collect();
+    let nodes: Vec<Uuid> = loaded.iter().map(|l| l.node).collect();
+    let versions: Vec<Uuid> = loaded.iter().map(|l| l.version).collect();
+    let props: Vec<String> = names
+        .iter()
+        .map(|n| serde_json::json!({ "name": n }).to_string())
+        .collect();
+    let (summary_nodes, summary_texts): (Vec<Uuid>, Vec<String>) = loaded
+        .iter()
+        .zip(summaries)
+        .filter_map(|(l, s)| s.clone().map(|s| (l.node, s)))
+        .unzip();
+    let summary_ids: Vec<Uuid> = summary_nodes.iter().map(|_| Uuid::new_v4()).collect();
+
+    let mut admin = db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute("set local session_replication_role = replica")
+        .await
+        .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.node (tenant_id, scope, id, kind)
+         select $1, $2, x, 'company' from unnest($3::uuid[]) x",
+        &[
+            (&tenant.0, Type::UUID),
+            (&scope, Type::TEXT),
+            (&nodes, Type::UUID_ARRAY),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.version (tenant_id, scope, id, node_id, props,
+                                     valid_from, valid_from_precision, valid_to, valid_to_precision,
+                                     recorded_from, merge_rule)
+         select $1, $2, x.id, x.node, x.props::jsonb, '-infinity', 'unknown', 'infinity',
+                'unknown', '2024-01-01', 'recency'
+         from unnest($3::uuid[], $4::uuid[], $5::text[]) x(id, node, props)",
+        &[
+            (&tenant.0, Type::UUID),
+            (&scope, Type::TEXT),
+            (&versions, Type::UUID_ARRAY),
+            (&nodes, Type::UUID_ARRAY),
+            (&props, Type::TEXT_ARRAY),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.summary (tenant_id, scope, id, node_id, content, as_of_valid,
+                                     recorded_from)
+         select $1, $2, x.id, x.node, x.content, '2024-01-01', '2024-01-01'
+         from unnest($3::uuid[], $4::uuid[], $5::text[]) x(id, node, content)",
+        &[
+            (&tenant.0, Type::UUID),
+            (&scope, Type::TEXT),
+            (&summary_ids, Type::UUID_ARRAY),
+            (&summary_nodes, Type::UUID_ARRAY),
+            (&summary_texts, Type::TEXT_ARRAY),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let claims = serde_json::json!({
+        "role": "gnomon_worker",
+        "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [scope] }
+    })
+    .to_string();
+    let tx = admin.transaction().await.unwrap();
+    tx.query_typed(
+        "select set_config('request.jwt.claims', $1, true)",
+        &[(&claims, Type::TEXT)],
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "select gnomon.index_search_text($1, $2, false)",
+        &[(&tenant.0, Type::UUID), (&versions, Type::UUID_ARRAY)],
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.derived_search_token
+           (tenant_id, scope, token, summary_id, community_id, tf, dl)
+         select * from gnomon.derived_text_tokens($1, 'summary', $2)",
+        &[(&tenant.0, Type::UUID), (&summary_ids, Type::UUID_ARRAY)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    admin.batch_execute("analyze").await.unwrap();
+    loaded
+}
+
+/// What a backend has read of one table: its sequential scans, its index
+/// scans, the rows those index scans fetched from the table, and the
+/// entries they read from its indexes. An index-only scan fetches no row
+/// whose page is all-visible, so only the entries show what it read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reads {
+    pub sequential_scans: i64,
+    pub index_scans: i64,
+    pub rows_fetched: i64,
+    pub index_entries: i64,
+}
+
+impl Sub for Reads {
+    type Output = Reads;
+    fn sub(self, before: Reads) -> Reads {
+        Reads {
+            sequential_scans: self.sequential_scans - before.sequential_scans,
+            index_scans: self.index_scans - before.index_scans,
+            rows_fetched: self.rows_fetched - before.rows_fetched,
+            index_entries: self.index_entries - before.index_entries,
+        }
+    }
+}
+
+/// The reads of `table` in this backend's pending statistics. The views also
+/// count the backend's earlier transactions until their statistics are
+/// flushed, so a test reads them before and after a call and takes the
+/// difference, as `full_vector_reads` in `vector_search.rs` does.
+pub async fn reads(tx: &tokio_postgres::Transaction<'_>, table: &str) -> Reads {
+    let r = tx
+        .query_typed(
+            "select coalesce(t.seq_scan, 0), coalesce(t.idx_scan, 0),
+                    coalesce(t.idx_tup_fetch, 0),
+                    (select coalesce(sum(pg_stat_get_xact_tuples_returned(i.indexrelid)), 0)
+                     from pg_index i where i.indrelid = t.relid)::bigint
+             from pg_stat_xact_user_tables t where t.relid = $1::regclass",
+            &[(&table, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+    Reads {
+        sequential_scans: r[0].get(0),
+        index_scans: r[0].get(1),
+        rows_fetched: r[0].get(2),
+        index_entries: r[0].get(3),
+    }
+}
+
+/// The settings a plan test runs its call under: the defaults, and nested
+/// loops off, which stands in for the planner's misestimates under RLS
+/// (ADR-0010) by pushing it off the plan a lookup by key needs.
+pub const PLAN_SETTINGS: [&str; 2] = ["", "set local enable_nestloop = off"];
+
+/// Runs `call`, a query that returns one count, as the worker of `w`, in a
+/// transaction of its own under each of [`PLAN_SETTINGS`], and returns, for
+/// each setting, the reads of `table` the call made and the count.
+pub async fn reads_of_call(
+    w: &super::erasure::World,
+    table: &str,
+    call: &str,
+    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)],
+) -> Vec<(&'static str, Reads, i64)> {
+    let mut client = w.db.login().await;
+    let mut out = vec![];
+    for setting in PLAN_SETTINGS {
+        let tx = w.raw(&mut client).await;
+        if !setting.is_empty() {
+            tx.batch_execute(setting).await.unwrap();
+        }
+        let before = reads(&tx, table).await;
+        let count: i64 = tx.query_typed(call, params).await.unwrap()[0].get(0);
+        let after = reads(&tx, table).await;
+        tx.rollback().await.unwrap();
+        out.push((setting, after - before, count));
+    }
+    out
+}
+
+/// How many Nodes the plan tests load.
+pub const PLAN_NODES: usize = 4_000;
+
+/// Loads the plan tests' texts in `w`'s Scope: [`PLAN_NODES`] Nodes, Node
+/// `i` named `alpha<i % 20> beta<i % 400> n<i>`, each with a Summary
+/// `alpha<i % 20> gamma<i % 400> s<i>`. So `alpha3` is in 200 names and 200
+/// Summaries, `beta7` in 10 names and `gamma7` in 10 Summaries, no text
+/// holds `alpha3` with either, and every text that holds a word holds it once
+/// in three words, so all of them score alike.
+pub async fn load_plan_texts(w: &super::erasure::World) -> Vec<Loaded> {
+    let names: Vec<String> = (0..PLAN_NODES)
+        .map(|i| format!("alpha{} beta{} n{i}", i % 20, i % 400))
+        .collect();
+    let summaries: Vec<Option<String>> = (0..PLAN_NODES)
+        .map(|i| Some(format!("alpha{} gamma{} s{i}", i % 20, i % 400)))
+        .collect();
+    load(&w.db, w.tenant, super::erasure::SCOPE, &names, &summaries).await
+}
