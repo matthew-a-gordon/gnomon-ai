@@ -1021,3 +1021,30 @@ async fn full_text_scores_count_only_the_callers_allowed_scopes() {
         .unwrap();
     assert!(support_ada.full_text.as_ref().unwrap().score < before);
 }
+
+#[tokio::test]
+async fn the_full_text_half_reads_only_the_token_rows_of_the_mentions_words() {
+    // Under RLS the planner can misjudge row counts, so a join of the
+    // mention's words to the token table can become a scan of the whole
+    // table after `analyze` or for another mention (ADR-0010, #122). The
+    // half must read the 210 token rows of `alpha3` and `beta7` by key, and
+    // no other, at the default settings and with nested loops off. No timing
+    // is asserted.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    let reads = support::texts::reads_of_call(
+        &w,
+        "gnomon.search_token",
+        "select count(*) from gnomon.resolve_full_text($1, 'alpha3 beta7', null, 10)",
+        &[(&w.tenant.0, Type::UUID)],
+    )
+    .await;
+    for (setting, r, found) in reads {
+        assert_eq!(found, 10, "with {setting:?}");
+        assert!(
+            r.sequential_scans == 0 && r.index_entries == 210 && r.rows_fetched <= 210,
+            "with {setting:?}, the half read gnomon.search_token by {r:?}, where the 210 token \
+             rows of the mention's two words, read by key, are the plan"
+        );
+    }
+}

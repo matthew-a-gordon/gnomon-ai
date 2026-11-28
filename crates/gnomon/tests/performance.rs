@@ -259,13 +259,12 @@ impl QueryClass {
 }
 
 /// The query classes whose Search budget is asserted at each size: those
-/// that met it when the cases were added, while Search read a stored count of
-/// each word (#85). None did. A rare word then took 150 ms at p95 at 50,000
-/// visible rows on pgvector and 487 ms at 200,000 on supabase, so every class
-/// is recorded only, and #87 tracks the cost of the full-text branch with
-/// these frequencies.
-const WORD_BUDGETED_50K: &[QueryClass] = &[];
-const WORD_BUDGETED_200K: &[QueryClass] = &[];
+/// that met it once the full-text branch read by key (#122). None did when
+/// the cases were added (#85): a rare word then took 150 ms at p95 at 50,000
+/// visible rows on pgvector and 487 ms at 200,000 on supabase. Common words
+/// and questions are recorded only, and #87 tracks their cost.
+const WORD_BUDGETED_50K: &[QueryClass] = &[QueryClass::Rare, QueryClass::Mid];
+const WORD_BUDGETED_200K: &[QueryClass] = &[QueryClass::Rare, QueryClass::Mid];
 
 /// The seed of the queries, the query vectors and the long texts, so every
 /// run times the same ones.
@@ -482,7 +481,7 @@ async fn word_frequency_case(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn search_with_word_frequencies_at_50k_meets_the_budgets_it_met_before_85() {
+async fn search_with_word_frequencies_at_50k_meets_the_budget_for_rare_and_mid_words() {
     word_frequency_case(
         "word_frequencies_50k",
         50_000,
@@ -493,7 +492,7 @@ async fn search_with_word_frequencies_at_50k_meets_the_budgets_it_met_before_85(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn search_with_word_frequencies_at_200k_meets_the_budgets_it_met_before_85() {
+async fn search_with_word_frequencies_at_200k_meets_the_budget_for_rare_and_mid_words() {
     word_frequency_case(
         "word_frequencies_200k",
         200_000,

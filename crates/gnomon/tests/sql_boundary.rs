@@ -810,6 +810,47 @@ async fn every_gnomon_function_runs_as_the_invoker_with_a_search_path_ending_in_
 }
 
 #[tokio::test]
+async fn the_search_functions_run_with_jit_off() {
+    // At 200,000 visible rows the plan cost of the full-text branch made JIT
+    // inline and optimise it: 218 ms against 3.6 ms with JIT off, and 444 ms
+    // against 1.7 ms for Resolution's full-text half (#122). Each function
+    // sets JIT off for its own statements, whatever the caller's session
+    // sets.
+    let w = world().await;
+    let client = w.db.login().await;
+    let names = [
+        "search",
+        "search_full_text_branch",
+        "search_full_text",
+        "search_full_text_derived",
+        "search_query_words",
+        "resolve_full_text",
+    ];
+    let functions = client
+        .query_typed(
+            "select p.proname::text, p.oid::regprocedure::text, coalesce(p.proconfig, '{}')
+             from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+             where n.nspname = 'gnomon' and p.proname = any($1)
+             order by 1",
+            &[(&&names[..], Type::TEXT_ARRAY)],
+        )
+        .await
+        .unwrap();
+    let mut found: Vec<String> = functions.iter().map(|f| f.get(0)).collect();
+    found.dedup();
+    let mut expected: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    expected.sort();
+    assert_eq!(found, expected, "one function of each name");
+    for f in &functions {
+        let (name, config): (String, Vec<String>) = (f.get(1), f.get(2));
+        assert!(
+            config.iter().any(|c| c == "jit=off"),
+            "{name} does not set jit = off: {config:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_definer_roles_cannot_log_in_or_bypass_rls_and_no_role_belongs_to_one_or_one_to_a_role()
 {
     let w = world().await;

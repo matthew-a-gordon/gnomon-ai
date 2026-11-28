@@ -55,6 +55,12 @@ We chose this because, under RLS, only a leakproof condition can be an index con
   - They only reorder candidates the other branches found, so a hub cannot enter on popularity alone.
   - Their weights are set per query.
 - Under RLS the planner estimates one row for every scan, so join shapes flip on small differences. The re-rank is pinned to primary-key probes. Unpinned, it scanned every full vector in the visible set: 660 ms against 96 ms.
+- The full-text branch is pinned to lookups by key too (#122). `CODING_STANDARDS.md` makes this the rule for SQL read functions.
+  - It reads the token rows of each query word by one lookup, for Versions and for Summaries and Communities, and so does Resolution's full-text half.
+  - It takes the scored Versions best first, Version ID breaking a tie, looks each one up by key, checks it at the As-of instants, and stops once the limit is visible.
+  - Joined instead, the planner took 49 scored rows for 2,868 and hashed them against a sequential scan of 111,346 Versions: 90 of 91 ms. The planner expects 1,000 query words, so the `analyze` sample decided between reading every Summary token row and lookups by key: on identical data at 50,000 visible rows, 9 of 14 samples gave the read of all 433,121 rows, about 197 ms, against about 16 ms.
+  - The known cost, accepted: the early stop looks up every scored Version when almost none is visible at the As-of instants. With no matching Version visible, a common word took 348 ms at 50,000 visible rows and 1.7 s at 200,000, against 9 ms and 35 ms joined. With about 1% of the Node Versions visible it was no slower than the join.
+- The Search functions run with JIT off: `gnomon.search`, `search_full_text_branch`, `search_full_text`, `search_full_text_derived`, `search_query_words` and `resolve_full_text` each set it (#122). At 200,000 visible rows the full-text branch's plan cost made JIT inline and optimise it: 218 ms against 3.6 ms without. Resolution's full-text half took 444 ms against 1.7 ms for a rare name word. JIT was not the cause of the slow join above: 72.6 ms with it and 72.7 ms without. The Supabase image ships no JIT library.
 - Summing BM25 counts over the allowed Scopes costs more for a caller who holds many Scopes.
 
 ## Amendment: the vector columns and a change of model (#80)
