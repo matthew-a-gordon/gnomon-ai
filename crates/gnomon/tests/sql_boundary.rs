@@ -810,7 +810,7 @@ async fn every_gnomon_function_runs_as_the_invoker_with_a_search_path_ending_in_
 }
 
 #[tokio::test]
-async fn the_search_functions_run_with_jit_off() {
+async fn the_search_functions_and_resolutions_full_text_half_run_with_jit_off() {
     // At 200,000 visible rows the plan cost of the full-text branch made JIT
     // inline and optimise it: 218 ms against 3.6 ms with JIT off, and 444 ms
     // against 1.7 ms for Resolution's full-text half (#122). Each function
@@ -836,8 +836,7 @@ async fn the_search_functions_run_with_jit_off() {
         )
         .await
         .unwrap();
-    let mut found: Vec<String> = functions.iter().map(|f| f.get(0)).collect();
-    found.dedup();
+    let found: Vec<String> = functions.iter().map(|f| f.get(0)).collect();
     let mut expected: Vec<String> = names.iter().map(|n| n.to_string()).collect();
     expected.sort();
     assert_eq!(found, expected, "one function of each name");

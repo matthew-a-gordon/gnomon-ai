@@ -244,10 +244,10 @@
 -- of the mention include every Node whose name or Alias does. Those token
 -- rows are read by key, one lookup for each word of the mention, as the
 -- full-text branch reads them. Each such Version's current name rows are
--- then read by key, and each name or Alias
--- is scored on its own, by BM25 with k1 = 1.2 and b = 0.75. A word's
--- frequency, the number of texts and their mean length are the counts of
--- the caller's allowed Scopes and the transaction's own changes to them, as
+-- then read by key, and each name or Alias is scored on its own, by BM25
+-- with k1 = 1.2 and b = 0.75. A word's frequency, the number of texts and
+-- their mean length are the counts of the caller's allowed Scopes and the
+-- transaction's own changes to them, as
 -- `gnomon.search_full_text` reads them. Those counts are of whole Version
 -- texts, closed ones and Sentences among them, so the scores rank names
 -- against each other and are not BM25 over the names alone. The length is
