@@ -37,6 +37,7 @@ We chose this because, under RLS, only a leakproof condition can be an index con
 
 - Measured on 1.8M embeddings, the whole fused Search took 66 ms at p95 for 50,000 visible rows and 167 to 204 ms for 200,000. The budget is 100 ms at p95 up to 50,000 visible rows and 250 ms up to 200,000.
 - That measurement used a query word found in one text. With realistic word frequencies, a natural-language question took 526 ms at p95 for 50,000 visible rows and 1,820 ms for 200,000 (#87). The budgets apply to every query class of the performance suite, natural-language questions included.
+  - After the full-text branch read by key (#122), a rare word took 59 to 60 ms at p95 at 50,000 visible rows and 182 to 186 ms at 200,000, and a mid word 60 to 61 ms and 190 to 191 ms, on both images. The performance suite asserts the budgets for those two classes. A common word still took 203 to 206 ms and 822 to 828 ms, and a natural-language question 282 to 285 ms and 1,167 to 1,175 ms.
   - The max-score path is tested against an unpruned BM25 function kept for tests only: the top k must match in IDs, scores and order.
   - The cutoff path changes ranking on purpose. Its recall@10 against unpruned BM25, over the full-text branch alone, must be at least 0.9. That floor is lowered only after a measurement is reported.
   - If the budgets are still missed with both paths, the next option is a decision of its own, not a wider cutoff or a looser budget. The `SECURITY DEFINER` function using GIN, judged against the threat model of #81, is the option to revisit.

@@ -259,10 +259,12 @@ impl QueryClass {
 }
 
 /// The query classes whose Search budget is asserted at each size: those
-/// that met it once the full-text branch read by key (#122). None did when
-/// the cases were added (#85): a rare word then took 150 ms at p95 at 50,000
-/// visible rows on pgvector and 487 ms at 200,000 on supabase. Common words
-/// and questions are recorded only, and #87 tracks their cost.
+/// that met it once the full-text branch read by key (#122): a rare word
+/// then took 59 to 60 ms at p95 at 50,000 visible rows and 182 to 186 ms at
+/// 200,000 on the two images. None did when the cases were added (#85): a
+/// rare word then took 150 ms at 50,000 on pgvector and 487 ms at 200,000 on
+/// supabase. Common words and questions are recorded only, and #87 tracks
+/// their cost.
 const WORD_BUDGETED_50K: &[QueryClass] = &[QueryClass::Rare, QueryClass::Mid];
 const WORD_BUDGETED_200K: &[QueryClass] = &[QueryClass::Rare, QueryClass::Mid];
 
