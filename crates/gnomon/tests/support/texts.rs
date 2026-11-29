@@ -211,7 +211,8 @@ pub async fn load_plan_texts(w: &super::erasure::World) -> Vec<Loaded> {
 }
 
 /// Stores one full vector for every search text of `w`'s Scope that has none,
-/// in one transaction, and gives the texts their bits. The rows are written
+/// in one transaction, and gives the texts, and the names with the same text,
+/// their bits. The rows are written
 /// as the superuser with every trigger and check of the tables running, and
 /// with the claims of the Scope's worker, under which the commit checks them.
 pub async fn embed_every_text(w: &super::erasure::World) {
@@ -228,7 +229,12 @@ pub async fn embed_every_text(w: &super::erasure::World) {
          select distinct t.tenant_id, t.scope, t.text_hash,
                 gnomon.embedding_vector(array_fill(1::real, array[gnomon.embedding_dimension()]))
          from gnomon.search_text t where t.q is null and t.text_hash is not null;
-         update gnomon.search_text set q = null where q is null and text_hash is not null",
+         update gnomon.search_text set q = null where q is null and text_hash is not null;
+         update gnomon.node_name n set q = null
+         where n.q is null
+           and exists (select from gnomon.embedding e
+                       where e.tenant_id = n.tenant_id and e.scope = n.scope
+                         and e.text_hash = n.text_hash)",
     )
     .await
     .unwrap();

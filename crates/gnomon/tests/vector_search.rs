@@ -1352,10 +1352,14 @@ async fn a_vector_goes_at_commit_when_the_transaction_replaces_its_last_text_aft
     tx.commit().await.unwrap();
     left.push(("Erased", full_vectors_of(&w, "Erased").await));
 
-    // A name uses it last, and the Node's new Version is replaced.
+    // An Alias uses it last, which no search text has, and the Node's new
+    // Version is replaced.
     let (edge, _) = edge_saying(&w, e, "A name").await;
     embed_text(&w, SCOPE, "A name", &rng.unit()).await.unwrap();
-    let patch = |name: &str| Patch::new(e, ValidTime::UNKNOWN, values(json!({ "name": name })));
+    let patch = |alias: &str| {
+        let props = json!({ "name": "Renamed", "aliases": [alias] });
+        Patch::new(e, ValidTime::UNKNOWN, values(props))
+    };
     let new_node = NewNode {
         tenant: Some(w.tenant),
         scope: scope.clone(),
@@ -1491,22 +1495,24 @@ async fn overlapping_transactions_that_drop_the_last_two_uses_of_a_vector_delete
 #[tokio::test]
 async fn overlapping_erasures_delete_a_vector_of_a_scope_the_caller_cannot_see() {
     // Two Nodes of the support Scope are each joined by an Edge of billing,
-    // which the support worker cannot see. The two Edges have one Sentence.
-    // Two Erasures by that worker overlap, and each erases one Node and so
-    // its Edge. Together they drop the last two uses of billing's vector.
+    // which the support worker cannot see. The two Edges have one Sentence,
+    // and no endpoint in common, so no Node's lock makes one Erasure wait for
+    // the other. Two Erasures by that worker overlap, and each erases one
+    // Node and so its Edge. Together they drop the last two uses of billing's
+    // vector.
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
     let billing = w
         .episode_in("billing", at(2024, 1, 2), "billing's Episode")
         .await;
-    let acme = w
-        .node_in("billing", "company", billing, json!({ "name": "Acme" }))
-        .await;
     let mut nodes = vec![];
     for (i, name) in ["One", "Two"].into_iter().enumerate() {
         let node = named(&w, e, name).await;
+        let target = w
+            .node_in("billing", "company", billing, json!({ "name": "Target" }))
+            .await;
         let edge = w
-            .edge_in("billing", node, acme, billing, json!({ "share": i }))
+            .edge_in("billing", node, target, billing, json!({ "share": i }))
             .await;
         let version = w
             .seeing(support::erasure::ALL_SCOPES)
@@ -1932,14 +1938,22 @@ async fn the_vector_branch_scans_the_covering_index_when_every_row_has_bits() {
 #[tokio::test]
 async fn the_cleanup_of_a_replaced_text_reads_its_full_vector_and_what_uses_it_by_key() {
     // A Sentence replaced by another deletes the first one's full vector. The
-    // Scope has 8,000 other search texts, each with a full vector, and the
-    // tables have no statistics, as in a new Store. That is the state in
+    // Scope has 8,000 other search texts and 4,000 names, each with a full
+    // vector, and the tables have no statistics, as in a new Store. That is the state in
     // which the planner chose an index that does not hold the hash. The
     // cleanup must read only the entries of the replaced text, in the full
     // vectors, the search texts and the names. No timing is asserted.
     let w = World::new().await;
     support::texts::load_plan_texts(&w).await;
     support::texts::embed_every_text(&w).await;
+    assert_eq!(
+        count(
+            &w,
+            "select count(*) from gnomon.node_name where embedded_hash is not null"
+        )
+        .await,
+        4_000
+    );
     let e = w.episode(at(2024, 1, 1), None).await;
     let mut rng = Rng::new(88);
     let a = named(&w, e, "Source").await;
@@ -1957,8 +1971,48 @@ async fn the_cleanup_of_a_replaced_text_reads_its_full_vector_and_what_uses_it_b
     embed_text(&w, SCOPE, "One Sentence", &rng.unit())
         .await
         .unwrap();
-    let admin = w.db.admin().await;
-    admin
+    forget_statistics(&w).await;
+    assert_write_reads_by_key(
+        &w,
+        "replacing one Sentence",
+        "select gnomon.store_sentence($1, $2, 'Another Sentence')",
+        &[(&w.tenant.0, Type::UUID), (&version.0, Type::UUID)],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_write_finds_the_search_text_it_wrote_by_key() {
+    // A write checks that its source has no search text before it writes
+    // one, and that it has one after. The Scope has 8,000 other search texts
+    // and 4,000 names, each with a full vector, and the tables have no
+    // statistics. The write must read only the entries of its own source and
+    // text. No timing is asserted.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    support::texts::embed_every_text(&w).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let node = named(&w, e, "Summarised").await;
+    forget_statistics(&w).await;
+    assert_write_reads_by_key(
+        &w,
+        "writing one Summary",
+        "select gnomon.write_summary($1, $2, $3, 'A new Summary', '2024-03-01', array[$4::uuid],
+                                     null, null)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&SCOPE, Type::TEXT),
+            (&node.0, Type::UUID),
+            (&e.0, Type::UUID),
+        ],
+    )
+    .await;
+}
+
+/// Leaves the tables the cleanup reads with no statistics, as in a new Store.
+async fn forget_statistics(w: &World) {
+    w.db.admin()
+        .await
         .batch_execute(
             "delete from pg_statistic where starelid in ('gnomon.embedding'::regclass,
                  'gnomon.search_text'::regclass, 'gnomon.node_name'::regclass);
@@ -1968,7 +2022,16 @@ async fn the_cleanup_of_a_replaced_text_reads_its_full_vector_and_what_uses_it_b
         )
         .await
         .unwrap();
+}
 
+/// Runs `call` under each of the plan settings, rolls it back, and checks
+/// that it read the full vectors, the search texts and the names only by key.
+async fn assert_write_reads_by_key(
+    w: &World,
+    what: &str,
+    call: &str,
+    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)],
+) {
     for (table, most) in [
         ("gnomon.embedding", 10),
         ("gnomon.search_text", 30),
@@ -1981,18 +2044,13 @@ async fn the_cleanup_of_a_replaced_text_reads_its_full_vector_and_what_uses_it_b
                 tx.batch_execute(setting).await.unwrap();
             }
             let before = support::texts::reads(&tx, table).await;
-            tx.execute_typed(
-                "select gnomon.store_sentence($1, $2, 'Another Sentence')",
-                &[(&w.tenant.0, Type::UUID), (&version.0, Type::UUID)],
-            )
-            .await
-            .unwrap();
+            tx.execute_typed(call, params).await.unwrap();
             let r = support::texts::reads(&tx, table).await - before;
             tx.rollback().await.unwrap();
             assert!(
                 r.sequential_scans == 0 && r.index_entries <= most,
-                "with {setting:?}, replacing one Sentence read {table} by {r:?}, where at most \
-                 {most} entries, found by key, is the plan"
+                "with {setting:?}, {what} read {table} by {r:?}, where at most {most} entries, \
+                 found by key, is the plan"
             );
         }
     }
