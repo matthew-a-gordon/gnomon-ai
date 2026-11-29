@@ -640,7 +640,8 @@ create function gnomon.index_search_text(
   as $$
   begin
     if p_replace then
-      perform gnomon.delete_search_texts(p_tenant_id, p_ids);
+      perform gnomon.delete_unused_embeddings(
+        p_tenant_id, gnomon.delete_search_texts(p_tenant_id, p_ids));
     end if;
     if p_source = 'version' then
       perform gnomon.index_node_names(p_tenant_id, p_ids);
@@ -678,17 +679,54 @@ create function gnomon.index_search_text(
   end
   $$;
 
--- Deletes the full vectors of these texts, each a Scope and a hash, that no
--- search text and no name row uses. Each text is a step of a loop, so each
--- lookup has its whole key as constants. As one statement that joins the
--- texts, with no statistics, the planner read every full vector of the Scope
--- for each call, or the Tenant's search texts. In a load of 5,000 rows a
--- transaction, its check at commit took 67 to 69 seconds for the first, and
--- takes 0.3 to 0.4 by key (#86).
+-- A text of a Scope, by its hash: one full vector, where one is stored.
+create type gnomon.scoped_hash as (scope text, text_hash text);
+
+-- The key of the advisory lock of a text's full vector (see the header).
+create function gnomon.embedding_lock_key(p_tenant_id uuid, p_scope text, p_text_hash text)
+  returns bigint
+  language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select pg_catalog.hashtextextended(
+      p_tenant_id::text || '/' || p_text_hash || '/' || p_scope, 1)
+  $$;
+
+-- Deletes the full vector of a text unless a search text or a name row uses
+-- it, and returns whether one does. Each lookup has its whole key as
+-- constants. As one statement that joins several texts, with no statistics,
+-- the planner read every full vector of the Scope for each call, or the
+-- Tenant's search texts. In a load of 5,000 rows a transaction, the check at
+-- commit took 67 to 69 seconds for the first, and by key 0.3 to 0.4 (#86).
+create function gnomon.delete_unused_embedding(
+  p_tenant_id uuid,
+  p_scope text,
+  p_text_hash text
+)
+  returns boolean
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if exists (select from gnomon.search_text t
+               where t.tenant_id = p_tenant_id and t.scope = p_scope
+                 and t.embedded_hash = p_text_hash)
+       or exists (select from gnomon.node_name n
+                  where n.tenant_id = p_tenant_id and n.scope = p_scope
+                    and n.embedded_hash = p_text_hash) then
+      return true;
+    end if;
+    delete from gnomon.embedding e
+      where e.tenant_id = p_tenant_id and e.scope = p_scope and e.text_hash = p_text_hash;
+    return false;
+  end
+  $$;
+
+-- Deletes the full vectors of these texts that nothing uses, after their rows
+-- are deleted, in order of Scope and hash. One that still looks used is
+-- locked and looked at again, in a statement of its own, so that it sees what
+-- a transaction that held the lock committed (see the header).
 create function gnomon.delete_unused_embeddings(
   p_tenant_id uuid,
-  p_scopes text[],
-  p_hashes text[]
+  p_texts gnomon.scoped_hash[]
 )
   returns void
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
@@ -696,36 +734,35 @@ create function gnomon.delete_unused_embeddings(
   declare
     d record;
   begin
+    -- The order's collation must not reach the values. A value with a
+    -- collation of its own cannot use the index of a column without one.
     for d in
-      select distinct x.scope, x.text_hash from unnest(p_scopes, p_hashes) x(scope, text_hash)
-      order by x.scope, x.text_hash
+      select x.scope, x.text_hash from unnest(p_texts) x
+      group by x.scope, x.text_hash
+      order by x.scope collate "C", x.text_hash collate "C"
     loop
-      if not exists (select from gnomon.search_text t
-                     where t.tenant_id = p_tenant_id and t.scope = d.scope
-                       and t.embedded_hash = d.text_hash)
-         and not exists (select from gnomon.node_name n
-                         where n.tenant_id = p_tenant_id and n.scope = d.scope
-                           and n.embedded_hash = d.text_hash) then
-        delete from gnomon.embedding e
-          where e.tenant_id = p_tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+      if gnomon.delete_unused_embedding(p_tenant_id, d.scope, d.text_hash) then
+        perform pg_catalog.pg_advisory_xact_lock(
+          gnomon.embedding_lock_key(p_tenant_id, d.scope, d.text_hash));
+        perform gnomon.delete_unused_embedding(p_tenant_id, d.scope, d.text_hash);
       end if;
     end loop;
   end
   $$;
 
 -- Deletes the token rows, search text rows and name rows of these sources,
--- then each full vector they used that nothing else uses. The search index
--- trigger calls it as `gnomon_definer` when a Sentence replaces another, and
--- Erasure as `gnomon_eraser`, each under its own policies. The hashes come
--- from the rows as they are deleted, so a vector another transaction
--- attached just before is found too.
+-- and returns the texts whose full vectors they used. Whoever calls it passes
+-- those to `gnomon.delete_unused_embeddings`, an Erasure once for all it
+-- deletes. The search index trigger calls it as `gnomon_definer` when a
+-- Sentence replaces another, and Erasure as `gnomon_eraser`, each under its
+-- own policies. The hashes come from the rows as they are deleted, so a
+-- vector another transaction attached just before is found too.
 create function gnomon.delete_search_texts(p_tenant_id uuid, p_ids uuid[])
-  returns void
+  returns gnomon.scoped_hash[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
   declare
-    v_scopes text[];
-    v_hashes text[];
+    v_texts gnomon.scoped_hash[];
   begin
     -- The token rows go in one statement, and not one search text at a time
     -- by the foreign key.
@@ -734,20 +771,18 @@ create function gnomon.delete_search_texts(p_tenant_id uuid, p_ids uuid[])
     with texts as (
       delete from gnomon.search_text t
         where t.tenant_id = p_tenant_id and t.id = any(p_ids)
-        returning t.scope, t.text_hash
+        returning t.scope, t.embedded_hash
     ),
     names as (
       delete from gnomon.node_name n
         where n.tenant_id = p_tenant_id and n.version_id = any(p_ids)
-        returning n.scope, n.text_hash
+        returning n.scope, n.embedded_hash
     )
-    select coalesce(pg_catalog.array_agg(x.scope), '{}'),
-           coalesce(pg_catalog.array_agg(x.text_hash), '{}')
-      into v_scopes, v_hashes
-      from (select t.scope, t.text_hash from texts t where t.text_hash is not null
-            union
-            select n.scope, n.text_hash from names n) x;
-    perform gnomon.delete_unused_embeddings(p_tenant_id, v_scopes, v_hashes);
+    select coalesce(pg_catalog.array_agg((x.scope, x.embedded_hash)::gnomon.scoped_hash), '{}')
+      into v_texts
+      from (select * from texts union select * from names) x
+      where x.embedded_hash is not null;
+    return v_texts;
   end
   $$;
 
@@ -761,19 +796,24 @@ create function gnomon.maintain_search_index() returns trigger
     v_ids uuid[];
     d record;
   begin
-    -- At commit: a full vector the transaction stored, deleted again when
-    -- nothing uses it (see the header). The trigger reads what uses it under
-    -- the caller's claims, so it refuses a commit whose claims no longer show
-    -- the Scope rather than keep the vector unchecked.
-    if tg_table_name = 'embedding' then
-      if new.tenant_id is distinct from gnomon.tenant_id()
-         or not coalesce(new.scope = any(gnomon.allowed_scopes()), false) then
+    -- At commit: a full vector the transaction stored, or one that a row it
+    -- deleted used, deleted when nothing uses it (see the header). The
+    -- trigger reads what uses it under the caller's claims, so it refuses a
+    -- commit whose claims no longer show the Scope rather than keep the
+    -- vector unchecked.
+    if tg_table_name in ('embedding', 'search_text', 'node_name') then
+      if tg_op = 'DELETE' then
+        d := old;
+      else
+        d := new;
+      end if;
+      if d.tenant_id is distinct from gnomon.tenant_id()
+         or not coalesce(d.scope = any(gnomon.allowed_scopes()), false) then
         raise exception using errcode = 'insufficient_privilege',
           message = 'an embedding is committed under the claims of a caller who can see its '
             'Scope, and these claims do not show it';
       end if;
-      perform gnomon.delete_unused_embeddings(new.tenant_id, array[new.scope],
-                                              array[new.text_hash]);
+      perform gnomon.delete_unused_embedding(d.tenant_id, d.scope, d.text_hash);
       return null;
     end if;
 
@@ -935,6 +975,23 @@ create constraint trigger search_count_delta_apply after insert on gnomon.search
 create constraint trigger embedding_unused after insert on gnomon.embedding
   deferrable initially deferred
   for each row execute function gnomon.maintain_search_index();
+
+-- Once per row with bits that a foreign key deleted, at commit. A write that
+-- replaces a source of its own transaction deletes the source's rows so. The
+-- foreign key deletes as the table's owner. `gnomon_definer` and
+-- `gnomon_eraser` delete rows only in `gnomon.delete_search_texts`, which
+-- checks their full vectors itself, an Erasure's in every Scope (0005).
+create constraint trigger search_text_unused after delete on gnomon.search_text
+  deferrable initially deferred
+  for each row
+  when (old.q is not null and current_user not in ('gnomon_definer', 'gnomon_eraser'))
+  execute function gnomon.maintain_search_index();
+
+create constraint trigger node_name_unused after delete on gnomon.node_name
+  deferrable initially deferred
+  for each row
+  when (old.q is not null and current_user not in ('gnomon_definer', 'gnomon_eraser'))
+  execute function gnomon.maintain_search_index();
 
 -- The full-text branch of Search: the Versions, Summaries and Communities
 -- whose search text holds a word of `p_query`, As-of the valid-at and

@@ -1178,6 +1178,192 @@ async fn the_vector_branch_reads_the_search_text_and_source_of_each_result_by_ke
     }
 }
 
+/// An Edge between two new Nodes whose current Version has `sentence`, and
+/// that Version.
+async fn edge_saying(w: &World, episode: EpisodeId, sentence: &str) -> (gnomon::EdgeId, VersionId) {
+    let source = named(w, episode, "Source").await;
+    let target = w
+        .node(
+            "company",
+            episode,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Target" }),
+        )
+        .await;
+    let owns = w
+        .edge(source, target, episode, ValidTime::UNKNOWN, json!({}))
+        .await;
+    let version = w.current_edge_version(owns, at(2024, 6, 1)).await;
+    w.store_sentence(version, sentence).await;
+    (owns, version)
+}
+
+#[tokio::test]
+async fn a_vector_goes_at_commit_when_the_transaction_replaces_its_last_text_after_the_others() {
+    // A vector is stored for a Sentence, and a transaction gives a new
+    // Summary the same text, so the Summary takes the vector's bits. The
+    // transaction then drops the Sentence, which leaves the vector in use by
+    // the Summary, and replaces the Summary, which its own transaction may
+    // do in place. Nothing uses the vector then.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let mut rng = Rng::new(89);
+    let scope = Scope::new(SCOPE);
+    let node = named(&w, e, "Acme").await;
+    let summary_of = |content: &str| NewSummary {
+        scope: scope.clone(),
+        node,
+        content: content.into(),
+        as_of_valid: at(2024, 3, 1),
+        citations: vec![DerivedCitation::of(e)],
+    };
+    let caller = w.caller();
+    let mut left = vec![];
+
+    // The Sentence is replaced.
+    let (_, version) = edge_saying(&w, e, "Replaced").await;
+    embed_text(&w, SCOPE, "Replaced", &rng.unit())
+        .await
+        .unwrap();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.write_summary(&summary_of("Replaced")).await.unwrap();
+    tx.store_sentence(version, "Another").await.unwrap();
+    tx.write_summary(&summary_of("A Summary")).await.unwrap();
+    tx.commit().await.unwrap();
+    left.push(("Replaced", full_vectors_of(&w, "Replaced").await));
+
+    // The Edge is erased, so the vector comes from an erased value.
+    let (edge, _) = edge_saying(&w, e, "Erased").await;
+    embed_text(&w, SCOPE, "Erased", &rng.unit()).await.unwrap();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.write_summary(&summary_of("Erased")).await.unwrap();
+    tx.erase_edge(edge).await.unwrap();
+    tx.write_summary(&summary_of("Another Summary"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    left.push(("Erased", full_vectors_of(&w, "Erased").await));
+
+    // A name uses it last, and the Node's new Version is replaced.
+    let (edge, _) = edge_saying(&w, e, "A name").await;
+    embed_text(&w, SCOPE, "A name", &rng.unit()).await.unwrap();
+    let patch = |name: &str| Patch::new(e, ValidTime::UNKNOWN, values(json!({ "name": name })));
+    let new_node = NewNode {
+        tenant: Some(w.tenant),
+        scope: scope.clone(),
+        kind: "account".into(),
+    };
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let (renamed, _) = tx.create_node(&new_node, &patch("A name")).await.unwrap();
+    tx.erase_edge(edge).await.unwrap();
+    tx.write_node(renamed, &patch("Another name"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    left.push(("A name", full_vectors_of(&w, "A name").await));
+
+    assert_eq!(left, [("Replaced", 0), ("Erased", 0), ("A name", 0)]);
+
+    // A replacement with the same text keeps the vector and its bits.
+    let (edge, _) = edge_saying(&w, e, "Kept").await;
+    let kept = rng.unit();
+    embed_text(&w, SCOPE, "Kept", &kept).await.unwrap();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.write_summary(&summary_of("Kept")).await.unwrap();
+    tx.erase_edge(edge).await.unwrap();
+    tx.write_summary(&summary_of("A draft")).await.unwrap();
+    tx.write_summary(&summary_of("Kept")).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(full_vectors_of(&w, "Kept").await, 1);
+    assert!(
+        !missing_texts(&w, SCOPE).await.contains(&"Kept".to_owned()),
+        "the Summary has the bits of the vector kept"
+    );
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+}
+
+/// Drives `call` until it finishes or a backend of the test's database waits
+/// on a lock, and returns its output if it finished.
+async fn until_done_or_waiting<F: Future + Unpin>(w: &World, call: &mut F) -> Option<F::Output> {
+    let admin = w.db.admin().await;
+    loop {
+        tokio::select! {
+            done = &mut *call => return Some(done),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+        }
+        let waiting: i64 = admin
+            .query_typed(
+                "select count(*) from pg_stat_activity
+                 where datname = current_database() and wait_event_type = 'Lock'",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        if waiting > 0 {
+            return None;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drop {
+    ReplaceSentence,
+    EraseEdge,
+}
+
+#[tokio::test]
+async fn overlapping_transactions_that_drop_the_last_two_uses_of_a_vector_delete_it() {
+    // Two Edge Versions have one Sentence, so they share its full vector.
+    // Two transactions overlap, and each drops one of the two uses, by a
+    // Sentence that replaces it or by an Erasure. Neither sees what the
+    // other dropped until it commits, so one must wait for the other and
+    // then delete the vector. It comes from an erased value in three of the
+    // four cases.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let mut rng = Rng::new(90);
+    let mut left = vec![];
+    for (i, (first, second)) in [
+        (Drop::ReplaceSentence, Drop::ReplaceSentence),
+        (Drop::EraseEdge, Drop::EraseEdge),
+        (Drop::ReplaceSentence, Drop::EraseEdge),
+        (Drop::EraseEdge, Drop::ReplaceSentence),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("Shared {i}");
+        let one = edge_saying(&w, e, &text).await;
+        let two = edge_saying(&w, e, &text).await;
+        embed_text(&w, SCOPE, &text, &rng.unit()).await.unwrap();
+        let drop_use = async |tx: &mut gnomon::Transaction, how, (edge, version)| match how {
+            Drop::ReplaceSentence => tx.store_sentence(version, "Another").await,
+            Drop::EraseEdge => tx.erase_edge(edge).await.map(|_| ()),
+        };
+
+        let caller = w.caller();
+        let mut t1 = caller.transaction(w.tenant).await.unwrap();
+        let mut t2 = caller.transaction(w.tenant).await.unwrap();
+        drop_use(&mut t1, first, one).await.unwrap();
+        let mut dropping = Box::pin(drop_use(&mut t2, second, two));
+        let done = until_done_or_waiting(&w, &mut dropping).await;
+        t1.commit().await.unwrap();
+        match done {
+            Some(done) => done.unwrap(),
+            None => dropping.as_mut().await.unwrap(),
+        }
+        drop(dropping);
+        t2.commit().await.unwrap();
+        left.push((first, second, full_vectors_of(&w, &text).await));
+    }
+    assert!(
+        left.iter().all(|(_, _, vectors)| *vectors == 0),
+        "full vectors left after two overlapping transactions: {left:?}"
+    );
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+}
+
 #[tokio::test]
 async fn the_vector_branch_scans_the_covering_index_when_every_row_has_bits() {
     // Every one of 4,000 search texts has bits, so the scan returns about

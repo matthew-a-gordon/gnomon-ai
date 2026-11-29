@@ -1247,7 +1247,8 @@ create table gnomon.node_name (
   foreign key (tenant_id, scope, version_id, recorded_to)
     references gnomon.version (tenant_id, scope, id, recorded_to)
     on update cascade on delete cascade,
-  foreign key (tenant_id, scope, embedded_hash)
+  -- The Store runs a call again that this key fails (see 0004).
+  constraint node_name_embedding foreign key (tenant_id, scope, embedded_hash)
     references gnomon.embedding (tenant_id, scope, text_hash)
 );
 
@@ -1319,7 +1320,8 @@ create table gnomon.search_text (
   foreign key (tenant_id, scope, community_id, recorded_to)
     references gnomon.community (tenant_id, scope, id, recorded_to)
     on update cascade on delete cascade,
-  foreign key (tenant_id, scope, embedded_hash)
+  -- The Store runs a call again that this key fails (see 0004).
+  constraint search_text_embedding foreign key (tenant_id, scope, embedded_hash)
     references gnomon.embedding (tenant_id, scope, text_hash),
   constraint search_text_one_source
     check (num_nonnulls(version_id, summary_id, community_id) = 1),

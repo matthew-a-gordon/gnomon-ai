@@ -293,15 +293,19 @@ create trigger version_erasure_update before update on gnomon.version
 
 -- Erasure (ADR-0003). Every row derived from the text of a Version an
 -- Erasure deletes or recomputes goes: its search text and token rows, its
--- name rows, each full vector they used that no other search text and no
--- name row uses, and its Sentence.
+-- name rows and its Sentence. It returns the texts whose full vectors they
+-- used. So does every function below that deletes such rows, and each
+-- Erasure passes all of them to `gnomon.delete_unused_embeddings` once (see
+-- Locks in the header).
 create function gnomon.erase_version_text(p_tenant_id uuid, p_versions uuid[])
-  returns void
-  language sql volatile security invoker set search_path = pg_catalog, pg_temp
+  returns gnomon.scoped_hash[]
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
-    select gnomon.delete_search_texts(p_tenant_id, p_versions);
+  begin
     delete from gnomon.sentence s
       where s.tenant_id = p_tenant_id and s.version_id = any(p_versions);
+    return gnomon.delete_search_texts(p_tenant_id, p_versions);
+  end
   $$;
 
 -- Deletes the Episode and every row that names it: another Episode's
@@ -310,9 +314,11 @@ create function gnomon.erase_version_text(p_tenant_id uuid, p_versions uuid[])
 -- mark, its stage records and usage counts, and the Summaries and
 -- Communities that cite it.
 create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
-  returns void
+  returns gnomon.scoped_hash[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
+  declare
+    v_texts gnomon.scoped_hash[];
   begin
     delete from gnomon.statement s
       where s.tenant_id = p_tenant_id and s.episode_id <> p_episode_id
@@ -341,7 +347,7 @@ create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
       where u.tenant_id = p_tenant_id and u.episode_id = p_episode_id;
     delete from gnomon.stage_record r
       where r.tenant_id = p_tenant_id and r.episode_id = p_episode_id;
-    perform gnomon.erase_summaries_and_communities(
+    v_texts := gnomon.erase_summaries_and_communities(
       p_tenant_id,
       array(select distinct c.summary_id from gnomon.summary_citation c
             where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id),
@@ -349,6 +355,7 @@ create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
             where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id));
     delete from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.id = p_episode_id;
+    return v_texts;
   end
   $$;
 
@@ -562,6 +569,7 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     v_plan jsonb := '[]';
     it record;
     v_text uuid[];
+    v_texts gnomon.scoped_hash[];
     v_open uuid[] := '{}';
     v_edges uuid[] := '{}';
     v_nodes uuid[] := '{}';
@@ -710,10 +718,12 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
 
     -- The Episode's rows, while the Citations still show what it alone
     -- supplied.
-    perform gnomon.erase_episode_rows(p_tenant_id, p_episode_id);
+    v_texts := gnomon.erase_episode_rows(p_tenant_id, p_episode_id);
 
-    -- Each Node and Edge back to where it stood just before T0, losing the
-    -- text derived from every Version held at or after T0.
+    -- The text derived from every Version held at or after T0 goes, of every
+    -- Node and Edge. Then the full vectors only those texts used go, before
+    -- any Version is reopened or replayed. A text indexed first would take
+    -- the bits of one of them.
     for it in
       select (p ->> 'id')::uuid as id, (p ->> 't0')::timestamptz as t0
       from jsonb_array_elements(v_plan) p
@@ -725,7 +735,15 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
         select v.id from gnomon.version v
         where v.tenant_id = p_tenant_id and v.versioned_id = it.id
           and v.recorded_to = 'infinity' and v.recorded_from < it.t0);
-      perform gnomon.erase_version_text(p_tenant_id, v_text);
+      v_texts := v_texts || gnomon.erase_version_text(p_tenant_id, v_text);
+    end loop;
+    perform gnomon.delete_unused_embeddings(p_tenant_id, v_texts);
+
+    -- Each Node and Edge back to where it stood just before T0.
+    for it in
+      select (p ->> 'id')::uuid as id, (p ->> 't0')::timestamptz as t0
+      from jsonb_array_elements(v_plan) p
+    loop
       delete from gnomon.citation c
         using gnomon.version v
         where c.tenant_id = p_tenant_id and v.tenant_id = p_tenant_id and v.id = c.version_id
@@ -800,17 +818,19 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
 -- them, then what derives from their Versions' text, then their own
 -- rows.
 create function gnomon.erase_versioned_rows(p_tenant_id uuid, p_ids uuid[])
-  returns void
+  returns gnomon.scoped_hash[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
+  declare
+    v_texts gnomon.scoped_hash[];
   begin
-    perform gnomon.erase_summaries_and_communities(
+    v_texts := gnomon.erase_summaries_and_communities(
       p_tenant_id,
       array(select s.id from gnomon.summary s
             where s.tenant_id = p_tenant_id and s.node_id = any(p_ids)),
       array(select distinct m.community_id from gnomon.community_member m
             where m.tenant_id = p_tenant_id and m.node_id = any(p_ids)));
-    perform gnomon.erase_version_text(p_tenant_id, array(
+    v_texts := v_texts || gnomon.erase_version_text(p_tenant_id, array(
       select v.id from gnomon.version v
       where v.tenant_id = p_tenant_id and v.versioned_id = any(p_ids)));
     delete from gnomon.bound_statement b
@@ -825,6 +845,7 @@ create function gnomon.erase_versioned_rows(p_tenant_id uuid, p_ids uuid[])
         and v.versioned_id = any(p_ids);
     delete from gnomon.version v
       where v.tenant_id = p_tenant_id and v.versioned_id = any(p_ids);
+    return v_texts;
   end
   $$;
 
@@ -854,6 +875,7 @@ create function gnomon.erase_graph(
     -- Whether the Episodes' rows are locked. An Erasure of a Node or an Edge
     -- erases no Episode, so it has none to lock.
     v_episodes_locked boolean := p_scope is null;
+    v_texts gnomon.scoped_hash[];
     v_candidates uuid[];
     v_bare uuid[];
     v_seen_edges uuid[];
@@ -950,11 +972,12 @@ create function gnomon.erase_graph(
       where x.id <> all (v_nodes)
       order by x.id);
 
-    perform gnomon.erase_versioned_rows(p_tenant_id, v_edges || v_nodes);
+    v_texts := gnomon.erase_versioned_rows(p_tenant_id, v_edges || v_nodes);
     delete from gnomon.edge e where e.tenant_id = p_tenant_id and e.id = any(v_edges);
     foreach v_id in array v_episodes loop
-      perform gnomon.erase_episode_rows(p_tenant_id, v_id);
+      v_texts := v_texts || gnomon.erase_episode_rows(p_tenant_id, v_id);
     end loop;
+    perform gnomon.delete_unused_embeddings(p_tenant_id, v_texts);
     delete from gnomon.node n where n.tenant_id = p_tenant_id and n.id = any(v_nodes);
 
     -- Each endpoint left with nothing, in whichever Scope it is, as Erase
@@ -1064,16 +1087,18 @@ create function gnomon.erase_scope(p_tenant_id uuid, p_scope text)
 
 -- Deletes the Summaries `p_summaries` and the Communities `p_communities`
 -- with their Citations and members. Their search texts and token rows go
--- first, with each full vector they used that nothing else uses.
+-- first. It returns the texts whose full vectors those used.
 create function gnomon.erase_summaries_and_communities(
   p_tenant_id uuid,
   p_summaries uuid[],
   p_communities uuid[]
-) returns void
+) returns gnomon.scoped_hash[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
+  declare
+    v_texts gnomon.scoped_hash[] :=
+      gnomon.delete_search_texts(p_tenant_id, p_summaries || p_communities);
   begin
-    perform gnomon.delete_search_texts(p_tenant_id, p_summaries || p_communities);
     delete from gnomon.summary_citation c
       where c.tenant_id = p_tenant_id and c.summary_id = any(p_summaries);
     delete from gnomon.summary s
@@ -1084,6 +1109,7 @@ create function gnomon.erase_summaries_and_communities(
       where m.tenant_id = p_tenant_id and m.community_id = any(p_communities);
     delete from gnomon.community c
       where c.tenant_id = p_tenant_id and c.id = any(p_communities);
+    return v_texts;
   end
   $$;
 
