@@ -77,7 +77,8 @@
 -- hashed against a sequential scan of 111,346 Versions, 90 of 91 ms. The
 -- early stop costs most when almost no scored text is visible at the As-of
 -- instants, because it then looks up every one: with none visible, a common
--- word took 348 ms at 50,000 visible rows against 9 ms joined. The Search
+-- word took 348 ms at 50,000 visible rows against 9 ms joined, when it
+-- looked up Versions (#122), and 224 ms as it is now (#86). The Search
 -- functions run with JIT off, because at 200,000 visible rows the branch's
 -- plan cost made JIT compile it: 218 ms against 3.6 ms without.
 --
@@ -234,18 +235,45 @@
 --                uses it.
 --
 -- No full vector is left that no row uses. A row that stops using one is
--- always deleted: no row's hash changes, and no bits are cleared. An Erasure,
--- and a Sentence that replaces another, delete the rows first and then each
--- full vector of their hashes that nothing else uses
--- (`gnomon.delete_search_texts`). One more case is left. A transaction may
--- store a text's vector and then replace the text in the same transaction,
--- which deletes the source and its rows by the foreign key (ADR-0008). So at
--- commit the search index trigger deletes each full vector the transaction
--- stored that nothing uses then. It cannot happen earlier, because the
--- replacement may have the same text and use the vector. It reads under the
--- claims set then, so it refuses a commit whose claims no longer show the
--- Scope. Two transactions that overlap, each deleting one of the last two
--- rows that use a full vector, each see the other's row and keep the vector.
+-- always deleted: no row's hash changes, and no bits are cleared. Rows are
+-- deleted in two ways.
+--
+--   by name     `gnomon.delete_search_texts` deletes the rows of a replaced
+--               Sentence's Version, or of what an Erasure removes, and
+--               returns the texts whose full vectors they used.
+--               `gnomon.delete_unused_embeddings` then deletes each of those
+--               that nothing uses. An Erasure calls it once, for all the rows
+--               it deletes, and before any Version is indexed again.
+--   by a key    A transaction that replaces a source it wrote itself deletes
+--               the source, and its rows by the foreign key (ADR-0008). The
+--               full vector cannot go then, because the replacement may have
+--               the same text. So the search index trigger looks at it at
+--               commit, as it does at each full vector the transaction
+--               stored. It reads under the claims set then, so it refuses a
+--               commit whose claims no longer show the Scope.
+--
+-- Transactions that overlap. Two that each delete, by name, one of the last
+-- two rows that use a full vector each see the other's row. So one that finds
+-- the full vector in use takes an advisory lock for it, for the rest of its
+-- transaction, and looks again in a new statement. The second waits for the
+-- first, sees its delete, and deletes the full vector. A full vector that no
+-- other row uses takes no lock, so most of an Erasure's texts take none. A
+-- check at commit takes none either: the rows a key deletes are ones the
+-- transaction wrote itself, and no other transaction saw them. The locks come
+-- after the Node locks of ADR-0007, and each call takes its own in one order,
+-- that of Scope and hash, so the locks of two Erasures cannot deadlock. A
+-- transaction of several calls can deadlock on them, as it can on the Node
+-- locks.
+--
+-- A write can also take a full vector while another transaction deletes it,
+-- in either order. The later of the two waits, and the foreign key then fails
+-- it. The Store treats that as a conflict, and runs a single call again.
+--
+-- The keys. The planner may take any index that leads with the Tenant and the
+-- Scope for a lookup by those and a hash, when the tables have no statistics.
+-- It then reads the whole Scope. So in the search text and name tables, the
+-- only index on every row is the primary key, which leads with the ID, and
+-- each other index of a hash covers only the rows its lookups want (#86).
 --
 -- Erasure (ADR-0003). `gnomon.erase_version_text` deletes the search text,
 -- token rows and name rows of every Version an Erasure deletes or recomputes,
@@ -423,21 +451,22 @@
 -- `different_from` Edge is followed as any other Edge (ADR-0012): Search
 -- collapses no two Nodes. A seed the caller cannot see expands to nothing.
 --
--- Storing a Sentence, and the gaps `maintain` repairs. Storing a Sentence (ADR-0013). The Pipeline writes the Sentence of an Edge
--- Version in its own stage, from the Version as the Store committed it, and
--- stores it with `gnomon.store_sentence`, an invoker under RLS (ADR-0009).
--- It inserts the row into `gnomon.sentence`, keyed by the Edge Version, or replaces the text of the one stored
--- already. It writes no Version and changes no Recorded time: the Sentence is
--- held outside the Version's values, so a Version stays immutable. A Sentence
--- is stored for any Edge Version the caller sees, closed ones too, since a
--- Search at a past known-at instant reads them.
+-- Storing a Sentence (ADR-0013), and the gaps `maintain` repairs. The
+-- Pipeline writes the Sentence of an Edge Version in its own stage, from the
+-- Version as the Store committed it, and stores it with
+-- `gnomon.store_sentence`, a definer owned by `gnomon_writer` (ADR-0009). It
+-- takes the Edge's lock (ADR-0007), then inserts the row into
+-- `gnomon.sentence`, keyed by the Edge Version, or replaces the text of the
+-- one stored already. It writes no Version and changes no Recorded time: the
+-- Sentence is held outside the Version's values, so a Version stays
+-- immutable. A Sentence is stored for any Edge Version the caller sees,
+-- closed ones too, since a Search at a past known-at instant reads them.
 --
--- Callers may insert a Sentence and change its text, and nothing else:
--- no delete, and no change to its Tenant, Scope or Version. Every row a
--- caller writes, through the function or by its own statement, passes the
--- same checks. RLS keeps it in the caller's Tenant and Scopes, the insert
--- trigger refuses a Version that is not an Edge Version
--- the caller can see, and a check refuses a text with no word.
+-- Callers write a Sentence only through the function, which may insert one
+-- and change its text, and nothing else: no delete, and no change to its
+-- Tenant, Scope or Version. RLS keeps it in the caller's Tenant and Scopes,
+-- the insert trigger refuses a Version that is not an Edge Version the caller
+-- can see, and a check refuses a text with no word.
 --
 -- Its words. The search index trigger writes the Version's search text and
 -- token rows again on the insert or the update, with the Sentence, in the
@@ -698,8 +727,9 @@ create function gnomon.embedding_lock_key(p_tenant_id uuid, p_scope text, p_text
 -- it, and returns whether one does. Each lookup has its whole key as
 -- constants. As one statement that joins several texts, with no statistics,
 -- the planner read every full vector of the Scope for each call, or the
--- Tenant's search texts. In a load of 5,000 rows a transaction, the check at
--- commit took 67 to 69 seconds for the first, and by key 0.3 to 0.4 (#86).
+-- Scope's search texts. The embeddings of the 50,000-row data set then took
+-- 112 seconds to load on pgvector and did not finish on Supabase. They take
+-- 38 and 41 seconds by key, with the keys 0001 gives (#86).
 create function gnomon.delete_unused_embedding(
   p_tenant_id uuid,
   p_scope text,

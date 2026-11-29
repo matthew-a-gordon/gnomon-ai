@@ -112,6 +112,12 @@
 --      then locks whatever those writes touched, and from then on a write
 --      that cites the Episode waits for the Erasure and fails its foreign key.
 --
+-- Then, for each full vector its deleted texts used that another row still
+-- appears to use, it takes the advisory lock of that vector, in order of
+-- Scope and hash (`gnomon.delete_unused_embeddings`, see 0004). It does so
+-- once, after every lock above, and before it reopens or replays any Version,
+-- so two Erasures cannot deadlock on these locks.
+--
 -- Every write to a Node or Edge takes that Node's or Edge's lock, and
 -- creating an Edge takes the locks of both its endpoints, in order of their
 -- IDs. A write to an affected Node therefore waits until the
