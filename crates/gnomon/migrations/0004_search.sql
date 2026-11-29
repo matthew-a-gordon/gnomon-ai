@@ -723,40 +723,35 @@ create function gnomon.embedding_lock_key(p_tenant_id uuid, p_scope text, p_text
       p_tenant_id::text || '/' || p_text_hash || '/' || p_scope, 1)
   $$;
 
--- Deletes the full vector of a text unless a search text or a name row uses
--- it, and returns whether one does. Each lookup has its whole key as
--- constants. As one statement that joins several texts, with no statistics,
--- the planner read every full vector of the Scope for each call, or the
--- Scope's search texts. The embeddings of the 50,000-row data set then took
--- 112 seconds to load on pgvector and did not finish on Supabase. They take
--- 38 and 41 seconds by key, with the keys 0001 gives (#86).
-create function gnomon.delete_unused_embedding(
-  p_tenant_id uuid,
-  p_scope text,
-  p_text_hash text
-)
+-- Whether a search text or a name row uses the full vector of a text. Each
+-- lookup has its whole key as constants. As one statement that joins several
+-- texts, with no statistics, the planner read every full vector of the Scope
+-- for each call, or the Scope's search texts. The embeddings of the
+-- 50,000-row data set then took 112 seconds to load on pgvector and did not
+-- finish on Supabase. They take 38 and 41 seconds by key, with the keys 0001
+-- gives (#86). It is volatile, so it sees what has committed since the
+-- statement that calls it began.
+create function gnomon.embedding_in_use(p_tenant_id uuid, p_scope text, p_text_hash text)
   returns boolean
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
   begin
-    if exists (select from gnomon.search_text t
-               where t.tenant_id = p_tenant_id and t.scope = p_scope
-                 and t.embedded_hash = p_text_hash)
-       or exists (select from gnomon.node_name n
-                  where n.tenant_id = p_tenant_id and n.scope = p_scope
-                    and n.embedded_hash = p_text_hash) then
-      return true;
-    end if;
-    delete from gnomon.embedding e
-      where e.tenant_id = p_tenant_id and e.scope = p_scope and e.text_hash = p_text_hash;
-    return false;
+    return exists (select from gnomon.search_text t
+                   where t.tenant_id = p_tenant_id and t.scope = p_scope
+                     and t.embedded_hash = p_text_hash)
+        or exists (select from gnomon.node_name n
+                   where n.tenant_id = p_tenant_id and n.scope = p_scope
+                     and n.embedded_hash = p_text_hash);
   end
   $$;
 
 -- Deletes the full vectors of these texts that nothing uses, after their rows
--- are deleted, in order of Scope and hash. One that still looks used is
--- locked and looked at again, in a statement of its own, so that it sees what
--- a transaction that held the lock committed (see the header).
+-- are deleted. First, in order of Scope and hash, each that still looks used
+-- is locked (see the header). Only then is any deleted, so this never waits
+-- for one of these locks while another transaction waits for a full vector it
+-- has deleted. A full vector that had no use at first, and has one now, was
+-- taken meanwhile. Its lock would come out of order, so the call fails and
+-- can run again.
 create function gnomon.delete_unused_embeddings(
   p_tenant_id uuid,
   p_texts gnomon.scoped_hash[]
@@ -766,18 +761,35 @@ create function gnomon.delete_unused_embeddings(
   as $$
   declare
     d record;
+    v_texts gnomon.scoped_hash[];
+    v_locked boolean[] := '{}';
   begin
     -- The order's collation must not reach the values. A value with a
     -- collation of its own cannot use the index of a column without one.
-    for d in
-      select x.scope, x.text_hash from unnest(p_texts) x
+    v_texts := array(
+      select (x.scope, x.text_hash)::gnomon.scoped_hash from unnest(p_texts) x
       group by x.scope, x.text_hash
-      order by x.scope collate "C", x.text_hash collate "C"
-    loop
-      if gnomon.delete_unused_embedding(p_tenant_id, d.scope, d.text_hash) then
+      order by x.scope collate "C", x.text_hash collate "C");
+    for d in select x.scope, x.text_hash from unnest(v_texts) with ordinality x(scope, text_hash, i)
+             order by x.i loop
+      if gnomon.embedding_in_use(p_tenant_id, d.scope, d.text_hash) then
         perform pg_catalog.pg_advisory_xact_lock(
           gnomon.embedding_lock_key(p_tenant_id, d.scope, d.text_hash));
-        perform gnomon.delete_unused_embedding(p_tenant_id, d.scope, d.text_hash);
+        v_locked := v_locked || true;
+      else
+        v_locked := v_locked || false;
+      end if;
+    end loop;
+    for d in select x.scope, x.text_hash, x.locked
+             from unnest(v_texts, v_locked) with ordinality x(scope, text_hash, locked, i)
+             order by x.i loop
+      if not gnomon.embedding_in_use(p_tenant_id, d.scope, d.text_hash) then
+        delete from gnomon.embedding e
+          where e.tenant_id = p_tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+      elsif not d.locked then
+        raise exception using errcode = 'serialization_failure',
+          message = 'another transaction took an embedding while this one deleted its last '
+            'use; run it again';
       end if;
     end loop;
   end
@@ -846,7 +858,10 @@ create function gnomon.maintain_search_index() returns trigger
           message = 'an embedding is committed under the claims of a caller who can see its '
             'Scope, and these claims do not show it';
       end if;
-      perform gnomon.delete_unused_embedding(d.tenant_id, d.scope, d.text_hash);
+      if not gnomon.embedding_in_use(d.tenant_id, d.scope, d.text_hash) then
+        delete from gnomon.embedding e
+          where e.tenant_id = d.tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+      end if;
       return null;
     end if;
 

@@ -5034,7 +5034,7 @@ async fn a_caller_cannot_write_the_search_texts_token_rows_or_counts_directly_ev
                                                  true)"
             ),
             format!("select gnomon.delete_search_texts('{t}', array['{own_version}'::uuid])"),
-            format!("select gnomon.delete_unused_embedding('{t}', '{scope}', repeat('ab', 32))"),
+            format!("select gnomon.embedding_in_use('{t}', '{scope}', repeat('ab', 32))"),
             format!(
                 "select gnomon.delete_unused_embeddings(
                    '{t}', array[('{scope}', repeat('ab', 32))::gnomon.scoped_hash])"
@@ -5490,7 +5490,7 @@ async fn callers_hold_only_select_on_the_search_text_tables_and_each_gnomon_role
         "gnomon.maintain_search_index()",
         "gnomon.index_search_text(uuid, text, uuid[], boolean)",
         "gnomon.delete_search_texts(uuid, uuid[])",
-        "gnomon.delete_unused_embedding(uuid, text, text)",
+        "gnomon.embedding_in_use(uuid, text, text)",
         "gnomon.delete_unused_embeddings(uuid, gnomon.scoped_hash[])",
     ] {
         for role in [USER, WORKER] {

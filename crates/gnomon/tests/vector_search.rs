@@ -1617,6 +1617,124 @@ async fn an_embedding_stored_while_its_stored_vector_is_deleted_is_stored_again(
     );
 }
 
+/// The first of `stem 0`, `stem 1` and so on whose hash is after that of
+/// `text`, so an Erasure checks its full vector after that of `text`.
+async fn checked_after(w: &World, stem: &str, text: &str) -> String {
+    let bound = text_hash(w, text).await;
+    let mut i = 0;
+    loop {
+        let name = format!("{stem} {i}");
+        if text_hash(w, &name).await > bound {
+            return name;
+        }
+        i += 1;
+    }
+}
+
+/// A transaction that takes the full vectors of `texts`, each for a Summary
+/// of a Node of its own, so a delete of one of them waits for it.
+async fn holding(w: &World, episode: EpisodeId, texts: &[&str]) -> gnomon::Transaction {
+    let caller = w.caller();
+    let mut nodes = vec![];
+    for text in texts {
+        nodes.push(named(w, episode, &format!("holds {text}")).await);
+    }
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    for (text, node) in texts.iter().zip(nodes) {
+        tx.write_summary(&NewSummary {
+            scope: Scope::new(SCOPE),
+            node,
+            content: (*text).into(),
+            as_of_valid: at(2024, 3, 1),
+            citations: vec![DerivedCitation::of(episode)],
+        })
+        .await
+        .unwrap();
+    }
+    tx
+}
+
+/// A Node that shows `shown` and the Alias `alias`, and the Episode that
+/// says so. Another Episode, recorded later with an earlier Reference time,
+/// names it `hidden`, so erasing the first gives it that name.
+async fn renamed_by_erasure(
+    w: &World,
+    shown: &str,
+    alias: &str,
+    hidden: &str,
+) -> (NodeId, EpisodeId) {
+    let winner = w.episode(at(2024, 2, 1), None).await;
+    let loser = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .node(
+            "account",
+            winner,
+            ValidTime::UNKNOWN,
+            json!({ "name": shown, "aliases": [alias] }),
+        )
+        .await;
+    w.write(node, loser, ValidTime::UNKNOWN, json!({ "name": hidden }))
+        .await;
+    (node, winner)
+}
+
+#[tokio::test]
+async fn an_erasure_that_waits_for_a_vector_has_deleted_none_that_a_replay_takes() {
+    // Erasing the Episode that names P "Zed" replays the name "Amy", which
+    // only Q has a vector for. Q has the Alias "Zed" too. The first Erasure
+    // locks the vector of "Zed", and a third transaction holds it there. The
+    // second erases Q. It must not delete the vector of "Amy" and then wait
+    // for that of "Zed", because the replay would wait for "Amy". The replay
+    // takes the vector of "Amy" first, so the second fails with a
+    // serialization failure, which a single call runs again, and not with a
+    // deadlock.
+    let w = World::new().await;
+    let e = w.episode(at(2023, 1, 1), None).await;
+    let mut rng = Rng::new(97);
+    let amy = "Amy";
+    let zed = checked_after(&w, "Zed", amy).await;
+    let late = checked_after(&w, "Late", &zed).await;
+    let (_, a1) = renamed_by_erasure(&w, &zed, &late, amy).await;
+    let q = w
+        .node(
+            "account",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": amy, "aliases": [zed] }),
+        )
+        .await;
+    for text in [amy, &zed, &late] {
+        embed_text(&w, SCOPE, text, &rng.unit()).await.unwrap();
+    }
+    let held = holding(&w, e, &[&late]).await;
+    let caller = w.caller();
+    let mut ta = caller.transaction(w.tenant).await.unwrap();
+    let mut a = Box::pin(async {
+        ta.erase_episode(a1).await?;
+        ta.commit().await
+    });
+    assert!(until_done_or(&w, 1, &mut a).await.is_none());
+    let mut tb = caller.transaction(w.tenant).await.unwrap();
+    let mut b = Box::pin(async {
+        tb.erase_node(q).await?;
+        tb.commit().await
+    });
+    assert!(until_done_or(&w, 2, &mut b).await.is_none());
+    drop(held);
+    let (a, b) = tokio::join!(a, b);
+    a.unwrap();
+    let refused = b.unwrap_err();
+    assert_eq!(
+        refused.sqlstate().map(|c| c.code()),
+        Some("40001"),
+        "{refused:?}"
+    );
+    caller.erase_node(w.tenant, q).await.unwrap();
+    assert_eq!(full_vectors_of(&w, amy).await, 1);
+    assert_eq!(full_vectors_of(&w, &zed).await, 0);
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+}
+
 #[tokio::test]
 async fn a_sentence_replaced_while_its_version_is_closed_does_not_deadlock() {
     // Replacing a Sentence deletes its search text and writes it again,
