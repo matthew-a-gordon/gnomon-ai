@@ -5332,14 +5332,25 @@ async fn the_writer_updates_only_the_bits_which_come_from_the_stored_vector_of_t
         let tx = as_writer(client, &claims(w.t1, &["support", "billing"])).await;
         assert_refused_write(tx.batch_execute(sql).await, sql);
     };
-    refused(
-        &mut client,
-        &format!(
+    // The vector of the row's own Scope is missing. A call of the Store meets
+    // that only when another transaction has just deleted the vector, so the
+    // refusal is a serialization failure, which the Store runs again.
+    let unchanged = embedding_rows(&w.db).await;
+    let tx = as_writer(&mut client, &claims(w.t1, &["support", "billing"])).await;
+    let e = tx
+        .batch_execute(&format!(
             "update gnomon.search_text set q = repeat('1', {dim})::bit({dim})
              where scope = 'support' and text_hash = '{twin}'"
-        ),
-    )
-    .await;
+        ))
+        .await
+        .expect_err("a vector of another Scope was attached");
+    assert_eq!(
+        e.code(),
+        Some(&SqlState::T_R_SERIALIZATION_FAILURE),
+        "{e:?}"
+    );
+    drop(tx);
+    assert_eq!(embedding_rows(&w.db).await, unchanged);
     for column in [
         "text_hash = repeat('ab', 32)",
         "recorded_to = 'infinity'",
@@ -5377,10 +5388,10 @@ async fn the_writer_updates_only_the_bits_which_come_from_the_stored_vector_of_t
 
 #[tokio::test]
 async fn a_transaction_that_changes_its_claims_commits_no_vector_its_commit_cannot_check() {
-    // At commit the search index trigger deletes a vector the transaction
-    // stored that nothing uses any more. It reads under the claims then, so
-    // claims that no longer show the Scope must fail the commit and not skip
-    // the check.
+    // At commit the search index trigger deletes a vector that nothing uses
+    // any more, when the transaction stored it or replaced a text of its own
+    // that used it. It reads under the claims then, so claims that no longer
+    // show the Scope must fail the commit and not skip the check.
     let ew = embedded_world().await;
     let w = &ew.w;
     let before = embedding_rows(&w.db).await;
@@ -5390,22 +5401,38 @@ async fn a_transaction_that_changes_its_claims_commits_no_vector_its_commit_cann
         ew.twin_hash,
         sql_vector()
     );
+    let replace = format!(
+        "do $$ declare n uuid := gnomon.create_node('{t1}', 'support', '{kind}'); begin
+           perform gnomon.write_node('{t1}', n, '{episode}', null, 'unknown', null, 'unknown',
+                                     '{{\"name\": \"zebra support\"}}', null);
+           perform gnomon.write_node('{t1}', n, '{episode}', null, 'unknown', null, 'unknown',
+                                     '{{\"name\": \"replaced\"}}', null);
+         end $$",
+        t1 = w.t1,
+        kind = gnomon::ROOT_NODE_KIND,
+        episode = w.t1_support,
+    );
     for role in [USER, WORKER] {
-        for later in [
-            claims(w.t1, &["billing"]),
-            claims(w.t1, &[]),
-            claims(w.t2, &["support"]),
-        ] {
-            let mut client = w.db.login().await;
-            let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
-            tx.batch_execute(&store).await.unwrap();
-            tx.query_typed(
-                "select set_config('request.jwt.claims', $1, true)",
-                &[(&later, Type::TEXT)],
-            )
-            .await
-            .unwrap();
-            assert_refused(tx.commit().await, &format!("{role} with {later}"));
+        for statement in [&store, &replace] {
+            for later in [
+                claims(w.t1, &["billing"]),
+                claims(w.t1, &[]),
+                claims(w.t2, &["support"]),
+            ] {
+                let mut client = w.db.login().await;
+                let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
+                tx.batch_execute(statement).await.unwrap();
+                tx.query_typed(
+                    "select set_config('request.jwt.claims', $1, true)",
+                    &[(&later, Type::TEXT)],
+                )
+                .await
+                .unwrap();
+                assert_refused(
+                    tx.commit().await,
+                    &format!("{role} with {later}: {statement}"),
+                );
+            }
         }
     }
     assert_eq!(embedding_rows(&w.db).await, before);

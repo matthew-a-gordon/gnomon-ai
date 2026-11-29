@@ -1153,9 +1153,10 @@ create function gnomon.embedding_vector(p_embedding real[])
 
 -- The bits of a search text or a name row, from the stored full vector of
 -- its text in its Scope, by one lookup by key, whatever the statement
--- supplied. A row written with no full vector stored has none, and an update
--- of its bits with none stored is refused. It runs as whoever writes the
--- row.
+-- supplied. A row written with no full vector stored has none. An update of
+-- its bits with none stored is refused: `gnomon.store_embedding` stores the
+-- vector or finds it stored first, so another transaction has deleted it
+-- since, and the call can run again. It runs as whoever writes the row.
 create function gnomon.derive_bits() returns trigger
   language plpgsql security invoker set search_path from current
   as $fn$
@@ -1165,7 +1166,7 @@ create function gnomon.derive_bits() returns trigger
               where e.tenant_id = new.tenant_id and e.scope = new.scope
                 and e.text_hash = new.text_hash);
     if new.q is null and tg_op = 'UPDATE' then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = 'serialization_failure',
         message = pg_catalog.format('no embedding of the text %s is stored in Scope %s',
                                     new.text_hash, new.scope);
     end if;

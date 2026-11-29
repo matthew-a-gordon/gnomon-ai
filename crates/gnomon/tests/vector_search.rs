@@ -1442,9 +1442,7 @@ async fn a_call_that_deletes_a_vector_another_transaction_took_succeeds_and_keep
             .unwrap();
         let mut dropping = Box::pin(async {
             match how {
-                Drop::ReplaceSentence => {
-                    caller.store_sentence(w.tenant, version, "Another").await
-                }
+                Drop::ReplaceSentence => caller.store_sentence(w.tenant, version, "Another").await,
                 Drop::EraseEdge => caller.erase_edge(w.tenant, edge).await.map(|_| ()),
             }
         });
@@ -1456,6 +1454,59 @@ async fn a_call_that_deletes_a_vector_another_transaction_took_succeeds_and_keep
         assert!(!missing_texts(&w, SCOPE).await.contains(&text), "{how:?}");
     }
     assert_no_unused_full_vector(&w.db.admin().await).await;
+}
+
+#[tokio::test]
+async fn an_embedding_stored_while_its_stored_vector_is_deleted_is_stored_again() {
+    // A Sentence uses a vector, and a race left a Summary of the same text
+    // without bits. A call stores the text's embedding again: it finds the
+    // vector, and then waits to give the Summary its bits, because a
+    // transaction holds the Summary's row. Meanwhile the Sentence is
+    // replaced, which deletes the vector. The call must run again and store
+    // its own.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let mut rng = Rng::new(94);
+    let node = named(&w, e, "Acme").await;
+    let summary_of = |content: &str| NewSummary {
+        scope: Scope::new(SCOPE),
+        node,
+        content: content.into(),
+        as_of_valid: at(2024, 3, 1),
+        citations: vec![DerivedCitation::of(e)],
+    };
+    let (_, version) = edge_saying(&w, e, "Shared").await;
+    let caller = w.caller();
+    let mut writing = caller.transaction(w.tenant).await.unwrap();
+    writing.write_summary(&summary_of("Shared")).await.unwrap();
+    embed_text(&w, SCOPE, "Shared", &rng.unit()).await.unwrap();
+    writing.commit().await.unwrap();
+    assert!(
+        missing_texts(&w, SCOPE)
+            .await
+            .contains(&"Shared".to_owned())
+    );
+
+    let mut holding = caller.transaction(w.tenant).await.unwrap();
+    holding.write_summary(&summary_of("Another")).await.unwrap();
+    let again = rng.unit();
+    let mut storing = Box::pin(embed_text(&w, SCOPE, "Shared", &again));
+    let done = until_done_or_waiting(&w, &mut storing).await;
+    assert!(
+        done.is_none(),
+        "the call waits for the Summary's row: {done:?}"
+    );
+    w.store_sentence(version, "Another Sentence").await;
+    assert_eq!(full_vectors_of(&w, "Shared").await, 0);
+    drop(holding);
+
+    storing.await.unwrap();
+    assert_eq!(full_vectors_of(&w, "Shared").await, 1);
+    assert!(
+        !missing_texts(&w, SCOPE)
+            .await
+            .contains(&"Shared".to_owned())
+    );
 }
 
 #[tokio::test]
