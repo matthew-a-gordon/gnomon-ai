@@ -1058,6 +1058,64 @@ async fn the_full_text_branch_reads_the_source_of_each_result_by_key() {
 }
 
 #[tokio::test]
+async fn the_full_text_branch_reads_only_its_transactions_count_changes_of_the_query_words() {
+    // The caller's transaction has changed the counts of 5,000 words and of
+    // its Scope. A call in it must read the changes of its two query words
+    // by key, and those of the Scope once. The rows are inserted as the
+    // superuser in the caller's transaction, whose mark they carry.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    let mut client = w.db.admin().await;
+    for setting in support::texts::PLAN_SETTINGS {
+        let tx = client.transaction().await.unwrap();
+        tx.batch_execute("set constraints all deferred")
+            .await
+            .unwrap();
+        tx.execute_typed(
+            "insert into gnomon.search_count_delta (tenant_id, scope, token, versions, words)
+             select $1, $2, t, 1, 0
+             from (select 'word' || i as t from generate_series(1, 4998) i
+                   union all values ('alpha3'), ('beta7'), (null)) x",
+            &[(&w.tenant.0, Type::UUID), (&SCOPE, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        tx.batch_execute(&format!(
+            "analyze gnomon.search_count_delta; set local role gnomon_worker; {setting}"
+        ))
+        .await
+        .unwrap();
+        tx.query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&w.claims(), Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        let before = support::texts::reads(&tx, "gnomon.search_count_delta").await;
+        let found: i64 = tx
+            .query_typed(
+                "select count(*) from gnomon.search_full_text($1, 'alpha3 beta7', $2, null, 10)",
+                &[
+                    (&w.tenant.0, Type::UUID),
+                    (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+                ],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let r = support::texts::reads(&tx, "gnomon.search_count_delta").await - before;
+        tx.rollback().await.unwrap();
+        assert_eq!(found, 10, "with {setting:?}");
+        assert_eq!(
+            (r.sequential_scans, r.index_scans, r.index_entries),
+            (0, 3, 3),
+            "with {setting:?}, the branch read gnomon.search_count_delta by {r:?}, where one \
+             lookup by key of the Scope's change and of each query word's is the plan"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_full_text_branch_reads_only_the_counts_of_the_query_words() {
     // Each query word has one count in the Scope, among the 8,820 words the
     // texts hold. The counts of no other word may be read. The Summaries'

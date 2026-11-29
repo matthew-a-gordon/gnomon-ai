@@ -609,7 +609,9 @@ create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[
       left join gnomon.sentence s
         on s.tenant_id = v.tenant_id and s.scope = v.scope and s.version_id = v.id
       cross join lateral (
-        select gnomon.kind_search(v.tenant_id, coalesce(n.kind, e.kind)) as marks) k
+        select gnomon.kind_search(v.tenant_id, coalesce(n.kind, e.kind)) as marks
+        offset 0
+      ) k
       where p_source = 'version' and v.tenant_id = p_tenant_id and v.id = any(p_ids)
       union all
       select y.tenant_id, y.scope, null, y.id, null,
@@ -623,6 +625,7 @@ create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[
              pg_catalog.to_tsvector('simple'::pg_catalog.regconfig, c.content), c.content
       from gnomon.community c
       where p_source = 'community' and c.tenant_id = p_tenant_id and c.id = any(p_ids)
+      offset 0
     ) x
   $$;
 
@@ -1048,9 +1051,11 @@ create function gnomon.search_full_text(
           union all
           select d.versions, d.words from gnomon.search_count_delta d
           where d.tenant_id = p_tenant_id and d.token is null
+            and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
         ) x
       ),
-      -- The counts of each query word, read by key.
+      -- The counts of each query word, read by key. The changes a caller can
+      -- see are its own transaction's, whose ID is part of their key.
       idf as materialized (
         select q.token,
                pg_catalog.ln(1 + (t.versions - f.versions + 0.5) / (f.versions + 0.5)) as idf
@@ -1064,6 +1069,7 @@ create function gnomon.search_full_text(
             union all
             select d.versions from gnomon.search_count_delta d
             where d.tenant_id = p_tenant_id and d.token = q.token
+              and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
           ) x
           offset 0
         ) f
@@ -2236,13 +2242,16 @@ create function gnomon.list_gaps(
              select t.text_hash from gnomon.search_text t
              where t.tenant_id = p_tenant_id and t.scope = p_scope
                and t.text_hash is not null and t.q is null
+               and (v_after < 2
+                    or v_after = 2 and t.text_hash collate "C" > v_hash collate "C")
              union
              select n.text_hash from gnomon.node_name n
              where n.tenant_id = p_tenant_id and n.scope = p_scope
                and n.recorded_to = 'infinity' and n.q is null
+               and (v_after < 2
+                    or v_after = 2 and n.text_hash collate "C" > v_hash collate "C")
+             offset 0
            ) m
-           where v_after < 2
-              or v_after = 2 and m.text_hash collate "C" > v_hash collate "C"
            order by m.text_hash collate "C"
            limit p_limit)
           union all
@@ -2279,6 +2288,7 @@ create function gnomon.list_gaps(
              and (v_after < 4 or v_after = 4 and c.id > v_id)
            order by c.id
            limit p_limit)
+          offset 0
         ) g(ord, id, hash, edge_id)
         order by g.ord, g.id, g.hash collate "C"
         limit p_limit

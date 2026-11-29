@@ -329,7 +329,7 @@ grant execute on function gnomon.read_communities(uuid, uuid, timestamptz, times
 grant execute on function gnomon.kind_search(uuid, text)
   to authenticated, gnomon_worker, gnomon_definer;
 grant execute on function gnomon.text_hash(text)
-  to authenticated, gnomon_worker, gnomon_definer;
+  to gnomon_definer;
 grant execute on function gnomon.search_texts(uuid, text, uuid[])
   to authenticated, gnomon_worker, gnomon_definer;
 grant execute on function gnomon.embedding_lock_key(uuid, text, text)

@@ -140,11 +140,12 @@ impl Drop for Conn {
 ///
 /// ```no_run
 /// # async fn stage(store: &gnomon::Store, tenant: gnomon::TenantId,
-/// #     version: gnomon::VersionId, hash: &str, embedding: &[f32],
+/// #     hash: &str, embedding: &[f32],
 /// #     finish: gnomon::StageWrite) -> Result<(), gnomon::Error> {
-/// let worker = store.as_worker(tenant, gnomon::Scope::new("ingest"), None);
+/// let scope = gnomon::Scope::new("ingest");
+/// let worker = store.as_worker(tenant, scope.clone(), None);
 /// let mut tx = worker.transaction(tenant).await?;
-/// tx.store_embedding(version, hash, embedding).await?;
+/// tx.store_embedding(&scope, hash, embedding).await?;
 /// tx.write_stages(&[finish]).await?;
 /// tx.commit().await?;
 /// # Ok(()) }

@@ -601,7 +601,6 @@ const CALLER_READS: &[&str] = &[
     "gnomon.search_vector(uuid,real[],timestamp with time zone,timestamp with time zone,integer)",
     "gnomon.search_texts(uuid,text,uuid[])",
     "gnomon.tenant_id()",
-    "gnomon.text_hash(text)",
     "gnomon.traverse(uuid,uuid,timestamp with time zone,timestamp with time zone,text,text[])",
     "gnomon.uncertain_at(timestamp with time zone,timestamp with time zone,gnomon.time_precision)",
 ];

@@ -388,6 +388,81 @@ async fn a_vector_never_attaches_to_the_same_text_of_another_scope() {
 }
 
 #[tokio::test]
+async fn a_vector_never_attaches_to_the_same_text_of_another_tenant() {
+    // Both Tenants have the Scope and the text. A vector stored in one must
+    // give no row of the other its bits, whether the row was written before
+    // the call or after it.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    named(&w, e, "Acme").await;
+    let other = support::tenant();
+    let there = w.store.as_worker(other, Scope::new(SCOPE), None);
+    let episode = there
+        .record_episode(&gnomon::NewEpisode {
+            tenant: Some(other),
+            scope: Scope::new(SCOPE),
+            content: "an Episode".into(),
+            reference_time: at(2024, 1, 1),
+            authority: None,
+        })
+        .await
+        .unwrap();
+    let write = async || {
+        there
+            .create_node(
+                &NewNode {
+                    tenant: Some(other),
+                    scope: Scope::new(SCOPE),
+                    kind: gnomon::ROOT_NODE_KIND.into(),
+                },
+                &Patch::new(
+                    episode,
+                    ValidTime::UNKNOWN,
+                    values(json!({ "name": "Acme" })),
+                ),
+            )
+            .await
+            .unwrap()
+    };
+    write().await;
+    let vector = Rng::new(95).unit();
+    embed_text(&w, SCOPE, "Acme", &vector).await.unwrap();
+    assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
+    write().await;
+
+    let bits =
+        w.db.admin()
+            .await
+            .query_typed(
+                "select (select count(*) from gnomon.search_text
+                     where tenant_id = $1 and q is null and embedded_hash is null),
+                    (select count(*) from gnomon.search_text where tenant_id = $1),
+                    (select count(*) from gnomon.node_name where tenant_id = $1 and q is null),
+                    (select count(*) from gnomon.node_name where tenant_id = $1),
+                    (select count(*) from gnomon.embedding where tenant_id = $1)",
+                &[(&other.0, Type::UUID)],
+            )
+            .await
+            .unwrap();
+    let counts: Vec<i64> = (0..5).map(|i| bits[0].get(i)).collect();
+    assert_eq!(
+        counts,
+        [2, 2, 2, 2, 0],
+        "no row of the other Tenant has bits"
+    );
+    let gaps = there
+        .list_gaps(other, &Scope::new(SCOPE), None, 10)
+        .await
+        .unwrap()
+        .gaps;
+    assert!(
+        gaps.iter()
+            .any(|g| matches!(g, Gap::Embedding { text, .. } if text == "Acme")),
+        "{gaps:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_row_a_race_leaves_without_bits_is_a_gap_and_the_next_call_attaches_the_stored_vector() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
@@ -1113,6 +1188,39 @@ async fn the_re_rank_reads_each_candidates_full_vector_by_one_primary_key_probe(
             corpus.texts.len()
         );
         tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn one_pool_of_candidates_covers_every_source_and_grows_with_the_limit() {
+    // 4,000 Versions and 4,000 Summaries have bits. The re-rank probes one
+    // full vector for each candidate, so its probes count the pool: 400 over
+    // both sources, not 400 of each, or the limit when that is larger.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    support::texts::embed_every_text(&w).await;
+    let query = Rng::new(96).unit();
+    for (limit, pool) in [(10, 400), (400, 400), (500, 500)] {
+        for (setting, r, found) in support::texts::reads_of_call(
+            &w,
+            "gnomon.embedding",
+            "select count(*) from gnomon.search_vector($1, $2, $3, null, $4)",
+            &[
+                (&w.tenant.0, Type::UUID),
+                (&query, Type::FLOAT4_ARRAY),
+                (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+                (&limit, Type::INT4),
+            ],
+        )
+        .await
+        {
+            assert_eq!(found, i64::from(limit), "with {setting:?}");
+            assert_eq!(
+                (r.sequential_scans, r.index_scans),
+                (0, pool),
+                "with {setting:?}, a Search for {limit} results probed the full vectors by {r:?}"
+            );
+        }
     }
 }
 

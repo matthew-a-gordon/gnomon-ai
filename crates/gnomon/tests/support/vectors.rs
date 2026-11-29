@@ -884,7 +884,7 @@ pub async fn load_names(
         .await
         .unwrap();
         tx.query_typed(
-            "select gnomon.store_embedding($1, $2, gnomon.text_hash(x.name),
+            "select gnomon.store_embedding($1, $2, encode(sha256(convert_to(x.name, 'UTF8')), 'hex'),
                                            ($4::real[])[(x.i - 1) * $5 + 1 : x.i * $5])
              from unnest($3::text[]) with ordinality x(name, i)",
             &[
