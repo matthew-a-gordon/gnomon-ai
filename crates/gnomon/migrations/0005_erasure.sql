@@ -147,7 +147,8 @@
 -- needs more than the table has free fails with SQLSTATE 53200 (out of shared
 -- memory). It rolls back and erases nothing. The locks are not batched,
 -- because a batch would have to commit, and an Erasure is one transaction. A
--- deployment that erases Episodes cited across many thousands of Nodes raises
+-- deployment that erases Episodes cited across many thousands of Nodes, or
+-- texts that share many thousands of full vectors with other rows, raises
 -- `max_locks_per_transaction` first. Prototype 4 needed 1024 for 500 Nodes
 -- on a server with few connections.
 --

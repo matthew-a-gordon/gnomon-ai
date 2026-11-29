@@ -637,7 +637,10 @@ async fn the_listing_reads_the_text_of_each_gap_on_the_page_by_key() {
     // have no embedding. The page itself reads each table at most once. Then
     // each gap's text must be one lookup by key in the name rows, and one
     // more in the search texts when it is no name, with nested loops on and
-    // off. A join would read each table once for the whole page.
+    // off. A join would read each table once for the whole page. Each lookup
+    // must read one entry, so the entries bound the lookups too: the page
+    // reads at most every row with no bits, and a lookup that read the whole
+    // Scope through an index would read thousands.
     let w = World::new().await;
     support::texts::load_plan_texts(&w).await;
     let (limit, summaries) = (50_i32, "like '%gamma%'");
@@ -663,7 +666,22 @@ async fn the_listing_reads_the_text_of_each_gap_on_the_page_by_key() {
             ],
         )
         .await;
+        let missing: i64 =
+            w.db.admin()
+                .await
+                .query_typed(
+                    &format!("select count(*) from {table} where q is null"),
+                    &[],
+                )
+                .await
+                .unwrap()[0]
+                .get(0);
         for (setting, r, lookups) in reads {
+            assert!(
+                r.index_entries <= missing + lookups,
+                "with {setting:?}, {lookups} lookups and one read of at most {missing} rows \
+                 read {table} by {r:?}"
+            );
             assert!(
                 lookups > 1,
                 "with {setting:?}, {lookups} gaps need a lookup"

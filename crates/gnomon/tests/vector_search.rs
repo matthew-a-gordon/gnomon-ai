@@ -1875,9 +1875,9 @@ async fn a_sentence_stored_while_its_edge_is_erased_waits_and_is_refused() {
 
 #[tokio::test]
 async fn the_vector_branch_scans_the_covering_index_when_every_row_has_bits() {
-    // Every one of 4,000 search texts has bits, so the scan returns about
-    // half of the table's rows and the planner prefers to scan the whole
-    // table, which is wider than the index. The scan must read the covering
+    // Every search text has bits, so the scan returns a large part of the
+    // table's rows and the planner prefers to scan the whole table, which is
+    // wider than the index. The scan must read the covering
     // index and no row of the table. No timing is asserted.
     let w = World::new().await;
     let mut rng = Rng::new(87);

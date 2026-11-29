@@ -78,9 +78,9 @@
 -- early stop costs most when almost no scored text is visible at the As-of
 -- instants, because it then looks up every one: with none visible, a common
 -- word took 348 ms at 50,000 visible rows against 9 ms joined, when it
--- looked up Versions (#122), and 224 ms as it is now (#86). The Search
--- functions run with JIT off, because at 200,000 visible rows the branch's
--- plan cost made JIT compile it: 218 ms against 3.6 ms without.
+-- looked up Versions (#122), and 224 ms as it is now (#86). This function
+-- and `gnomon.search` run with JIT off, because at 200,000 visible rows the
+-- branch's plan cost made JIT compile it: 218 ms against 3.6 ms without.
 --
 -- The As-of check reads the time columns of the search text row, and not
 -- those of its source (#86). It was measured on both images at 50,000
@@ -147,8 +147,10 @@
 -- Each transaction instead records its changes in rows of its own, which no
 -- other transaction touches. A deferred trigger applies them once at commit,
 -- every word's row in key order and then every Scope's row, so two committing
--- transactions take the rows in one order and wait at most for each other's
--- commit.
+-- transactions take the count rows in one order, and on those rows they wait
+-- at most for each other's commit. A check of a full vector at commit can come
+-- after the counts change, and its delete can wait for a transaction that has
+-- not begun to commit. That can deadlock (see Transactions that overlap).
 --
 -- The vector branch. The Pipeline stores an embedding of a text after the
 -- write commits. A consumer searches with a query embedding at a valid-at and
@@ -283,6 +285,16 @@
 --                           deleted.
 --   two Sentences replaced  each new Sentence has the text of the other's
 --                           old one, on another Edge.
+--   a store and an Erasure  `gnomon.store_embedding` gives its bits to a row
+--                           a race left without them, and waits for a name
+--                           row the Erasure deleted. The Erasure waits to
+--                           delete the full vector.
+--   a check at commit and   the check comes after its transaction changed the
+--   a write                 counts, and waits to delete a full vector the
+--                           write has taken. The write commits, and waits for
+--                           the counts. The first transaction used the full
+--                           vector itself, dropped its other use and replaced
+--                           its own, so it made several calls.
 --
 -- By reading, and not by a test, any transaction that deletes one full vector
 -- and takes another can be one of the two. A transaction that takes two can
