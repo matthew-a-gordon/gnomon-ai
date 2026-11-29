@@ -1424,54 +1424,60 @@ async fn until_done_or<F: Future + Unpin>(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Drop {
+/// How a transaction removes the Sentence of an Edge Version.
+#[derive(Debug, Clone, Copy)]
+enum Removal {
     ReplaceSentence,
     EraseEdge,
+    EraseEpisode,
 }
 
 #[tokio::test]
 async fn overlapping_transactions_that_drop_the_last_two_uses_of_a_vector_delete_it() {
-    // Two Edge Versions have one Sentence, so they share its full vector.
-    // Two transactions overlap, and each drops one of the two uses, by a
-    // Sentence that replaces it or by an Erasure. Neither sees what the
-    // other dropped until it commits, so one must wait for the other and
-    // then delete the vector. It comes from an erased value in three of the
-    // four cases.
+    // Two Edge Versions, each of an Episode of its own, have one Sentence, so
+    // they share its full vector. Two transactions overlap, and each drops
+    // one of the two uses, by a Sentence that replaces it or by an Erasure.
+    // Neither sees what the other dropped until it commits, so one must wait
+    // for the other and then delete the vector. It comes from an erased value
+    // in every case but the first.
     let w = World::new().await;
-    let e = w.episode(at(2024, 1, 1), None).await;
     let mut rng = Rng::new(90);
     let mut left = vec![];
-    for (i, (first, second)) in [
-        (Drop::ReplaceSentence, Drop::ReplaceSentence),
-        (Drop::EraseEdge, Drop::EraseEdge),
-        (Drop::ReplaceSentence, Drop::EraseEdge),
-        (Drop::EraseEdge, Drop::ReplaceSentence),
-    ]
-    .into_iter()
-    .enumerate()
+    let removals = [
+        Removal::ReplaceSentence,
+        Removal::EraseEdge,
+        Removal::EraseEpisode,
+    ];
+    for (first, second) in removals
+        .into_iter()
+        .flat_map(|first| removals.map(|second| (first, second)))
     {
-        let text = format!("Shared {i}");
-        let one = edge_saying(&w, e, &text).await;
-        let two = edge_saying(&w, e, &text).await;
+        let text = format!("Shared by {first:?} and {second:?}");
+        let mut uses = vec![];
+        for _ in 0..2 {
+            let episode = w.episode(at(2024, 1, 1), None).await;
+            let (edge, version) = edge_saying(&w, episode, &text).await;
+            uses.push((episode, edge, version));
+        }
         embed_text(&w, SCOPE, &text, &rng.unit()).await.unwrap();
-        let drop_use = async |tx: &mut gnomon::Transaction, how, (edge, version)| match how {
-            Drop::ReplaceSentence => tx.store_sentence(version, "Another").await,
-            Drop::EraseEdge => tx.erase_edge(edge).await.map(|_| ()),
+        let remove = async |tx: &mut gnomon::Transaction, how, (episode, edge, version)| match how {
+            Removal::ReplaceSentence => tx.store_sentence(version, "Another").await,
+            Removal::EraseEdge => tx.erase_edge(edge).await.map(|_| ()),
+            Removal::EraseEpisode => tx.erase_episode(episode).await.map(|_| ()),
         };
 
         let caller = w.caller();
         let mut t1 = caller.transaction(w.tenant).await.unwrap();
         let mut t2 = caller.transaction(w.tenant).await.unwrap();
-        drop_use(&mut t1, first, one).await.unwrap();
-        let mut dropping = Box::pin(drop_use(&mut t2, second, two));
-        let done = until_done_or_waiting(&w, &mut dropping).await;
+        remove(&mut t1, first, uses[0]).await.unwrap();
+        let mut removing = Box::pin(remove(&mut t2, second, uses[1]));
+        let done = until_done_or_waiting(&w, &mut removing).await;
         t1.commit().await.unwrap();
         match done {
             Some(done) => done.unwrap(),
-            None => dropping.as_mut().await.unwrap(),
+            None => removing.as_mut().await.unwrap(),
         }
-        drop(dropping);
+        drop(removing);
         t2.commit().await.unwrap();
         left.push((first, second, full_vectors_of(&w, &text).await));
     }
@@ -1479,6 +1485,56 @@ async fn overlapping_transactions_that_drop_the_last_two_uses_of_a_vector_delete
         left.iter().all(|(_, _, vectors)| *vectors == 0),
         "full vectors left after two overlapping transactions: {left:?}"
     );
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+}
+
+#[tokio::test]
+async fn overlapping_erasures_delete_a_vector_of_a_scope_the_caller_cannot_see() {
+    // Two Nodes of the support Scope are each joined by an Edge of billing,
+    // which the support worker cannot see. The two Edges have one Sentence.
+    // Two Erasures by that worker overlap, and each erases one Node and so
+    // its Edge. Together they drop the last two uses of billing's vector.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let billing = w
+        .episode_in("billing", at(2024, 1, 2), "billing's Episode")
+        .await;
+    let acme = w
+        .node_in("billing", "company", billing, json!({ "name": "Acme" }))
+        .await;
+    let mut nodes = vec![];
+    for (i, name) in ["One", "Two"].into_iter().enumerate() {
+        let node = named(&w, e, name).await;
+        let edge = w
+            .edge_in("billing", node, acme, billing, json!({ "share": i }))
+            .await;
+        let version = w
+            .seeing(support::erasure::ALL_SCOPES)
+            .read_edge(w.tenant, edge, now())
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        w.store_sentence_in("billing", version.0, "Hidden").await;
+        nodes.push(node);
+    }
+    embed_every_gap(&w, "billing", &mut Rng::new(100)).await;
+    assert_eq!(full_vectors_of(&w, "Hidden").await, 1);
+
+    let caller = w.caller();
+    let mut t1 = caller.transaction(w.tenant).await.unwrap();
+    let mut t2 = caller.transaction(w.tenant).await.unwrap();
+    t1.erase_node(nodes[0]).await.unwrap();
+    let mut erasing = Box::pin(t2.erase_node(nodes[1]));
+    let done = until_done_or_waiting(&w, &mut erasing).await;
+    t1.commit().await.unwrap();
+    match done {
+        Some(done) => done.unwrap(),
+        None => erasing.as_mut().await.unwrap(),
+    };
+    drop(erasing);
+    t2.commit().await.unwrap();
+    assert_eq!(full_vectors_of(&w, "Hidden").await, 0);
     assert_no_unused_full_vector(&w.db.admin().await).await;
 }
 
@@ -1530,10 +1586,15 @@ async fn a_call_that_deletes_a_vector_another_transaction_took_succeeds_and_keep
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
     let mut rng = Rng::new(92);
-    for how in [Drop::ReplaceSentence, Drop::EraseEdge] {
+    for how in [
+        Removal::ReplaceSentence,
+        Removal::EraseEdge,
+        Removal::EraseEpisode,
+    ] {
         let text = format!("Taken {how:?}");
         let node = named(&w, e, &format!("Node {how:?}")).await;
-        let (edge, version) = edge_saying(&w, e, &text).await;
+        let said = w.episode(at(2024, 1, 1), None).await;
+        let (edge, version) = edge_saying(&w, said, &text).await;
         embed_text(&w, SCOPE, &text, &rng.unit()).await.unwrap();
 
         let caller = w.caller();
@@ -1550,8 +1611,11 @@ async fn a_call_that_deletes_a_vector_another_transaction_took_succeeds_and_keep
             .unwrap();
         let mut dropping = Box::pin(async {
             match how {
-                Drop::ReplaceSentence => caller.store_sentence(w.tenant, version, "Another").await,
-                Drop::EraseEdge => caller.erase_edge(w.tenant, edge).await.map(|_| ()),
+                Removal::ReplaceSentence => {
+                    caller.store_sentence(w.tenant, version, "Another").await
+                }
+                Removal::EraseEdge => caller.erase_edge(w.tenant, edge).await.map(|_| ()),
+                Removal::EraseEpisode => caller.erase_episode(w.tenant, said).await.map(|_| ()),
             }
         });
         let done = until_done_or_waiting(&w, &mut dropping).await;

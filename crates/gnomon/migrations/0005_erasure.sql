@@ -104,7 +104,7 @@
 --   2. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge the
 --      Episode touched and of both endpoints of every such Edge, in order of
 --      their IDs, so two Erasures, or an Erasure and a Retract Episode,
---      cannot deadlock;
+--      cannot deadlock on these locks;
 --   3. the Episode's row FOR UPDATE. A write takes its Node's or Edge's lock
 --      and then, through a Contribution's foreign key, a share lock on the
 --      Episode's row, so this is the same order. Taking the row waits for
@@ -115,29 +115,39 @@
 -- Then, for each full vector its deleted texts used that another row still
 -- appears to use, it takes the advisory lock of that vector, in order of
 -- Scope and hash (`gnomon.delete_unused_embeddings`, see 0004). It does so
--- once, after every lock above, and before it reopens or replays any Version,
--- so two Erasures cannot deadlock on these locks.
+-- once, after every lock above, before it deletes any full vector, and before
+-- it reopens or replays any Version.
+--
+-- Two Erasures can still deadlock on the full vectors themselves. A replay
+-- takes the stored full vector of each text it writes, and waits for a
+-- transaction that has deleted it. Two Erase Episodes whose replays each take
+-- one that the other deleted deadlock. PostgreSQL rolls one of them back in
+-- full, and the Store runs a single call again (#131). 0004 says which cases
+-- were run and which were only read.
 --
 -- Every write to a Node or Edge takes that Node's or Edge's lock, and
 -- creating an Edge takes the locks of both its endpoints, in order of their
--- IDs. A write to an affected Node therefore waits until the
--- Erasure commits, and a write to an unaffected one does not. An Edge cannot
+-- IDs. A write to an affected Node therefore waits until the Erasure
+-- commits. A write to an unaffected one does not wait for these locks, but it
+-- can wait for a full vector until the Erasure commits. It does when it takes
+-- a full vector the Erasure has deleted, and when it replaces a Sentence
+-- whose text, with a full vector, the Erasure dropped too. An Edge cannot
 -- join a Node while an Erasure decides whether to erase it. Reads never wait.
 -- A transaction that writes several Nodes takes their locks in the order it
--- writes them, so it can still deadlock with an Erasure. Postgres detects
--- the deadlock and fails one of them, and the Store retries it.
+-- writes them, so it can still deadlock with an Erasure. Postgres detects the
+-- deadlock and fails one of them, and the Store retries it.
 --
 -- Each advisory lock is an entry in the server's shared lock table, which
 -- holds `max_locks_per_transaction * (max_connections +
 -- max_prepared_transactions)` entries for every session together. One
 -- transaction may hold more than `max_locks_per_transaction` while the table
 -- has room. An Erasure holds one advisory lock for the Episode, one for each
--- Node and Edge it touched and one for each endpoint of those Edges, beside
--- its ordinary table locks. An Erasure that needs more than the table has
--- free fails with SQLSTATE 53200 (out of shared memory). It rolls back and
--- erases nothing. The locks are not batched, because a batch would have to
--- commit, and an Erasure is one transaction. A deployment that erases
--- Episodes cited across many thousands of Nodes raises
+-- Node and Edge it touched, one for each endpoint of those Edges and one for
+-- each full vector it locks, beside its ordinary table locks. An Erasure that
+-- needs more than the table has free fails with SQLSTATE 53200 (out of shared
+-- memory). It rolls back and erases nothing. The locks are not batched,
+-- because a batch would have to commit, and an Erasure is one transaction. A
+-- deployment that erases Episodes cited across many thousands of Nodes raises
 -- `max_locks_per_transaction` first. Prototype 4 needed 1024 for 500 Nodes
 -- on a server with few connections.
 --
@@ -159,16 +169,19 @@
 -- with a serialization failure, which the caller retries, when a transaction
 -- that started later wrote one first.
 --
--- Erasure reaches the tables beyond the graph's own in two places, and only
--- there:
+-- Erasure reaches the tables beyond the graph's own in three places, and
+-- only there:
 --
 --   `gnomon.erase_episode_rows`  every row that names the Episode: stage
 --                                records and usage counts, and Summaries and
 --                                Communities with their Citations.
 --   `gnomon.erase_version_text`  every row derived from a Version's text:
 --                                its search text, with its bits, token rows
---                                and BM25 counts, name rows, full vectors
---                                and Sentences.
+--                                and BM25 counts, name rows and Sentences.
+--   `gnomon.delete_unused_embeddings`
+--                                the full vectors that only the rows deleted
+--                                in the other two used. `gnomon.erase_episode`
+--                                calls it once.
 --
 -- Erase a Node, an Edge or a Scope. Erasure physically deletes what it names
 -- and leaves no tombstone (ADR-0003, GLOSSARY.md: Erasure). Beside Erase
@@ -218,7 +231,10 @@
 --      IDs. A write to one of them, and an Edge that would join one, waits
 --      until the Erasure commits;
 --   3. for a Scope, its Episodes' rows FOR UPDATE, so a write citing one of
---      them waits, and fails its foreign key once the Erasure commits.
+--      them waits, and fails its foreign key once the Erasure commits;
+--   4. the advisory lock (`gnomon.embedding_lock_key`) of each full vector
+--      its deleted texts used that another row still appears to use, once,
+--      in order of Scope and hash, as Erase Episode does.
 --
 -- Each lock step re-reads what it erases, since a write that held a lock
 -- first may have added an Edge or a Node, and locks what is new until nothing
@@ -241,7 +257,7 @@
 -- Copies of the erased bytes stay in dead tuples and index pages until
 -- Postgres vacuums the tables (ADR-0003).
 --
--- These Erasures reach the tables beyond the graph's own in three places,
+-- These Erasures reach the tables beyond the graph's own in four places,
 -- and only there:
 --
 --   `gnomon.erase_versioned_rows`  every row of a Node or an Edge: name and
@@ -254,6 +270,10 @@
 --   `gnomon.erase_episode_rows`    every row that names an Episode, which a
 --                                  Scope's Erasure calls for each of its
 --                                  Episodes.
+--   `gnomon.delete_unused_embeddings`
+--                                  the full vectors that only the rows
+--                                  deleted in the other three used.
+--                                  `gnomon.erase_graph` calls it once.
 --
 -- Every table of the graph has the `<table>_eraser` policy of 0001, so an
 -- Erasure reaches it in every Scope of the Tenant. A table added later

@@ -128,9 +128,10 @@
 --   Commit                 the transaction's count changes, applied to the
 --                          counts in key order, and a count that reaches zero
 --                          is deleted, so an erased Scope leaves no count row.
---                          Each full vector the transaction stored that
---                          nothing uses is deleted too, before or after the
---                          counts (see below).
+--                          Each full vector that the transaction stored, or
+--                          that a row deleted by a foreign key used, is
+--                          deleted too when nothing uses it, before or after
+--                          the counts (see below).
 --
 -- A deleted source's search text goes by the foreign key, and its token rows
 -- with it. Only the transaction that wrote the source, or an Erasure, can set
@@ -238,7 +239,7 @@
 -- always deleted: no row's hash changes, and no bits are cleared. Rows are
 -- deleted in two ways.
 --
---   by name     `gnomon.delete_search_texts` deletes the rows of a replaced
+--   by a call   `gnomon.delete_search_texts` deletes the rows of a replaced
 --               Sentence's Version, or of what an Erasure removes, and
 --               returns the texts whose full vectors they used.
 --               `gnomon.delete_unused_embeddings` then deletes each of those
@@ -252,22 +253,42 @@
 --               stored. It reads under the claims set then, so it refuses a
 --               commit whose claims no longer show the Scope.
 --
--- Transactions that overlap. Two that each delete, by name, one of the last
+-- Transactions that overlap. Two that each delete, by a call, one of the last
 -- two rows that use a full vector each see the other's row. So one that finds
--- the full vector in use takes an advisory lock for it, for the rest of its
--- transaction, and looks again in a new statement. The second waits for the
--- first, sees its delete, and deletes the full vector. A full vector that no
--- other row uses takes no lock, so most of an Erasure's texts take none. A
--- check at commit takes none either: the rows a key deletes are ones the
--- transaction wrote itself, and no other transaction saw them. The locks come
--- after the Node locks of ADR-0007, and each call takes its own in one order,
--- that of Scope and hash, so the locks of two Erasures cannot deadlock. A
--- transaction of several calls can deadlock on them, as it can on the Node
--- locks.
+-- full vectors in use takes an advisory lock for each, for the rest of its
+-- transaction, and then looks again at every one in new statements. The
+-- second waits for the first, sees its delete, and deletes the full vector. A
+-- full vector that no other row uses takes no lock. A check at commit takes
+-- none either: the rows a key deletes are ones the transaction wrote itself,
+-- and no other transaction saw them. The second look needs READ COMMITTED,
+-- PostgreSQL's default. By reading, and not by a test, a transaction at
+-- REPEATABLE READ would look with its old snapshot and could leave the full
+-- vector, which may come from an erased value. The Store sets no isolation
+-- level (#132).
+--
+-- The locks come after the Node locks of ADR-0007. A call takes all of its
+-- own before it deletes any full vector, in order of Scope and hash. So two
+-- calls do not deadlock on these locks alone, and no call waits for one while
+-- another waits for a full vector it has deleted. A transaction of several
+-- calls can deadlock on them, as it can on the Node locks.
 --
 -- A write can also take a full vector while another transaction deletes it,
 -- in either order. The later of the two waits, and the foreign key then fails
 -- it. The Store treats that as a conflict, and runs a single call again.
+--
+-- Those waits are in no fixed order, so they can deadlock. These were run on
+-- both images, and each deadlocked:
+--
+--   two Erase Episodes      each replays a text whose full vector the other
+--                           deleted.
+--   two Sentences replaced  each new Sentence has the text of the other's
+--                           old one, on another Edge.
+--
+-- By reading, and not by a test, any transaction that deletes one full vector
+-- and takes another can be one of the two. A transaction that takes two can
+-- also deadlock with one that deletes the same two, such as the Erasure of a
+-- Node. PostgreSQL fails one of the two and rolls it back in full. The Store
+-- treats that as a conflict too (#131).
 --
 -- The keys. The planner may take any index that leads with the Tenant and the
 -- Scope for a lookup by those and a hash, when the tables have no statistics.
@@ -277,9 +298,11 @@
 --
 -- Erasure (ADR-0003). `gnomon.erase_version_text` deletes the search text,
 -- token rows and name rows of every Version an Erasure deletes or recomputes,
--- then each full vector they used that nothing else uses, and its Sentence.
--- `gnomon.erase_summaries_and_communities`, which every Erasure that removes
--- a Summary or Community calls, does the same for those. The counts go down
+-- and its Sentence. `gnomon.erase_summaries_and_communities`, which every
+-- Erasure that removes a Summary or Community calls, deletes the search text
+-- and token rows of those. Both return the texts whose full vectors the rows
+-- used. The Erasure passes them all to `gnomon.delete_unused_embeddings`
+-- once, which deletes each that nothing else uses. The counts go down
 -- at commit. A full vector shared with a surviving row that has its bits
 -- stays. One that a recomputed Version alone used goes with its rows, and the
 -- Pipeline embeds the recomputed text afterwards. No search row names an
@@ -343,8 +366,8 @@
 -- then read by key, and each name or Alias is scored on its own, by BM25
 -- with k1 = 1.2 and b = 0.75. A word's frequency, the number of texts and
 -- their mean length are the counts of the caller's allowed Scopes and the
--- transaction's own changes to them, as
--- `gnomon.search_full_text` reads them. Those counts are of whole Version
+-- transaction's own changes to them, the same counts that
+-- `gnomon.search_full_text` uses. Those counts are of whole Version
 -- texts, closed ones and Sentences among them, so the scores rank names
 -- against each other and are not BM25 over the names alone. The length is
 -- that of the name or Alias in words. The token lookup reaches closed
@@ -855,8 +878,9 @@ create function gnomon.maintain_search_index() returns trigger
       if d.tenant_id is distinct from gnomon.tenant_id()
          or not coalesce(d.scope = any(gnomon.allowed_scopes()), false) then
         raise exception using errcode = 'insufficient_privilege',
-          message = 'an embedding is committed under the claims of a caller who can see its '
-            'Scope, and these claims do not show it';
+          message = 'a transaction that stored an embedding, or deleted a row that used one, '
+            'commits under the claims of a caller who can see its Scope, and these claims do '
+            'not show it';
       end if;
       if not gnomon.embedding_in_use(d.tenant_id, d.scope, d.text_hash) then
         delete from gnomon.embedding e
