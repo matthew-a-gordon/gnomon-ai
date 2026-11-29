@@ -648,8 +648,12 @@ create function gnomon.index_search_text(
     if not p_replace then
       p_ids := array(
         select i.id from unnest(p_ids) i(id)
-        where not exists (select from gnomon.search_text t
-                          where t.tenant_id = p_tenant_id and t.id = i.id));
+        left join lateral (
+          select true as indexed from gnomon.search_text t
+          where t.tenant_id = p_tenant_id and t.id = i.id
+          offset 0
+        ) t on true
+        where t.indexed is null);
     end if;
     with texts as materialized (
       select x.*,
@@ -675,24 +679,38 @@ create function gnomon.index_search_text(
   $$;
 
 -- Deletes the full vectors of these texts, each a Scope and a hash, that no
--- search text and no name row uses.
+-- search text and no name row uses. Each text is a step of a loop, so each
+-- lookup has its whole key as constants. As one statement that joins the
+-- texts, with no statistics, the planner read every full vector of the Scope
+-- for each call, or the Tenant's search texts. In a load of 5,000 rows a
+-- transaction, its check at commit took 67 to 69 seconds for the first, and
+-- takes 0.3 to 0.4 by key (#86).
 create function gnomon.delete_unused_embeddings(
   p_tenant_id uuid,
   p_scopes text[],
   p_hashes text[]
 )
   returns void
-  language sql volatile security invoker set search_path = pg_catalog, pg_temp
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
-    delete from gnomon.embedding e
-      using unnest(p_scopes, p_hashes) x(scope, text_hash)
-      where e.tenant_id = p_tenant_id and e.scope = x.scope and e.text_hash = x.text_hash
-        and not exists (select from gnomon.search_text t
-                        where t.tenant_id = e.tenant_id and t.scope = e.scope
-                          and t.embedded_hash = e.text_hash)
-        and not exists (select from gnomon.node_name n
-                        where n.tenant_id = e.tenant_id and n.scope = e.scope
-                          and n.text_hash = e.text_hash and n.q is not null)
+  declare
+    d record;
+  begin
+    for d in
+      select distinct x.scope, x.text_hash from unnest(p_scopes, p_hashes) x(scope, text_hash)
+      order by x.scope, x.text_hash
+    loop
+      if not exists (select from gnomon.search_text t
+                     where t.tenant_id = p_tenant_id and t.scope = d.scope
+                       and t.embedded_hash = d.text_hash)
+         and not exists (select from gnomon.node_name n
+                         where n.tenant_id = p_tenant_id and n.scope = d.scope
+                           and n.embedded_hash = d.text_hash) then
+        delete from gnomon.embedding e
+          where e.tenant_id = p_tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+      end if;
+    end loop;
+  end
   $$;
 
 -- Deletes the token rows, search text rows and name rows of these sources,
@@ -720,9 +738,7 @@ create function gnomon.delete_search_texts(p_tenant_id uuid, p_ids uuid[])
     ),
     names as (
       delete from gnomon.node_name n
-        using gnomon.version v
-        where v.tenant_id = p_tenant_id and v.id = any(p_ids)
-          and n.tenant_id = v.tenant_id and n.scope = v.scope and n.version_id = v.id
+        where n.tenant_id = p_tenant_id and n.version_id = any(p_ids)
         returning n.scope, n.text_hash
     )
     select coalesce(pg_catalog.array_agg(x.scope), '{}'),
@@ -856,8 +872,12 @@ create function gnomon.maintain_search_index() returns trigger
       end if;
       perform gnomon.index_search_text(t, v_source, v_ids, tg_table_name = 'sentence');
       if exists (select from unnest(v_ids) x(id)
-                 where not exists (select from gnomon.search_text s
-                                   where s.tenant_id = t and s.id = x.id)) then
+                 left join lateral (
+                   select true as indexed from gnomon.search_text y
+                   where y.tenant_id = t and y.id = x.id
+                   offset 0
+                 ) s on true
+                 where s.indexed is null) then
         raise exception using errcode = 'insufficient_privilege',
           message = pg_catalog.format(
             'a %s is indexed for Search under the claims of a caller who can see it, and '
@@ -1129,7 +1149,10 @@ create function gnomon.store_embedding(
                          and t.embedded_hash = p_text_hash)
        and not exists (select from gnomon.node_name n
                        where n.tenant_id = p_tenant_id and n.scope = p_scope
-                         and n.text_hash = p_text_hash) then
+                         and n.text_hash = p_text_hash and n.q is null)
+       and not exists (select from gnomon.node_name n
+                       where n.tenant_id = p_tenant_id and n.scope = p_scope
+                         and n.embedded_hash = p_text_hash) then
       raise exception using errcode = 'GNW01',
         message = pg_catalog.format('no text of Scope %s has the hash %s', p_scope, p_text_hash);
     end if;
@@ -1151,7 +1174,9 @@ create function gnomon.store_embedding(
 -- and known-at instants (a null known-at reads the current belief), nearest
 -- first, at most `p_limit`, each with its rank. A null `p_query` finds
 -- nothing. Ties go to the lower ID. One pool of candidates covers all three
--- sources. See the header for the plan.
+-- sources. See the header for the plan. It runs with sequential and bitmap
+-- scans off, so the bit scan reads the covering index and not the wider
+-- table.
 create function gnomon.search_vector(
   p_tenant_id uuid,
   p_query real[],
@@ -1169,6 +1194,7 @@ create function gnomon.search_vector(
     rank bigint
   )
   language plpgsql stable security invoker set search_path from current
+  set enable_seqscan = off set enable_bitmapscan = off
   as $fn$
   declare
     v_query vector;
@@ -2197,6 +2223,7 @@ create function gnomon.list_gaps(
       left join lateral (
         select x.name from gnomon.node_name x
         where x.tenant_id = p_tenant_id and x.scope = p_scope and x.text_hash = p.hash
+          and x.q is null
         offset 0 limit 1
       ) n on true
       left join lateral (

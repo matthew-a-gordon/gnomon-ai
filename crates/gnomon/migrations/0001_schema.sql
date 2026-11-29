@@ -1241,7 +1241,9 @@ create table gnomon.node_name (
   -- The text's hash while the row has bits, for the foreign key to the full
   -- vector.
   embedded_hash text generated always as (case when q is not null then text_hash end) stored,
-  primary key (tenant_id, scope, version_id, text_hash),
+  -- The Version leads, for the reason the ID leads the key of
+  -- `gnomon.search_text`.
+  primary key (version_id, tenant_id, scope, text_hash),
   foreign key (tenant_id, scope, version_id, recorded_to)
     references gnomon.version (tenant_id, scope, id, recorded_to)
     on update cascade on delete cascade,
@@ -1255,9 +1257,15 @@ create index node_name_current_bits on gnomon.node_name (tenant_id, scope)
   include (version_id, text_hash, q, valid_from, valid_to)
   where recorded_to = 'infinity' and q is not null;
 
--- The name rows of a text: storing its embedding, the foreign key from the
--- full vector, and Erasure.
-create index node_name_text on gnomon.node_name (tenant_id, scope, text_hash);
+-- The rows with no bits, which the gap listing lists and storing an
+-- embedding fills.
+create index node_name_missing on gnomon.node_name (tenant_id, scope, text_hash)
+  where q is null;
+
+-- The rows that use a full vector, for its foreign key and to find whether
+-- any is left.
+create index node_name_embedded on gnomon.node_name (tenant_id, scope, embedded_hash)
+  where embedded_hash is not null;
 
 alter table gnomon.node_name enable row level security;
 
@@ -1294,9 +1302,13 @@ create table gnomon.search_text (
   valid_to timestamptz not null,
   recorded_from timestamptz not null,
   recorded_to timestamptz not null,
-  -- The ID is before the Scope, so that a lookup by ID needs no Scope. The
-  -- policy's Scopes are still an index condition (ADR-0005).
-  primary key (tenant_id, id, scope),
+  -- The ID leads, so only a lookup that has it uses this key, and the
+  -- policy's Tenant and Scopes are still index conditions (ADR-0005). A key
+  -- that led with the Tenant could serve a lookup that has no ID, such as
+  -- the one that finds whether a full vector is still used. With no
+  -- statistics the planner took such a key over the index the lookup needs,
+  -- and read the whole Scope (#86).
+  primary key (id, tenant_id, scope),
   -- Closing the source reaches the row through its key.
   foreign key (tenant_id, scope, version_id, recorded_to)
     references gnomon.version (tenant_id, scope, id, recorded_to)

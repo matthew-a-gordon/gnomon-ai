@@ -1178,6 +1178,131 @@ async fn the_vector_branch_reads_the_search_text_and_source_of_each_result_by_ke
     }
 }
 
+#[tokio::test]
+async fn the_vector_branch_scans_the_covering_index_when_every_row_has_bits() {
+    // Every one of 4,000 search texts has bits, so the scan returns about
+    // half of the table's rows and the planner prefers to scan the whole
+    // table, which is wider than the index. The scan must read the covering
+    // index and no row of the table. No timing is asserted.
+    let w = World::new().await;
+    let mut rng = Rng::new(87);
+    let centres = support::vectors::subtopics(&mut rng, 1, 4);
+    let mut corpus = support::vectors::Corpus::default();
+    support::vectors::load(
+        &w.db,
+        &mut corpus,
+        w.tenant,
+        SCOPE,
+        1_000,
+        &centres,
+        &mut rng,
+    )
+    .await;
+    // The scan fetches no row from a page marked all-visible.
+    w.db.admin()
+        .await
+        .batch_execute("vacuum analyze gnomon.search_text")
+        .await
+        .unwrap();
+    let with_bits = count(
+        &w,
+        "select count(*) from gnomon.search_text where q is not null",
+    )
+    .await;
+    let as_of = prototype_now();
+    for (setting, r, found) in support::texts::reads_of_call(
+        &w,
+        "gnomon.search_text",
+        "select count(*) from gnomon.search_vector($1, $2, $3, $4, 10)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&rng.near(&centres[0], 0.6), Type::FLOAT4_ARRAY),
+            (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
+            (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+        ],
+    )
+    .await
+    {
+        assert_eq!(found, 10, "with {setting:?}");
+        assert_eq!(
+            (r.sequential_scans, r.rows_fetched, r.index_entries),
+            (0, 10, with_bits + 10),
+            "with {setting:?}, the branch read the search texts by {r:?}, where one scan of \
+             the {with_bits} entries of the covering index, and one lookup by key of each of \
+             the 10 results, is the plan"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_cleanup_of_a_replaced_text_reads_its_full_vector_and_what_uses_it_by_key() {
+    // A Sentence replaced by another deletes the first one's full vector. The
+    // Scope has 8,000 other search texts, each with a full vector, and the
+    // tables have no statistics, as in a new Store. That is the state in
+    // which the planner chose an index that does not hold the hash. The
+    // cleanup must read only the entries of the replaced text, in the full
+    // vectors, the search texts and the names. No timing is asserted.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    support::texts::embed_every_text(&w).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let mut rng = Rng::new(88);
+    let a = named(&w, e, "Source").await;
+    let b = w
+        .node(
+            "company",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Target" }),
+        )
+        .await;
+    let owns = w.edge(a, b, e, ValidTime::UNKNOWN, json!({})).await;
+    let version = w.current_edge_version(owns, at(2024, 6, 1)).await;
+    w.store_sentence(version, "One Sentence").await;
+    embed_text(&w, SCOPE, "One Sentence", &rng.unit())
+        .await
+        .unwrap();
+    let admin = w.db.admin().await;
+    admin
+        .batch_execute(
+            "delete from pg_statistic where starelid in ('gnomon.embedding'::regclass,
+                 'gnomon.search_text'::regclass, 'gnomon.node_name'::regclass);
+             update pg_class set reltuples = -1, relpages = 0
+             where oid in ('gnomon.embedding'::regclass, 'gnomon.search_text'::regclass,
+                           'gnomon.node_name'::regclass)",
+        )
+        .await
+        .unwrap();
+
+    for (table, most) in [
+        ("gnomon.embedding", 10),
+        ("gnomon.search_text", 30),
+        ("gnomon.node_name", 10),
+    ] {
+        let mut client = w.db.login().await;
+        for setting in support::texts::PLAN_SETTINGS {
+            let tx = w.raw(&mut client).await;
+            if !setting.is_empty() {
+                tx.batch_execute(setting).await.unwrap();
+            }
+            let before = support::texts::reads(&tx, table).await;
+            tx.execute_typed(
+                "select gnomon.store_sentence($1, $2, 'Another Sentence')",
+                &[(&w.tenant.0, Type::UUID), (&version.0, Type::UUID)],
+            )
+            .await
+            .unwrap();
+            let r = support::texts::reads(&tx, table).await - before;
+            tx.rollback().await.unwrap();
+            assert!(
+                r.sequential_scans == 0 && r.index_entries <= most,
+                "with {setting:?}, replacing one Sentence read {table} by {r:?}, where at most \
+                 {most} entries, found by key, is the plan"
+            );
+        }
+    }
+}
+
 /// How many full vectors of `text` are stored, past RLS.
 async fn full_vectors_of(w: &World, text: &str) -> i64 {
     let hash = text_hash(w, text).await;
