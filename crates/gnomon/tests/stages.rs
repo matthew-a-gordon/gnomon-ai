@@ -269,24 +269,18 @@ enum Output {
     Edge,
     Sentence,
     Embedding,
-    NameEmbedding,
     Summary,
-    SummaryEmbedding,
     Community,
-    CommunityEmbedding,
 }
 
-const OUTPUTS: [Output; 10] = [
+const OUTPUTS: [Output; 7] = [
     Output::Episode,
     Output::Node,
     Output::Edge,
     Output::Sentence,
     Output::Embedding,
-    Output::NameEmbedding,
     Output::Summary,
-    Output::SummaryEmbedding,
     Output::Community,
-    Output::CommunityEmbedding,
 ];
 
 /// Whether a stage's output is saved, as a later caller sees it.
@@ -443,28 +437,17 @@ async fn store_output(
             Saved::Sentence(version)
         }
         Output::Embedding => {
-            let node = named_node(w, e, &name).await;
-            let version = w.read(node, at(2024, 6, 1)).await.unwrap();
-            let gap = gnomon::Gap::NodeEmbedding {
-                version: version.id,
-                node,
-                text_hash: version.text_hash.clone(),
-            };
-            assert!(w.gaps().await.contains(&gap), "{gap:?} is a gap first");
-            tx.store_embedding(version.id, &version.text_hash, &rng.unit())
-                .await
-                .unwrap();
-            Saved::Repairs(gap)
-        }
-        Output::NameEmbedding => {
-            let node = named_node(w, e, &name).await;
+            named_node(w, e, &name).await;
             let gap = w
                 .gaps()
                 .await
                 .into_iter()
-                .find(|g| matches!(g, gnomon::Gap::NameEmbedding { node: n, .. } if *n == node))
-                .expect("the name is a gap first");
-            tx.store_name_embedding(node, &name, &rng.unit())
+                .find(|g| matches!(g, gnomon::Gap::Embedding { text, .. } if *text == name))
+                .expect("the Node's text is a gap first");
+            let gnomon::Gap::Embedding { text_hash, .. } = &gap else {
+                unreachable!()
+            };
+            tx.store_embedding(&Scope::new(support::erasure::SCOPE), text_hash, &rng.unit())
                 .await
                 .unwrap();
             Saved::Repairs(gap)
@@ -474,34 +457,10 @@ async fn store_output(
             tx.write_summary(&new_summary(node, e)).await.unwrap();
             Saved::Summary(node)
         }
-        Output::SummaryEmbedding => {
-            let node = named_node(w, e, &name).await;
-            let summary = w
-                .caller()
-                .write_summary(w.tenant, &new_summary(node, e))
-                .await
-                .unwrap();
-            tx.store_summary_embedding(summary, &rng.unit())
-                .await
-                .unwrap();
-            Saved::Repairs(gnomon::Gap::SummaryEmbedding { summary, node })
-        }
         Output::Community => {
             let node = named_node(w, e, &name).await;
             tx.write_community(&new_community(node, e)).await.unwrap();
             Saved::Community(node)
-        }
-        Output::CommunityEmbedding => {
-            let node = named_node(w, e, &name).await;
-            let community = w
-                .caller()
-                .write_community(w.tenant, &new_community(node, e))
-                .await
-                .unwrap();
-            tx.store_community_embedding(community, &rng.unit())
-                .await
-                .unwrap();
-            Saved::Repairs(gnomon::Gap::CommunityEmbedding { community })
         }
     }
 }

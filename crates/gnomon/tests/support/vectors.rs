@@ -276,8 +276,9 @@ fn day(rng: &mut Rng, from: Timestamp, to: Timestamp) -> Timestamp {
 /// for 70%. Recorded times run from 2024-01-01 to 2026-11-01.
 ///
 /// The Nodes and Versions are inserted as the superuser with triggers off,
-/// because only that can give a Version a past Recorded time. Every
-/// embedding is then stored through `gnomon.store_embedding` as the Scope's
+/// because only that can give a Version a past Recorded time. Their search
+/// texts are then written as the search index trigger writes them, and every
+/// embedding is stored through `gnomon.store_embedding` as the Scope's
 /// worker, as the Pipeline stores one.
 pub async fn load(
     db: &super::TestDb,
@@ -401,21 +402,69 @@ pub async fn load(
     .unwrap();
     tx.commit().await.unwrap();
 
-    // The embeddings, through the Store's function, as the worker.
-    let claims = serde_json::json!({
+    let first = corpus.versions.len() - ids.len();
+    index(&mut admin, tenant, scope, "version", &ids).await;
+    let texts: Vec<(Uuid, usize)> = corpus.versions[first..]
+        .iter()
+        .map(|v| (v.id, v.text))
+        .collect();
+    embed(&mut admin, corpus, tenant, scope, &texts).await;
+}
+
+/// The claims of the worker of `scope`.
+fn worker_claims(tenant: gnomon::TenantId, scope: &str) -> String {
+    serde_json::json!({
         "role": "gnomon_worker",
         "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [scope] }
     })
-    .to_string();
-    let first = corpus.versions.len() - ids.len();
-    for chunk in (first..corpus.versions.len())
-        .collect::<Vec<_>>()
-        .chunks(500)
-    {
-        let batch: Vec<Uuid> = chunk.iter().map(|i| corpus.versions[*i].id).collect();
+    .to_string()
+}
+
+/// Writes the search texts of these rows, which the inserts with triggers
+/// off did not, through the function the search index trigger calls, with
+/// the Scope's worker's claims. `source` is 'version', 'summary' or
+/// 'community'.
+pub async fn index(
+    admin: &mut tokio_postgres::Client,
+    tenant: gnomon::TenantId,
+    scope: &str,
+    source: &str,
+    ids: &[Uuid],
+) {
+    let tx = admin.transaction().await.unwrap();
+    tx.query_typed(
+        "select set_config('request.jwt.claims', $1, true)",
+        &[(&worker_claims(tenant, scope), Type::TEXT)],
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "select gnomon.index_search_text($1, $2, $3, false)",
+        &[
+            (&tenant.0, Type::UUID),
+            (&source, Type::TEXT),
+            (&ids, Type::UUID_ARRAY),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// Stores the embedding of each row's text through the Store's function, as
+/// the Scope's worker, by the hash its search text holds.
+async fn embed(
+    admin: &mut tokio_postgres::Client,
+    corpus: &Corpus,
+    tenant: gnomon::TenantId,
+    scope: &str,
+    rows: &[(Uuid, usize)],
+) {
+    for chunk in rows.chunks(500) {
+        let batch: Vec<Uuid> = chunk.iter().map(|(id, _)| *id).collect();
         let flat: Vec<f32> = chunk
             .iter()
-            .flat_map(|i| corpus.texts[corpus.versions[*i].text].iter().copied())
+            .flat_map(|(_, text)| corpus.texts[*text].iter().copied())
             .collect();
         let tx = admin.transaction().await.unwrap();
         tx.batch_execute("set local role gnomon_worker")
@@ -423,15 +472,15 @@ pub async fn load(
             .unwrap();
         tx.query_typed(
             "select set_config('request.jwt.claims', $1, true)",
-            &[(&claims, Type::TEXT)],
+            &[(&worker_claims(tenant, scope), Type::TEXT)],
         )
         .await
         .unwrap();
         tx.query_typed(
-            "select gnomon.store_embedding($1, v.id, v.text_hash,
+            "select gnomon.store_embedding($1, t.scope, t.text_hash,
                                            ($3::real[])[(x.i - 1) * $4 + 1 : x.i * $4])
              from unnest($2::uuid[]) with ordinality x(id, i)
-             join gnomon.version v on v.tenant_id = $1 and v.id = x.id",
+             join gnomon.search_text t on t.tenant_id = $1 and t.id = x.id",
             &[
                 (&tenant.0, Type::UUID),
                 (&batch, Type::UUID_ARRAY),
@@ -453,8 +502,8 @@ pub async fn load(
 /// of its own, which has no Version.
 ///
 /// The rows are inserted as the superuser with triggers off, because only
-/// that can give them a past Recorded time. Every embedding is then stored
-/// through the Store's functions as the Scope's worker.
+/// that can give them a past Recorded time. Their search texts and embeddings
+/// are then written as [`load`] writes a Version's.
 pub async fn load_derived(
     db: &super::TestDb,
     corpus: &mut Corpus,
@@ -546,90 +595,69 @@ pub async fn load_derived(
         .unwrap();
         tx.commit().await.unwrap();
 
-        let claims = serde_json::json!({
-            "role": "gnomon_worker",
-            "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [scope] }
-        })
-        .to_string();
-        for chunk in rows.chunks(500) {
-            let batch: Vec<Uuid> = chunk.iter().map(|d| d.id).collect();
-            let flat: Vec<f32> = chunk
-                .iter()
-                .flat_map(|d| corpus.texts[d.text].iter().copied())
-                .collect();
-            let tx = admin.transaction().await.unwrap();
-            tx.batch_execute("set local role gnomon_worker")
-                .await
-                .unwrap();
-            tx.query_typed(
-                "select set_config('request.jwt.claims', $1, true)",
-                &[(&claims, Type::TEXT)],
-            )
-            .await
-            .unwrap();
-            tx.query_typed(
-                &format!(
-                    "select gnomon.store_{table}_embedding(
-                              $1, x.id, ($3::real[])[(x.i - 1) * $4 + 1 : x.i * $4])
-                     from unnest($2::uuid[]) with ordinality x(id, i)"
-                ),
-                &[
-                    (&tenant.0, Type::UUID),
-                    (&batch, Type::UUID_ARRAY),
-                    (&flat, Type::FLOAT4_ARRAY),
-                    (&(DIM as i32), Type::INT4),
-                ],
-            )
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        }
+        index(&mut admin, tenant, scope, table, &ids).await;
+        let texts: Vec<(Uuid, usize)> = corpus.derived[first..]
+            .iter()
+            .map(|d| (d.id, d.text))
+            .collect();
+        embed(&mut admin, corpus, tenant, scope, &texts).await;
     }
 }
 
-/// The hash of a Sentence's text, as the Store computes it.
-pub async fn sentence_hash(w: &World, sentence: &str) -> String {
+/// The hash of a text to embed: SHA-256 of its UTF-8 bytes, in hex, computed
+/// without the Store's own function.
+pub async fn text_hash(w: &World, text: &str) -> String {
     w.db.admin()
         .await
         .query_typed(
-            "select gnomon.sentence_text_hash($1)",
-            &[(&sentence, Type::TEXT)],
+            "select encode(sha256(convert_to($1, 'UTF8')), 'hex')",
+            &[(&text, Type::TEXT)],
         )
         .await
         .unwrap()[0]
         .get(0)
 }
 
-/// Stores an embedding of the values of every Version of `scope`, current
-/// and closed, as that Scope's worker, one vector per text, so Versions with
-/// the same text pass the same vector. Returns the vector of each text hash.
-pub async fn embed_every_version(
+/// Stores `embedding` for `text` in `scope`, as that Scope's worker.
+pub async fn embed_text(
     w: &World,
     scope: &str,
-    rng: &mut Rng,
-) -> HashMap<String, Vec<f32>> {
-    let rows =
-        w.db.admin()
-            .await
-            .query_typed(
-                "select id, text_hash from gnomon.version where scope = $1 order by id",
-                &[(&scope, Type::TEXT)],
-            )
-            .await
-            .unwrap();
+    text: &str,
+    embedding: &[f32],
+) -> Result<(), gnomon::Error> {
+    let hash = text_hash(w, text).await;
+    w.worker_in(scope)
+        .store_embedding(w.tenant, &gnomon::Scope::new(scope), &hash, embedding)
+        .await
+}
+
+/// Fills every missing embedding the gap listing gives for `scope`, as that
+/// Scope's worker. Returns the vector of each text.
+pub async fn embed_every_gap(w: &World, scope: &str, rng: &mut Rng) -> HashMap<String, Vec<f32>> {
+    let caller = w.worker_in(scope);
+    let scope = gnomon::Scope::new(scope);
     let mut vectors = HashMap::new();
-    for r in rows {
-        let (id, hash): (Uuid, String) = (r.get(0), r.get(1));
-        let v = vectors
-            .entry(hash.clone())
-            .or_insert_with(|| rng.unit())
-            .clone();
-        w.worker_in(scope)
-            .store_embedding(w.tenant, gnomon::VersionId(id), &hash, &v)
+    let mut after = None;
+    loop {
+        let page = caller
+            .list_gaps(w.tenant, &scope, after.as_ref(), 100)
             .await
             .unwrap();
+        for gap in page.gaps {
+            if let gnomon::Gap::Embedding { text_hash, text } = gap {
+                let v = rng.unit();
+                caller
+                    .store_embedding(w.tenant, &scope, &text_hash, &v)
+                    .await
+                    .unwrap();
+                vectors.insert(text, v);
+            }
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return vectors,
+        }
     }
-    vectors
 }
 
 /// One name or Alias of the synthetic name corpus, and which text it holds.
@@ -701,10 +729,10 @@ impl NameCorpus {
 /// The Nodes and Versions are inserted as the superuser with triggers off,
 /// because only that can give a Version a past Recorded time, and their name
 /// rows are then derived by `gnomon.index_node_names`, as the search index
-/// trigger derives them. The embeddings of current names are stored through
-/// `gnomon.store_name_embedding` as the Scope's worker, as the Pipeline
-/// stores one. Those of replaced names, which that call refuses, are stored
-/// as the superuser, so a search that read replaced names would find them.
+/// trigger derives them. They have no search texts, which Resolution's
+/// vector half does not read. The embeddings of every name, replaced ones
+/// too, are stored through `gnomon.store_embedding` as the Scope's worker,
+/// so a search that read replaced names would find them.
 pub async fn load_names(
     db: &super::TestDb,
     corpus: &mut NameCorpus,
@@ -717,7 +745,7 @@ pub async fn load_names(
     let utc = |y, m, d| super::utc(y, m, d);
     let (mut node_ids, mut ids, mut node_of, mut props) = (vec![], vec![], vec![], vec![]);
     let (mut vf, mut vt, mut rf, mut rt) = (vec![], vec![], vec![], vec![]);
-    let (mut current, mut replaced) = (vec![], vec![]);
+    let mut names = vec![];
     let text = |corpus: &mut NameCorpus, rng: &mut Rng| {
         let i = corpus.texts.len();
         let centre = &centres[rng.below(centres.len())];
@@ -757,11 +785,7 @@ pub async fn load_names(
                     valid_from: valid_from.unwrap_or(Timestamp::MIN),
                     valid_to,
                 });
-                if is_current {
-                    current.push((node, name_of(t), *t));
-                } else {
-                    replaced.push((name_of(t), *t));
-                }
+                names.push((name_of(t), *t));
             }
             ids.push(Uuid::new_v4());
             node_of.push(node);
@@ -840,53 +864,14 @@ pub async fn load_names(
     )
     .await
     .unwrap();
-    // The replaced names' embeddings, past the Store's function.
-    let flat: Vec<f32> = replaced
-        .iter()
-        .flat_map(|(_, t)| corpus.texts[*t].iter().copied())
-        .collect();
-    let names: Vec<String> = replaced.iter().map(|(n, _)| n.clone()).collect();
-    tx.execute_typed(
-        "insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
-         select $1, $2, gnomon.sentence_text_hash(x.name),
-                gnomon.embedding_vector(($4::real[])[(x.i - 1) * $5 + 1 : x.i * $5])
-         from unnest($3::text[]) with ordinality x(name, i)",
-        &[
-            (&tenant.0, Type::UUID),
-            (&scope, Type::TEXT),
-            (&names, Type::TEXT_ARRAY),
-            (&flat, Type::FLOAT4_ARRAY),
-            (&(DIM as i32), Type::INT4),
-        ],
-    )
-    .await
-    .unwrap();
-    tx.execute_typed(
-        "update gnomon.node_name set q = null
-         where tenant_id = $1 and scope = $2 and name = any($3)",
-        &[
-            (&tenant.0, Type::UUID),
-            (&scope, Type::TEXT),
-            (&names, Type::TEXT_ARRAY),
-        ],
-    )
-    .await
-    .unwrap();
     tx.commit().await.unwrap();
 
-    // The current names' embeddings, through the Store's function, as the
-    // worker.
-    let claims = serde_json::json!({
-        "role": "gnomon_worker",
-        "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [scope] }
-    })
-    .to_string();
-    for chunk in current.chunks(500) {
-        let nodes: Vec<Uuid> = chunk.iter().map(|(n, _, _)| *n).collect();
-        let names: Vec<String> = chunk.iter().map(|(_, n, _)| n.clone()).collect();
+    // The names' embeddings, through the Store's function, as the worker.
+    for chunk in names.chunks(500) {
+        let texts: Vec<String> = chunk.iter().map(|(n, _)| n.clone()).collect();
         let flat: Vec<f32> = chunk
             .iter()
-            .flat_map(|(_, _, t)| corpus.texts[*t].iter().copied())
+            .flat_map(|(_, t)| corpus.texts[*t].iter().copied())
             .collect();
         let tx = admin.transaction().await.unwrap();
         tx.batch_execute("set local role gnomon_worker")
@@ -894,18 +879,18 @@ pub async fn load_names(
             .unwrap();
         tx.query_typed(
             "select set_config('request.jwt.claims', $1, true)",
-            &[(&claims, Type::TEXT)],
+            &[(&worker_claims(tenant, scope), Type::TEXT)],
         )
         .await
         .unwrap();
         tx.query_typed(
-            "select gnomon.store_name_embedding($1, x.node, x.name,
-                                                ($4::real[])[(x.i - 1) * $5 + 1 : x.i * $5])
-             from unnest($2::uuid[], $3::text[]) with ordinality x(node, name, i)",
+            "select gnomon.store_embedding($1, $2, gnomon.text_hash(x.name),
+                                           ($4::real[])[(x.i - 1) * $5 + 1 : x.i * $5])
+             from unnest($3::text[]) with ordinality x(name, i)",
             &[
                 (&tenant.0, Type::UUID),
-                (&nodes, Type::UUID_ARRAY),
-                (&names, Type::TEXT_ARRAY),
+                (&scope, Type::TEXT),
+                (&texts, Type::TEXT_ARRAY),
                 (&flat, Type::FLOAT4_ARRAY),
                 (&(DIM as i32), Type::INT4),
             ],
@@ -914,32 +899,4 @@ pub async fn load_names(
         .unwrap();
         tx.commit().await.unwrap();
     }
-}
-
-/// Stores an embedding of every current name and Alias of `scope`, as that
-/// Scope's worker, one vector per text. Returns the vector of each text.
-pub async fn embed_every_name(w: &World, scope: &str, rng: &mut Rng) -> HashMap<String, Vec<f32>> {
-    let rows =
-        w.db.admin()
-            .await
-            .query_typed(
-                "select distinct node_id, name from gnomon.node_name
-             where scope = $1 and recorded_to = 'infinity' order by 1, 2",
-                &[(&scope, Type::TEXT)],
-            )
-            .await
-            .unwrap();
-    let mut vectors = HashMap::new();
-    for r in rows {
-        let (node, name): (Uuid, String) = (r.get(0), r.get(1));
-        let v = vectors
-            .entry(name.clone())
-            .or_insert_with(|| rng.unit())
-            .clone();
-        w.worker_in(scope)
-            .store_name_embedding(w.tenant, gnomon::NodeId(node), &name, &v)
-            .await
-            .unwrap();
-    }
-    vectors
 }

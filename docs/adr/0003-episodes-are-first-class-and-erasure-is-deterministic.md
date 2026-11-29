@@ -16,7 +16,8 @@ An Episode is an immutable record of its own, not a Node. A Version, Summary, Co
 - A Version cited by another Episode survives Erasure, but loses the Citation and every value the erased Episode alone supplied. Its values are recomputed from the Contributions that remain, in closed Versions as well as current ones (ADR-0007).
 - After an Erasure, a Summary or Community that drew on the erased Episode is missing until the Pipeline regenerates it from the remaining Episodes.
 - Erasure deletes Search's derived rows in the same transaction (ADR-0010):
-  - the full and quantized embeddings of every Version it deletes or recomputes;
+  - the search text, with its bits, of every Version it deletes or recomputes and every Summary and Community it deletes;
+  - each full vector those texts, or the names below, used that no other row of the Scope uses;
   - the token rows and the BM25 counts they feed;
   - the name and Alias rows.
 

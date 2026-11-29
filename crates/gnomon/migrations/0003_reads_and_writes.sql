@@ -87,12 +87,6 @@
 -- readable As-of before the statement. The writer gets no new UPDATE or
 -- DELETE: bound statements are insert only, like Contributions.
 --
--- Every Version also carries the hash of its text, the property values that
--- Search and embeddings are derived from. Versions with equal text share the
--- hash, so a Refinement, which states no new text, shares the earlier
--- Version's and needs no new embedding. The column is generated, so no
--- caller can set it.
---
 -- Edges, their Sentences, traversal and the batch As-of read. An Edge is a stable identity for a directed relationship between two
 -- Nodes, of an Edge Kind, in one Scope. It joins the Nodes themselves, not
 -- their Versions. What is known about it is held in its Versions, which are
@@ -713,8 +707,7 @@ create function gnomon.read_node(
     recorded_from timestamptz,
     recorded_to timestamptz,
     merge_rule gnomon.merge_rule,
-    uncertain boolean,
-    text_hash text
+    uncertain boolean
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -722,8 +715,7 @@ create function gnomon.read_node(
            v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
            v.recorded_from, v.recorded_to, v.merge_rule,
            v.valid_from_precision in ('year', 'month', 'day')
-             and p_valid_at < gnomon.period_end(v.valid_from, v.valid_from_precision),
-           v.text_hash
+             and p_valid_at < gnomon.period_end(v.valid_from, v.valid_from_precision)
     from gnomon.version v
     join gnomon.node n on n.tenant_id = v.tenant_id and n.id = v.node_id
     where v.tenant_id = p_tenant_id and v.node_id = p_node_id
@@ -1258,7 +1250,6 @@ create function gnomon.read_edge(
     recorded_to timestamptz,
     merge_rule gnomon.merge_rule,
     uncertain boolean,
-    text_hash text,
     sentence text
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
@@ -1267,7 +1258,7 @@ create function gnomon.read_edge(
            v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
            v.recorded_from, v.recorded_to, v.merge_rule,
            gnomon.uncertain_at(p_valid_at, v.valid_from, v.valid_from_precision),
-           v.text_hash, s.sentence
+           s.sentence
     from gnomon.version v
     join gnomon.edge e on e.tenant_id = v.tenant_id and e.id = v.edge_id
     join gnomon.node src on src.tenant_id = e.tenant_id and src.id = e.source_id
@@ -1304,16 +1295,14 @@ create function gnomon.read_nodes(
     recorded_from timestamptz,
     recorded_to timestamptz,
     merge_rule gnomon.merge_rule,
-    uncertain boolean,
-    text_hash text
+    uncertain boolean
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
     select v.id, v.node_id, v.scope, n.kind, v.props,
            v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
            v.recorded_from, v.recorded_to, v.merge_rule,
-           gnomon.uncertain_at(p_valid_at, v.valid_from, v.valid_from_precision),
-           v.text_hash
+           gnomon.uncertain_at(p_valid_at, v.valid_from, v.valid_from_precision)
     from (
       select x.node_id, min(x.ord) as ord
       from unnest(p_node_ids) with ordinality as x(node_id, ord)
@@ -1359,7 +1348,6 @@ create function gnomon.traverse(
     recorded_to timestamptz,
     merge_rule gnomon.merge_rule,
     uncertain boolean,
-    text_hash text,
     sentence text,
     neighbour_id uuid,
     neighbour_scope text,
@@ -1373,8 +1361,7 @@ create function gnomon.traverse(
     neighbour_recorded_from timestamptz,
     neighbour_recorded_to timestamptz,
     neighbour_merge_rule gnomon.merge_rule,
-    neighbour_uncertain boolean,
-    neighbour_text_hash text
+    neighbour_uncertain boolean
   )
   language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -1409,13 +1396,12 @@ create function gnomon.traverse(
              v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
              v.recorded_from, v.recorded_to, v.merge_rule,
              gnomon.uncertain_at(p_valid_at, v.valid_from, v.valid_from_precision),
-             v.text_hash, st.sentence,
+             st.sentence,
              nb.id, nb.scope, nb.kind, nv.id, nv.props,
              nv.valid_from, nv.valid_from_precision, nv.valid_to, nv.valid_to_precision,
              nv.recorded_from, nv.recorded_to, nv.merge_rule,
              case when nv.id is not null
-                  then gnomon.uncertain_at(p_valid_at, nv.valid_from, nv.valid_from_precision) end,
-             nv.text_hash
+                  then gnomon.uncertain_at(p_valid_at, nv.valid_from, nv.valid_from_precision) end
       from steps s
       join gnomon.node nb on nb.tenant_id = s.tenant_id and nb.id = s.neighbour
       join gnomon.version v

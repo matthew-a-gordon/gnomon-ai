@@ -24,9 +24,9 @@ pub struct Loaded {
 /// property is that name, and one current Summary of each Node with the text
 /// `summaries` gives, where it gives one. The rows are inserted as the
 /// superuser with `session_replication_role = replica`, which is quicker
-/// than writing them through the Store, so no trigger writes their token rows
-/// or name rows. They are then written by the functions the search index
-/// trigger calls, with the Scope's worker's claims, as
+/// than writing them through the Store, so no trigger writes their search
+/// texts, token rows or name rows. They are then written by the function the
+/// search index trigger calls, with the Scope's worker's claims, as
 /// `support::perf::index_search_text` writes them, so the BM25 counts take
 /// them in too. Every table is analyzed after.
 pub async fn load(
@@ -107,33 +107,8 @@ pub async fn load(
     .unwrap();
     tx.commit().await.unwrap();
 
-    let claims = serde_json::json!({
-        "role": "gnomon_worker",
-        "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [scope] }
-    })
-    .to_string();
-    let tx = admin.transaction().await.unwrap();
-    tx.query_typed(
-        "select set_config('request.jwt.claims', $1, true)",
-        &[(&claims, Type::TEXT)],
-    )
-    .await
-    .unwrap();
-    tx.execute_typed(
-        "select gnomon.index_search_text($1, $2, false)",
-        &[(&tenant.0, Type::UUID), (&versions, Type::UUID_ARRAY)],
-    )
-    .await
-    .unwrap();
-    tx.execute_typed(
-        "insert into gnomon.derived_search_token
-           (tenant_id, scope, token, summary_id, community_id, tf, dl)
-         select * from gnomon.derived_text_tokens($1, 'summary', $2)",
-        &[(&tenant.0, Type::UUID), (&summary_ids, Type::UUID_ARRAY)],
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
+    super::vectors::index(&mut admin, tenant, scope, "version", &versions).await;
+    super::vectors::index(&mut admin, tenant, scope, "summary", &summary_ids).await;
     admin.batch_execute("analyze").await.unwrap();
     loaded
 }

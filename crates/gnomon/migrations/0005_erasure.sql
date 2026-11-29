@@ -82,9 +82,10 @@
 --
 -- Erasure also deletes what was derived from the text of every Version it
 -- deletes or recomputes, which is every Version of an affected Node or Edge
--- held at or after T0: its token rows and name rows, its quantized row and
--- the full vectors no other row uses, and the Sentence of each such Edge
--- Version (ADR-0013). The Pipeline writes new ones afterwards.
+-- held at or after T0: its search text, token rows and name rows, the full
+-- vectors no other row uses, and the Sentence of each such Edge Version
+-- (ADR-0013). The Store writes the search text of a Version that survives
+-- again from its text as it stands, and the Pipeline writes the rest.
 --
 -- A Node or Edge the Episode touched that is left with no Contribution, and
 -- so with no Version, is erased with it. A Node left so stays as a bare
@@ -159,8 +160,9 @@
 --                                records and usage counts, and Summaries and
 --                                Communities with their Citations.
 --   `gnomon.erase_version_text`  every row derived from a Version's text:
---                                token rows and BM25 counts, name rows, full
---                                and quantized embeddings, and Sentences.
+--                                its search text, with its bits, token rows
+--                                and BM25 counts, name rows, full vectors
+--                                and Sentences.
 --
 -- Erase a Node, an Edge or a Scope. Erasure physically deletes what it names
 -- and leaves no tombstone (ADR-0003, GLOSSARY.md: Erasure). Beside Erase
@@ -290,66 +292,16 @@ create trigger version_erasure_update before update on gnomon.version
   execute function gnomon.version_erasure_update();
 
 -- Erasure (ADR-0003). Every row derived from the text of a Version an
--- Erasure deletes or recomputes goes: its name rows, its quantized row, the
--- full vector of each of its texts that no other quantized row or name row
--- with bits uses, its Sentence and its token rows. The texts' hashes are read first, while the name
--- rows and the Sentences still give them. Then the name rows and quantized
--- rows go, and then the full vectors that nothing uses any more.
+-- Erasure deletes or recomputes goes: its search text and token rows, its
+-- name rows, each full vector they used that no other search text and no
+-- name row uses, and its Sentence.
 create function gnomon.erase_version_text(p_tenant_id uuid, p_versions uuid[])
   returns void
-  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  language sql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
-  declare
-    v_scopes text[];
-    v_hashes text[];
-  begin
-    select coalesce(pg_catalog.array_agg(t.scope), '{}'), coalesce(pg_catalog.array_agg(t.text_hash), '{}')
-      into v_scopes, v_hashes
-      from (
-        select v.scope, v.text_hash
-        from gnomon.version v
-        where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-        union
-        select s.scope, gnomon.sentence_text_hash(s.sentence)
-        from gnomon.sentence s
-        where s.tenant_id = p_tenant_id and s.version_id = any(p_versions)
-        union
-        select b.scope, b.text_hash
-        from gnomon.embedding_bit b
-        join gnomon.version v
-          on v.tenant_id = b.tenant_id and v.scope = b.scope and v.id = b.version_id
-        where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-        union
-        select n.scope, n.text_hash
-        from gnomon.node_name n
-        join gnomon.version v
-          on v.tenant_id = n.tenant_id and v.scope = n.scope and v.id = n.version_id
-        where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-      ) t;
-    delete from gnomon.node_name n
-      using gnomon.version v
-      where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-        and n.tenant_id = v.tenant_id and n.scope = v.scope and n.version_id = v.id;
-    delete from gnomon.embedding_bit b
-      using gnomon.version v
-      where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-        and b.tenant_id = v.tenant_id and b.scope = v.scope and b.version_id = v.id;
-    delete from gnomon.embedding e
-      using unnest(v_scopes, v_hashes) t(scope, text_hash)
-      where e.tenant_id = p_tenant_id and e.scope = t.scope and e.text_hash = t.text_hash
-        and not exists (select from gnomon.embedding_bit b
-                        where b.tenant_id = e.tenant_id and b.scope = e.scope
-                          and b.text_hash = e.text_hash)
-        and not exists (select from gnomon.node_name n
-                        where n.tenant_id = e.tenant_id and n.scope = e.scope
-                          and n.text_hash = e.text_hash and n.q is not null);
+    select gnomon.delete_search_texts(p_tenant_id, p_versions);
     delete from gnomon.sentence s
       where s.tenant_id = p_tenant_id and s.version_id = any(p_versions);
-    delete from gnomon.search_token t
-      using gnomon.version v
-      where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-        and t.tenant_id = v.tenant_id and t.scope = v.scope and t.version_id = v.id;
-  end
   $$;
 
 -- Deletes the Episode and every row that names it: another Episode's
@@ -1111,8 +1063,8 @@ create function gnomon.erase_scope(p_tenant_id uuid, p_scope text)
   $$;
 
 -- Deletes the Summaries `p_summaries` and the Communities `p_communities`
--- with their Citations and members, their token rows and embedding rows
--- first.
+-- with their Citations and members. Their search texts and token rows go
+-- first, with each full vector they used that nothing else uses.
 create function gnomon.erase_summaries_and_communities(
   p_tenant_id uuid,
   p_summaries uuid[],
@@ -1121,14 +1073,7 @@ create function gnomon.erase_summaries_and_communities(
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
   begin
-    delete from gnomon.derived_search_token t
-      where t.tenant_id = p_tenant_id and t.summary_id = any(p_summaries);
-    delete from gnomon.derived_search_token t
-      where t.tenant_id = p_tenant_id and t.community_id = any(p_communities);
-    delete from gnomon.derived_embedding e
-      where e.tenant_id = p_tenant_id and e.summary_id = any(p_summaries);
-    delete from gnomon.derived_embedding e
-      where e.tenant_id = p_tenant_id and e.community_id = any(p_communities);
+    perform gnomon.delete_search_texts(p_tenant_id, p_summaries || p_communities);
     delete from gnomon.summary_citation c
       where c.tenant_id = p_tenant_id and c.summary_id = any(p_summaries);
     delete from gnomon.summary s

@@ -149,7 +149,7 @@ commit;
 create table perf.word_df as
   select t.token, count(*) as visible_texts
   from gnomon.search_token t
-    join gnomon.version v on v.tenant_id = t.tenant_id and v.scope = t.scope and v.id = t.version_id
+    join gnomon.version v on v.tenant_id = t.tenant_id and v.scope = t.scope and v.id = t.text_id
   where v.node_id is not null and v.recorded_to = 'infinity'
     and v.valid_from <= '{{valid_at}}' and '{{valid_at}}' < v.valid_to
   group by t.token;
@@ -162,30 +162,29 @@ create table perf.name_word_df as
 -- @@
 -- @@embeddings@@
 -- One connection stores the embeddings, in batches of Versions, each as two
--- statements in one transaction: the full vectors, then the quantized rows,
--- whose trigger derives its bits from the full vector stored for the hash.
--- Parallel callers of `gnomon.store_embedding` blocked each other on the
--- shared full-vector rows and on their commits, so the loader does not use
--- them. The triggers and checks of every table still run.
+-- statements in one transaction: the full vectors, then the bits of the
+-- search texts, which a trigger derives from the full vector stored for the
+-- hash. Parallel callers of `gnomon.store_embedding` blocked each other on
+-- the shared full-vector rows and on their commits, so the loader does not
+-- use them. The triggers and checks of every table still run. The Summaries
+-- and the names get no bits, as before #86, so the data is the same.
 -- per batch
 insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
-select distinct on (gv.text_hash) gv.tenant_id, gv.scope, gv.text_hash,
+select distinct on (st.text_hash) st.tenant_id, st.scope, st.text_hash,
        {{ext}}.l2_normalize(c.centre operator({{ext}}.+) pa.v operator({{ext}}.+) pb.v)
 from perf.vers v
   join perf.tx t on t.id = v.text_id
   join perf.centre c on c.id = t.c
   join perf.pool pa on pa.kind = 'a' and pa.i = t.a
   join perf.pool pb on pb.kind = 'b' and pb.i = t.b
-  join gnomon.version gv on gv.tenant_id = $1 and gv.id = v.id
+  join gnomon.search_text st on st.tenant_id = $1 and st.id = v.id
 where v.batch = $2
-order by gv.text_hash
+order by st.text_hash
 on conflict (tenant_id, scope, text_hash) do nothing
 -- then
-insert into gnomon.embedding_bit (tenant_id, scope, version_id, text_hash)
-select gv.tenant_id, gv.scope, gv.id, gv.text_hash
+update gnomon.search_text st set q = null
 from perf.vers v
-  join gnomon.version gv on gv.tenant_id = $1 and gv.id = v.id
-where v.batch = $2
+where v.batch = $2 and st.tenant_id = $1 and st.id = v.id
 -- @@
 -- One Edge from each Node to the next, current and valid always, each cited
 -- by the data set's Episode. The tables are analyzed first, so the joins

@@ -556,10 +556,7 @@ const WRITERS: &[&str] = &[
     "gnomon.add_stage_usage(uuid,uuid,text,text,integer,bigint,bigint,numeric)",
     "gnomon.write_summary(uuid,text,uuid,text,timestamp with time zone,uuid[],text[],text[])",
     "gnomon.write_community(uuid,text,uuid[],uuid[],text,timestamp with time zone,uuid[],text[],text[])",
-    "gnomon.store_embedding(uuid,uuid,text,real[])",
-    "gnomon.store_name_embedding(uuid,uuid,text,real[])",
-    "gnomon.store_summary_embedding(uuid,uuid,real[])",
-    "gnomon.store_community_embedding(uuid,uuid,real[])",
+    "gnomon.store_embedding(uuid,text,text,real[])",
     "gnomon.store_sentence(uuid,uuid,text)",
 ];
 
@@ -575,6 +572,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.is_symmetric_kind(text)",
     "gnomon.kind_lineage(uuid,text)",
     "gnomon.kind_merge_rule(uuid,text)",
+    "gnomon.kind_search(uuid,text)",
     "gnomon.list_citations(uuid,uuid)",
     "gnomon.list_gaps(uuid,text,text,uuid,text,integer)",
     "gnomon.list_node_episodes(uuid,uuid)",
@@ -598,16 +596,12 @@ const CALLER_READS: &[&str] = &[
     "gnomon.search(uuid,text,real[],timestamp with time zone,timestamp with time zone,uuid[],integer,double precision,double precision,double precision,double precision,double precision,integer)",
     "gnomon.search_connectedness(uuid,uuid[],uuid[],uuid[],timestamp with time zone,timestamp with time zone)",
     "gnomon.search_full_text(uuid,text,timestamp with time zone,timestamp with time zone,integer)",
-    "gnomon.search_full_text_branch(uuid,text,timestamp with time zone,timestamp with time zone,integer)",
-    "gnomon.search_full_text_derived(uuid,text,timestamp with time zone,timestamp with time zone,integer)",
     "gnomon.search_mentions(uuid,uuid[],text[],uuid[],text[],timestamp with time zone,timestamp with time zone)",
     "gnomon.search_neighbourhood(uuid,uuid[],integer,timestamp with time zone,timestamp with time zone,integer)",
-    "gnomon.search_query_words(uuid,text)",
     "gnomon.search_vector(uuid,real[],timestamp with time zone,timestamp with time zone,integer)",
-    "gnomon.search_vector_branch(uuid,real[],timestamp with time zone,timestamp with time zone,integer)",
-    "gnomon.search_vector_derived(uuid,real[],timestamp with time zone,timestamp with time zone,integer)",
-    "gnomon.sentence_text_hash(text)",
+    "gnomon.search_texts(uuid,text,uuid[])",
     "gnomon.tenant_id()",
+    "gnomon.text_hash(text)",
     "gnomon.traverse(uuid,uuid,timestamp with time zone,timestamp with time zone,text,text[])",
     "gnomon.uncertain_at(timestamp with time zone,timestamp with time zone,gnomon.time_precision)",
 ];
@@ -818,14 +812,7 @@ async fn the_search_functions_and_resolutions_full_text_half_run_with_jit_off() 
     // sets.
     let w = world().await;
     let client = w.db.login().await;
-    let names = [
-        "search",
-        "search_full_text_branch",
-        "search_full_text",
-        "search_full_text_derived",
-        "search_query_words",
-        "resolve_full_text",
-    ];
+    let names = ["search", "search_full_text", "resolve_full_text"];
     let functions = client
         .query_typed(
             "select p.proname::text, p.oid::regprocedure::text, coalesce(p.proconfig, '{}')
@@ -2299,25 +2286,6 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "Ada knows herself.",
     )
     .await;
-    // An embedding of the Node's current Version (ADR-0010).
-    let current = single
-        .read_node(
-            None,
-            node,
-            gnomon::AsOf::current("2024-04-01T00:00:00Z".parse().unwrap()),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    single
-        .store_embedding(
-            None,
-            current.id,
-            &current.text_hash,
-            &support::vectors::Rng::new(1).unit(),
-        )
-        .await
-        .unwrap();
     // A Summary of the Node and a Community holding it, each citing the
     // Episode (ADR-0014, `0003_reads_and_writes.sql`).
     single
@@ -2333,7 +2301,7 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         )
         .await
         .unwrap();
-    let community = single
+    single
         .write_community(
             None,
             &gnomon::NewCommunity {
@@ -2347,12 +2315,9 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         )
         .await
         .unwrap();
-    // Its embedding, for Search (`0004_search.sql`). Its token rows and the
-    // Summary's are written with them.
-    single
-        .store_community_embedding(None, community, &support::vectors::Rng::new(8).unit())
-        .await
-        .unwrap();
+    // Their embeddings and the others', for Search (`0004_search.sql`). The
+    // search texts and token rows are written with each source.
+    embed_gaps(&single, None, "support", 8).await;
     let tables = tenant_tables(&operator).await;
     for expected in [
         "citation",
@@ -2371,14 +2336,13 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "stage_usage",
         "statement",
         "embedding",
-        "embedding_bit",
         "summary",
         "summary_citation",
         "community",
         "community_member",
         "community_citation",
-        "derived_search_token",
-        "derived_embedding",
+        "search_text",
+        "search_token",
     ] {
         assert!(
             tables.iter().any(|t| t == expected),
@@ -2501,7 +2465,7 @@ async fn a_refinement_leaves_committed_history_as_it_was_and_gives_callers_no_ne
         admin
             .query(
                 "select id::text, props::text, valid_from::text, valid_from_precision::text,
-                        valid_to::text, recorded_from::text, recorded_to::text, text_hash
+                        valid_to::text, recorded_from::text, recorded_to::text
                  from gnomon.version where node_id = $1 order by recorded_from, id",
                 &[&n.n1],
             )
@@ -2509,7 +2473,7 @@ async fn a_refinement_leaves_committed_history_as_it_was_and_gives_callers_no_ne
             .unwrap()
             .iter()
             .map(|r| {
-                (0..8)
+                (0..7)
                     .map(|i| r.get::<_, Option<String>>(i))
                     .collect::<Vec<_>>()
             })
@@ -2543,19 +2507,8 @@ async fn a_refinement_leaves_committed_history_as_it_was_and_gives_callers_no_ne
             .find(|r| r[0] == old[0])
             .expect("a row survives");
         assert_eq!(new[..6], old[..6], "committed history is not rewritten");
-        assert_eq!(new[7], old[7]);
     }
     assert_eq!(after.len(), before.len() + 1);
-    let opened = after
-        .iter()
-        .find(|r| !before.iter().any(|b| b[0] == r[0]))
-        .unwrap();
-    let was = before
-        .iter()
-        .find(|b| b[0] == Some(n.open.to_string()))
-        .unwrap();
-    assert_eq!(opened[7], was[7], "a Refinement shares the text hash");
-
     // The statement added no right to rewrite history.
     for role in [USER, WORKER] {
         let rights = admin
@@ -2568,15 +2521,13 @@ async fn a_refinement_leaves_committed_history_as_it_was_and_gives_callers_no_ne
                         has_column_privilege($1, 'gnomon.version', 'valid_from_precision', 'UPDATE'),
                         has_column_privilege($1, 'gnomon.version', 'props', 'UPDATE'),
                         has_column_privilege($1, 'gnomon.version', 'recorded_to', 'UPDATE'),
-                        has_column_privilege($1, 'gnomon.version', 'text_hash', 'INSERT'),
-                        has_column_privilege($1, 'gnomon.version', 'text_hash', 'UPDATE'),
                         has_column_privilege($1, 'gnomon.contribution', 'valid_from', 'UPDATE')",
                 &[(&role, Type::TEXT)],
             )
             .await
             .unwrap();
-        let got: Vec<bool> = (0..11).map(|i| rights[0].get(i)).collect();
-        assert_eq!(got, [false; 11], "{role}");
+        let got: Vec<bool> = (0..9).map(|i| rights[0].get(i)).collect();
+        assert_eq!(got, [false; 9], "{role}");
     }
     // Nor can a caller rewrite a Version's bound by hand.
     for (sql, what) in [
@@ -4896,10 +4847,11 @@ async fn a_caller_cannot_delete_a_stage_record_or_change_what_it_names() {
     assert_eq!(stage_rows(&w.db).await, before);
 }
 
-/// The token table of full-text Search, the BM25 counts of each Scope and
+/// The search texts, their token table, the BM25 counts of each Scope and
 /// each transaction's changes to them (ADR-0010), which `0001_schema.sql`
 /// creates.
 const SEARCH_TABLES: &[&str] = &[
+    "search_text",
     "search_token",
     "search_token_frequency",
     "search_scope_length",
@@ -4907,7 +4859,23 @@ const SEARCH_TABLES: &[&str] = &[
 ];
 
 /// The one trigger function that writes them, a definer (ADR-0009).
+/// `gnomon.store_embedding` alone updates the bits of a search text.
 const SEARCH_INDEX_FUNCTION: &str = "gnomon.maintain_search_index()";
+
+/// Stores an embedding of each text the gap listing of `scope` names.
+async fn embed_gaps(caller: &gnomon::Caller<'_>, tenant: Option<TenantId>, scope: &str, seed: u64) {
+    let mut rng = support::vectors::Rng::new(seed);
+    let scope = Scope::new(scope);
+    let page = caller.list_gaps(tenant, &scope, None, 1000).await.unwrap();
+    for gap in page.gaps {
+        if let gnomon::Gap::Embedding { text_hash, .. } = gap {
+            caller
+                .store_embedding(tenant, &scope, &text_hash, &rng.unit())
+                .await
+                .unwrap();
+        }
+    }
+}
 
 /// `world()` with a Node named "zebra" and something of its own in each
 /// Tenant's `support` and `billing` Scopes, written through the Store by
@@ -5003,7 +4971,8 @@ async fn a_caller_reads_only_its_own_tenants_and_scopes_token_rows_and_counts() 
 }
 
 #[tokio::test]
-async fn a_caller_cannot_write_the_token_rows_or_the_counts_directly_even_in_its_own_scope() {
+async fn a_caller_cannot_write_the_search_texts_token_rows_or_counts_directly_even_in_its_own_scope()
+ {
     let w = searchable_world().await;
     let admin = w.db.admin().await;
     let tables: Vec<String> = SEARCH_TABLES.iter().map(|t| t.to_string()).collect();
@@ -5019,9 +4988,23 @@ async fn a_caller_cannot_write_the_token_rows_or_the_counts_directly_even_in_its
     let t = w.t1;
     let forgeries = |scope: &str| {
         vec![
+            // A forged search text of the caller's own Version, and changes to
+            // its own.
+            format!(
+                "insert into gnomon.search_text (tenant_id, scope, version_id, words, valid_from,
+                                                 valid_to, recorded_from, recorded_to)
+                 values ('{t}', '{scope}', '{own_version}', 1, '-infinity', 'infinity', now(),
+                         'infinity')"
+            ),
+            format!("update gnomon.search_text set words = 99 where scope = '{scope}'"),
+            format!("update gnomon.search_text set q = null where scope = '{scope}'"),
+            format!(
+                "update gnomon.search_text set recorded_to = 'infinity' where scope = '{scope}'"
+            ),
+            format!("delete from gnomon.search_text where scope = '{scope}'"),
             // A forged word for the caller's own Version.
             format!(
-                "insert into gnomon.search_token (tenant_id, scope, token, version_id, tf, dl)
+                "insert into gnomon.search_token (tenant_id, scope, token, text_id, tf, dl)
                  values ('{t}', '{scope}', 'forged', '{own_version}', 1, 1)"
             ),
             format!("update gnomon.search_token set tf = 99 where scope = '{scope}'"),
@@ -5046,9 +5029,16 @@ async fn a_caller_cannot_write_the_token_rows_or_the_counts_directly_even_in_its
                 "insert into gnomon.search_count_delta (tenant_id, scope, token, versions, words)
                  values ('{t}', '{scope}', null, 1000, 1000)"
             ),
-            // The functions that write the token rows, called directly.
-            format!("select gnomon.index_search_text('{t}', array['{own_version}'::uuid], true)"),
-            format!("select * from gnomon.search_text_tokens('{t}', array['{own_version}'::uuid])"),
+            // The functions that write and delete the rows, called directly.
+            format!(
+                "select gnomon.index_search_text('{t}', 'version', array['{own_version}'::uuid],
+                                                 true)"
+            ),
+            format!("select gnomon.delete_search_texts('{t}', array['{own_version}'::uuid])"),
+            format!(
+                "select gnomon.delete_unused_embeddings('{t}', array['{scope}'],
+                                                        array[repeat('ab', 32)])"
+            ),
         ]
     };
     for role in [USER, WORKER] {
@@ -5085,6 +5075,8 @@ async fn a_caller_cannot_write_the_token_rows_or_the_counts_directly_even_in_its
              create trigger pull after insert on pulled referencing new table as changed
                for each statement execute function gnomon.maintain_search_index();",
             "create trigger pull after insert on gnomon.search_token
+               for each statement execute function gnomon.maintain_search_index();",
+            "create trigger pull after insert on gnomon.search_text
                for each statement execute function gnomon.maintain_search_index();",
         ] {
             let mut client = w.db.login().await;
@@ -5140,21 +5132,20 @@ async fn the_search_index_function_is_a_definer_no_role_may_execute_and_callers_
     }
 }
 
-/// The full vectors and quantized rows of vector Search (ADR-0010), which
-/// `0001_schema.sql` creates.
-const EMBEDDING_TABLES: &[&str] = &["embedding", "embedding_bit"];
+/// The full vectors of vector Search, and the search texts, which hold their
+/// bits (ADR-0010).
+const EMBEDDING_TABLES: &[&str] = &["embedding", "search_text"];
 
-/// `searchable_world()` with an embedding stored for every Version, as each
+/// `searchable_world()` with an embedding stored for every text, as each
 /// Scope's worker, and a Node named "twin" in Tenant 1's `support` and
-/// `billing` Scopes, whose Versions have the same text. Only billing's twin
-/// is embedded.
+/// `billing` Scopes. Only billing's twin is embedded.
 struct EmbeddedWorld {
     w: World,
-    billing_twin: Uuid,
+    /// The hash of "twin", and of the names of Tenant 1's Nodes in `support`
+    /// and `billing`, "zebra support" and "zebra billing".
     twin_hash: String,
-    /// A Version of Tenant 1's `support` with an embedding, and its hash.
-    support_version: Uuid,
     support_hash: String,
+    billing_hash: String,
 }
 
 async fn embedded_world() -> EmbeddedWorld {
@@ -5162,35 +5153,14 @@ async fn embedded_world() -> EmbeddedWorld {
     let store = Store::connect(&w.db.login_url(), &support::connect_options())
         .await
         .unwrap();
-    let mut rng = support::vectors::Rng::new(18);
-    let admin = w.db.admin().await;
-    for row in admin
-        .query_typed(
-            "select tenant_id, scope, id, text_hash from gnomon.version",
-            &[],
-        )
-        .await
-        .unwrap()
-    {
-        let (tenant, scope, id, hash): (Uuid, String, Uuid, String) =
-            (row.get(0), row.get(1), row.get(2), row.get(3));
-        store
-            .as_worker(TenantId(tenant), Scope::new(scope), None)
-            .store_embedding(TenantId(tenant), gnomon::VersionId(id), &hash, &rng.unit())
-            .await
-            .unwrap();
+    let worker = |tenant: Uuid, scope: &str| {
+        store.as_worker(TenantId(tenant), Scope::new(scope.to_owned()), None)
+    };
+    for (tenant, scope) in [(w.t1, "support"), (w.t1, "billing"), (w.t2, "support")] {
+        embed_gaps(&worker(tenant, scope), Some(TenantId(tenant)), scope, 18).await;
     }
-    let support_row = admin
-        .query_typed(
-            "select id, text_hash from gnomon.version where tenant_id = $1 and scope = 'support'",
-            &[(&w.t1, Type::UUID)],
-        )
-        .await
-        .unwrap();
-    let mut twins = Vec::new();
     for (scope, episode) in [("support", w.t1_support), ("billing", w.t1_billing)] {
-        let caller = store.as_worker(TenantId(w.t1), Scope::new(scope), None);
-        let (node, _) = caller
+        worker(w.t1, scope)
             .create_node(
                 &gnomon::NewNode {
                     tenant: Some(TenantId(w.t1)),
@@ -5205,37 +5175,33 @@ async fn embedded_world() -> EmbeddedWorld {
             )
             .await
             .unwrap();
-        let version = caller
-            .read_node(
-                TenantId(w.t1),
-                node,
-                gnomon::AsOf::current("2024-06-01T00:00:00Z".parse().unwrap()),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        twins.push((caller, version));
     }
-    let (billing_caller, billing_twin) = twins.pop().unwrap();
-    let (_, support_twin) = twins.pop().unwrap();
-    assert_eq!(support_twin.text_hash, billing_twin.text_hash);
-    billing_caller
-        .store_embedding(
-            TenantId(w.t1),
-            billing_twin.id,
-            &billing_twin.text_hash,
-            &rng.unit(),
-        )
-        .await
-        .unwrap();
-    drop(billing_caller);
+    embed_gaps(
+        &worker(w.t1, "billing"),
+        Some(TenantId(w.t1)),
+        "billing",
+        19,
+    )
+    .await;
     EmbeddedWorld {
-        billing_twin: billing_twin.id.0,
-        twin_hash: support_twin.text_hash,
-        support_version: support_row[0].get(0),
-        support_hash: support_row[0].get(1),
+        twin_hash: sha256(&w.db, "twin").await,
+        support_hash: sha256(&w.db, "zebra support").await,
+        billing_hash: sha256(&w.db, "zebra billing").await,
         w,
     }
+}
+
+/// SHA-256 of the UTF-8 bytes of `text` in hex, without the Store's function.
+async fn sha256(db: &TestDb, text: &str) -> String {
+    db.admin()
+        .await
+        .query_typed(
+            "select encode(sha256(convert_to($1, 'UTF8')), 'hex')",
+            &[(&text, Type::TEXT)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0)
 }
 
 async fn embedding_rows(db: &TestDb) -> Vec<String> {
@@ -5326,16 +5292,20 @@ async fn a_caller_cannot_write_an_embedding_of_another_tenant_or_scope_or_attach
     let w = &ew.w;
     let before = embedding_rows(&w.db).await;
     let (t1, t2) = (w.t1, w.t2);
-    let (own, own_hash) = (ew.support_version, &ew.support_hash);
-    let (billing_twin, twin_hash) = (ew.billing_twin, &ew.twin_hash);
+    let (twin, own, billing) = (&ew.twin_hash, &ew.support_hash, &ew.billing_hash);
     let v = sql_vector();
-    // Another Scope's Version, another Tenant, and the caller's own Version
-    // moved to a text that is not its own, through the Store's function.
-    // Callers write nothing directly (#81).
+    // A text of another Scope, which the caller's own Scope has too or not,
+    // another Tenant, no Tenant and no Scope, and a text only another Scope
+    // has, through the Store's function. Callers write nothing directly
+    // (#81).
     let attempts = [
-        format!("select gnomon.store_embedding('{t1}', '{billing_twin}', '{twin_hash}', {v})"),
-        format!("select gnomon.store_embedding('{t2}', '{own}', '{own_hash}', {v})"),
-        format!("select gnomon.store_embedding('{t1}', '{own}', '{twin_hash}', {v})"),
+        format!("select gnomon.store_embedding('{t1}', 'billing', '{twin}', {v})"),
+        format!("select gnomon.store_embedding('{t1}', 'billing', '{billing}', {v})"),
+        format!("select gnomon.store_embedding('{t2}', 'support', '{own}', {v})"),
+        format!("select gnomon.store_embedding(null, 'support', '{own}', {v})"),
+        format!("select gnomon.store_embedding('{t1}', null, '{own}', {v})"),
+        format!("select gnomon.store_embedding('{t1}', 'support', null, {v})"),
+        format!("select gnomon.store_embedding('{t1}', 'support', '{billing}', {v})"),
     ];
     for role in [USER, WORKER] {
         for sql in &attempts {
@@ -5348,7 +5318,100 @@ async fn a_caller_cannot_write_an_embedding_of_another_tenant_or_scope_or_attach
 }
 
 #[tokio::test]
-async fn callers_hold_only_select_on_the_embedding_tables_and_the_writer_insert_and_a_text_hash_update()
+async fn the_writer_updates_only_the_bits_which_come_from_the_stored_vector_of_the_rows_own_scope()
+{
+    // As the writer role itself, past `gnomon.store_embedding`: the caller
+    // sees both Scopes, and "twin" has a vector in billing alone.
+    let ew = embedded_world().await;
+    let w = &ew.w;
+    let mut client = w.db.admin().await;
+    let (twin, own) = (&ew.twin_hash, &ew.support_hash);
+    let dim = support::vectors::DIM;
+    let refused = async |client: &mut Client, sql: &str| {
+        let tx = as_writer(client, &claims(w.t1, &["support", "billing"])).await;
+        assert_refused_write(tx.batch_execute(sql).await, sql);
+    };
+    refused(
+        &mut client,
+        &format!(
+            "update gnomon.search_text set q = repeat('1', {dim})::bit({dim})
+             where scope = 'support' and text_hash = '{twin}'"
+        ),
+    )
+    .await;
+    for column in [
+        "text_hash = repeat('ab', 32)",
+        "recorded_to = 'infinity'",
+        "valid_from = '-infinity'",
+        "words = 1",
+        "scope = 'billing'",
+    ] {
+        refused(
+            &mut client,
+            &format!("update gnomon.search_text set {column}"),
+        )
+        .await;
+    }
+    refused(&mut client, "delete from gnomon.search_text").await;
+    refused(&mut client, "delete from gnomon.embedding").await;
+    refused(&mut client, "update gnomon.embedding set scope = 'support'").await;
+
+    // Whatever bits it supplies, the row keeps those of its stored vector.
+    let before = embedding_rows(&w.db).await;
+    let tx = as_writer(&mut client, &claims(w.t1, &["support", "billing"])).await;
+    let updated = tx
+        .execute_typed(
+            &format!(
+                "update gnomon.search_text set q = repeat('1', {dim})::bit({dim})
+                 where scope = 'support' and text_hash = $1"
+            ),
+            &[(own, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated, 1);
+    tx.commit().await.unwrap();
+    assert_eq!(embedding_rows(&w.db).await, before);
+}
+
+#[tokio::test]
+async fn a_transaction_that_changes_its_claims_commits_no_vector_its_commit_cannot_check() {
+    // At commit the search index trigger deletes a vector the transaction
+    // stored that nothing uses any more. It reads under the claims then, so
+    // claims that no longer show the Scope must fail the commit and not skip
+    // the check.
+    let ew = embedded_world().await;
+    let w = &ew.w;
+    let before = embedding_rows(&w.db).await;
+    let store = format!(
+        "select gnomon.store_embedding('{}', 'support', '{}', {})",
+        w.t1,
+        ew.twin_hash,
+        sql_vector()
+    );
+    for role in [USER, WORKER] {
+        for later in [
+            claims(w.t1, &["billing"]),
+            claims(w.t1, &[]),
+            claims(w.t2, &["support"]),
+        ] {
+            let mut client = w.db.login().await;
+            let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
+            tx.batch_execute(&store).await.unwrap();
+            tx.query_typed(
+                "select set_config('request.jwt.claims', $1, true)",
+                &[(&later, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+            assert_refused(tx.commit().await, &format!("{role} with {later}"));
+        }
+    }
+    assert_eq!(embedding_rows(&w.db).await, before);
+}
+
+#[tokio::test]
+async fn callers_hold_only_select_on_the_search_text_tables_and_each_gnomon_role_only_what_it_needs()
  {
     let w = world().await;
     let admin = w.db.admin().await;
@@ -5360,7 +5423,7 @@ async fn callers_hold_only_select_on_the_embedding_tables_and_the_writer_insert_
         "gnomon_definer",
         "gnomon_eraser",
     ] {
-        for table in EMBEDDING_TABLES {
+        for table in SEARCH_TEXT_TABLES {
             let privileges: Vec<String> = admin
                 .query_typed(
                     "select p from unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE',
@@ -5381,18 +5444,26 @@ async fn callers_hold_only_select_on_the_embedding_tables_and_the_writer_insert_
                 .collect();
             let expected: Vec<&str> = match (role, *table) {
                 (r, _) if r == support::LOGIN_ROLE => vec![],
-                ("gnomon_definer" | "gnomon_eraser", _) => vec!["SELECT", "DELETE"],
+                ("gnomon_eraser", _) | ("gnomon_definer", "embedding") => {
+                    vec!["SELECT", "DELETE"]
+                }
+                ("gnomon_definer", _) => vec!["SELECT", "INSERT", "DELETE"],
                 ("gnomon_writer", "embedding") => vec!["SELECT", "INSERT"],
-                ("gnomon_writer", _) => vec!["SELECT", "INSERT", "UPDATE (text_hash)"],
+                ("gnomon_writer", "search_text") => vec!["SELECT", "UPDATE (q)"],
+                ("gnomon_writer", _) => vec![],
                 _ => vec!["SELECT"],
             };
             assert_eq!(privileges, expected, "{role} on gnomon.{table}");
         }
     }
-    // The trigger functions run for no caller of their own.
+    // Callers reach Search through its functions. No caller runs the trigger
+    // functions, or those that write and delete the search rows.
     for function in [
-        "gnomon.embedding_bit_derive()",
-        "gnomon.embedding_check_used()",
+        "gnomon.derive_bits()",
+        "gnomon.maintain_search_index()",
+        "gnomon.index_search_text(uuid, text, uuid[], boolean)",
+        "gnomon.delete_search_texts(uuid, uuid[])",
+        "gnomon.delete_unused_embeddings(uuid, text[], text[])",
     ] {
         for role in [USER, WORKER] {
             let may: bool = admin
@@ -5405,6 +5476,47 @@ async fn callers_hold_only_select_on_the_embedding_tables_and_the_writer_insert_
                 .get(0);
             assert!(!may, "{role} may execute {function}");
         }
+    }
+    // The callers' only policy on each table is a read of their Tenant and
+    // Scopes, which the writer shares where it writes, and only in a Scope it
+    // may write. The definer reads and writes in the caller's Scopes, and
+    // the eraser in every Scope of the Tenant.
+    for table in SEARCH_TEXT_TABLES {
+        let policies: Vec<(String, Vec<String>, String)> = admin
+            .query_typed(
+                "select policyname::text, array(select r::text from unnest(roles) r order by 1),
+                        cmd::text
+                 from pg_policies
+                 where schemaname = 'gnomon' and tablename = $1 order by 1",
+                &[(table, Type::TEXT)],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect();
+        let policy = |name: &str, roles: &[&str], command: &str| {
+            (
+                format!("{table}_{name}"),
+                roles.iter().map(|r| r.to_string()).collect::<Vec<_>>(),
+                command.to_owned(),
+            )
+        };
+        let mut readers = vec!["authenticated", "gnomon_worker"];
+        if *table != "search_token" {
+            readers.push("gnomon_writer");
+        }
+        let mut expected = vec![
+            policy("definer", &["gnomon_definer"], "ALL"),
+            policy("eraser", &["gnomon_eraser"], "ALL"),
+            policy("tenant_scope", &readers, "SELECT"),
+        ];
+        match *table {
+            "embedding" => expected.push(policy("writer_insert", &["gnomon_writer"], "INSERT")),
+            "search_text" => expected.push(policy("writer_update", &["gnomon_writer"], "UPDATE")),
+            _ => {}
+        }
+        assert_eq!(policies, expected, "gnomon.{table}");
     }
 }
 
@@ -5470,11 +5582,14 @@ async fn vector_search_works_with_pgvector_in_a_schema_of_its_own_whatever_the_c
     let as_of = gnomon::AsOf::current("2024-06-01T00:00:00Z".parse().unwrap());
     let version = caller.read_node(t, node, as_of).await.unwrap().unwrap();
     let embedding = support::vectors::Rng::new(1).unit();
+    let hash = sha256(&db, "Ada").await;
     caller
-        .store_embedding(t, version.id, &version.text_hash, &embedding)
+        .store_embedding(t, &Scope::new("support"), &hash, &embedding)
         .await
         .unwrap();
-    let found = caller.search_vector(t, &embedding, as_of, 5).await.unwrap();
+    let found = support::branches::vector(&caller, t, &embedding, as_of, 5)
+        .await
+        .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].version, version.id);
 
@@ -5496,7 +5611,7 @@ async fn vector_search_works_with_pgvector_in_a_schema_of_its_own_whatever_the_c
     .unwrap();
     let ids: Vec<Uuid> = tx
         .query_typed(
-            "select version_id from gnomon.search_vector($1, $2, $3, null, 5)",
+            "select id from gnomon.search_vector($1, $2, $3, null, 5)",
             &[
                 (&t.0, Type::UUID),
                 (&embedding, Type::FLOAT4_ARRAY),
@@ -5510,12 +5625,8 @@ async fn vector_search_works_with_pgvector_in_a_schema_of_its_own_whatever_the_c
         .collect();
     assert_eq!(ids, vec![version.id.0]);
 
-    // Resolution too: the search index trigger quantizes a name's full
-    // vector as the definer role, and the caller's look-alike is not used.
-    caller
-        .store_name_embedding(t, node, "Ada", &embedding)
-        .await
-        .unwrap();
+    // Resolution too. The search index trigger quantizes a name's full vector
+    // as the definer role, and the caller's look-alike is not used.
     let names: Vec<String> = tx
         .query_typed(
             "select name from gnomon.resolve($1, 'ada', $2, null, 5)",
@@ -5969,17 +6080,17 @@ async fn named_world() -> World {
     let admin = w.db.admin().await;
     for row in admin
         .query_typed(
-            "select tenant_id, scope, node_id, name from gnomon.node_name",
+            "select tenant_id, scope, text_hash from gnomon.node_name",
             &[],
         )
         .await
         .unwrap()
     {
-        let (tenant, scope, node, name): (Uuid, String, Uuid, String) =
-            (row.get(0), row.get(1), row.get(2), row.get(3));
+        let (tenant, scope, hash): (Uuid, String, String) = (row.get(0), row.get(1), row.get(2));
+        let scope = Scope::new(scope);
         store
-            .as_worker(TenantId(tenant), Scope::new(scope), None)
-            .store_name_embedding(TenantId(tenant), gnomon::NodeId(node), &name, &rng.unit())
+            .as_worker(TenantId(tenant), scope.clone(), None)
+            .store_embedding(TenantId(tenant), &scope, &hash, &rng.unit())
             .await
             .unwrap();
     }
@@ -6072,7 +6183,7 @@ async fn a_caller_cannot_write_the_name_rows_directly_with_another_scopes_data_o
     let (t1, t2) = (w.t1, w.t2);
     let (own_version, own_node, _) = id_of("support", t1).await;
     let (_, billing_node, billing_hash) = id_of("billing", t1).await;
-    let (_, other_tenant_node, _) = id_of("support", t2).await;
+    let (_, _, other_tenant_hash) = id_of("support", t2).await;
     let v = sql_vector();
     let row = |scope: &str, tenant: Uuid| {
         format!(
@@ -6108,15 +6219,11 @@ async fn a_caller_cannot_write_the_name_rows_directly_with_another_scopes_data_o
         "truncate gnomon.node_name".to_owned(),
         // Bits for a name whose text has no stored full vector.
         "update gnomon.node_name set q = null where name = 'plain'".to_owned(),
-        // The Store's function, for a Node of another Scope or Tenant, and
-        // for a name the caller's own Node does not have.
-        format!(
-            "select gnomon.store_name_embedding('{t1}', '{billing_node}', 'zebra billing', {v})"
-        ),
-        format!(
-            "select gnomon.store_name_embedding('{t2}', '{other_tenant_node}', 'zebra support', {v})"
-        ),
-        format!("select gnomon.store_name_embedding('{t1}', '{own_node}', 'zebra billing', {v})"),
+        // The Store's function, for a name of another Scope or Tenant, and
+        // for one the caller's own Scope does not have.
+        format!("select gnomon.store_embedding('{t1}', 'billing', '{billing_hash}', {v})"),
+        format!("select gnomon.store_embedding('{t2}', 'support', '{other_tenant_hash}', {v})"),
+        format!("select gnomon.store_embedding('{t1}', 'support', '{billing_hash}', {v})"),
         // The functions that derive the name rows, called directly.
         format!("select gnomon.index_node_names('{t1}', array['{own_version}'::uuid])"),
         format!("select * from gnomon.node_names('{t1}', array['{own_version}'::uuid])"),
@@ -6204,13 +6311,10 @@ async fn callers_hold_only_select_on_the_name_table_and_the_writer_a_bits_update
             "gnomon.resolve_vector(uuid, real[], timestamptz, integer)",
             true,
         ),
-        (
-            "gnomon.store_name_embedding(uuid, uuid, text, real[])",
-            true,
-        ),
+        ("gnomon.store_embedding(uuid, text, text, real[])", true),
         ("gnomon.node_names(uuid, uuid[])", false),
         ("gnomon.index_node_names(uuid, uuid[])", false),
-        ("gnomon.node_name_derive()", false),
+        ("gnomon.derive_bits()", false),
     ] {
         for role in [USER, WORKER] {
             let may: bool = admin
@@ -6271,26 +6375,23 @@ async fn callers_hold_only_select_on_the_name_table_and_the_writer_a_bits_update
     );
 }
 
-// Search (ADR-0010, `0004_search.sql`). The fused call, its token rows and
-// embeddings of Summaries and Communities, and its graph signals run as the
-// caller under RLS. No caller writes a token row, and an embedding row a
-// caller inserts is derived from the stored row whatever it supplied.
+// Search (ADR-0010, `0004_search.sql`). The fused call, the search texts of
+// Versions, Summaries and Communities, and its graph signals run as the
+// caller under RLS. No caller writes a search text, a token row or a vector.
 
-/// The token rows and embeddings of Summaries and Communities.
-const DERIVED_SEARCH_TABLES: &[&str] = &["derived_search_token", "derived_embedding"];
+/// The tables of the search texts of every source: the rows themselves, with
+/// their bits, their token rows and their full vectors.
+const SEARCH_TEXT_TABLES: &[&str] = &["search_text", "search_token", "embedding"];
 
 /// `searchable_world()` with a Summary and a Community of each Scope's Node,
 /// "zebra summary <scope>" and "zebra community <scope>", each citing the
-/// Scope's Episode and embedded by the Scope's worker, and a Summary of
-/// Tenant 1's `support` Node with no embedding.
+/// Scope's Episode, and every text embedded by the Scope's worker.
 struct DerivedWorld {
     w: World,
-    /// Tenant 1's rows: its `support` Summary, its `billing` Summary and
-    /// Community, and Tenant 2's `support` Summary.
+    /// Tenant 1's rows: its `support` Summary, its `billing` Summary, and
+    /// Tenant 2's `support` Summary.
     support_summary: Uuid,
-    unembedded_summary: Uuid,
     billing_summary: Uuid,
-    billing_community: Uuid,
     other_tenant_summary: Uuid,
     support_node: Uuid,
 }
@@ -6301,9 +6402,7 @@ async fn derived_world() -> DerivedWorld {
         .await
         .unwrap();
     let admin = w.db.admin().await;
-    let mut rng = support::vectors::Rng::new(23);
     let mut summaries = std::collections::HashMap::new();
-    let mut communities = std::collections::HashMap::new();
     let mut nodes = std::collections::HashMap::new();
     for row in admin
         .query_typed(
@@ -6331,7 +6430,7 @@ async fn derived_world() -> DerivedWorld {
             )
             .await
             .unwrap();
-        let community = caller
+        caller
             .write_community(
                 TenantId(tenant),
                 &gnomon::NewCommunity {
@@ -6345,66 +6444,22 @@ async fn derived_world() -> DerivedWorld {
             )
             .await
             .unwrap();
-        caller
-            .store_summary_embedding(TenantId(tenant), summary, &rng.unit())
-            .await
-            .unwrap();
-        caller
-            .store_community_embedding(TenantId(tenant), community, &rng.unit())
-            .await
-            .unwrap();
+        embed_gaps(&caller, Some(TenantId(tenant)), &scope, 23).await;
         summaries.insert((tenant, scope.clone()), summary.0);
-        communities.insert((tenant, scope.clone()), community.0);
         nodes.insert((tenant, scope), node);
     }
     let support_node = nodes[&(w.t1, "support".to_owned())];
-    // A second Node in Tenant 1's `support`, with a Summary and no embedding.
-    let (other, _) = store
-        .as_worker(TenantId(w.t1), Scope::new("support"), None)
-        .create_node(
-            &gnomon::NewNode {
-                tenant: Some(TenantId(w.t1)),
-                scope: Scope::new("support"),
-                kind: gnomon::ROOT_NODE_KIND.into(),
-            },
-            &gnomon::Patch::new(
-                EpisodeId(w.t1_support),
-                gnomon::ValidTime::UNKNOWN,
-                support::erasure::values(json!({ "name": "plain" })),
-            ),
-        )
-        .await
-        .unwrap();
-    let unembedded = store
-        .as_worker(TenantId(w.t1), Scope::new("support"), None)
-        .write_summary(
-            TenantId(w.t1),
-            &gnomon::NewSummary {
-                scope: Scope::new("support"),
-                node: other,
-                content: "plain prose".into(),
-                as_of_valid: "2024-01-01T00:00:00Z".parse().unwrap(),
-                citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_support))],
-            },
-        )
-        .await
-        .unwrap();
     DerivedWorld {
         support_summary: summaries[&(w.t1, "support".to_owned())],
-        unembedded_summary: unembedded.0,
         billing_summary: summaries[&(w.t1, "billing".to_owned())],
-        billing_community: communities[&(w.t1, "billing".to_owned())],
         other_tenant_summary: summaries[&(w.t2, "support".to_owned())],
         support_node,
         w,
     }
 }
 
-async fn derived_search_rows(db: &TestDb) -> Vec<String> {
-    let tables: Vec<String> = DERIVED_SEARCH_TABLES
-        .iter()
-        .map(|t| t.to_string())
-        .collect();
+async fn search_text_rows(db: &TestDb) -> Vec<String> {
+    let tables: Vec<String> = SEARCH_TEXT_TABLES.iter().map(|t| t.to_string()).collect();
     support::erasure::rows_of(&db.admin().await, &tables).await
 }
 
@@ -6420,31 +6475,62 @@ fn search_sql(query_vector: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_caller_reads_only_its_own_tenants_and_scopes_summary_search_rows_and_searches_only_them()
-{
+async fn a_direct_read_of_a_search_text_table_by_a_caller_of_another_tenant_or_scope_returns_no_row()
+ {
+    // Every source, its token rows and its vector are there to read, so a
+    // row the policies let through is seen. Each read names the rows of one
+    // Tenant and Scope past the caller's own, as a caller who knows them
+    // would.
+    let dw = derived_world().await;
+    let w = &dw.w;
+    let admin = w.db.admin().await;
+    for (table, what) in [
+        ("search_text", "version_id is not null"),
+        ("search_text", "summary_id is not null"),
+        ("search_text", "community_id is not null"),
+        ("search_text", "q is not null"),
+        ("search_token", "true"),
+        ("embedding", "true"),
+    ] {
+        let sql = format!(
+            "select count(*) from gnomon.{table} where tenant_id = $1 and scope = $2 and {what}"
+        );
+        for (tenant, scope) in [(w.t1, "support"), (w.t1, "billing"), (w.t2, "support")] {
+            let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
+                &[(&tenant, Type::UUID), (&scope, Type::TEXT)];
+            let there: i64 = admin.query_typed(&sql, params).await.unwrap()[0].get(0);
+            assert!(there > 0, "{sql}: nothing to read of {tenant} {scope}");
+            for role in [USER, WORKER] {
+                for (claimed, scopes) in [
+                    (w.t1, &["support"][..]),
+                    (w.t1, &["billing"][..]),
+                    (w.t2, &["support"][..]),
+                    (w.t2, &["billing"][..]),
+                    (w.t1, &[][..]),
+                ] {
+                    let mut client = w.db.login().await;
+                    let tx = as_caller(&mut client, role, &claims(claimed, scopes)).await;
+                    let seen: i64 = tx.query_typed(&sql, params).await.unwrap()[0].get(0);
+                    let own = claimed == tenant && scopes.contains(&scope);
+                    assert_eq!(
+                        seen,
+                        if own { there } else { 0 },
+                        "{role} of {claimed} {scopes:?}: {sql} of {tenant} {scope}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_caller_searches_only_its_own_tenants_and_scopes_versions_summaries_and_communities() {
     let dw = derived_world().await;
     let w = &dw.w;
     let search = search_sql(&sql_vector());
     for role in [USER, WORKER] {
         let mut client = w.db.login().await;
         let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
-        for table in DERIVED_SEARCH_TABLES {
-            let seen: Vec<(Uuid, String)> = tx
-                .query_typed(
-                    &format!("select distinct tenant_id, scope from gnomon.{table}"),
-                    &[],
-                )
-                .await
-                .unwrap()
-                .iter()
-                .map(|r| (r.get(0), r.get(1)))
-                .collect();
-            assert_eq!(
-                seen,
-                vec![(w.t1, "support".to_owned())],
-                "{role} read gnomon.{table}"
-            );
-        }
         // Search finds Versions, Summaries and Communities of the caller's
         // own Scope only, and nothing when it names the other Tenant.
         for (tenant, expected) in [(w.t1, vec!["support".to_owned()]), (w.t2, vec![])] {
@@ -6466,71 +6552,78 @@ async fn a_caller_reads_only_its_own_tenants_and_scopes_summary_search_rows_and_
 }
 
 #[tokio::test]
-async fn a_caller_cannot_write_the_summary_search_rows_or_forge_an_embedding_of_one() {
+async fn a_caller_cannot_write_the_search_rows_of_a_summary_or_forge_an_embedding_of_one() {
     let dw = derived_world().await;
     let w = &dw.w;
-    let before = derived_search_rows(&w.db).await;
+    let before = search_text_rows(&w.db).await;
     let (t1, t2) = (w.t1, w.t2);
-    let (own, billing, billing_community, other_tenant) = (
+    let (own, billing, other_tenant) = (
         dw.support_summary,
         dw.billing_summary,
-        dw.billing_community,
         dw.other_tenant_summary,
     );
+    let own_hash = sha256(&w.db, "zebra summary support").await;
+    let billing_hash = sha256(&w.db, "zebra summary billing").await;
     let v = sql_vector();
-    let dim = support::vectors::DIM;
-    let embedding_row = |tenant: Uuid, scope: &str, summary: Uuid| {
+    let text = |tenant: Uuid, scope: &str, summary: Uuid| {
         format!(
-            "insert into gnomon.derived_embedding (tenant_id, scope, summary_id, embedding, q,
-                                                   as_of_valid, recorded_from, recorded_to)
-             values ('{tenant}', '{scope}', '{summary}', gnomon.embedding_vector({v}),
-                     repeat('1', {dim})::bit({dim}), '-infinity', '-infinity', 'infinity')"
+            "insert into gnomon.search_text (tenant_id, scope, summary_id, words, text_hash,
+                                             valid_from, valid_to, recorded_from, recorded_to)
+             values ('{tenant}', '{scope}', '{summary}', 1, repeat('ab', 32), '-infinity',
+                     'infinity', '-infinity', 'infinity')"
         )
     };
-    let attempts = [
-        // Token rows, in the caller's own Scope, another Scope and another
-        // Tenant: callers hold no INSERT.
+    let token = |tenant: Uuid, scope: &str, summary: Uuid| {
         format!(
-            "insert into gnomon.derived_search_token (tenant_id, scope, token, summary_id, tf, dl)
-             values ('{t1}', 'support', 'forged', '{own}', 1, 1)"
-        ),
+            "insert into gnomon.search_token (tenant_id, scope, token, text_id, tf, dl)
+             values ('{tenant}', '{scope}', 'forged', '{summary}', 1, 1)"
+        )
+    };
+    let vector = |tenant: Uuid, scope: &str, hash: &str| {
         format!(
-            "insert into gnomon.derived_search_token (tenant_id, scope, token, summary_id, tf, dl)
-             values ('{t1}', 'billing', 'forged', '{billing}', 1, 1)"
-        ),
-        format!(
-            "insert into gnomon.derived_search_token (tenant_id, scope, token, summary_id, tf, dl)
-             values ('{t2}', 'support', 'forged', '{other_tenant}', 1, 1)"
-        ),
-        "update gnomon.derived_search_token set tf = tf + 1".to_owned(),
-        "delete from gnomon.derived_search_token".to_owned(),
-        "truncate gnomon.derived_search_token".to_owned(),
-        // An embedding row of another Scope's or Tenant's Summary, and of the
-        // caller's own Summary in another Scope.
-        embedding_row(t1, "billing", billing),
-        embedding_row(t2, "support", other_tenant),
-        embedding_row(t1, "support", billing),
+            "insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
+             values ('{tenant}', '{scope}', '{hash}', gnomon.embedding_vector({v}))"
+        )
+    };
+    // Rows in the caller's own Scope, another Scope and another Tenant, and
+    // a row of the caller's own Scope about another's Summary: callers hold
+    // no INSERT.
+    let mut attempts = vec![];
+    for (tenant, scope, summary) in [
+        (t1, "support", own),
+        (t1, "billing", billing),
+        (t2, "support", other_tenant),
+        (t1, "support", billing),
+    ] {
+        attempts.push(text(tenant, scope, summary));
+        attempts.push(token(tenant, scope, summary));
+        attempts.push(vector(tenant, scope, &billing_hash));
+    }
+    attempts.extend([
         // What only the Store derives, and what only Erasure deletes.
-        "update gnomon.derived_embedding set recorded_to = '2001-01-01'".to_owned(),
-        "update gnomon.derived_embedding set q = ~q".to_owned(),
-        "update gnomon.derived_embedding set embedding = embedding".to_owned(),
-        "delete from gnomon.derived_embedding".to_owned(),
-        "truncate gnomon.derived_embedding".to_owned(),
-        // The Store's functions, for another Scope's or Tenant's rows.
-        format!("select gnomon.store_summary_embedding('{t1}', '{billing}', {v})"),
-        format!("select gnomon.store_community_embedding('{t1}', '{billing_community}', {v})"),
-        format!("select gnomon.store_summary_embedding('{t2}', '{other_tenant}', {v})"),
-        format!("select gnomon.store_summary_embedding('{t1}', '{other_tenant}', {v})"),
-        // The function that derives the token rows, called directly, and the
-        // search index trigger attached to a table of the caller's own.
-        format!(
-            "select * from gnomon.derived_text_tokens('{t1}', 'summary', array['{own}'::uuid])"
-        ),
+        "update gnomon.search_token set tf = tf + 1".to_owned(),
+        "update gnomon.search_text set recorded_to = '2001-01-01'".to_owned(),
+        "update gnomon.search_text set q = ~q".to_owned(),
+        format!("update gnomon.search_text set text_hash = '{billing_hash}'"),
+        format!("update gnomon.search_text set summary_id = '{billing}'"),
+        "update gnomon.embedding set embedding = embedding".to_owned(),
+        // The Store's function, for another Scope's or Tenant's text.
+        format!("select gnomon.store_embedding('{t1}', 'billing', '{billing_hash}', {v})"),
+        format!("select gnomon.store_embedding('{t1}', 'support', '{billing_hash}', {v})"),
+        format!("select gnomon.store_embedding('{t2}', 'support', '{own_hash}', {v})"),
+        // The functions that write and delete the rows, called directly, and
+        // the search index trigger attached to a table of the caller's own.
+        format!("select gnomon.index_search_text('{t1}', 'summary', array['{own}'::uuid], true)"),
+        format!("select gnomon.delete_search_texts('{t1}', array['{own}'::uuid])"),
         "create temp table mine (id uuid, tenant_id uuid);
          create trigger mine after insert on mine referencing new table as changed
            for each statement execute function gnomon.maintain_search_index()"
             .to_owned(),
-    ];
+    ]);
+    for table in SEARCH_TEXT_TABLES {
+        attempts.push(format!("delete from gnomon.{table}"));
+        attempts.push(format!("truncate gnomon.{table} cascade"));
+    }
     for role in [USER, WORKER] {
         for sql in &attempts {
             let through_a_trigger = format!(
@@ -6554,192 +6647,27 @@ async fn a_caller_cannot_write_the_summary_search_rows_or_forge_an_embedding_of_
             }
         }
     }
-    assert_eq!(derived_search_rows(&w.db).await, before);
+    assert_eq!(search_text_rows(&w.db).await, before);
 
-    // An embedding row the writer role inserts for a Summary holds the bits
-    // of its own vector and the Summary's time columns, whatever the insert
-    // supplied.
-    let mut client = w.db.admin().await;
-    let tx = as_writer(&mut client, &claims(t1, &["support"])).await;
-    tx.batch_execute(&embedding_row(t1, "support", dw.unembedded_summary))
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    let admin = w.db.admin().await;
-    let ext: String = admin
-        .query_typed(
-            "select n.nspname::text from pg_extension e
-             join pg_namespace n on n.oid = e.extnamespace where e.extname = 'vector'",
-            &[],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
-    let dim = support::vectors::DIM;
-    let row = admin
-        .query_typed(
-            &format!(
-                "select d.q = {}.binary_quantize(d.embedding)::bit({dim}),
-                        d.as_of_valid = s.as_of_valid, d.recorded_from = s.recorded_from,
-                        d.recorded_to = s.recorded_to
-                 from gnomon.derived_embedding d
-                 join gnomon.summary s on s.id = d.summary_id
-                 where d.summary_id = $1",
-                support::quote_ident(&ext)
-            ),
-            &[(&dw.unembedded_summary, Type::UUID)],
-        )
-        .await
-        .unwrap();
-    let (bits, valid, from, to): (bool, bool, bool, bool) =
-        (row[0].get(0), row[0].get(1), row[0].get(2), row[0].get(3));
-    assert!(bits, "the bits are those of the caller's own vector");
-    assert!(valid && from && to, "the time columns are the Summary's");
-}
-
-#[tokio::test]
-async fn callers_hold_only_select_on_the_summary_token_rows_and_their_embeddings_and_the_writer_inserts_embeddings()
- {
-    let w = world().await;
-    let admin = w.db.admin().await;
-    for (table, writer, definer) in [
-        (
-            "gnomon.derived_search_token",
-            vec![],
-            vec!["SELECT", "INSERT", "DELETE"],
-        ),
-        ("gnomon.derived_embedding", vec!["SELECT", "INSERT"], vec![]),
-    ] {
-        for role in [
-            USER,
-            WORKER,
-            support::LOGIN_ROLE,
-            "gnomon_writer",
-            "gnomon_definer",
-            "gnomon_eraser",
-        ] {
-            let privileges: Vec<String> = admin
+    // The helper that gives a source's text, which callers run for the gap
+    // listing, reads as the caller.
+    for role in [USER, WORKER] {
+        let mut client = w.db.login().await;
+        let tx = as_caller(&mut client, role, &claims(t1, &["support"])).await;
+        let ids = [own, billing, other_tenant];
+        for (tenant, expected) in [(t1, vec!["zebra summary support".to_owned()]), (t2, vec![])] {
+            let texts: Vec<String> = tx
                 .query_typed(
-                    "select p from unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE',
-                                              'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p
-                     where has_table_privilege($1, $2::regclass, p)
-                     union all
-                     select 'UPDATE (' || a.attname || ')'
-                     from pg_attribute a
-                     where a.attrelid = $2::regclass and a.attnum > 0 and not a.attisdropped
-                       and has_column_privilege($1, a.attrelid, a.attnum, 'UPDATE')",
-                    &[(&role, Type::TEXT), (&table, Type::TEXT)],
+                    "select embed_text from gnomon.search_texts($1, 'summary', $2)",
+                    &[(&tenant, Type::UUID), (&&ids[..], Type::UUID_ARRAY)],
                 )
                 .await
                 .unwrap()
                 .iter()
                 .map(|r| r.get(0))
                 .collect();
-            let expected = match role {
-                r if r == support::LOGIN_ROLE => vec![],
-                "gnomon_definer" => definer.clone(),
-                "gnomon_eraser" => vec!["SELECT", "DELETE"],
-                "gnomon_writer" => writer.clone(),
-                _ => vec!["SELECT"],
-            };
-            assert_eq!(privileges, expected, "{role} on {table}");
+            assert_eq!(texts, expected, "{role} read the texts of {tenant}");
         }
-    }
-    // Callers reach Search through its functions, and no caller runs the
-    // functions that derive the token rows or an embedding row's bits.
-    for (function, callers_may) in [
-        (
-            "gnomon.search(uuid, text, real[], timestamptz, timestamptz, uuid[], integer, \
-          double precision, double precision, double precision, double precision, \
-          double precision, integer)",
-            true,
-        ),
-        ("gnomon.store_summary_embedding(uuid, uuid, real[])", true),
-        ("gnomon.store_community_embedding(uuid, uuid, real[])", true),
-        (
-            "gnomon.search_neighbourhood(uuid, uuid[], integer, timestamptz, timestamptz, integer)",
-            true,
-        ),
-        ("gnomon.derived_text_tokens(uuid, text, uuid[])", false),
-        ("gnomon.derived_embedding_derive()", false),
-        ("gnomon.maintain_search_index()", false),
-    ] {
-        for role in [USER, WORKER] {
-            let may: bool = admin
-                .query_typed(
-                    "select has_function_privilege($1, $2, 'EXECUTE')",
-                    &[(&role, Type::TEXT), (&function, Type::TEXT)],
-                )
-                .await
-                .unwrap()[0]
-                .get(0);
-            assert_eq!(may, callers_may, "{role} may execute {function}");
-        }
-    }
-    // The search index trigger is still the one definer that writes the
-    // search tables, owned by the definer role.
-    let owner: String = admin
-        .query_typed(
-            "select p.proowner::regrole::text from pg_proc p
-             where p.oid = 'gnomon.maintain_search_index()'::regprocedure and p.prosecdef",
-            &[],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
-    assert_eq!(owner, "gnomon_definer");
-    // The callers' only policy is a read of their Tenant and Scopes, and the
-    // writer inserts embeddings only in a Scope it may write. The definer
-    // writes the token rows in the caller's Scopes and has no policy on the
-    // embeddings, and the eraser reads and deletes both in every Scope of the
-    // Tenant.
-    for table in DERIVED_SEARCH_TABLES {
-        let policies: Vec<(String, Vec<String>, String)> = admin
-            .query_typed(
-                "select policyname::text, array(select r::text from unnest(roles) r order by 1),
-                        cmd::text
-                 from pg_policies
-                 where schemaname = 'gnomon' and tablename = $1 order by 1",
-                &[(table, Type::TEXT)],
-            )
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
-            .collect();
-        let embeddings = *table == "derived_embedding";
-        let mut readers = vec!["authenticated".to_owned(), "gnomon_worker".to_owned()];
-        if embeddings {
-            readers.push("gnomon_writer".to_owned());
-        }
-        let mut expected = vec![];
-        if !embeddings {
-            expected.push((
-                format!("{table}_definer"),
-                vec!["gnomon_definer".to_owned()],
-                "ALL".to_owned(),
-            ));
-        }
-        expected.extend([
-            (
-                format!("{table}_eraser"),
-                vec!["gnomon_eraser".to_owned()],
-                "ALL".to_owned(),
-            ),
-            (
-                format!("{table}_tenant_scope"),
-                readers,
-                "SELECT".to_owned(),
-            ),
-        ]);
-        if embeddings {
-            expected.push((
-                format!("{table}_writer_insert"),
-                vec!["gnomon_writer".to_owned()],
-                "INSERT".to_owned(),
-            ));
-        }
-        assert_eq!(policies, expected, "gnomon.{table}");
     }
 }
 
@@ -7060,7 +6988,8 @@ async fn storing_a_sentence_writes_no_version_and_changes_no_recorded_time() {
     assert_eq!(versions().await, before);
 }
 
-/// The quantized rows and full vectors of a Tenant's Scope, read past RLS.
+/// The search texts of a Tenant's Scope that have the hash of a full vector
+/// and bits, and its full vectors, read past RLS.
 async fn scope_embedding_rows(
     db: &TestDb,
     tenant: Uuid,
@@ -7082,8 +7011,8 @@ async fn scope_embedding_rows(
     };
     (
         read(
-            "select version_id || ' ' || text_hash from gnomon.embedding_bit
-             where tenant_id = $1 and scope = $2 order by 1",
+            "select id || ' ' || text_hash from gnomon.search_text
+             where tenant_id = $1 and scope = $2 and q is not null order by 1",
         )
         .await,
         read(
@@ -7104,16 +7033,7 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
     let mut rng = support::vectors::Rng::new(260);
     let vector = rng.unit();
     let text = "Its own Sentence.";
-    let hash: String =
-        w.db.admin()
-            .await
-            .query_typed(
-                "select gnomon.sentence_text_hash($1)",
-                &[(&text, Type::TEXT)],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
+    let hash = sha256(&w.db, text).await;
     // The same text, embedded with the same vector, in Tenant one's support
     // and billing and in Tenant two's support.
     for (t, scope, version) in [
@@ -7127,7 +7047,7 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
             .await
             .unwrap();
         caller
-            .store_embedding(TenantId(t), gnomon::VersionId(version), &hash, &vector)
+            .store_embedding(TenantId(t), &Scope::new(scope), &hash, &vector)
             .await
             .unwrap();
     }
@@ -7137,7 +7057,7 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
 
     for role in [USER, WORKER] {
         // A caller deletes no embedding row itself, its own Scope's included.
-        for table in ["embedding", "embedding_bit"] {
+        for table in ["embedding", "search_text"] {
             let mut client = w.db.login().await;
             let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
             let r = tx
@@ -7147,8 +7067,10 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
         }
         let mut client = w.db.login().await;
         let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
-        let r = tx.execute_typed("truncate gnomon.embedding_bit", &[]).await;
-        assert_refused(r, &format!("{role} truncating gnomon.embedding_bit"));
+        let r = tx
+            .execute_typed("truncate gnomon.search_text cascade", &[])
+            .await;
+        assert_refused(r, &format!("{role} truncating gnomon.search_text"));
 
         // Replacing its Sentence removes the old text's embedding, in the
         // same transaction, and only its own.
@@ -7166,7 +7088,8 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
         .unwrap();
         let left: i64 = tx
             .query_typed(
-                "select (select count(*) from gnomon.embedding_bit where version_id = $1)
+                "select (select count(*) from gnomon.search_text
+                         where version_id = $1 and (q is not null or text_hash = $2))
                       + (select count(*) from gnomon.embedding where text_hash = $2)",
                 &[(&s.e.e1_open, Type::UUID), (&hash, Type::TEXT)],
             )
@@ -7176,7 +7099,7 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
         assert_eq!(left, 0, "{role} still sees the old text's embedding");
         let hits = tx
             .query_typed(
-                "select version_id from gnomon.search_vector($1, $2, now(), null, 10)",
+                "select id from gnomon.search_vector($1, $2, now(), null, 10)",
                 &[(&w.t1, Type::UUID), (&vector, Type::FLOAT4_ARRAY)],
             )
             .await
@@ -7215,7 +7138,8 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
     support::erasure::assert_no_unused_full_vector(&admin).await;
 }
 
-const LIST_GAPS: &str = "select kind, id from gnomon.list_gaps($1, $2, null, null, null, 1000)";
+const LIST_GAPS: &str = "select kind, id, text_hash, embed_text
+     from gnomon.list_gaps($1, $2, null, null, null, 1000)";
 
 /// Every ID of a row of a Tenant's Scope that a gap can name: its Versions,
 /// Nodes, Summaries and Communities, read past RLS.
@@ -7283,6 +7207,22 @@ async fn the_gap_listing_names_only_the_callers_tenant_and_scope() {
     );
     assert!(!ids_in(&w.db, t2, "support").await.is_empty());
     let support_ids = ids_in(&w.db, t1, "support").await;
+    // The hashes of the texts to embed and of the names of support alone.
+    let support_hashes: std::collections::HashSet<String> =
+        w.db.admin()
+            .await
+            .query_typed(
+                "select text_hash from gnomon.search_text
+                 where tenant_id = $1 and scope = 'support' and text_hash is not null
+                 union select text_hash from gnomon.node_name
+                 where tenant_id = $1 and scope = 'support'",
+                &[(&t1, Type::UUID)],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
 
     for role in [USER, WORKER] {
         let mut listings = Vec::new();
@@ -7293,12 +7233,28 @@ async fn the_gap_listing_names_only_the_callers_tenant_and_scope() {
                 .query_typed(LIST_GAPS, &[(&t1, Type::UUID), (&"support", Type::TEXT)])
                 .await
                 .unwrap();
-            let listed: Vec<(String, Uuid)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+            type Listed = (String, Option<Uuid>, Option<String>, Option<String>);
+            let listed: Vec<Listed> = rows
+                .iter()
+                .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+                .collect();
             assert!(!listed.is_empty(), "{role} {scopes:?} listed nothing");
-            for (kind, id) in &listed {
+            assert!(listed.iter().any(|g| g.0 == "embedding"), "{listed:?}");
+            for (kind, id, hash, text) in &listed {
+                // A missing embedding names its text alone, with the hash of
+                // that text, and every other gap its ID alone.
+                let known = match (kind.as_str(), id, hash, text) {
+                    ("embedding", None, Some(hash), Some(text)) => {
+                        assert_eq!(hash, &sha256(&w.db, text).await);
+                        support_hashes.contains(hash)
+                    }
+                    (_, Some(id), None, None) if kind != "embedding" => support_ids.contains(id),
+                    _ => false,
+                };
                 assert!(
-                    support_ids.contains(id),
-                    "{role} {scopes:?} listed a {kind} gap {id} outside Tenant one's support"
+                    known,
+                    "{role} {scopes:?} listed a {kind} gap {id:?} {text:?} outside Tenant one's \
+                     support"
                 );
             }
             listings.push(listed);
@@ -7351,9 +7307,17 @@ async fn the_gap_listing_names_only_the_callers_tenant_and_scope() {
             Some(&SqlState::INVALID_PARAMETER_VALUE),
             "{role}: a page token of no kind"
         );
-        // A token of an embedding's kind names its text's hash, and one of
-        // another kind names none.
-        for (kind, hash) in [("node_embedding", None), ("sentence", Some("ab"))] {
+        // A token of a missing embedding names its text's hash and no ID, and
+        // one of another kind its ID and no hash.
+        let id = Some(s.e.e1_open);
+        for (kind, id, hash) in [
+            ("embedding", None, None),
+            ("embedding", id, None),
+            ("embedding", id, Some("ab")),
+            ("sentence", id, Some("ab")),
+            ("sentence", None, Some("ab")),
+            ("sentence", None, None),
+        ] {
             let mut client = w.db.login().await;
             let tx = as_caller(&mut client, role, &claims(t1, &["support"])).await;
             let r = tx
@@ -7362,7 +7326,7 @@ async fn the_gap_listing_names_only_the_callers_tenant_and_scope() {
                     &[
                         (&t1, Type::UUID),
                         (&kind, Type::TEXT),
-                        (&s.e.e1_open, Type::UUID),
+                        (&id, Type::UUID),
                         (&hash, Type::TEXT),
                     ],
                 )
@@ -7370,7 +7334,7 @@ async fn the_gap_listing_names_only_the_callers_tenant_and_scope() {
             assert_eq!(
                 r.unwrap_err().code(),
                 Some(&SqlState::INVALID_PARAMETER_VALUE),
-                "{role}: a {kind} token with hash {hash:?}"
+                "{role}: a {kind} token with ID {id:?} and hash {hash:?}"
             );
         }
     }
@@ -7420,7 +7384,7 @@ async fn the_writer_inserts_a_sentence_and_changes_only_its_text_and_store_sente
             ],
             "{role}'s column privileges on gnomon.sentence"
         );
-        for table in ["embedding", "embedding_bit"] {
+        for table in ["embedding", "search_text"] {
             let deletes: bool = admin
                 .query_typed(
                     "select has_table_privilege($1, ('gnomon.' || $2)::regclass, 'DELETE')

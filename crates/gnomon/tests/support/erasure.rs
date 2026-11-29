@@ -689,8 +689,8 @@ pub async fn assert_no_residue(admin: &Client, residue: &Residue<'_>) {
     assert_no_unused_full_vector(admin).await;
     let gone = [residue.versions, residue.recomputed].concat();
     for table in tables_derived_from_version_text(admin).await {
-        if table == SEARCH_TOKEN {
-            assert_tokens_derived_anew(admin, residue).await;
+        if table == SEARCH_TEXT {
+            assert_search_texts_derived_anew(admin, residue).await;
             continue;
         }
         if table == NAME_ROWS {
@@ -718,27 +718,18 @@ pub async fn assert_no_residue(admin: &Client, residue: &Residue<'_>) {
 /// checks it instead.
 pub const FULL_VECTORS: &str = "embedding";
 
-/// Checks, past RLS, that every full vector left is of a text some row of
-/// its Scope still uses: a quantized row of a Version, a Version's text, a
-/// Sentence, or a name or Alias of a Node Version. A full vector of erased
-/// text has none of them, unless a surviving Version, Sentence or name holds
-/// the same text.
+/// Checks, past RLS, that every full vector left is used by a row of its
+/// Scope: a search text or a name with its bits.
 pub async fn assert_no_unused_full_vector(admin: &Client) {
     let unused: Vec<String> = admin
         .query_typed(
             "select format('%s %s', e.scope, e.text_hash) from gnomon.embedding e
-             where not exists (select from gnomon.embedding_bit b
-                               where b.tenant_id = e.tenant_id and b.scope = e.scope
-                                 and b.text_hash = e.text_hash)
-               and not exists (select from gnomon.version v
-                               where v.tenant_id = e.tenant_id and v.scope = e.scope
-                                 and v.text_hash = e.text_hash)
-               and not exists (select from gnomon.sentence s
-                               where s.tenant_id = e.tenant_id and s.scope = e.scope
-                                 and gnomon.sentence_text_hash(s.sentence) = e.text_hash)
+             where not exists (select from gnomon.search_text t
+                               where t.tenant_id = e.tenant_id and t.scope = e.scope
+                                 and t.text_hash = e.text_hash and t.q is not null)
                and not exists (select from gnomon.node_name n
                                where n.tenant_id = e.tenant_id and n.scope = e.scope
-                                 and n.text_hash = e.text_hash)
+                                 and n.text_hash = e.text_hash and n.q is not null)
              order by 1",
             &[],
         )
@@ -749,13 +740,13 @@ pub async fn assert_no_unused_full_vector(admin: &Client) {
         .collect();
     assert!(
         unused.is_empty(),
-        "gnomon.embedding holds full vectors of text no row uses: {unused:?}"
+        "gnomon.embedding holds full vectors no row uses: {unused:?}"
     );
 }
 
-/// The token table of full-text Search (`0004_search.sql`), whose rows the
-/// Store derives from each Version's text.
-pub const SEARCH_TOKEN: &str = "search_token";
+/// The search texts (`0004_search.sql`), whose rows and token rows the Store
+/// derives from each source's text.
+pub const SEARCH_TEXT: &str = "search_text";
 
 /// The name table of Resolution (`0004_search.sql`), whose rows the Store
 /// derives from each Node Version's name and Aliases.
@@ -812,46 +803,68 @@ pub const BM25_COUNT_TABLES: &[&str] = &[
     "search_count_delta",
 ];
 
-/// The token rows an Erasure leaves: none of a Version it deleted, and for
-/// each recomputed Version that survives, exactly the rows its text as it
-/// stands now gives, so none holds a word only the erased text held.
-async fn assert_tokens_derived_anew(admin: &Client, residue: &Residue<'_>) {
-    let n: i64 = admin
-        .query_typed(
-            "select count(*) from gnomon.search_token where version_id = any($1)",
-            &[(&residue.versions, Type::UUID_ARRAY)],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
-    assert_eq!(
-        n, 0,
-        "gnomon.search_token still holds rows of erased Versions"
-    );
-    let stale: Vec<String> = admin
-        .query_typed(
-            "with kept as (
-               select tenant_id, scope, token, version_id, tf, dl
-               from gnomon.search_token where version_id = any($1)),
-             anew as (
-               select t.* from gnomon.version v
-               cross join lateral gnomon.search_text_tokens(v.tenant_id, array[v.id]) t
-               where v.id = any($1))
-             select format('%s %s', version_id, token)
-             from ((table kept except table anew) union all (table anew except table kept)) d
-             order by 1",
-            &[(&residue.recomputed, Type::UUID_ARRAY)],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
-    assert!(
-        stale.is_empty(),
-        "gnomon.search_token holds rows of recomputed Versions not derived from their text \
-         as it stands: {stale:?}"
-    );
+/// The search texts and token rows an Erasure leaves: none of a Version it
+/// deleted, and for each recomputed Version that survives, exactly those its
+/// text as it stands now gives, so none holds a word or the hash of a text
+/// only the erased rows held.
+async fn assert_search_texts_derived_anew(admin: &Client, residue: &Residue<'_>) {
+    for (table, column) in [("search_text", "id"), ("search_token", "text_id")] {
+        let n: i64 = admin
+            .query_typed(
+                &format!("select count(*) from gnomon.{table} where {column} = any($1)"),
+                &[(&residue.versions, Type::UUID_ARRAY)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(n, 0, "gnomon.{table} still holds rows of erased Versions");
+    }
+    for (what, kept, anew) in [
+        (
+            "gnomon.search_text",
+            "select id, words::text, text_hash, valid_from, valid_to, recorded_from, recorded_to
+             from gnomon.search_text where id = any($1)",
+            "select v.id,
+                    (select coalesce(sum(cardinality(u.positions)), 0) from unnest(t.words) u)::text,
+                    encode(sha256(convert_to(t.embed_text, 'UTF8')), 'hex'),
+                    v.valid_from, v.valid_to, v.recorded_from, v.recorded_to
+             from gnomon.version v
+             cross join lateral gnomon.search_texts(v.tenant_id, 'version', array[v.id]) t
+             where v.id = any($1)",
+        ),
+        (
+            "gnomon.search_token",
+            "select text_id, token, tf, dl from gnomon.search_token where text_id = any($1)",
+            "select v.id, u.lexeme, cardinality(u.positions),
+                    (sum(cardinality(u.positions)) over (partition by v.id))::integer
+             from gnomon.version v
+             cross join lateral gnomon.search_texts(v.tenant_id, 'version', array[v.id]) t
+             cross join lateral unnest(t.words) u
+             where v.id = any($1)",
+        ),
+    ] {
+        let stale: Vec<String> = admin
+            .query_typed(
+                &format!(
+                    "with kept as ({kept}), anew as ({anew})
+                     select d::text
+                     from ((table kept except table anew) union all
+                           (table anew except table kept)) d
+                     order by 1"
+                ),
+                &[(&residue.recomputed, Type::UUID_ARRAY)],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "{what} holds rows of recomputed Versions not derived from their text as it \
+             stands: {stale:?}"
+        );
+    }
 }
 
 /// Checks that the BM25 counts, read past RLS, are those the token rows give
@@ -870,9 +883,7 @@ pub async fn assert_search_counts_match_the_token_rows(admin: &Client) {
             "select format('%s %s', tenant_id, scope), token, versions
              from gnomon.search_token_frequency",
             "select format('%s %s', tenant_id, scope), token, count(*)
-             from (select tenant_id, scope, token from gnomon.search_token
-                   union all
-                   select tenant_id, scope, token from gnomon.derived_search_token) t
+             from gnomon.search_token
              group by tenant_id, scope, token",
             "the document frequencies",
         ),
@@ -880,12 +891,17 @@ pub async fn assert_search_counts_match_the_token_rows(admin: &Client) {
             "select format('%s %s', tenant_id, scope), versions::text, words
              from gnomon.search_scope_length",
             "select format('%s %s', tenant_id, scope), count(*)::text, sum(dl)::bigint
-             from (select distinct tenant_id, scope, version_id, dl from gnomon.search_token
-                   union all
-                   select distinct tenant_id, scope, derived_id, dl
-                   from gnomon.derived_search_token) d
+             from (select distinct tenant_id, scope, text_id, dl from gnomon.search_token) d
              group by tenant_id, scope",
             "the Scope totals",
+        ),
+        (
+            "select format('%s %s', tenant_id, scope), versions::text, words
+             from gnomon.search_scope_length",
+            "select format('%s %s', tenant_id, scope), count(*)::text, sum(words)::bigint
+             from gnomon.search_text where words > 0
+             group by tenant_id, scope",
+            "the Scope totals, from the search texts",
         ),
     ] {
         let read = |sql: &'static str| async move {

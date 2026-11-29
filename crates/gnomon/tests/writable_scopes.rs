@@ -62,11 +62,9 @@ struct ReadOnly {
     episode: EpisodeId,
     account: NodeId,
     account_version: VersionId,
-    account_hash: String,
     company: NodeId,
     edge: EdgeId,
     edge_version: VersionId,
-    summary: gnomon::SummaryId,
     community: gnomon::CommunityId,
     /// An Episode and a company of `SCOPE`, which the restricted caller may
     /// write.
@@ -96,11 +94,12 @@ async fn read_only() -> ReadOnly {
         .await;
     let both = w.seeing(&[SCOPE, READ_ONLY]);
     let now = AsOf::current(at(2025, 1, 1));
-    let account_read = both
+    let account_version = both
         .read_node(w.tenant, account, now)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .id;
     let edge_version = both
         .read_edge(w.tenant, edge, now)
         .await
@@ -108,7 +107,7 @@ async fn read_only() -> ReadOnly {
         .unwrap()
         .id;
     let worker = w.worker_in(READ_ONLY);
-    let summary = worker
+    worker
         .write_summary(
             w.tenant,
             &NewSummary {
@@ -153,12 +152,10 @@ async fn read_only() -> ReadOnly {
     ReadOnly {
         episode,
         account,
-        account_version: account_read.id,
-        account_hash: account_read.text_hash,
+        account_version,
         company,
         edge,
         edge_version,
-        summary,
         community,
         writable_episode,
         writable_company,
@@ -444,30 +441,19 @@ async fn every_write_function_refuses_a_scope_the_caller_may_only_read() {
             .await,
         "writing a Community",
     );
-    assert_read_only(
-        caller
-            .store_embedding(t, r.account_version, &r.account_hash, &rng.unit())
-            .await,
-        "storing a Version's embedding",
-    );
-    assert_read_only(
-        caller
-            .store_name_embedding(t, r.company, "Acme", &rng.unit())
-            .await,
-        "storing a name's embedding",
-    );
-    assert_read_only(
-        caller
-            .store_summary_embedding(t, r.summary, &rng.unit())
-            .await,
-        "storing a Summary's embedding",
-    );
-    assert_read_only(
-        caller
-            .store_community_embedding(t, r.community, &rng.unit())
-            .await,
-        "storing a Community's embedding",
-    );
+    for text in [
+        "Acme",
+        "An account on the gold plan.",
+        "Acme and its account.",
+    ] {
+        let hash = support::vectors::text_hash(&r.w, text).await;
+        assert_read_only(
+            caller
+                .store_embedding(t, &Scope::new(READ_ONLY), &hash, &rng.unit())
+                .await,
+            "storing an embedding",
+        );
+    }
     assert_read_only(
         caller
             .store_sentence(t, r.edge_version, "The account owns a share of Acme.")

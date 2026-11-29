@@ -1,9 +1,9 @@
 //! Seam 1 for the gap listing (`0004_search.sql`): for one Scope, what
 //! `maintain` repairs. That is the Edge Versions without a Sentence, the
-//! search texts without an embedding, and the Nodes and Communities without
-//! a current Summary, through the Rust core's Store API against real
-//! Postgres. The listing is paged by key, in one order on every call. The
-//! adversarial cases live in sql_boundary.rs.
+//! texts without an embedding, each listed once with its hash and itself, and
+//! the Nodes and Communities without a current Summary, through the Rust
+//! core's Store API against real Postgres. The listing is paged by key, in
+//! one order on every call. The adversarial cases live in sql_boundary.rs.
 
 mod support;
 
@@ -15,7 +15,7 @@ use gnomon::{
 };
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
-use support::vectors::{Rng, sentence_hash};
+use support::vectors::{Rng, embed_text, text_hash};
 use tokio_postgres::types::Type;
 use uuid::Uuid;
 
@@ -43,7 +43,7 @@ async fn gaps(w: &World) -> Vec<Gap> {
 }
 
 /// The order the listing promises: by kind, in the order of [`kind_rank`],
-/// then by ID and hash within a kind.
+/// then by ID, or by hash for the missing embeddings, which have no ID.
 fn assert_ordered(gaps: &[Gap]) {
     let keys: Vec<(usize, Uuid, String)> = gaps.iter().map(key).collect();
     for pair in keys.windows(2) {
@@ -54,58 +54,51 @@ fn assert_ordered(gaps: &[Gap]) {
 fn kind_rank(g: &Gap) -> usize {
     match g {
         Gap::Sentence { .. } => 0,
-        Gap::SentenceEmbedding { .. } => 1,
-        Gap::NodeEmbedding { .. } => 2,
-        Gap::NameEmbedding { .. } => 3,
-        Gap::SummaryEmbedding { .. } => 4,
-        Gap::CommunityEmbedding { .. } => 5,
-        Gap::Summary { .. } => 6,
-        Gap::Community { .. } => 7,
+        Gap::Embedding { .. } => 1,
+        Gap::Summary { .. } => 2,
+        Gap::Community { .. } => 3,
     }
 }
 
 fn key(g: &Gap) -> (usize, Uuid, String) {
     let (id, hash) = match g {
         Gap::Sentence { version, .. } => (version.0, String::new()),
-        Gap::SentenceEmbedding {
-            version, text_hash, ..
-        }
-        | Gap::NodeEmbedding {
-            version, text_hash, ..
-        } => (version.0, text_hash.clone()),
-        Gap::NameEmbedding {
-            node, text_hash, ..
-        } => (node.0, text_hash.clone()),
-        Gap::SummaryEmbedding { summary, .. } => (summary.0, String::new()),
-        Gap::CommunityEmbedding { community } | Gap::Community { community } => {
-            (community.0, String::new())
-        }
+        Gap::Embedding { text_hash, .. } => (Uuid::nil(), text_hash.clone()),
         Gap::Summary { node } => (node.0, String::new()),
+        Gap::Community { community } => (community.0, String::new()),
     };
     (kind_rank(g), id, hash)
+}
+
+/// The gap of `text`'s missing embedding.
+async fn embedding(w: &World, text: &str) -> Gap {
+    Gap::Embedding {
+        text_hash: text_hash(w, text).await,
+        text: text.into(),
+    }
+}
+
+/// The gaps of the missing embeddings of `texts`.
+async fn embeddings(w: &World, texts: &[&str]) -> Vec<Gap> {
+    let mut out = vec![];
+    for text in texts {
+        out.push(embedding(w, text).await);
+    }
+    out
 }
 
 fn set(gaps: Vec<Gap>) -> HashSet<Gap> {
     gaps.into_iter().collect()
 }
 
-async fn node_version(w: &World, node: NodeId) -> (VersionId, String) {
-    let v = w.read(node, at(2024, 6, 1)).await.unwrap();
-    (v.id, v.text_hash)
-}
-
-async fn name_hash(w: &World, name: &str) -> String {
-    sentence_hash(w, name).await
-}
-
-async fn summary(w: &World, node: NodeId, episode: EpisodeId) -> gnomon::SummaryId {
+async fn summary(w: &World, node: NodeId, content: &str, episode: EpisodeId) -> gnomon::SummaryId {
     w.caller()
         .write_summary(
             w.tenant,
             &NewSummary {
                 scope: Scope::new(SCOPE),
                 node,
-                content: "A summary.".into(),
+                content: content.into(),
                 as_of_valid: at(2024, 6, 1),
                 citations: vec![DerivedCitation::of(episode)],
             },
@@ -156,38 +149,17 @@ async fn each_kind_of_gap_is_listed_until_it_is_repaired() {
         .edge(ada, acme, f, ValidTime::UNKNOWN, json!({ "share": 7 }))
         .await;
     let edge_version = w.current_edge_version(owns, at(2024, 6, 1)).await;
-    let (ada_version, ada_hash) = node_version(&w, ada).await;
-    let (acme_version, acme_hash) = node_version(&w, acme).await;
-    let name = |node: NodeId, text: &str, hash: String| Gap::NameEmbedding {
-        node,
-        text_hash: hash,
-        name: text.into(),
-    };
+    let summaries = [Gap::Summary { node: ada }, Gap::Summary { node: acme }];
 
-    assert_eq!(
-        set(gaps(&w).await),
-        set(vec![
-            Gap::Sentence {
-                version: edge_version,
-                edge: owns
-            },
-            Gap::NodeEmbedding {
-                version: ada_version,
-                node: ada,
-                text_hash: ada_hash.clone()
-            },
-            Gap::NodeEmbedding {
-                version: acme_version,
-                node: acme,
-                text_hash: acme_hash.clone()
-            },
-            name(ada, "Ada", name_hash(&w, "Ada").await),
-            name(acme, "Acme", name_hash(&w, "Acme").await),
-            name(acme, "ACME Corp", name_hash(&w, "ACME Corp").await),
-            Gap::Summary { node: ada },
-            Gap::Summary { node: acme },
-        ])
-    );
+    // Ada's text is her name, one text, and Acme's is its name and Alias.
+    // The Edge Version has no text to embed yet.
+    let mut expected = embeddings(&w, &["Ada", "Acme", "ACME Corp", "Acme\nACME Corp"]).await;
+    expected.push(Gap::Sentence {
+        version: edge_version,
+        edge: owns,
+    });
+    expected.extend(summaries.clone());
+    assert_eq!(set(gaps(&w).await), set(expected));
 
     // The Sentence is stored, and its embedding is missing next.
     let sentence = "Ada holds seven percent of Acme";
@@ -195,70 +167,25 @@ async fn each_kind_of_gap_is_listed_until_it_is_repaired() {
         .store_sentence(w.tenant, edge_version, sentence)
         .await
         .unwrap();
-    let hash = sentence_hash(&w, sentence).await;
-    let listed = gaps(&w).await;
-    assert!(!listed.iter().any(|g| matches!(g, Gap::Sentence { .. })));
-    assert!(listed.contains(&Gap::SentenceEmbedding {
-        version: edge_version,
-        edge: owns,
-        text_hash: hash.clone(),
-        sentence: sentence.into(),
-    }));
-    // An embedding of the Edge Version's values does not fill it: once the
-    // Sentence exists, the Version is embedded by the Sentence.
-    let values_hash = w
-        .caller()
-        .read_edge(w.tenant, owns, AsOf::current(at(2024, 6, 1)))
-        .await
-        .unwrap()
-        .unwrap()
-        .text_hash;
-    w.caller()
-        .store_embedding(w.tenant, edge_version, &values_hash, &rng.unit())
-        .await
-        .unwrap();
-    assert!(
-        gaps(&w)
-            .await
-            .iter()
-            .any(|g| matches!(g, Gap::SentenceEmbedding { .. }))
-    );
-    w.caller()
-        .store_embedding(w.tenant, edge_version, &hash, &rng.unit())
-        .await
-        .unwrap();
-    assert!(
-        !gaps(&w)
-            .await
-            .iter()
-            .any(|g| matches!(g, Gap::SentenceEmbedding { .. }))
-    );
+    let mut expected = embeddings(
+        &w,
+        &["Ada", "Acme", "ACME Corp", "Acme\nACME Corp", sentence],
+    )
+    .await;
+    expected.extend(summaries.clone());
+    assert_eq!(set(gaps(&w).await), set(expected));
 
-    // The Node Versions' texts and the names, one at a time.
-    w.caller()
-        .store_embedding(w.tenant, ada_version, &ada_hash, &rng.unit())
-        .await
-        .unwrap();
-    w.caller()
-        .store_embedding(w.tenant, acme_version, &acme_hash, &rng.unit())
-        .await
-        .unwrap();
-    for (node, text) in [(ada, "Ada"), (acme, "Acme"), (acme, "ACME Corp")] {
-        w.caller()
-            .store_name_embedding(w.tenant, node, text, &rng.unit())
-            .await
-            .unwrap();
+    // Each embedding fills its own gap.
+    let texts = [sentence, "Acme\nACME Corp", "Ada", "ACME Corp", "Acme"];
+    for (i, text) in texts.iter().enumerate() {
+        embed_text(&w, SCOPE, text, &rng.unit()).await.unwrap();
+        let mut expected = embeddings(&w, &texts[i + 1..]).await;
+        expected.extend(summaries.clone());
+        assert_eq!(set(gaps(&w).await), set(expected), "after {text:?}");
     }
-    assert_eq!(
-        set(gaps(&w).await),
-        set(vec![
-            Gap::Summary { node: ada },
-            Gap::Summary { node: acme }
-        ])
-    );
 
-    // A rename: the new Version and the new name lack embeddings, and the
-    // name the Version replaced is no longer current, so it is not a gap.
+    // A rename: the new Version and the new name are one text. The name the
+    // Version replaced is no longer current.
     let g = w.episode(at(2024, 2, 1), None).await;
     w.write(
         ada,
@@ -267,110 +194,106 @@ async fn each_kind_of_gap_is_listed_until_it_is_repaired() {
         json!({ "name": "Ada Lovelace" }),
     )
     .await;
-    let (renamed, renamed_hash) = node_version(&w, ada).await;
-    assert_eq!(
-        set(gaps(&w).await),
-        set(vec![
-            Gap::NodeEmbedding {
-                version: renamed,
-                node: ada,
-                text_hash: renamed_hash.clone()
-            },
-            name(ada, "Ada Lovelace", name_hash(&w, "Ada Lovelace").await),
-            Gap::Summary { node: ada },
-            Gap::Summary { node: acme },
-        ])
-    );
-    w.caller()
-        .store_embedding(w.tenant, renamed, &renamed_hash, &rng.unit())
-        .await
-        .unwrap();
-    w.caller()
-        .store_name_embedding(w.tenant, ada, "Ada Lovelace", &rng.unit())
+    let mut expected = embeddings(&w, &["Ada Lovelace"]).await;
+    expected.extend(summaries.clone());
+    assert_eq!(set(gaps(&w).await), set(expected));
+    embed_text(&w, SCOPE, "Ada Lovelace", &rng.unit())
         .await
         .unwrap();
 
     // A Summary, then its embedding.
-    let s = summary(&w, ada, f).await;
+    summary(&w, ada, "Ada's Summary.", f).await;
     assert_eq!(
         set(gaps(&w).await),
         set(vec![
-            Gap::SummaryEmbedding {
-                summary: s,
-                node: ada
-            },
+            embedding(&w, "Ada's Summary.").await,
             Gap::Summary { node: acme },
         ])
     );
-    w.caller()
-        .store_summary_embedding(w.tenant, s, &rng.unit())
+    embed_text(&w, SCOPE, "Ada's Summary.", &rng.unit())
         .await
         .unwrap();
-    let t = summary(&w, acme, f).await;
-    w.caller()
-        .store_summary_embedding(w.tenant, t, &rng.unit())
+    summary(&w, acme, "Acme's Summary.", f).await;
+    embed_text(&w, SCOPE, "Acme's Summary.", &rng.unit())
         .await
         .unwrap();
 
     // A Community, then its embedding.
-    let c = community(&w, vec![], vec![ada, acme], f).await;
-    assert_eq!(
-        gaps(&w).await,
-        vec![Gap::CommunityEmbedding { community: c }]
-    );
-    w.caller()
-        .store_community_embedding(w.tenant, c, &rng.unit())
+    community(&w, vec![], vec![ada, acme], f).await;
+    assert_eq!(gaps(&w).await, vec![embedding(&w, "A group.").await]);
+    embed_text(&w, SCOPE, "A group.", &rng.unit())
         .await
         .unwrap();
     assert_eq!(gaps(&w).await, vec![]);
 
-    // A regenerated Summary closes the old one, which keeps its embedding;
-    // only the new one is missing.
-    let s2 = summary(&w, ada, g).await;
+    // A regenerated Summary closes the old one, which keeps its embedding.
+    // Only the new text is missing, and none is when the text is the same.
+    summary(&w, ada, "Ada's new Summary.", g).await;
     assert_eq!(
         gaps(&w).await,
-        vec![Gap::SummaryEmbedding {
-            summary: s2,
-            node: ada
-        }]
+        vec![embedding(&w, "Ada's new Summary.").await]
+    );
+    summary(&w, ada, "Ada's Summary.", g).await;
+    assert_eq!(
+        gaps(&w).await,
+        vec![embedding(&w, "Ada's new Summary.").await],
+        "a closed Summary without its embedding stays a gap"
     );
 }
 
 #[tokio::test]
-async fn two_nodes_with_one_name_are_each_listed_and_one_embedding_fills_both() {
+async fn a_replaced_name_is_no_gap_though_its_text_may_still_be_stored() {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
-    let first = w
-        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+    let ada = w
+        .node(
+            "account",
+            f,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Ada", "aliases": ["Countess"] }),
+        )
         .await;
-    let second = w
-        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+    w.write(ada, f, ValidTime::UNKNOWN, json!({ "aliases": [] }))
         .await;
-    let names = |gaps: Vec<Gap>| -> Vec<Gap> {
+    // The Alias is in no current name. The closed Version's text, its name
+    // and Alias, stays a gap.
+    let texts = |gaps: Vec<Gap>| -> HashSet<String> {
         gaps.into_iter()
-            .filter(|g| matches!(g, Gap::NameEmbedding { .. }))
+            .filter_map(|g| match g {
+                Gap::Embedding { text, .. } => Some(text),
+                _ => None,
+            })
             .collect()
     };
-    let hash = name_hash(&w, "Acme").await;
-    let mut expected = vec![
-        Gap::NameEmbedding {
-            node: first,
-            text_hash: hash.clone(),
-            name: "Acme".into(),
-        },
-        Gap::NameEmbedding {
-            node: second,
-            text_hash: hash,
-            name: "Acme".into(),
-        },
-    ];
-    expected.sort_by_key(key);
-    assert_eq!(names(gaps(&w).await), expected);
-    w.caller()
-        .store_name_embedding(w.tenant, first, "Acme", &Rng::new(3).unit())
+    assert_eq!(
+        texts(gaps(&w).await),
+        HashSet::from(["Ada".to_owned(), "Ada\nCountess".to_owned()])
+    );
+    // A page read before the write may still name it, and storing it is no
+    // error: a row of the Scope has the text.
+    embed_text(&w, SCOPE, "Countess", &Rng::new(4).unit())
         .await
         .unwrap();
-    assert_eq!(names(gaps(&w).await), vec![]);
+}
+
+#[tokio::test]
+async fn two_nodes_with_one_name_are_one_gap_and_one_embedding_fills_both() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    for _ in 0..2 {
+        w.node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+            .await;
+    }
+    let missing = |gaps: Vec<Gap>| -> Vec<Gap> {
+        gaps.into_iter()
+            .filter(|g| matches!(g, Gap::Embedding { .. }))
+            .collect()
+    };
+    assert_eq!(missing(gaps(&w).await), vec![embedding(&w, "Acme").await]);
+    embed_text(&w, SCOPE, "Acme", &Rng::new(3).unit())
+        .await
+        .unwrap();
+    assert_eq!(missing(gaps(&w).await), vec![]);
 }
 
 #[tokio::test]
@@ -390,7 +313,7 @@ async fn a_node_with_no_current_version_needs_no_summary() {
     assert_eq!(summaries(gaps(&w).await), vec![Gap::Summary { node: ada }]);
     // Retracted, the Node holds no current Version, and nothing is
     // summarised.
-    let (version, _) = node_version(&w, ada).await;
+    let version = w.read(ada, at(2024, 6, 1)).await.unwrap().id;
     w.caller()
         .retract_node_version(
             w.tenant,
@@ -522,21 +445,16 @@ async fn erasing_an_episode_puts_the_edge_versions_it_recomputes_back_in_the_lis
             .store_sentence(w.tenant, *v, &sentence)
             .await
             .unwrap();
-        w.caller()
-            .store_embedding(
-                w.tenant,
-                *v,
-                &sentence_hash(&w, &sentence).await,
-                &rng.unit(),
-            )
-            .await
-            .unwrap();
+        embed_text(&w, SCOPE, &sentence, &rng.unit()).await.unwrap();
     }
+    // The Edge's gaps: its Versions without a Sentence, and a Sentence
+    // without an embedding. The Nodes' names are gaps of their own.
     let of_edge = |gaps: Vec<Gap>| -> Vec<Gap> {
         gaps.into_iter()
-            .filter(|g| {
-                matches!(g, Gap::Sentence { edge, .. } | Gap::SentenceEmbedding { edge, .. }
-                         if *edge == owns)
+            .filter(|g| match g {
+                Gap::Sentence { edge, .. } => *edge == owns,
+                Gap::Embedding { text, .. } => text.starts_with("Ada holds"),
+                _ => false,
             })
             .collect()
     };
@@ -563,22 +481,16 @@ async fn erasing_an_episode_puts_the_edge_versions_it_recomputes_back_in_the_lis
     expected.sort_by_key(key);
     assert_eq!(of_edge(gaps(&w).await), expected);
 
-    // Repaired, each needs its embedding, then nothing.
+    // Repaired with one text, they need its one embedding, then nothing.
+    let sentence = "Ada holds forty percent of Acme";
     for v in &after {
         w.caller()
-            .store_sentence(w.tenant, *v, "Ada holds forty percent of Acme")
+            .store_sentence(w.tenant, *v, sentence)
             .await
             .unwrap();
     }
-    let hash = sentence_hash(&w, "Ada holds forty percent of Acme").await;
-    assert_eq!(of_edge(gaps(&w).await).len(), after.len());
-    let vector = rng.unit();
-    for v in &after {
-        w.caller()
-            .store_embedding(w.tenant, *v, &hash, &vector)
-            .await
-            .unwrap();
-    }
+    assert_eq!(of_edge(gaps(&w).await), vec![embedding(&w, sentence).await]);
+    embed_text(&w, SCOPE, sentence, &rng.unit()).await.unwrap();
     assert_eq!(of_edge(gaps(&w).await), vec![]);
 }
 
@@ -597,13 +509,11 @@ async fn a_refinement_version_has_no_sentence_and_is_listed_until_one_is_stored(
         .await;
     let first = w.current_edge_version(owns, at(2024, 6, 1)).await;
     let sentence = "Ada holds seven percent of Acme";
-    let hash = sentence_hash(&w, sentence).await;
     w.caller()
         .store_sentence(w.tenant, first, sentence)
         .await
         .unwrap();
-    w.caller()
-        .store_embedding(w.tenant, first, &hash, &Rng::new(5).unit())
+    embed_text(&w, SCOPE, sentence, &Rng::new(5).unit())
         .await
         .unwrap();
 
@@ -628,9 +538,10 @@ async fn a_refinement_version_has_no_sentence_and_is_listed_until_one_is_stored(
     let refined = outcome.opened[0];
     let of_edge = |gaps: Vec<Gap>| -> Vec<Gap> {
         gaps.into_iter()
-            .filter(|g| {
-                matches!(g, Gap::Sentence { edge, .. } | Gap::SentenceEmbedding { edge, .. }
-                         if *edge == owns)
+            .filter(|g| match g {
+                Gap::Sentence { edge, .. } => *edge == owns,
+                Gap::Embedding { text, .. } => text == sentence,
+                _ => false,
             })
             .collect()
     };
@@ -645,30 +556,17 @@ async fn a_refinement_version_has_no_sentence_and_is_listed_until_one_is_stored(
     );
     assert_eq!(w.sentence_of(first).await.as_deref(), Some(sentence));
 
-    // The Pipeline stores it again, and the same text reuses the full
-    // vector, whatever the call passes.
+    // The Pipeline stores it again, and the same text takes the stored full
+    // vector when it is written, so it is no gap.
     w.caller()
         .store_sentence(w.tenant, refined, sentence)
-        .await
-        .unwrap();
-    assert_eq!(
-        of_edge(gaps(&w).await),
-        vec![Gap::SentenceEmbedding {
-            version: refined,
-            edge: owns,
-            text_hash: hash.clone(),
-            sentence: sentence.into()
-        }]
-    );
-    w.caller()
-        .store_embedding(w.tenant, refined, &hash, &Rng::new(6).unit())
         .await
         .unwrap();
     assert_eq!(of_edge(gaps(&w).await), vec![]);
 }
 
-/// Nodes named `n0`, `n1`, ... in the World's Scope, each a NodeEmbedding,
-/// a NameEmbedding and a Summary gap.
+/// Nodes named `n0`, `n1`, ... in the World's Scope, each a Summary gap and,
+/// with its name as its text, one Embedding gap.
 async fn named_nodes(w: &World, episode: EpisodeId, from: usize, count: usize) -> Vec<NodeId> {
     let mut out = Vec::new();
     for i in from..from + count {
@@ -696,10 +594,10 @@ async fn the_listing_pages_by_key_in_one_order_on_every_call() {
         w.edge(hub, node, f, ValidTime::UNKNOWN, json!({})).await;
     }
     let full = gaps(&w).await;
-    assert_eq!(full.len(), 4 + 3 * 6, "{full:?}");
+    assert_eq!(full.len(), 4 + 2 * 6, "{full:?}");
     assert_eq!(gaps(&w).await, full, "the same order on every call");
 
-    for limit in [1, 3, 4, 19, 50] {
+    for limit in [1, 3, 4, 13, 16, 50] {
         let mut paged = Vec::new();
         let mut after = None;
         let mut pages = 0;
@@ -730,6 +628,53 @@ async fn the_listing_pages_by_key_in_one_order_on_every_call() {
             pages <= full.len() / limit as usize + 1,
             "limit {limit}: {pages} pages"
         );
+    }
+}
+
+#[tokio::test]
+async fn the_listing_reads_the_text_of_each_gap_on_the_page_by_key() {
+    // 4,000 names, each also its Version's whole text, and 4,000 Summaries
+    // have no embedding. The page itself reads each table at most once. Then
+    // each gap's text must be one lookup by key in the name rows, and one
+    // more in the search texts when it is no name, with nested loops on and
+    // off. A join would read each table once for the whole page.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    let (limit, summaries) = (50_i32, "like '%gamma%'");
+    for (table, lookups) in [
+        ("gnomon.node_name", "count(*)".to_owned()),
+        (
+            "gnomon.search_text",
+            format!("count(*) filter (where embed_text {summaries})"),
+        ),
+    ] {
+        let call = format!(
+            "select {lookups} from gnomon.list_gaps($1, $2, null, null, null, $3)
+             where kind = 'embedding'"
+        );
+        let reads = support::texts::reads_of_call(
+            &w,
+            table,
+            &call,
+            &[
+                (&w.tenant.0, Type::UUID),
+                (&SCOPE, Type::TEXT),
+                (&limit, Type::INT4),
+            ],
+        )
+        .await;
+        for (setting, r, lookups) in reads {
+            assert!(
+                lookups > 1,
+                "with {setting:?}, {lookups} gaps need a lookup"
+            );
+            let page_reads = r.sequential_scans + r.index_scans - lookups;
+            assert!(
+                r.sequential_scans <= 1 && page_reads == 1,
+                "with {setting:?}, the listing read {table} by {r:?}, where one read for the \
+                 page and {lookups} lookups by key are the plan"
+            );
+        }
     }
 }
 
@@ -795,29 +740,12 @@ async fn repair(w: &World, g: &Gap, rng: &mut Rng, episode: EpisodeId) {
             .store_sentence(w.tenant, *version, "A Sentence.")
             .await
             .unwrap(),
-        Gap::SentenceEmbedding {
-            version, text_hash, ..
-        }
-        | Gap::NodeEmbedding {
-            version, text_hash, ..
-        } => c
-            .store_embedding(w.tenant, *version, text_hash, &rng.unit())
-            .await
-            .unwrap(),
-        Gap::NameEmbedding { node, name, .. } => c
-            .store_name_embedding(w.tenant, *node, name, &rng.unit())
-            .await
-            .unwrap(),
-        Gap::SummaryEmbedding { summary, .. } => c
-            .store_summary_embedding(w.tenant, *summary, &rng.unit())
-            .await
-            .unwrap(),
-        Gap::CommunityEmbedding { community } => c
-            .store_community_embedding(w.tenant, *community, &rng.unit())
+        Gap::Embedding { text_hash, .. } => c
+            .store_embedding(w.tenant, &Scope::new(SCOPE), text_hash, &rng.unit())
             .await
             .unwrap(),
         Gap::Summary { node } => {
-            summary(w, *node, episode).await;
+            summary(w, *node, &format!("Summary of {}", node.0), episode).await;
         }
         Gap::Community { .. } => unreachable!("no Community gap here"),
     }
@@ -841,8 +769,7 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
     // An Edge of billing from its Node to support's, so it has every kind of
     // gap there, a Summary and a Community among them.
     w.edge_in("billing", cy, globex, billing, json!({})).await;
-    let s = w
-        .worker_in("billing")
+    w.worker_in("billing")
         .write_summary(
             w.tenant,
             &NewSummary {
@@ -855,8 +782,7 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
         )
         .await
         .unwrap();
-    let c = w
-        .worker_in("billing")
+    w.worker_in("billing")
         .write_community(
             w.tenant,
             &NewCommunity {
@@ -894,31 +820,46 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
             .iter()
             .map(|r| r.get(0))
             .collect();
-    for g in &support_gaps {
-        assert!(
-            !in_billing.contains(&key(g).1),
-            "support listed billing's {g:?}"
-        );
+    assert_eq!(
+        set(support_gaps.clone()),
+        HashSet::from([
+            embedding(&w, "Ada").await,
+            Gap::Summary {
+                node: support_gaps
+                    .iter()
+                    .find_map(|g| match g {
+                        Gap::Summary { node } => Some(*node),
+                        _ => None,
+                    })
+                    .unwrap()
+            }
+        ])
+    );
+    let ids = |gaps: &[Gap]| -> Vec<Uuid> {
+        gaps.iter()
+            .filter(|g| !matches!(g, Gap::Embedding { .. }))
+            .map(|g| key(g).1)
+            .collect()
+    };
+    for id in ids(&support_gaps) {
+        assert!(!in_billing.contains(&id), "support listed billing's {id}");
     }
-    for expected in [
-        Gap::Summary { node: globex },
-        Gap::SummaryEmbedding {
-            summary: s,
-            node: cy,
-        },
-        Gap::CommunityEmbedding { community: c },
-    ] {
-        assert!(billing_gaps.contains(&expected), "{expected:?}");
+    for id in ids(&billing_gaps) {
+        assert!(in_billing.contains(&id), "billing listed {id}");
     }
-    for g in &billing_gaps {
-        assert!(in_billing.contains(&key(g).1), "billing listed {g:?}");
+    // Cy has a Summary, so only Globex lacks one.
+    let mut expected = embeddings(&w, &["Cy", "Globex", "Cy.", "Cy and Globex."]).await;
+    expected.push(Gap::Summary { node: globex });
+    for expected in &expected {
+        assert!(billing_gaps.contains(expected), "{expected:?}");
     }
     let kinds: HashSet<usize> = billing_gaps.iter().map(kind_rank).collect();
     assert_eq!(
         kinds.len(),
-        6,
-        "billing has every kind but two: {billing_gaps:?}"
+        3,
+        "billing has every kind but one: {billing_gaps:?}"
     );
+    assert_eq!(billing_gaps.len(), expected.len() + 1);
 }
 
 #[tokio::test]

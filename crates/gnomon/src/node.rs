@@ -250,10 +250,6 @@ pub struct NodeVersion {
     /// this Version's imprecise bounds, so that the Version may not yet have
     /// held (ADR-0008).
     pub uncertain: bool,
-    /// The hash of the Version's text. Versions with the same text share it,
-    /// so a Refinement shares the earlier Version's and needs no new
-    /// embedding.
-    pub text_hash: String,
     /// The rule that chose this Version's values. A change to a Kind's rule
     /// leaves it as it was (ADR-0007).
     pub merge_rule: MergeRule,

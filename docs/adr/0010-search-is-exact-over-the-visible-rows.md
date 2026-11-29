@@ -7,10 +7,10 @@ status: accepted
 The Store's Search returns candidates from three branches, each an invoker function under RLS at the As-of instants: vectors, full text and graph neighbourhood. It fuses them with reciprocal rank fusion, and the Pipeline reranks the fused list with its reranker model.
 
 - The vector branch is exact over the rows the caller can see.
-  - Each Version has a `bit` row from `binary_quantize`, carrying the four time columns, in a covering B-tree on `(tenant_id, scope)`.
-  - The full vector is stored once per distinct text, keyed by a hash of that text.
-  - The top 400 by bit distance are re-ranked at full precision.
-- The full-text branch reads a token table maintained by trigger in the write's transaction, through a B-tree on leakproof equality. Its BM25 counts are kept per Scope and summed over the caller's allowed Scopes.
+  - Each Node Version, Edge Version, Summary and Community has one search text row (#86), described below. It holds the `bit` form of its text's vector, from `binary_quantize`, and the four time columns, in a covering B-tree on `(tenant_id, scope)`.
+  - The full vector is stored once for each distinct text in a Scope, keyed by a hash of that text. Versions, Summaries, Communities, and Node names and Aliases share it.
+  - The top 400 by bit distance are re-ranked at full precision. They are one pool of candidates across Versions, Summaries and Communities, which therefore compete for its places.
+- The full-text branch reads a token table maintained by trigger in the write's transaction, through a B-tree on leakproof equality. One token table covers every search text. Its BM25 counts are kept per Scope and summed over the caller's allowed Scopes.
 - The full-text branch bounds the work it spends on common words. This is planned, not built (#87).
   - It prunes by max-score first. A word's BM25 contribution is at most its idf times (k1 + 1), so a text that holds only common words is skipped when that bound is below the k-th score so far. The top k is identical to unpruned BM25.
   - Before scoring, it sums the document frequencies of the query words over the caller's allowed Scopes. If more than M token rows would be read, it falls back to a cutoff: it drops each word that is in more than X% of the caller's visible texts. If every query word is above X, it keeps the rarest one.
@@ -27,6 +27,8 @@ We chose this because, under RLS, only a leakproof condition can be an index con
 - A `SECURITY DEFINER` full-text function using GIN. A definer owned by the tables' owner or by a `BYPASSRLS` role escapes row-level security, so its own Tenant check would be the only barrier between Tenants on that call. A definer that stays under row-level security, as gnomon's do (ADR-0009), gains nothing: `@@` is not leakproof, so it still cannot be an index condition.
 - BM25 statistics per Tenant. Ranking would reveal how often a term appears in Scopes the caller cannot read.
 - An embedding per Node with a time filter. A past read would rank a Node by what it says now.
+- One set of token tables, vector tables and functions for Versions and another for Summaries and Communities. This is what #86 replaced. Each had its own pool of 400 candidates, so the one pool can order vector results differently.
+- A pool of candidates for each source. It keeps each source's recall apart, at the cost of one scan and one re-rank for each.
 - `halfvec`. Measured no faster than full vectors, at 7.1 GB more storage.
 - A document-frequency cutoff alone, with no max-score pruning. It is simple and bounded, but it changes ranking for every query that holds a common word, including questions whose rare words would have decided the top k.
 - Scoring only the rarest N query words. It is bounded, and it changes ranking for long queries.
@@ -57,12 +59,38 @@ We chose this because, under RLS, only a leakproof condition can be an index con
   - Their weights are set per query.
 - Under RLS the planner estimates one row for every scan, so join shapes flip on small differences. The re-rank is pinned to primary-key probes. Unpinned, it scanned every full vector in the visible set: 660 ms against 96 ms.
 - The full-text branch is pinned to lookups by key too (#122). `CODING_STANDARDS.md` makes this the rule for SQL read functions.
-  - It reads the token rows of each query word by one lookup, for Versions and for Summaries and Communities, and so does Resolution's full-text half.
-  - It takes the scored Versions best first, Version ID breaking a tie, looks each one up by key, checks it at the As-of instants, and stops once the limit is visible.
+  - It reads the token rows of each query word by one lookup, and so does Resolution's full-text half.
+  - It takes the scored texts best first, ID breaking a tie, looks each one up by key, checks it at the As-of instants, and stops once the limit is visible.
   - Joined instead, the planner took 49 scored rows for 2,868 and hashed them against a sequential scan of 111,346 Versions: 90 of 91 ms. The planner expects 1,000 query words, so the `analyze` sample decided between reading every Summary token row and lookups by key: on identical data at 50,000 visible rows, 9 of 14 samples gave the read of all 433,121 rows, about 197 ms, against about 16 ms.
   - The known cost, accepted: the early stop looks up every scored Version when almost none is visible at the As-of instants. With no matching Version visible, a common word took 348 ms at 50,000 visible rows and 1.7 s at 200,000, against 9 ms and 35 ms joined. With about 1% of the Node Versions visible it was no slower than the join.
-- Search and Resolution's full-text half run with JIT off: `gnomon.search`, `search_full_text_branch`, `search_full_text`, `search_full_text_derived`, `search_query_words` and `resolve_full_text` each set it (#122). At 200,000 visible rows the full-text branch's plan cost made JIT inline and optimise it: 218 ms against 3.6 ms without. Resolution's full-text half took 444 ms against 1.7 ms for a rare name word. JIT was not the cause of the slow join above: 72.6 ms with it and 72.7 ms without. The Supabase image ships no JIT library.
+- Search and Resolution's full-text half run with JIT off: `gnomon.search`, `search_full_text` and `resolve_full_text` each set it (#122, and #86 for the functions as they are now). At 200,000 visible rows the full-text branch's plan cost made JIT inline and optimise it: 218 ms against 3.6 ms without. Resolution's full-text half took 444 ms against 1.7 ms for a rare name word. JIT was not the cause of the slow join above: 72.6 ms with it and 72.7 ms without. The Supabase image ships no JIT library.
 - Summing BM25 counts over the allowed Scopes costs more for a caller who holds many Scopes.
+
+## Amendment: search texts and one embedding call (#86)
+
+This replaces the Search tables of #1 and its story 71, which stored an embedding for each Version's search text.
+
+A search text is one searchable text of a Node Version, an Edge Version, a Summary or a Community. It is an implementation name. `gnomon.search_text` holds one row for each.
+
+- The row's ID is its source's, and a foreign key and a check tie it to exactly one Version, Summary or Community. Deleting the source deletes the row, and closing the source closes it. The Valid time of a Summary or a Community runs from its `as_of_valid` to infinity (ADR-0015).
+- It holds the text's length in words, the source's four time columns, the hash of the text to embed, and the bits of that text's vector, which are empty until one is stored. A trigger writes it in the write's own transaction, as it writes the token rows. `0004_search.sql` says how.
+- The totals of a Scope still count only texts that have at least one word.
+
+The Store defines the text to embed, returns it with the gap, and hashes exactly that text (SHA-256 of its UTF-8 bytes).
+
+- A Node Version's text is the string and number values of the properties its Kind marks as searchable, in mark order, one on each line. Before this, the Store hashed all of a Version's properties and never gave the text.
+- An Edge Version's is its Sentence, so it has no embedding gap until it has one. A Summary's or a Community's is its own text, and a name's is the name. A text that is empty or only white space has no gap.
+- A Kind cannot change after registration, so the Store builds the text again from its source and does not store it. The full-text content does not change: an Edge Version still matches on its marked properties too.
+
+`gnomon.store_embedding` is the one call that stores a vector, by Scope and hash.
+
+- It attaches the vector to every search text and name of the Scope with that hash, refuses a hash that nothing in the Scope has, and keeps a vector stored before. A foreign key that carries the Scope, and a trigger that derives the bits, keep a vector out of every other Scope and Tenant.
+- A write attaches a vector that is already stored, with one lookup by key for each row, so a repeated text is not a gap. A race can leave a row without bits. The gap listing then names its text, and the next call attaches the stored vector.
+- The gap listing has one kind for a missing embedding and lists each text once for each Scope.
+- The commit check that refused an unused full vector is now a cleanup. A transaction that stores a vector and then replaces its text commits, and the trigger deletes the vector at the commit if nothing uses it. Refusing would have failed a transaction that regenerates a Summary it has just embedded, which worked when a Summary's vector was in its own row. The trigger refuses to commit when the claims set then do not show the Scope, because it could not check.
+- The known limit: two transactions that overlap, each deleting one of the last two rows that use a full vector, each see the other's row and keep the vector. This was so before #86 too.
+
+The full-text branch's As-of check reads the time columns of the search text row. It was measured on both images at 50,000 visible rows and 200,608 search texts, for 10 results, against a lookup by key in each of the three source tables, and against a lookup of the search text and then of its source. With no text visible, so that every scored text is looked up, a common word took 224 ms at p50, against 320 ms and 438 to 459 ms. At the current belief a rare word took 0.9 ms, against 1.1 to 1.2 ms and 1.2 to 1.3 ms. Common words, questions and long queries with results took about as long in each. In every case measured neither of the others was more than 1% faster at p50, and all three returned the same results. The check keeps the order and the early stop of #122. The only difference in what it finds is at the valid-at instant `infinity`, which no `Timestamp` holds. A Summary's Valid time ends there, so a raw SQL call at that instant finds no Summary or Community, as it found no Version before.
 
 ## Amendment: the vector columns and a change of model (#80)
 
@@ -71,7 +99,8 @@ The vector columns are of type `vector` and the quantized columns `bit varying`,
 A change of embedding model is a migration the consumer writes by hand: add a column, back-fill it with the new model's embeddings, then drop the old column. gnomon ships no files for it. A consumer copies gnomon's files into its own chain, which holds the data, so a model change belongs in that chain. When the dimension changes, the migration needs more than those three steps:
 
 - The new column needs its own dimension check. The checks on the existing columns all call `gnomon.embedding_dimension()`, so they cannot hold two widths at once.
-- The functions that read and write the vectors, such as `gnomon.embedding_vector`, `gnomon.store_embedding` and `gnomon.search_vector`, need replacements that use the new column and its width.
+- The functions that read and write the vectors need replacements that use the new column and its width: `gnomon.embedding_vector`, `gnomon.store_embedding`, `gnomon.search_vector` and `gnomon.resolve_vector`, and the trigger function `gnomon.derive_bits`.
+- The bits need a new column too, on both tables that hold them, `gnomon.search_text` and `gnomon.node_name`, with the covering index of each. The full vectors are all in `gnomon.embedding`, one for each text of a Scope, so the back-fill embeds each text once. `gnomon.search_texts` gives the text of each search text, and `gnomon.node_name` holds each name.
 
-These two points come from reading the schema. Nobody has tried them yet. #86 moves the vectors and rewrites this part of the ADR.
+These points come from reading the schema. Nobody has tried them yet.
 

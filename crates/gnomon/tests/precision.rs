@@ -206,8 +206,7 @@ async fn a_bound_at_the_precision_of_an_instant_is_never_uncertain() {
 }
 
 #[tokio::test]
-async fn stating_an_unknown_start_is_a_refinement_that_keeps_the_text_hash_and_the_old_version_readable()
- {
+async fn stating_an_unknown_start_is_a_refinement_that_keeps_the_old_version_readable() {
     let w = World::new().await;
     let (node, first) = w.node("Acme", ValidTime::UNKNOWN).await;
     let earlier = w
@@ -243,20 +242,6 @@ async fn stating_an_unknown_start_is_a_refinement_that_keeps_the_text_hash_and_t
         now.uncertain,
         "March 15 is inside the month the start names"
     );
-    // The Refinement states no new text: its Version shares the earlier
-    // Version's text hash, so one embedding serves both (ADR-0007).
-    assert_eq!(now.text_hash, earlier.text_hash);
-    assert!(!now.text_hash.is_empty());
-    let other = w.node("Other", ValidTime::UNKNOWN).await.0;
-    let other = w
-        .read(other, AsOf::current(at(2024, 3, 15, 0)))
-        .await
-        .unwrap();
-    assert_ne!(
-        other.text_hash, now.text_hash,
-        "different text, different hash"
-    );
-
     // Before the Refinement the earlier Version is still what gnomon knew:
     // it was incomplete, not wrong, and it is not rewritten.
     let known = outcome.recorded_at - SignedDuration::from_micros(1);

@@ -124,6 +124,11 @@ grant select, insert on gnomon.stage_usage to gnomon_writer;
 grant select, delete on gnomon.stage_usage to gnomon_eraser;
 grant update (calls, input_tokens, output_tokens, cost_usd) on gnomon.stage_usage to gnomon_writer;
 
+grant select on gnomon.search_text to authenticated, gnomon_worker, gnomon_writer;
+grant select, insert, delete on gnomon.search_text to gnomon_definer;
+grant select, delete on gnomon.search_text to gnomon_eraser;
+grant update (q) on gnomon.search_text to gnomon_writer;
+
 grant select on gnomon.search_token to authenticated, gnomon_worker;
 grant select, insert, delete on gnomon.search_token to gnomon_definer;
 grant select, delete on gnomon.search_token to gnomon_eraser;
@@ -140,11 +145,6 @@ grant select, insert, delete, update on gnomon.search_count_delta to gnomon_defi
 grant select on gnomon.embedding to authenticated, gnomon_worker;
 grant select, insert on gnomon.embedding to gnomon_writer;
 grant select, delete on gnomon.embedding to gnomon_definer, gnomon_eraser;
-
-grant select on gnomon.embedding_bit to authenticated, gnomon_worker;
-grant select, insert on gnomon.embedding_bit to gnomon_writer;
-grant select, delete on gnomon.embedding_bit to gnomon_definer, gnomon_eraser;
-grant update (text_hash) on gnomon.embedding_bit to gnomon_writer;
 
 grant select on gnomon.summary to authenticated, gnomon_worker, gnomon_definer;
 grant select, delete on gnomon.summary to gnomon_writer, gnomon_eraser;
@@ -172,14 +172,6 @@ grant select on gnomon.node_name to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.node_name to gnomon_definer;
 grant select, delete on gnomon.node_name to gnomon_eraser;
 grant update (q) on gnomon.node_name to gnomon_writer;
-
-grant select on gnomon.derived_search_token to authenticated, gnomon_worker;
-grant select, insert, delete on gnomon.derived_search_token to gnomon_definer;
-grant select, delete on gnomon.derived_search_token to gnomon_eraser;
-
-grant select on gnomon.derived_embedding to authenticated, gnomon_worker;
-grant select, insert on gnomon.derived_embedding to gnomon_writer;
-grant select, delete on gnomon.derived_embedding to gnomon_eraser;
 
 -- The functions. Callers execute the read functions and the helpers those
 -- call as the invoker, and the write functions, which run as
@@ -335,18 +327,22 @@ grant execute on function gnomon.read_summaries(uuid, uuid, timestamptz, timesta
 grant execute on function gnomon.read_communities(uuid, uuid, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.kind_search(uuid, text)
-  to gnomon_definer;
-grant execute on function gnomon.search_text_tokens(uuid, uuid[])
-  to gnomon_definer;
-grant execute on function gnomon.index_search_text(uuid, uuid[], boolean)
+  to authenticated, gnomon_worker, gnomon_definer;
+grant execute on function gnomon.text_hash(text)
+  to authenticated, gnomon_worker, gnomon_definer;
+grant execute on function gnomon.search_texts(uuid, text, uuid[])
+  to authenticated, gnomon_worker, gnomon_definer;
+grant execute on function gnomon.delete_unused_embeddings(uuid, text[], text[])
+  to gnomon_definer, gnomon_eraser;
+grant execute on function gnomon.delete_search_texts(uuid, uuid[])
+  to gnomon_definer, gnomon_eraser;
+grant execute on function gnomon.index_search_text(uuid, text, uuid[], boolean)
   to gnomon_definer;
 grant execute on function gnomon.search_full_text(uuid, text, timestamptz, timestamptz, integer)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.sentence_text_hash(text)
-  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.embedding_vector(real[])
   to authenticated, gnomon_worker, gnomon_writer;
-grant execute on function gnomon.store_embedding(uuid, uuid, text, real[])
+grant execute on function gnomon.store_embedding(uuid, text, text, real[])
   to authenticated, gnomon_worker;
 grant execute on function gnomon.search_vector(uuid, real[], timestamptz, timestamptz, integer)
   to authenticated, gnomon_worker;
@@ -356,29 +352,9 @@ grant execute on function gnomon.index_node_names(uuid, uuid[])
   to gnomon_definer;
 grant execute on function gnomon.resolve_full_text(uuid, text, timestamptz, integer)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.store_name_embedding(uuid, uuid, text, real[])
-  to authenticated, gnomon_worker;
 grant execute on function gnomon.resolve_vector(uuid, real[], timestamptz, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.resolve(uuid, text, real[], timestamptz, integer)
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.derived_text_tokens(uuid, text, uuid[])
-  to gnomon_definer;
-grant execute on function gnomon.search_query_words(uuid, text)
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.search_full_text_derived(uuid, text, timestamptz, timestamptz, integer)
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.search_full_text_branch(uuid, text, timestamptz, timestamptz, integer)
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.store_derived_embedding(uuid, text, uuid, real[])
-  to gnomon_writer;
-grant execute on function gnomon.store_summary_embedding(uuid, uuid, real[])
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.store_community_embedding(uuid, uuid, real[])
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.search_vector_derived(uuid, real[], timestamptz, timestamptz, integer)
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.search_vector_branch(uuid, real[], timestamptz, timestamptz, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.search_mentions(uuid, uuid[], text[], uuid[], text[], timestamptz, timestamptz)
   to authenticated, gnomon_worker;
@@ -455,7 +431,6 @@ begin
         'correct_node', 'correct_edge', 'state_bound', 'state_edge_bound', 'end_validity',
         'retract_version', 'retract_episode', 'stage_pending', 'claim_stage', 'finish_stage',
         'add_stage_usage', 'write_summary', 'write_community', 'store_embedding',
-        'store_name_embedding', 'store_summary_embedding', 'store_community_embedding',
         'store_sentence'])
   loop
     execute format('alter function %s owner to gnomon_writer', f);

@@ -16,14 +16,14 @@ Every function, invoker and definer, pins a search path that ends in `pg_temp`. 
 
 ## The writer
 
-- Its grants let it insert only the columns a write may choose, so an ID, a Recorded time, a transaction mark and `recorded_by` always take their defaults. It updates only the columns a write changes: a Version's, Summary's or Community's Recorded-time end, a Sentence's text, a stage record's status and usage, and an embedding's text hash and bits.
+- Its grants let it insert only the columns a write may choose, so an ID, a Recorded time, a transaction mark and `recorded_by` always take their defaults. It updates only the columns a write changes: a Version's, Summary's or Community's Recorded-time end, a Sentence's text, a stage record's status and usage, and the bits of a search text or a name row.
 - Its update policies let a committed Version, Summary or Community change only by closing at the start of the current transaction, and let a Version reopen only when this transaction closed it. Its delete policies need `written_in = pg_current_xact_id()`, so it deletes only the rows its own transaction wrote.
 - Each write function checks the Scope first and refuses a read-only one with `insufficient_privilege`, because a policy alone lets an UPDATE or a DELETE change no row without an error (ADR-0005).
 
 ## The definer
 
 - Kind registration and the merge-rule setter are definers because a Kind's rules and its merge rule are the Ontology, which no caller may write directly. Each checks the Tenant against `gnomon.tenant_id()`, and each deployment decides who may execute them.
-- The search index trigger writes Search's token rows and BM25 counts, Resolution's name rows, and the token rows of Summaries and Communities, from the Versions, Sentences, Summaries and Communities a write inserts or deletes (ADR-0010). When a Sentence is stored or replaced, it also deletes the Version's embedding of a text the Version no longer has, and that text's full vector unless another row of the Scope still uses it. It is granted to no role, so no caller can execute it or attach it to a table of its own. It is a definer because an invoker trigger needs callers to hold write privileges on the search tables, and a caller could then write them from a trigger of its own on a temporary table.
+- The search index trigger writes Search's search texts, token rows and BM25 counts, and Resolution's name rows, from the Versions, Sentences, Summaries and Communities a write inserts or deletes (ADR-0010). When a Sentence is replaced, it also deletes the full vector of the old text unless another row of the Scope still uses it. At commit it deletes each full vector the transaction stored that nothing uses. It is granted to no role, so no caller can execute it or attach it to a table of its own. It is a definer because an invoker trigger needs callers to hold write privileges on the search tables, and a caller could then write them from a trigger of its own on a temporary table.
 - `gnomon_definer` holds no write privilege on the Episodes, Versions, Citations, Contributions, statements, bound statements or Episode Retractions. That is a privilege, not a convention: `tests/sql_boundary.rs` checks it, and a change that let the role write one of those tables fails there.
 
 ## The eraser

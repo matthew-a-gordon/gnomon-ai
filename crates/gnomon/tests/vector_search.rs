@@ -1,78 +1,199 @@
-//! Seam 1, the vector branch of Search (ADR-0010): an embedding stored after
-//! the write, and a query embedding at a valid-at and a known-at instant
-//! returning the nearest Versions at full precision, exactly over the rows
-//! the caller can see, through the Rust core's Store API against real
-//! Postgres. The adversarial cases live in sql_boundary.rs.
+//! Seam 1, embeddings and the vector branch of Search (ADR-0010): the one
+//! call that stores an embedding for every row of a Scope with its text, and
+//! a query embedding at a valid-at and a known-at instant finding the nearest
+//! Versions, Summaries and Communities at full precision, exactly over the
+//! rows the caller can see. Everything goes through the Rust core's Store API
+//! against real Postgres, and a search is the one Search call with every
+//! other branch weighted 0. The adversarial cases live in sql_boundary.rs.
 
 mod support;
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, Precision, SearchHit, SearchRequest, SearchWeights,
-    ValidTime, VectorCandidate, Versioned,
+    AsOf, Bound, BoundSide, BoundStatement, DerivedCitation, EpisodeId, Gap, KindOf, Mention,
+    NewCommunity, NewKind, NewNode, NewSummary, NodeId, Patch, Precision, Scope, SearchHit,
+    SearchRequest, ValidTime, VersionId, Versioned,
 };
 use jiff::SignedDuration;
-use serde_json::json;
-use support::erasure::{SCOPE, World, at};
+use serde_json::{Value, json};
+use support::branches::{self, VECTOR};
+use support::erasure::{SCOPE, World, assert_no_unused_full_vector, at, values};
 use support::timestamptz::Timestamptz;
-use support::vectors::{ResultType, Rng, cosine_distance, embed_every_version, sentence_hash};
+use support::vectors::{ResultType, Rng, cosine_distance, embed_every_gap, embed_text, text_hash};
+use tokio_postgres::types::Type;
 
 fn now() -> AsOf {
     AsOf::current(at(2024, 6, 1))
 }
 
+/// An `account` whose only value is its name, which is then its text.
+async fn named(w: &World, episode: EpisodeId, name: &str) -> NodeId {
+    w.node(
+        "account",
+        episode,
+        ValidTime::UNKNOWN,
+        json!({ "name": name }),
+    )
+    .await
+}
+
+/// What a caller finds by vector, nearest first.
+async fn nearest(
+    caller: &gnomon::Caller<'_>,
+    w: &World,
+    query: &[f32],
+    as_of: AsOf,
+) -> Vec<branches::Found> {
+    branches::vector(caller, w.tenant, query, as_of, 10)
+        .await
+        .unwrap()
+}
+
+/// The texts of `scope` with no embedding, as its worker lists them, and
+/// their hashes.
+async fn missing(w: &World, scope: &str) -> Vec<(String, String)> {
+    w.worker_in(scope)
+        .list_gaps(w.tenant, &Scope::new(scope), None, 1000)
+        .await
+        .unwrap()
+        .gaps
+        .into_iter()
+        .filter_map(|g| match g {
+            Gap::Embedding { text_hash, text } => Some((text, text_hash)),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn missing_texts(w: &World, scope: &str) -> Vec<String> {
+    let mut texts: Vec<String> = missing(w, scope).await.into_iter().map(|m| m.0).collect();
+    texts.sort();
+    texts
+}
+
+/// How many rows `sql` counts, past RLS.
+async fn count(w: &World, sql: &str) -> i64 {
+    w.db.admin().await.query_typed(sql, &[]).await.unwrap()[0].get(0)
+}
+
+async fn summary(w: &World, node: NodeId, content: &str, episode: EpisodeId) -> gnomon::SummaryId {
+    w.caller()
+        .write_summary(
+            w.tenant,
+            &NewSummary {
+                scope: Scope::new(SCOPE),
+                node,
+                content: content.into(),
+                as_of_valid: at(2024, 3, 1),
+                citations: vec![DerivedCitation::of(episode)],
+            },
+        )
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
-async fn a_version_is_found_by_its_vector_once_its_embedding_is_stored() {
+async fn a_node_version_is_a_gap_with_its_text_and_found_by_vector_once_the_one_call_stores_it() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
-    let ada = w
-        .node("account", e, ValidTime::UNKNOWN, json!({ "name": "Ada" }))
-        .await;
+    let ada = named(&w, e, "Ada").await;
     let version = w.read(ada, at(2024, 6, 1)).await.unwrap();
     let mut rng = Rng::new(1);
     let embedding = rng.unit();
 
+    // The Version's text and its name are one text, listed once.
+    let listed = missing(&w, SCOPE).await;
+    assert_eq!(listed, vec![("Ada".to_owned(), text_hash(&w, "Ada").await)]);
     assert!(
-        w.caller()
-            .search_vector(w.tenant, &embedding, now(), 10)
-            .await
-            .unwrap()
-            .is_empty(),
+        nearest(&w.caller(), &w, &embedding, now()).await.is_empty(),
         "nothing is found before an embedding is stored"
     );
     w.caller()
-        .store_embedding(w.tenant, version.id, &version.text_hash, &embedding)
+        .store_embedding(w.tenant, &Scope::new(SCOPE), &listed[0].1, &embedding)
         .await
         .unwrap();
+    assert_eq!(missing(&w, SCOPE).await, vec![]);
 
     let query = rng.near(&embedding, 0.3);
-    let found: Vec<VectorCandidate> = w
-        .caller()
-        .search_vector(w.tenant, &query, now(), 10)
-        .await
-        .unwrap();
+    let found = nearest(&w.caller(), &w, &query, now()).await;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].version, version.id);
     assert_eq!(found[0].of, Versioned::Node(ada));
     assert_eq!(found[0].rank, 1);
     let exact = cosine_distance(&query, &embedding);
     assert!(
-        (found[0].distance - exact).abs() < 1e-5,
+        (found[0].value - exact).abs() < 1e-5,
         "the distance is at full precision: {} against {exact}",
-        found[0].distance
+        found[0].value
     );
 }
 
 #[tokio::test]
-async fn versions_with_the_same_text_share_one_full_vector_and_each_has_its_own_quantized_row() {
+async fn a_node_versions_text_is_its_marked_strings_and_numbers_in_mark_order_one_on_each_line() {
+    // `note` marks `tags`, then `detail`, after the name and Aliases every
+    // Node Kind marks. `code` is not marked.
+    let w = World::new().await;
+    w.caller()
+        .register_kind(&NewKind {
+            tenant: Some(w.tenant),
+            name: "note".into(),
+            of: KindOf::Node,
+            parent: None,
+            properties: json!({ "type": "object", "properties": {
+                "code": { "type": "string" },
+                "detail": { "type": "object" },
+                "tags": { "type": "array" },
+            } }),
+            search: vec!["tags".into(), "detail".into()],
+        })
+        .await
+        .unwrap();
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let write = async |v: Value| {
+        w.node("note", e, ValidTime::UNKNOWN, v).await;
+    };
+    // Values inside lists and objects count, in order. Booleans do not.
+    write(json!({
+        "code": "unmarked",
+        "detail": { "a": 1.5, "b": { "c": ["deep", true, 7] } },
+        "tags": ["first", ["nested", 2]],
+        "aliases": ["N"],
+        "name": "Näme",
+    }))
+    .await;
+    // A text that is empty or only white space is no gap, whether it is a
+    // Version's or a name's.
+    write(json!({ "code": "only this" })).await;
+    write(json!({ "name": " \t", "tags": ["\n", ""] })).await;
+
+    let expected = "Näme\nN\nfirst\nnested\n2\n1.5\ndeep\n7";
+    let mut listed = missing(&w, SCOPE).await;
+    listed.sort();
+    let mut want = vec![];
+    for text in ["N", "Näme", expected] {
+        want.push((text.to_owned(), text_hash(&w, text).await));
+    }
+    assert_eq!(listed, want);
+}
+
+#[tokio::test]
+async fn a_repeated_text_of_a_scope_has_one_full_vector_and_is_not_a_gap() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
-    // A Version, then its Refinement, which states the start it left unknown
-    // and so has the same text (ADR-0008); and a second account with the
-    // same values in the same Scope.
-    let a = w
-        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
+    // A Version, and a second account with the same text, both before the
+    // embedding is stored.
+    let a = named(&w, e, "Acme").await;
     let first = w.read(a, at(2024, 6, 1)).await.unwrap();
+    let b = named(&w, e, "Acme").await;
+    let twin = w.read(b, at(2024, 6, 1)).await.unwrap();
+    assert_eq!(missing_texts(&w, SCOPE).await, ["Acme"], "listed once");
+    let mut rng = Rng::new(2);
+    let stored = rng.unit();
+    embed_text(&w, SCOPE, "Acme", &stored).await.unwrap();
+    assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
+
+    // After it, a Refinement of the first, which states the start it left
+    // unknown and so has the same text (ADR-0008), a third account, and a
+    // Summary and a Community with the same text. None is a gap.
     let refined_at = w
         .caller()
         .state_bound(
@@ -93,121 +214,371 @@ async fn versions_with_the_same_text_share_one_full_vector_and_each_has_its_own_
         .recorded_at;
     let refinement = w.read(a, at(2024, 6, 1)).await.unwrap();
     assert_ne!(refinement.id, first.id);
-    assert_eq!(refinement.text_hash, first.text_hash);
-    let b = w
-        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
-    let twin = w.read(b, at(2024, 6, 1)).await.unwrap();
-    assert_eq!(twin.text_hash, first.text_hash);
+    let c = named(&w, e, "Acme").await;
+    let third = w.read(c, at(2024, 6, 1)).await.unwrap();
+    assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
 
-    // The first store keeps its vector. The later ones pass other vectors
-    // for the same text, and the full vector stored first is theirs too.
-    let mut rng = Rng::new(2);
-    let stored = rng.unit();
-    for (version, embedding) in [
-        (first.id, stored.clone()),
-        (refinement.id, rng.unit()),
-        (twin.id, rng.unit()),
-    ] {
-        w.caller()
-            .store_embedding(w.tenant, version, &first.text_hash, &embedding)
-            .await
-            .unwrap();
-    }
+    // Another vector for the text is not used: the one stored first stays.
+    embed_text(&w, SCOPE, "Acme", &rng.unit()).await.unwrap();
 
     let query = rng.near(&stored, 0.5);
     let exact = cosine_distance(&query, &stored);
-    let current = w
-        .caller()
-        .search_vector(w.tenant, &query, now(), 10)
-        .await
-        .unwrap();
+    let current = nearest(&w.caller(), &w, &query, now()).await;
+    let mut expected = vec![refinement.id, twin.id, third.id];
+    expected.sort_by_key(|v| v.0);
     assert_eq!(
         current.iter().map(|c| c.version).collect::<Vec<_>>(),
-        {
-            let mut v = vec![refinement.id, twin.id];
-            v.sort_by_key(|x| x.0);
-            v
-        },
+        expected,
         "each current Version is found once, ties going to the lower Version ID"
     );
     for c in &current {
-        assert!((c.distance - exact).abs() < 1e-5, "{c:?} against {exact}");
+        assert!((c.value - exact).abs() < 1e-5, "{c:?} against {exact}");
     }
-    // The first Version, closed by the Refinement, is found As-of before it,
-    // when the second account did not exist yet.
-    let before = w
-        .caller()
-        .search_vector(
-            w.tenant,
-            &query,
-            AsOf::at(at(2024, 6, 1), refined_at - SignedDuration::from_micros(1)),
-            10,
-        )
-        .await
-        .unwrap();
+    // The first Version, closed by the Refinement, is found As-of before it.
+    let before = nearest(
+        &w.caller(),
+        &w,
+        &query,
+        AsOf::at(at(2024, 6, 1), refined_at - SignedDuration::from_micros(1)),
+    )
+    .await;
+    let mut expected = vec![first.id, twin.id];
+    expected.sort_by_key(|v| v.0);
     assert_eq!(
         before.iter().map(|c| c.version).collect::<Vec<_>>(),
-        vec![first.id]
+        expected
     );
 
-    let admin = w.db.admin().await;
-    let count = |sql: &'static str| {
-        let admin = &admin;
-        async move { admin.query_typed(sql, &[]).await.unwrap()[0].get::<_, i64>(0) }
-    };
-    assert_eq!(count("select count(*) from gnomon.embedding").await, 1);
-    assert_eq!(count("select count(*) from gnomon.embedding_bit").await, 3);
+    assert_eq!(count(&w, "select count(*) from gnomon.embedding").await, 1);
+    assert_eq!(
+        count(
+            &w,
+            "select count(*) from gnomon.search_text where q is not null"
+        )
+        .await,
+        4,
+        "each Version has its own bits"
+    );
 }
 
 #[tokio::test]
-async fn the_same_text_in_another_scope_has_a_full_vector_of_its_own() {
+async fn the_one_call_attaches_a_vector_to_every_source_and_name_with_the_text() {
+    // One text in five places: a Node Version's text and its name, an Edge
+    // Version's Sentence, a Summary and a Community.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let text = "Ada owns Acme";
+    let node = named(&w, e, text).await;
+    let acme = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let owns = w
+        .edge(node, acme, e, ValidTime::UNKNOWN, json!({ "share": 7 }))
+        .await;
+    let edge_version = w.current_edge_version(owns, at(2024, 6, 1)).await;
+    w.store_sentence(edge_version, text).await;
+    let s = summary(&w, node, text, e).await;
+    let c = w
+        .caller()
+        .write_community(
+            w.tenant,
+            &NewCommunity {
+                scope: Scope::new(SCOPE),
+                replaces: vec![],
+                members: vec![node],
+                content: text.into(),
+                as_of_valid: at(2024, 3, 1),
+                citations: vec![DerivedCitation::of(e)],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_texts(&w, SCOPE).await, ["Acme", text]);
+
+    let v = Rng::new(9).unit();
+    embed_text(&w, SCOPE, text, &v).await.unwrap();
+
+    assert_eq!(missing_texts(&w, SCOPE).await, ["Acme"]);
+    let node_version = w.read(node, at(2024, 6, 1)).await.unwrap().id;
+    let request = SearchRequest::text("", now())
+        .with_embedding(&v)
+        .weights(VECTOR);
+    let results = w.caller().search(w.tenant, &request, 10).await.unwrap();
+    for hit in [
+        SearchHit::Version {
+            version: node_version,
+            of: Versioned::Node(node),
+        },
+        SearchHit::Version {
+            version: edge_version,
+            of: Versioned::Edge(owns),
+        },
+        SearchHit::Summary { summary: s, node },
+        SearchHit::Community(c),
+    ] {
+        let r = results.iter().find(|r| r.hit == hit);
+        let r = r.unwrap_or_else(|| panic!("{hit:?} is not in {results:#?}"));
+        assert!(r.vector.unwrap().value.abs() < 1e-5);
+    }
+    assert_eq!(results.len(), 4);
+    let matched = w
+        .caller()
+        .resolve(w.tenant, &Mention::text("").with_embedding(&v), 10)
+        .await
+        .unwrap();
+    assert_eq!(matched.len(), 1);
+    assert_eq!((matched[0].node, matched[0].name.as_str()), (node, text));
+    assert_eq!(count(&w, "select count(*) from gnomon.embedding").await, 1);
+}
+
+#[tokio::test]
+async fn a_vector_never_attaches_to_the_same_text_of_another_scope() {
     let w = World::new().await;
     let support = w.episode(at(2024, 1, 1), None).await;
     let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
-    let a = w
-        .node(
-            "account",
-            support,
-            ValidTime::UNKNOWN,
-            json!({ "plan": "basic" }),
-        )
-        .await;
+    let a = named(&w, support, "Acme").await;
     let b = w
-        .node_in("billing", "account", billing, json!({ "plan": "basic" }))
+        .node_in("billing", "account", billing, json!({ "name": "Acme" }))
         .await;
-    let a_version = w.read(a, at(2024, 6, 1)).await.unwrap();
+    let a_version = w.read(a, at(2024, 6, 1)).await.unwrap().id;
+    // This caller reads and writes both Scopes, so only the call's own Scope
+    // keeps the vector out of the other.
     let both = w.seeing(&[SCOPE, "billing"]);
-    let b_version = both.read_node(w.tenant, b, now()).await.unwrap().unwrap();
-    assert_eq!(a_version.text_hash, b_version.text_hash);
-
+    let b_version = both
+        .read_node(w.tenant, b, now())
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let hash = text_hash(&w, "Acme").await;
     let mut rng = Rng::new(3);
     let (va, vb) = (rng.unit(), rng.unit());
-    w.caller()
-        .store_embedding(w.tenant, a_version.id, &a_version.text_hash, &va)
+
+    both.store_embedding(w.tenant, &Scope::new(SCOPE), &hash, &va)
         .await
         .unwrap();
-    w.worker_in("billing")
-        .store_embedding(w.tenant, b_version.id, &b_version.text_hash, &vb)
-        .await
-        .unwrap();
+    let found = |hits: Vec<branches::Found>| hits.iter().map(|c| c.version).collect::<Vec<_>>();
+    assert_eq!(
+        found(nearest(&both, &w, &va, now()).await),
+        vec![a_version],
+        "billing's row got no bits"
+    );
+    assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
+    assert_eq!(missing_texts(&w, "billing").await, ["Acme"]);
+    // Nor does a row written later in the other Scope take it.
+    w.node_in("billing", "account", billing, json!({ "name": "Acme" }))
+        .await;
+    assert_eq!(missing_texts(&w, "billing").await, ["Acme"]);
 
     // Each Scope keeps the vector it stored.
-    let hits = both.search_vector(w.tenant, &vb, now(), 10).await.unwrap();
-    assert_eq!(hits[0].version, b_version.id);
-    assert!(hits[0].distance.abs() < 1e-5);
-    assert_eq!(hits[1].version, a_version.id);
-    assert!((hits[1].distance - cosine_distance(&vb, &va)).abs() < 1e-5);
-    // A caller of one Scope finds only its own.
-    let support_only = w
-        .caller()
-        .search_vector(w.tenant, &vb, now(), 10)
+    both.store_embedding(w.tenant, &Scope::new("billing"), &hash, &vb)
         .await
         .unwrap();
+    let hits = nearest(&both, &w, &vb, now()).await;
+    assert_eq!(hits.len(), 3);
+    assert!(hits[..2].iter().any(|h| h.version == b_version));
+    assert!(hits[0].value.abs() < 1e-5 && hits[1].value.abs() < 1e-5);
+    assert_eq!(hits[2].version, a_version);
+    assert!((hits[2].value - cosine_distance(&vb, &va)).abs() < 1e-5);
+    // A caller of one Scope finds only its own.
     assert_eq!(
-        support_only.iter().map(|c| c.version).collect::<Vec<_>>(),
-        vec![a_version.id]
+        found(nearest(&w.caller(), &w, &vb, now()).await),
+        vec![a_version]
     );
+}
+
+#[tokio::test]
+async fn a_row_a_race_leaves_without_bits_is_a_gap_and_the_next_call_attaches_the_stored_vector() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let first = named(&w, e, "Acme").await;
+    let hash = text_hash(&w, "Acme").await;
+    let mut rng = Rng::new(11);
+    let (stored, other) = (rng.unit(), rng.unit());
+
+    // A write of the same text and the store of its vector, in two open
+    // transactions. Neither sees the other's rows, and neither waits.
+    let caller = w.caller();
+    let mut writing = caller.transaction(w.tenant).await.unwrap();
+    let (second, _) = writing
+        .create_node(
+            &NewNode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "account".into(),
+            },
+            &Patch::new(e, ValidTime::UNKNOWN, values(json!({ "name": "Acme" }))),
+        )
+        .await
+        .unwrap();
+    let mut storing = caller.transaction(w.tenant).await.unwrap();
+    storing
+        .store_embedding(&Scope::new(SCOPE), &hash, &stored)
+        .await
+        .unwrap();
+    storing.commit().await.unwrap();
+    writing.commit().await.unwrap();
+
+    let nodes = |hits: Vec<branches::Found>| {
+        let mut of: Vec<Versioned> = hits.iter().map(|h| h.of).collect();
+        of.sort_by_key(|of| match of {
+            Versioned::Node(n) => n.0,
+            Versioned::Edge(e) => e.0,
+        });
+        of
+    };
+    assert_eq!(missing_texts(&w, SCOPE).await, ["Acme"]);
+    assert_eq!(
+        nodes(nearest(&w.caller(), &w, &stored, now()).await),
+        vec![Versioned::Node(first)]
+    );
+
+    embed_text(&w, SCOPE, "Acme", &other).await.unwrap();
+    assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
+    let hits = nearest(&w.caller(), &w, &stored, now()).await;
+    assert!(
+        hits.iter().all(|h| h.value.abs() < 1e-5),
+        "the vector stored first stays: {hits:?}"
+    );
+    let mut both = vec![first, second];
+    both.sort_by_key(|n| n.0);
+    assert_eq!(
+        nodes(hits),
+        both.into_iter().map(Versioned::Node).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn no_call_leaves_a_full_vector_that_no_row_uses() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let mut rng = Rng::new(12);
+    let scope = Scope::new(SCOPE);
+    let vectors = async || count(&w, "select count(*) from gnomon.embedding").await;
+    let new_node = NewNode {
+        tenant: Some(w.tenant),
+        scope: scope.clone(),
+        kind: "account".into(),
+    };
+    let patch = |name: &str| Patch::new(e, ValidTime::UNKNOWN, values(json!({ "name": name })));
+
+    // A hash nothing in the Scope has stores nothing.
+    let refused = embed_text(&w, SCOPE, "nothing", &rng.unit())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, gnomon::Error::InvalidWrite(_)),
+        "{refused:?}"
+    );
+    assert_eq!(vectors().await, 0);
+
+    // One transaction writes a text, stores its vector and replaces the
+    // text: the Version, its name and its vector are gone at the commit. The
+    // write of the same text again keeps it.
+    let (gone, kept) = (text_hash(&w, "Gone").await, text_hash(&w, "Kept").await);
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let (node, _) = tx.create_node(&new_node, &patch("Gone")).await.unwrap();
+    tx.store_embedding(&scope, &gone, &rng.unit())
+        .await
+        .unwrap();
+    tx.write_node(node, &patch("Kept")).await.unwrap();
+    tx.store_embedding(&scope, &kept, &rng.unit())
+        .await
+        .unwrap();
+    let plan = Patch::new(e, ValidTime::UNKNOWN, values(json!({ "plan": "pro" })));
+    tx.write_node(node, &plan).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(vectors().await, 1);
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+    assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
+
+    // So do a Summary and a Community written twice in one transaction.
+    let new_summary = |content: &str| NewSummary {
+        scope: scope.clone(),
+        node,
+        content: content.into(),
+        as_of_valid: at(2024, 3, 1),
+        citations: vec![DerivedCitation::of(e)],
+    };
+    let draft = text_hash(&w, "A draft").await;
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.write_summary(&new_summary("A draft")).await.unwrap();
+    tx.store_embedding(&scope, &draft, &rng.unit())
+        .await
+        .unwrap();
+    tx.write_summary(&new_summary("A Summary")).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(vectors().await, 1);
+    let new_community = |replaces, content: &str| NewCommunity {
+        scope: scope.clone(),
+        replaces,
+        members: vec![node],
+        content: content.into(),
+        as_of_valid: at(2024, 3, 1),
+        citations: vec![DerivedCitation::of(e)],
+    };
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let first = tx
+        .write_community(&new_community(vec![], "A draft"))
+        .await
+        .unwrap();
+    tx.store_embedding(&scope, &draft, &rng.unit())
+        .await
+        .unwrap();
+    tx.write_community(&new_community(vec![first], "A Community"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(vectors().await, 1);
+
+    // A Sentence replaced by another, in another transaction and in one.
+    let acme = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let owns = w.edge(node, acme, e, ValidTime::UNKNOWN, json!({})).await;
+    let version = w.current_edge_version(owns, at(2024, 6, 1)).await;
+    w.store_sentence(version, "One Sentence").await;
+    embed_text(&w, SCOPE, "One Sentence", &rng.unit())
+        .await
+        .unwrap();
+    assert_eq!(vectors().await, 2);
+    w.store_sentence(version, "Another Sentence").await;
+    assert_eq!(vectors().await, 1);
+    let third = text_hash(&w, "A third Sentence").await;
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.store_sentence(version, "A third Sentence")
+        .await
+        .unwrap();
+    tx.store_embedding(&scope, &third, &rng.unit())
+        .await
+        .unwrap();
+    tx.store_sentence(version, "A fourth Sentence")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(vectors().await, 1);
+
+    // Every text embedded, then a rename, a Retraction and each Erasure. A
+    // closed row uses its vector until an Erasure takes it.
+    embed_every_gap(&w, SCOPE, &mut rng).await;
+    w.write(
+        acme,
+        e,
+        ValidTime::UNKNOWN,
+        json!({ "name": "Acme Holdings" }),
+    )
+    .await;
+    embed_every_gap(&w, SCOPE, &mut rng).await;
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+    w.caller().retract_episode(w.tenant, e).await.unwrap();
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+    w.erase_edge(owns).await;
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+    w.erase_node(acme).await;
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+    w.erase(e).await;
+    assert_eq!(vectors().await, 0, "E gave every text there was");
 }
 
 #[tokio::test]
@@ -218,40 +589,29 @@ async fn vector_search_returns_the_top_k_at_full_precision_nearest_first() {
     let centre = rng.unit();
     let mut stored = Vec::new();
     for i in 0..30 {
-        let node = w
-            .node(
-                "company",
-                e,
-                ValidTime::UNKNOWN,
-                json!({ "name": format!("company {i}") }),
-            )
-            .await;
+        let name = format!("company {i}");
+        let node = named(&w, e, &name).await;
         let version = w.read(node, at(2024, 6, 1)).await.unwrap();
         let embedding = rng.near(&centre, 0.4 + 0.05 * i as f64);
-        w.caller()
-            .store_embedding(w.tenant, version.id, &version.text_hash, &embedding)
-            .await
-            .unwrap();
+        embed_text(&w, SCOPE, &name, &embedding).await.unwrap();
         stored.push((version.id, embedding));
     }
 
     let query = rng.near(&centre, 0.2);
-    let mut truth: Vec<(f64, gnomon::VersionId)> = stored
+    let mut truth: Vec<(f64, VersionId)> = stored
         .iter()
         .map(|(id, v)| (cosine_distance(&query, v), *id))
         .collect();
     truth.sort_by(|a, b| a.partial_cmp(b).unwrap());
 
-    let found = w
-        .caller()
-        .search_vector(w.tenant, &query, now(), 7)
+    let found = branches::vector(&w.caller(), w.tenant, &query, now(), 7)
         .await
         .unwrap();
     assert_eq!(found.len(), 7, "at most the limit");
     for (i, (c, (d, id))) in found.iter().zip(&truth).enumerate() {
         assert_eq!(c.version, *id, "rank {}", i + 1);
         assert_eq!(c.rank, i as i64 + 1);
-        assert!((c.distance - d).abs() < 1e-5, "{c:?} against {d}");
+        assert!((c.value - d).abs() < 1e-5, "{c:?} against {d}");
     }
 }
 
@@ -260,29 +620,26 @@ async fn vector_search_honours_the_valid_at_and_known_at_instants() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
     let mut rng = Rng::new(5);
-    // An account on the basic plan through 2024, whose embedding is stored,
-    // then a write that moves it to pro from 2025, which closes that Version
-    // after its embedding was stored.
+    // An account named Basic through 2024, whose embedding is stored, then a
+    // write that names it Pro from 2025, which closes that Version after its
+    // embedding was stored.
     let a = w
         .node(
             "account",
             e,
             ValidTime::between(at(2024, 1, 1), at(2026, 1, 1)),
-            json!({ "plan": "basic" }),
+            json!({ "name": "Basic" }),
         )
         .await;
     let basic = w.read(a, at(2024, 6, 1)).await.unwrap();
     let v_basic = rng.unit();
-    w.caller()
-        .store_embedding(w.tenant, basic.id, &basic.text_hash, &v_basic)
-        .await
-        .unwrap();
+    embed_text(&w, SCOPE, "Basic", &v_basic).await.unwrap();
     let changed_at = w
         .write(
             a,
             e,
             ValidTime::between(at(2025, 1, 1), at(2026, 1, 1)),
-            json!({ "plan": "pro" }),
+            json!({ "name": "Pro" }),
         )
         .await;
     let early = w.read(a, at(2024, 6, 1)).await.unwrap();
@@ -291,21 +648,14 @@ async fn vector_search_honours_the_valid_at_and_known_at_instants() {
         early.id, basic.id,
         "the write replaced the Version over 2025"
     );
-    for version in [&early, &pro] {
-        w.caller()
-            .store_embedding(w.tenant, version.id, &version.text_hash, &rng.unit())
-            .await
-            .unwrap();
-    }
+    embed_text(&w, SCOPE, "Pro", &rng.unit()).await.unwrap();
 
     let found = |as_of: AsOf| {
         let w = &w;
         let q = v_basic.clone();
         async move {
-            w.caller()
-                .search_vector(w.tenant, &q, as_of, 10)
+            nearest(&w.caller(), w, &q, as_of)
                 .await
-                .unwrap()
                 .into_iter()
                 .map(|c| c.version)
                 .collect::<Vec<_>>()
@@ -341,12 +691,10 @@ async fn vector_search_honours_the_valid_at_and_known_at_instants() {
 }
 
 #[tokio::test]
-async fn an_edge_version_is_embedded_under_its_sentences_hash_or_its_own_and_no_other() {
+async fn an_edge_version_is_embedded_by_its_sentence_and_is_no_gap_until_it_has_one() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
-    let a = w
-        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
+    let a = named(&w, e, "Ada").await;
     let c = w
         .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
         .await;
@@ -354,68 +702,33 @@ async fn an_edge_version_is_embedded_under_its_sentences_hash_or_its_own_and_no_
         .edge(a, c, e, ValidTime::UNKNOWN, json!({ "share": 40 }))
         .await;
     let version = w.current_edge_version(owns, at(2024, 6, 1)).await;
-    let edge = w
-        .caller()
-        .read_edge(w.tenant, owns, now())
-        .await
-        .unwrap()
-        .unwrap();
-    let mut rng = Rng::new(6);
-    let (by_values, by_sentence) = (rng.unit(), rng.unit());
+    let by_sentence = Rng::new(6).unit();
 
-    // Before its Sentence exists, an Edge Version is embedded by its values.
-    w.caller()
-        .store_embedding(w.tenant, version, &edge.text_hash, &by_values)
-        .await
-        .unwrap();
-    let sentence = "a owns forty percent of Acme";
-    let unstored = sentence_hash(&w, sentence).await;
-    let refused = w
-        .caller()
-        .store_embedding(w.tenant, version, &unstored, &by_sentence)
+    // Without a Sentence the Edge Version has no text to embed.
+    assert_eq!(missing_texts(&w, SCOPE).await, ["Acme", "Ada"]);
+    let sentence = "Ada owns forty percent of Acme";
+    let refused = embed_text(&w, SCOPE, sentence, &by_sentence)
         .await
         .unwrap_err();
     assert!(
         matches!(refused, gnomon::Error::InvalidWrite(_)),
-        "a Sentence not stored yet is not the Version's text: {refused:?}"
+        "a Sentence not stored yet is no text of the Scope: {refused:?}"
     );
 
-    // Once it is stored, the Version's embedding moves to the Sentence.
     w.store_sentence(version, sentence).await;
-    w.caller()
-        .store_embedding(w.tenant, version, &unstored, &by_sentence)
-        .await
-        .unwrap();
-    let hits = w
-        .caller()
-        .search_vector(w.tenant, &by_sentence, now(), 10)
-        .await
-        .unwrap();
-    assert_eq!(hits.len(), 1, "one quantized row per Version: {hits:?}");
+    assert_eq!(missing_texts(&w, SCOPE).await, ["Acme", "Ada", sentence]);
+    embed_text(&w, SCOPE, sentence, &by_sentence).await.unwrap();
+    let hits = nearest(&w.caller(), &w, &by_sentence, now()).await;
+    assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].of, Versioned::Edge(owns));
-    assert!(hits[0].distance.abs() < 1e-5);
-
-    // A hash of some other text is refused.
-    let other = sentence_hash(&w, "d owns one percent of Acme").await;
-    let refused = w
-        .caller()
-        .store_embedding(w.tenant, version, &other, &rng.unit())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(refused, gnomon::Error::InvalidWrite(_)),
-        "{refused:?}"
-    );
+    assert!(hits[0].value.abs() < 1e-5);
 }
 
 #[tokio::test]
 async fn an_embedding_or_a_query_of_the_wrong_length_zero_length_or_not_finite_is_refused() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
-    let a = w
-        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
-    let version = w.read(a, at(2024, 6, 1)).await.unwrap();
+    named(&w, e, "Ada").await;
     let mut rng = Rng::new(7);
     let good = rng.unit();
     let mut short = good.clone();
@@ -426,19 +739,13 @@ async fn an_embedding_or_a_query_of_the_wrong_length_zero_length_or_not_finite_i
     let mut infinite = good.clone();
     infinite[5] = f32::INFINITY;
     for bad in [&short, &zero, &nan, &infinite, &vec![]] {
-        let stored = w
-            .caller()
-            .store_embedding(w.tenant, version.id, &version.text_hash, bad)
-            .await
-            .unwrap_err();
+        let stored = embed_text(&w, SCOPE, "Ada", bad).await.unwrap_err();
         assert_eq!(
             stored.sqlstate().map(|s| s.code()),
             Some("22023"),
             "{stored:?}"
         );
-        let searched = w
-            .caller()
-            .search_vector(w.tenant, bad, now(), 10)
+        let searched = branches::vector(&w.caller(), w.tenant, bad, now(), 10)
             .await
             .unwrap_err();
         assert_eq!(
@@ -448,20 +755,18 @@ async fn an_embedding_or_a_query_of_the_wrong_length_zero_length_or_not_finite_i
         );
     }
     for limit in [0, -1] {
-        let refused = w
-            .caller()
-            .search_vector(w.tenant, &good, now(), limit)
+        let refused = branches::vector(&w.caller(), w.tenant, &good, now(), limit)
             .await
             .unwrap_err();
         assert_eq!(refused.sqlstate().map(|s| s.code()), Some("22023"));
     }
-    // A Version the caller cannot see.
+    // A text of a Scope the caller cannot see, though its own has the same.
     let refused = w
         .caller()
         .store_embedding(
             w.tenant,
-            gnomon::VersionId(uuid::Uuid::new_v4()),
-            &version.text_hash,
+            &Scope::new("billing"),
+            &text_hash(&w, "Ada").await,
             &good,
         )
         .await
@@ -471,13 +776,8 @@ async fn an_embedding_or_a_query_of_the_wrong_length_zero_length_or_not_finite_i
         "{refused:?}"
     );
     // None of them stored anything.
-    assert!(
-        w.caller()
-            .search_vector(w.tenant, &good, now(), 10)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(nearest(&w.caller(), &w, &good, now()).await.is_empty());
+    assert_eq!(count(&w, "select count(*) from gnomon.embedding").await, 0);
 }
 
 /// The As-of instants of prototype 5: "now", and its past read.
@@ -511,7 +811,9 @@ async fn recall_at_10(
             10,
             "the visible set holds at least 10 Versions"
         );
-        let got = caller.search_vector(w.tenant, q, as_of, 10).await.unwrap();
+        let got = branches::vector(&caller, w.tenant, q, as_of, 10)
+            .await
+            .unwrap();
         for c in &got {
             assert!(
                 scopes.contains(&c.scope.as_str()),
@@ -657,14 +959,6 @@ async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_toge
             rng.near(c, 0.6)
         })
         .collect();
-    let by_vector = SearchWeights {
-        vector: 1.0,
-        full_text: 0.0,
-        neighbourhood: 0.0,
-        mentions: 0.0,
-        connectedness: 0.0,
-    };
-
     let mut measured = Vec::new();
     for (label, as_of) in [
         ("now", prototype_now()),
@@ -679,7 +973,7 @@ async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_toge
             assert_eq!(truth.len(), 10, "at least 10 rows are visible");
             let request = SearchRequest::text("", as_of)
                 .with_embedding(q)
-                .weights(by_vector);
+                .weights(VECTOR);
             let found: Vec<(ResultType, uuid::Uuid)> = w
                 .caller()
                 .search(w.tenant, &request, 10)
@@ -822,14 +1116,76 @@ async fn the_re_rank_reads_each_candidates_full_vector_by_one_primary_key_probe(
     }
 }
 
-/// How many full vectors of the text whose hash is `hash` are stored, past
-/// RLS.
-async fn full_vectors_of(w: &World, hash: &str) -> i64 {
+#[tokio::test]
+async fn the_vector_branch_reads_the_search_text_and_source_of_each_result_by_key() {
+    // Ten Versions and ten Summaries have a vector, among 4,000 of each, and
+    // each query is near one of the two groups. The scan reads the 20 entries
+    // of the covering index. Then the search text of each of the 10 results,
+    // and its Version or Summary, must be looked up by key, with no other row
+    // of those tables read. No timing is asserted.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    let mut rng = Rng::new(86);
+    let (versions, summaries) = (rng.unit(), rng.unit());
+    let scope = Scope::new(SCOPE);
+    for i in 0..10 {
+        for (centre, text) in [
+            (&versions, format!("alpha{i} beta{i} n{i}")),
+            (&summaries, format!("alpha{i} gamma{i} s{i}")),
+        ] {
+            let hash = text_hash(&w, &text).await;
+            let vector = rng.near(centre, 0.1);
+            w.caller()
+                .store_embedding(w.tenant, &scope, &hash, &vector)
+                .await
+                .unwrap();
+        }
+    }
+    // Takes the index entries of the rows as they stood without bits away.
+    w.db.admin()
+        .await
+        .batch_execute("vacuum analyze gnomon.search_text")
+        .await
+        .unwrap();
+
+    for (query, table) in [
+        (&versions, "gnomon.version"),
+        (&summaries, "gnomon.summary"),
+    ] {
+        for (read, scans, entries) in [("gnomon.search_text", 11, 30), (table, 10, 10)] {
+            let reads = support::texts::reads_of_call(
+                &w,
+                read,
+                "select count(*) from gnomon.search_vector($1, $2, $3, null, 10)",
+                &[
+                    (&w.tenant.0, Type::UUID),
+                    (query, Type::FLOAT4_ARRAY),
+                    (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+                ],
+            )
+            .await;
+            for (setting, r, found) in reads {
+                assert_eq!(found, 10, "with {setting:?}");
+                assert_eq!(
+                    (r.sequential_scans, r.index_scans, r.index_entries),
+                    (0, scans, entries),
+                    "with {setting:?}, the branch read {read} for results of {table} by {r:?}, \
+                     where one lookup by key of each of the 10 results is the plan, after the \
+                     scan of the 20 rows with bits"
+                );
+            }
+        }
+    }
+}
+
+/// How many full vectors of `text` are stored, past RLS.
+async fn full_vectors_of(w: &World, text: &str) -> i64 {
+    let hash = text_hash(w, text).await;
     w.db.admin()
         .await
         .query_typed(
             "select count(*) from gnomon.embedding where text_hash = $1",
-            &[(&hash, tokio_postgres::types::Type::TEXT)],
+            &[(&hash, Type::TEXT)],
         )
         .await
         .unwrap()[0]
@@ -843,103 +1199,85 @@ async fn erasure_deletes_the_embeddings_of_erased_and_recomputed_text_and_keeps_
     let f = w.episode(at(2024, 1, 1), None).await;
     let e = w.episode(at(2024, 2, 1), None).await;
     // x, which only E describes, has the same text as y, which only F
-    // describes, so they share a full vector. z, which only E describes,
-    // has a text of its own. E also gives v, which F describes, another plan
-    // for a while, so the Erasure recomputes v.
-    let x = w
-        .node(
-            "account",
-            e,
-            ValidTime::UNKNOWN,
-            json!({ "plan": "shared" }),
-        )
-        .await;
-    let y = w
-        .node(
-            "account",
-            f,
-            ValidTime::UNKNOWN,
-            json!({ "plan": "shared" }),
-        )
-        .await;
-    let z = w
-        .node(
-            "account",
-            e,
-            ValidTime::UNKNOWN,
-            json!({ "plan": "erased-only" }),
-        )
-        .await;
-    let v = w
-        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
+    // describes, so they share a full vector. z, which only E describes, has
+    // a text of its own. E also names v, which F describes, differently for a
+    // while, so the Erasure recomputes v. A Summary and a Community that cite
+    // E have texts of their own, and another Summary that does has y's.
+    let x = named(&w, e, "shared").await;
+    let y = named(&w, f, "shared").await;
+    let z = named(&w, e, "erased only").await;
+    let v = named(&w, f, "basic").await;
     w.write(
         v,
         e,
         ValidTime::between(at(2024, 3, 1), at(2024, 6, 1)),
-        json!({ "plan": "erased-plan" }),
+        json!({ "name": "erased name" }),
     )
     .await;
-    let mut rng = Rng::new(8);
-    let vectors = embed_every_version(&w, SCOPE, &mut rng).await;
-    let hash_of = |node| {
-        let w = &w;
-        async move { w.read(node, at(2024, 4, 1)).await.unwrap().text_hash }
-    };
-    let (shared, erased_only, erased_plan) = (hash_of(x).await, hash_of(z).await, hash_of(v).await);
-    let basic = w.read(v, at(2024, 1, 1)).await.unwrap().text_hash;
-    assert_eq!(hash_of(y).await, shared);
+    summary(&w, y, "erased Summary", e).await;
+    summary(&w, v, "shared", e).await;
+    w.caller()
+        .write_community(
+            w.tenant,
+            &NewCommunity {
+                scope: Scope::new(SCOPE),
+                replaces: vec![],
+                members: vec![y],
+                content: "erased Community".into(),
+                as_of_valid: at(2024, 3, 1),
+                citations: vec![DerivedCitation::of(e)],
+            },
+        )
+        .await
+        .unwrap();
+    let vectors = embed_every_gap(&w, SCOPE, &mut Rng::new(8)).await;
     assert_eq!(
-        full_vectors_of(&w, &shared).await,
+        full_vectors_of(&w, "shared").await,
         1,
-        "x and y share one full vector"
+        "x, y and a Summary share one full vector"
     );
 
     w.erase(e).await;
 
-    // y's quantized row and the full vector it shares with x stay; x's row
-    // went with x.
-    let found = w
-        .caller()
-        .search_vector(
-            w.tenant,
-            &vectors[&shared],
-            AsOf::current(at(2024, 4, 1)),
-            10,
-        )
-        .await
-        .unwrap();
-    assert_eq!(found[0].of, Versioned::Node(y));
-    assert!(found[0].distance.abs() < 1e-5);
-    assert!(found.iter().all(|c| c.of != Versioned::Node(x)));
-    assert_eq!(full_vectors_of(&w, &shared).await, 1);
-    // The full vectors only E's text and v's recomputed Versions used are gone.
-    for hash in [&erased_only, &erased_plan, &basic] {
+    // y keeps its bits and the full vector it shared; x's row went with x.
+    let found = nearest(
+        &w.caller(),
+        &w,
+        &vectors["shared"],
+        AsOf::current(at(2024, 4, 1)),
+    )
+    .await;
+    assert_eq!(
+        found.iter().map(|c| c.of).collect::<Vec<_>>(),
+        vec![Versioned::Node(y)]
+    );
+    assert!(found[0].value.abs() < 1e-5);
+    assert_eq!(full_vectors_of(&w, "shared").await, 1);
+    // The full vectors only E's texts and v's recomputed Versions used are
+    // gone, and v's text is a gap again until the Pipeline embeds it.
+    for text in [
+        "erased only",
+        "erased name",
+        "erased Summary",
+        "erased Community",
+        "basic",
+    ] {
         assert_eq!(
-            full_vectors_of(&w, hash).await,
+            full_vectors_of(&w, text).await,
             0,
-            "the full vector of {hash} is left"
+            "the full vector of {text:?} is left"
         );
     }
-    // v's surviving Versions have no embedding until the Pipeline embeds
-    // their text again; the full-text branch finds them meanwhile.
+    assert_eq!(missing_texts(&w, SCOPE).await, ["basic"]);
     let survivors = w.versions_of(&[v.0]).await;
     assert!(!survivors.is_empty());
-    let admin = w.db.admin().await;
-    let left: i64 = admin
-        .query_typed(
-            "select count(*) from gnomon.embedding_bit where version_id = any($1)",
-            &[(&survivors, tokio_postgres::types::Type::UUID_ARRAY)],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
-    assert_eq!(left, 0, "a recomputed Version keeps its embedding");
     support::erasure::assert_no_residue(
-        &admin,
+        &w.db.admin().await,
         &support::erasure::Residue {
             episodes: &[e.0],
+            nodes: &[x.0, z.0],
             recomputed: &survivors,
+            markers: &["erased only", "erased name"],
             ..Default::default()
         },
     )
@@ -953,74 +1291,74 @@ async fn erasing_a_node_deletes_the_embeddings_of_its_edge_in_a_scope_the_caller
     let billing = w
         .episode_in("billing", at(2024, 1, 2), "billing's Episode")
         .await;
-    // x, of the support Scope, is joined by an Edge of billing, which the
-    // support worker cannot see. Another billing Edge, which the Erasure
-    // leaves, has the same text as the first, and a third its own.
-    let x = w
-        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
+    // x, of the support Scope, is joined by two Edges of billing, which the
+    // support worker cannot see. One has the same Sentence as a third Edge,
+    // which the Erasure leaves, and the other its own. A Summary of x in
+    // billing has a text of its own too.
+    let x = named(&w, e, "x").await;
     let other = w
-        .node_in("billing", "account", billing, json!({ "plan": "pro" }))
+        .node_in("billing", "account", billing, json!({ "name": "other" }))
         .await;
     let acme = w
         .node_in("billing", "company", billing, json!({ "name": "Acme" }))
         .await;
-    let erased = w
-        .edge_in("billing", x, acme, billing, json!({ "share": 40 }))
-        .await;
-    let kept = w
-        .edge_in("billing", other, acme, billing, json!({ "share": 40 }))
-        .await;
-    let alone = w
-        .edge_in("billing", x, acme, billing, json!({ "share": 7 }))
-        .await;
-    let mut rng = Rng::new(9);
-    embed_every_version(&w, SCOPE, &mut rng).await;
-    let vectors = embed_every_version(&w, "billing", &mut rng).await;
-    let billing_caller = w.worker_in("billing");
-    let everyone = w.seeing(support::erasure::ALL_SCOPES);
-    let edge_hash = |edge| {
-        let c = &everyone;
-        let w = &w;
-        async move {
-            c.read_edge(w.tenant, edge, AsOf::current(at(2024, 6, 1)))
-                .await
-                .unwrap()
-                .unwrap()
-                .text_hash
-        }
+    let mut edges = vec![];
+    for (from, sentence) in [(x, "shared"), (other, "shared"), (x, "alone")] {
+        let kind_share = json!({ "share": edges.len() });
+        let edge = w.edge_in("billing", from, acme, billing, kind_share).await;
+        let version = w
+            .seeing(support::erasure::ALL_SCOPES)
+            .read_edge(w.tenant, edge, now())
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        w.store_sentence_in("billing", version.0, sentence).await;
+        edges.push(edge);
+    }
+    let [erased, kept, alone] = edges[..] else {
+        unreachable!()
     };
-    let (shared, own) = (edge_hash(erased).await, edge_hash(alone).await);
-    assert_eq!(edge_hash(kept).await, shared);
-    let mut erased_ids: Vec<uuid::Uuid> = vec![x.0, erased.0, alone.0];
+    let hidden = w
+        .seeing(support::erasure::ALL_SCOPES)
+        .write_summary(
+            w.tenant,
+            &NewSummary {
+                scope: Scope::new("billing"),
+                node: x,
+                content: "hidden Summary".into(),
+                as_of_valid: at(2024, 3, 1),
+                citations: vec![DerivedCitation::of(billing)],
+            },
+        )
+        .await
+        .unwrap();
+    let mut rng = Rng::new(9);
+    embed_every_gap(&w, SCOPE, &mut rng).await;
+    let vectors = embed_every_gap(&w, "billing", &mut rng).await;
+    let mut erased_ids: Vec<uuid::Uuid> = vec![x.0, erased.0, alone.0, hidden.0];
     erased_ids.extend(w.versions_of(&erased_ids).await);
     let before = support::erasure::every_row(&w.db.admin().await).await;
 
     let erasure = w.erase_node(x).await;
     assert!(erasure.erased_nodes.contains(&x));
 
-    let found = billing_caller
-        .search_vector(
-            w.tenant,
-            &vectors[&shared],
-            AsOf::current(at(2024, 6, 1)),
-            10,
-        )
-        .await
-        .unwrap();
-    let edges: Vec<Versioned> = found.iter().map(|c| c.of).collect();
-    assert!(edges.contains(&Versioned::Edge(kept)), "{edges:?}");
-    assert!(!edges.contains(&Versioned::Edge(erased)), "{edges:?}");
-    assert!(!edges.contains(&Versioned::Edge(alone)), "{edges:?}");
+    let found = nearest(&w.worker_in("billing"), &w, &vectors["shared"], now()).await;
+    let of: Vec<Versioned> = found.iter().map(|c| c.of).collect();
+    assert!(of.contains(&Versioned::Edge(kept)), "{of:?}");
+    assert!(!of.contains(&Versioned::Edge(erased)), "{of:?}");
+    assert!(!of.contains(&Versioned::Edge(alone)), "{of:?}");
     assert_eq!(
-        full_vectors_of(&w, &shared).await,
+        full_vectors_of(&w, "shared").await,
         1,
         "the full vector the kept Edge uses stays"
     );
-    assert_eq!(
-        full_vectors_of(&w, &own).await,
-        0,
-        "the full vector only the erased Edge used is gone"
-    );
+    for text in ["x", "alone", "hidden Summary"] {
+        assert_eq!(
+            full_vectors_of(&w, text).await,
+            0,
+            "the full vector of {text:?}, which only erased rows used, is gone"
+        );
+    }
     support::erasure::assert_only_removed(&w.db.admin().await, &before, &erased_ids).await;
 }

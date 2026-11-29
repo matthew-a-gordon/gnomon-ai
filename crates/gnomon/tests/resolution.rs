@@ -105,15 +105,12 @@ async fn a_mention_with_an_embedding_is_matched_against_the_stored_embeddings_of
         .await;
     let mut rng = Rng::new(19);
     let (v_ada, v_countess, v_grace) = (rng.unit(), rng.unit(), rng.unit());
-    for (node, name, v) in [
-        (ada, "Ada", &v_ada),
-        (ada, "The Countess", &v_countess),
-        (grace, "Grace Hopper", &v_grace),
+    for (name, v) in [
+        ("Ada", &v_ada),
+        ("The Countess", &v_countess),
+        ("Grace Hopper", &v_grace),
     ] {
-        w.caller()
-            .store_name_embedding(w.tenant, node, name, v)
-            .await
-            .unwrap();
+        embed_name(&w, name, v).await;
     }
 
     // By vector alone: the Node whose Alias is nearest, matched by that
@@ -181,10 +178,7 @@ async fn only_current_names_and_aliases_are_searched() {
     let mut rng = Rng::new(20);
     let (v_ada, v_countess) = (rng.unit(), rng.unit());
     for (name, v) in [("Ada", &v_ada), ("The Countess", &v_countess)] {
-        w.caller()
-            .store_name_embedding(w.tenant, ada, name, v)
-            .await
-            .unwrap();
+        embed_name(&w, name, v).await;
     }
     let before = w
         .caller()
@@ -300,11 +294,15 @@ async fn only_current_names_and_aliases_are_searched() {
             json!({ "name": "Engine", "tagline": "computes Bernoulli numbers" }),
         )
         .await;
-    let searched = w
-        .caller()
-        .search_full_text(w.tenant, "bernoulli", AsOf::current(at(2024, 6, 1)), 10)
-        .await
-        .unwrap();
+    let searched = support::branches::full_text(
+        &w.caller(),
+        w.tenant,
+        "bernoulli",
+        AsOf::current(at(2024, 6, 1)),
+        10,
+    )
+    .await
+    .unwrap();
     assert_eq!(searched.len(), 1);
     assert_eq!(searched[0].of, gnomon::Versioned::Node(engine));
     assert!(found_by("bernoulli").await.is_empty());
@@ -321,10 +319,7 @@ async fn a_node_renamed_in_the_same_session_is_found_under_its_new_name_through_
         .await;
     let mut rng = Rng::new(21);
     let (v_ada, v_grace) = (rng.unit(), rng.unit());
-    w.caller()
-        .store_name_embedding(w.tenant, node, "Ada", &v_ada)
-        .await
-        .unwrap();
+    embed_name(&w, "Ada", &v_ada).await;
 
     // The rename, then at once the Pipeline resolves a mention of the new
     // name with its embedding. No embedding of the new name exists yet.
@@ -356,10 +351,7 @@ async fn a_node_renamed_in_the_same_session_is_found_under_its_new_name_through_
     );
 
     // Once the Pipeline stores it, the vector half finds it too.
-    w.caller()
-        .store_name_embedding(w.tenant, node, "Grace Hopper", &v_grace)
-        .await
-        .unwrap();
+    embed_name(&w, "Grace Hopper", &v_grace).await;
     let found = w
         .caller()
         .resolve(w.tenant, &Mention::embedding(&v_grace), 10)
@@ -405,6 +397,13 @@ async fn a_node_renamed_in_the_same_session_is_found_under_its_new_name_through_
     );
 }
 
+/// Stores the embedding of `name` in the World's Scope, as its worker.
+async fn embed_name(w: &World, name: &str, v: &[f32]) {
+    support::vectors::embed_text(w, support::erasure::SCOPE, name, v)
+        .await
+        .unwrap();
+}
+
 /// How many name rows and full vectors of `name` are stored, past RLS.
 async fn stored(w: &World, name: &str) -> (i64, i64) {
     let r =
@@ -413,7 +412,7 @@ async fn stored(w: &World, name: &str) -> (i64, i64) {
             .query_typed(
                 "select (select count(*) from gnomon.node_name where name = $1),
                     (select count(*) from gnomon.embedding
-                     where text_hash = gnomon.sentence_text_hash($1))",
+                     where text_hash = gnomon.text_hash($1))",
                 &[(&name, Type::TEXT)],
             )
             .await
@@ -462,16 +461,13 @@ async fn erasure_deletes_the_name_and_alias_rows_of_erased_text_and_keeps_a_shar
         .await;
     let mut rng = Rng::new(22);
     let (v_ada, v_engine, v_countess, v_grace) = (rng.unit(), rng.unit(), rng.unit(), rng.unit());
-    for (node, name, v) in [
-        (ada, "Ada", &v_ada),
-        (ada, "Analytical Engine", &v_engine),
-        (ada, "The Countess", &v_countess),
-        (grace, "Grace Hopper", &v_grace),
+    for (name, v) in [
+        ("Ada", &v_ada),
+        ("Analytical Engine", &v_engine),
+        ("The Countess", &v_countess),
+        ("Grace Hopper", &v_grace),
     ] {
-        w.caller()
-            .store_name_embedding(w.tenant, node, name, v)
-            .await
-            .unwrap();
+        embed_name(&w, name, v).await;
     }
     assert_eq!(stored(&w, "Analytical Engine").await, (1, 1));
     assert_eq!(stored(&w, "The Countess").await, (2, 1));
@@ -525,10 +521,7 @@ async fn erasure_deletes_the_name_and_alias_rows_of_erased_text_and_keeps_a_shar
         ada
     );
     assert_eq!(stored(&w, "Ada").await, (1, 0));
-    w.caller()
-        .store_name_embedding(w.tenant, ada, "Ada", &v_ada)
-        .await
-        .unwrap();
+    embed_name(&w, "Ada", &v_ada).await;
     assert_eq!(
         w.caller()
             .resolve(w.tenant, &Mention::embedding(&v_ada), 1)
@@ -568,15 +561,7 @@ async fn a_name_uses_the_full_vector_its_text_already_has_and_needs_no_new_embed
     let sentence = "Ada Lovelace owns Acme";
     w.store_sentence(edge_version, sentence).await;
     let v_sentence = rng.unit();
-    w.caller()
-        .store_embedding(
-            w.tenant,
-            edge_version,
-            &support::vectors::sentence_hash(&w, sentence).await,
-            &v_sentence,
-        )
-        .await
-        .unwrap();
+    embed_name(&w, sentence, &v_sentence).await;
 
     // A Node whose Alias has that text is matched by its full vector at
     // once, with no embedding stored for the name.
@@ -603,10 +588,7 @@ async fn a_name_uses_the_full_vector_its_text_already_has_and_needs_no_new_embed
     // the first that keeps it, need no call, and a later call's vector is
     // not used.
     let v_acme = rng.unit();
-    w.caller()
-        .store_name_embedding(w.tenant, acme, "Acme", &v_acme)
-        .await
-        .unwrap();
+    embed_name(&w, "Acme", &v_acme).await;
     let twin = w
         .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
         .await;
@@ -617,10 +599,7 @@ async fn a_name_uses_the_full_vector_its_text_already_has_and_needs_no_new_embed
         json!({ "aliases": ["Acme Corporation"] }),
     )
     .await;
-    w.caller()
-        .store_name_embedding(w.tenant, twin, "Acme", &rng.unit())
-        .await
-        .unwrap();
+    embed_name(&w, "Acme", &rng.unit()).await;
     let found = w
         .caller()
         .resolve(w.tenant, &Mention::embedding(&v_acme), 10)
@@ -640,7 +619,7 @@ async fn a_name_uses_the_full_vector_its_text_already_has_and_needs_no_new_embed
 }
 
 #[tokio::test]
-async fn storing_a_name_embedding_refuses_a_name_the_node_does_not_have_now_or_a_bad_vector() {
+async fn a_name_no_row_has_or_a_bad_vector_is_refused_and_a_replaced_name_matches_nothing() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
     let ada = w
@@ -654,11 +633,18 @@ async fn storing_a_name_embedding_refuses_a_name_the_node_does_not_have_now_or_a
     )
     .await;
     let v = Rng::new(24).unit();
-    for name in ["Ada", "Babbage", ""] {
-        let refused = w
-            .caller()
-            .store_name_embedding(w.tenant, ada, name, &v)
-            .await;
+    // Ada's replaced name is still a text of the Scope, so its vector may be
+    // stored, and no mention matches it.
+    embed_name(&w, "Ada", &v).await;
+    assert!(
+        w.caller()
+            .resolve(w.tenant, &Mention::embedding(&v), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for name in ["Babbage", ""] {
+        let refused = support::vectors::embed_text(&w, support::erasure::SCOPE, name, &v).await;
         assert!(
             matches!(refused, Err(gnomon::Error::InvalidWrite(_))),
             "{name:?}: {refused:?}"
@@ -669,10 +655,8 @@ async fn storing_a_name_embedding_refuses_a_name_the_node_does_not_have_now_or_a
         x[0] = f32::NAN;
         x
     }] {
-        let refused = w
-            .caller()
-            .store_name_embedding(w.tenant, ada, "Grace", &bad)
-            .await;
+        let refused =
+            support::vectors::embed_text(&w, support::erasure::SCOPE, "Grace", &bad).await;
         assert_eq!(
             refused.unwrap_err().sqlstate(),
             Some(&tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE)
@@ -694,18 +678,18 @@ async fn storing_a_name_embedding_refuses_a_name_the_node_does_not_have_now_or_a
         refused.unwrap_err().sqlstate(),
         Some(&tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE)
     );
-    // A Node the caller cannot see.
-    let other = w
-        .node_in(
-            "billing",
-            "company",
-            w.episode_in("billing", at(2024, 1, 1), "billing").await,
-            json!({ "name": "Grace" }),
-        )
+    // A name of a Scope the caller cannot see.
+    let billing = w.episode_in("billing", at(2024, 1, 1), "billing").await;
+    w.node_in("billing", "company", billing, json!({ "name": "Grace" }))
         .await;
     let refused = w
         .caller()
-        .store_name_embedding(w.tenant, other, "Grace", &v)
+        .store_embedding(
+            w.tenant,
+            &gnomon::Scope::new("billing"),
+            &support::vectors::text_hash(&w, "Grace").await,
+            &v,
+        )
         .await;
     assert!(
         matches!(refused, Err(gnomon::Error::InvalidWrite(_))),
@@ -938,19 +922,8 @@ async fn fusion_ranks_a_node_both_halves_find_second_above_one_a_single_half_fin
             json!({ "name": "Ada Lovelace Institute" }),
         )
         .await;
-    w.caller()
-        .store_name_embedding(w.tenant, by_vector, "Countess", &rng.near(&target, 0.1))
-        .await
-        .unwrap();
-    w.caller()
-        .store_name_embedding(
-            w.tenant,
-            both,
-            "Ada Lovelace Institute",
-            &rng.near(&target, 0.6),
-        )
-        .await
-        .unwrap();
+    embed_name(&w, "Countess", &rng.near(&target, 0.1)).await;
+    embed_name(&w, "Ada Lovelace Institute", &rng.near(&target, 0.6)).await;
     let mention = Mention::text("lovelace").with_embedding(&target);
     let all = w.caller().resolve(w.tenant, &mention, 10).await.unwrap();
     let ranks = |node| {
@@ -1027,9 +1000,9 @@ async fn the_full_text_half_reads_only_the_token_rows_of_the_mentions_words() {
     // Under RLS the planner can misjudge row counts, so a join of the
     // mention's words to the token table can become a scan of the whole
     // table after `analyze` or for another mention (ADR-0010, #122). The
-    // half must read the 210 token rows of `alpha3` and `beta7` by key, and
-    // no other, at the default settings and with nested loops off. No timing
-    // is asserted.
+    // half must read the 410 token rows of `alpha3` and `beta7` by key, the
+    // 200 of Summaries that hold `alpha3` among them, and no other, at the
+    // default settings and with nested loops off. No timing is asserted.
     let w = World::new().await;
     support::texts::load_plan_texts(&w).await;
     let reads = support::texts::reads_of_call(
@@ -1042,8 +1015,8 @@ async fn the_full_text_half_reads_only_the_token_rows_of_the_mentions_words() {
     for (setting, r, found) in reads {
         assert_eq!(found, 10, "with {setting:?}");
         assert!(
-            r.sequential_scans == 0 && r.index_entries == 210 && r.rows_fetched <= 210,
-            "with {setting:?}, the half read gnomon.search_token by {r:?}, where the 210 token \
+            r.sequential_scans == 0 && r.index_entries == 410 && r.rows_fetched <= 410,
+            "with {setting:?}, the half read gnomon.search_token by {r:?}, where the 410 token \
              rows of the mention's two words, read by key, are the plan"
         );
     }
