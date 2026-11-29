@@ -2125,6 +2125,7 @@ create function gnomon.store_sentence(
   as $$
   declare
     v_scope text;
+    v_edge uuid;
   begin
     if p_sentence is null or p_sentence !~ '[^[:space:]]' then
       raise exception using errcode = 'invalid_parameter_value',
@@ -2134,9 +2135,19 @@ create function gnomon.store_sentence(
       raise exception using errcode = 'insufficient_privilege',
         message = 'a Sentence is stored only in the caller''s own Tenant';
     end if;
-    select v.scope into v_scope
+    -- The Edge's lock, as every write to the Edge takes it, and then the
+    -- Version again. A write or an Erasure of the Edge that held the lock
+    -- may have closed or erased it. Without the lock, a replaced Sentence
+    -- and a write that closes the Version can each wait for the other (#86).
+    select v.edge_id into v_edge
       from gnomon.version v
       where v.tenant_id = p_tenant_id and v.id = p_version_id and v.edge_id is not null;
+    if found then
+      perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_edge));
+      select v.scope into v_scope
+        from gnomon.version v
+        where v.tenant_id = p_tenant_id and v.id = p_version_id and v.edge_id is not null;
+    end if;
     if not found then
       raise exception using errcode = 'GNW01',
         message = pg_catalog.format(

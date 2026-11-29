@@ -27,9 +27,9 @@ use crate::{
     TenantId, Traversal, UnavailableReason, VersionId, WriteOutcome,
 };
 
-/// How many times a single call runs again when Postgres fails it with a
-/// serialization failure or a deadlock, which a write to a Node that a
-/// concurrent transaction wrote first can raise.
+/// How many times a single call runs again after an [`Error::Conflict`],
+/// which a write to a Node that a concurrent transaction wrote first can
+/// raise.
 const CONFLICT_RETRIES: usize = 8;
 
 /// The caller role a call runs as. Neither can bypass RLS.
@@ -260,8 +260,8 @@ fn is_missing_schema(e: &tokio_postgres::Error) -> bool {
 ///
 /// Every method is a single call: one transaction of its own, which commits
 /// when the call succeeds, on a connection of its own. A single call that
-/// fails with a serialization failure or a deadlock runs again from the
-/// start, a few times, before it returns [`Error::Conflict`]. To make several calls in
+/// conflicts with a concurrent transaction runs again from the start, a few
+/// times, before it returns [`Error::Conflict`]. To make several calls in
 /// one transaction, such as a stage's output and its stage records, start a
 /// [`Transaction`] with [`transaction`](Self::transaction).
 pub struct Caller<'s> {

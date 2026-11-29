@@ -87,6 +87,12 @@ pub const TENANT_MISMATCH: &str = "GNT02";
 /// claim took the record after its lease expired.
 pub const STAGE_CLAIM_LOST: &str = "GNS01";
 
+/// The foreign keys from a search text and a name to the full vector they
+/// use. One fails when another transaction deleted the vector a write took,
+/// or took the one a write deletes, and committed first. The call run again
+/// sees what that transaction did.
+const FULL_VECTOR_KEYS: [&str; 2] = ["search_text_embedding", "node_name_embedding"];
+
 /// The unit of isolation: one customer's graph.
 ///
 /// Every Store call takes an `Option<TenantId>`, and a `TenantId` converts
@@ -239,8 +245,10 @@ pub enum Error {
     #[error("forbidden: {}", db_message(.0))]
     Forbidden(#[source] tokio_postgres::Error),
     /// A concurrent transaction conflicted with this one: Postgres raised a
-    /// serialization failure (40001) or a deadlock (40P01) and rolled this
-    /// transaction back, so it saved nothing. A single call on a
+    /// serialization failure (40001) or a deadlock (40P01), or the foreign
+    /// key to a full vector failed (23503) because the other transaction
+    /// deleted or took the vector, and rolled this transaction back, so it
+    /// saved nothing. A single call on a
     /// [`Caller`] has already run again before it returns this. Whoever
     /// holds a [`Transaction`] runs the whole transaction again themselves;
     /// [`can_run_again`](Self::can_run_again) is true.
@@ -368,7 +376,7 @@ impl Error {
         }
     }
 
-    /// Whether this is a serialization failure or a deadlock.
+    /// Whether a concurrent transaction conflicted with this one.
     pub(crate) fn is_conflict(&self) -> bool {
         matches!(self, Error::Conflict(_))
     }
@@ -410,13 +418,24 @@ impl Error {
             (Some(STAGE_CLAIM_LOST), Some(m)) => Error::StageClaimLost(m),
             _ if code == Some(SqlState::INSUFFICIENT_PRIVILEGE) => Error::Forbidden(e),
             _ if code == Some(SqlState::T_R_SERIALIZATION_FAILURE)
-                || code == Some(SqlState::T_R_DEADLOCK_DETECTED) =>
+                || code == Some(SqlState::T_R_DEADLOCK_DETECTED)
+                || full_vector_taken_or_deleted(&e) =>
             {
                 Error::Conflict(e)
             }
             _ => Error::Database(e),
         }
     }
+}
+
+/// Whether `e` is the failure of one of [`FULL_VECTOR_KEYS`].
+fn full_vector_taken_or_deleted(e: &tokio_postgres::Error) -> bool {
+    e.as_db_error().is_some_and(|d| {
+        *d.code() == SqlState::FOREIGN_KEY_VIOLATION
+            && d.schema() == Some("gnomon")
+            && d.constraint()
+                .is_some_and(|c| FULL_VECTOR_KEYS.contains(&c))
+    })
 }
 
 impl From<tokio_postgres::Error> for Error {

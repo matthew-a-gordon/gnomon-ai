@@ -1285,13 +1285,23 @@ async fn a_vector_goes_at_commit_when_the_transaction_replaces_its_last_text_aft
 /// Drives `call` until it finishes or a backend of the test's database waits
 /// on a lock, and returns its output if it finished.
 async fn until_done_or_waiting<F: Future + Unpin>(w: &World, call: &mut F) -> Option<F::Output> {
+    until_done_or(w, 1, call).await
+}
+
+/// Drives `call` until it finishes or `waiting` backends of the test's
+/// database wait on locks, and returns its output if it finished.
+async fn until_done_or<F: Future + Unpin>(
+    w: &World,
+    waiting: i64,
+    call: &mut F,
+) -> Option<F::Output> {
     let admin = w.db.admin().await;
     loop {
         tokio::select! {
             done = &mut *call => return Some(done),
             _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
         }
-        let waiting: i64 = admin
+        let found: i64 = admin
             .query_typed(
                 "select count(*) from pg_stat_activity
                  where datname = current_database() and wait_event_type = 'Lock'",
@@ -1300,7 +1310,7 @@ async fn until_done_or_waiting<F: Future + Unpin>(w: &World, call: &mut F) -> Op
             .await
             .unwrap()[0]
             .get(0);
-        if waiting > 0 {
+        if found >= waiting {
             return None;
         }
     }
@@ -1362,6 +1372,164 @@ async fn overlapping_transactions_that_drop_the_last_two_uses_of_a_vector_delete
         "full vectors left after two overlapping transactions: {left:?}"
     );
     assert_no_unused_full_vector(&w.db.admin().await).await;
+}
+
+#[tokio::test]
+async fn a_write_that_takes_a_vector_another_transaction_deletes_succeeds_without_it() {
+    // A Sentence alone uses a vector. A transaction replaces it and so
+    // deletes the vector. Before it commits, a single call writes a Summary
+    // with the same text. It takes the vector's bits, and the foreign key
+    // waits for the transaction. When that commits, the vector is gone. The
+    // call must run again, and write the Summary with no bits.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let node = named(&w, e, "Acme").await;
+    let (_, version) = edge_saying(&w, e, "Shared").await;
+    embed_text(&w, SCOPE, "Shared", &Rng::new(91).unit())
+        .await
+        .unwrap();
+
+    let caller = w.caller();
+    let mut dropping = caller.transaction(w.tenant).await.unwrap();
+    dropping.store_sentence(version, "Another").await.unwrap();
+    let new_summary = NewSummary {
+        scope: Scope::new(SCOPE),
+        node,
+        content: "Shared".into(),
+        as_of_valid: at(2024, 3, 1),
+        citations: vec![DerivedCitation::of(e)],
+    };
+    let mut writing = Box::pin(caller.write_summary(w.tenant, &new_summary));
+    let done = until_done_or_waiting(&w, &mut writing).await;
+    assert!(done.is_none(), "the write waits for the delete: {done:?}");
+    dropping.commit().await.unwrap();
+    writing.await.unwrap();
+    assert_eq!(full_vectors_of(&w, "Shared").await, 0);
+    assert!(
+        missing_texts(&w, SCOPE)
+            .await
+            .contains(&"Shared".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_deletes_a_vector_another_transaction_took_succeeds_and_keeps_it() {
+    // The other order. A transaction writes a Summary that takes the vector
+    // of the one Sentence. Then a single call, a new Sentence or an Erasure,
+    // drops the Sentence. It sees no other use, and its delete of the vector
+    // waits for the transaction. When that commits, the Summary uses the
+    // vector. The call must run again, and keep the vector.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let mut rng = Rng::new(92);
+    for how in [Drop::ReplaceSentence, Drop::EraseEdge] {
+        let text = format!("Taken {how:?}");
+        let node = named(&w, e, &format!("Node {how:?}")).await;
+        let (edge, version) = edge_saying(&w, e, &text).await;
+        embed_text(&w, SCOPE, &text, &rng.unit()).await.unwrap();
+
+        let caller = w.caller();
+        let mut writing = caller.transaction(w.tenant).await.unwrap();
+        writing
+            .write_summary(&NewSummary {
+                scope: Scope::new(SCOPE),
+                node,
+                content: text.clone(),
+                as_of_valid: at(2024, 3, 1),
+                citations: vec![DerivedCitation::of(e)],
+            })
+            .await
+            .unwrap();
+        let mut dropping = Box::pin(async {
+            match how {
+                Drop::ReplaceSentence => {
+                    caller.store_sentence(w.tenant, version, "Another").await
+                }
+                Drop::EraseEdge => caller.erase_edge(w.tenant, edge).await.map(|_| ()),
+            }
+        });
+        let done = until_done_or_waiting(&w, &mut dropping).await;
+        assert!(done.is_none(), "{how:?} waits for the write: {done:?}");
+        writing.commit().await.unwrap();
+        dropping.await.unwrap_or_else(|e| panic!("{how:?}: {e:?}"));
+        assert_eq!(full_vectors_of(&w, &text).await, 1, "{how:?}");
+        assert!(!missing_texts(&w, SCOPE).await.contains(&text), "{how:?}");
+    }
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+}
+
+#[tokio::test]
+async fn a_sentence_replaced_while_its_version_is_closed_does_not_deadlock() {
+    // Replacing a Sentence deletes its search text and writes it again,
+    // which needs the Version's key. Closing the Version changes that key,
+    // which updates the search text. A third transaction takes the
+    // Sentence's vector, so the replacement waits between its delete and its
+    // write, while the Version is closed. The replacement and the close must
+    // not wait for each other.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let node = named(&w, e, "Acme").await;
+    let (edge, version) = edge_saying(&w, e, "Shared").await;
+    embed_text(&w, SCOPE, "Shared", &Rng::new(93).unit())
+        .await
+        .unwrap();
+
+    let caller = w.caller();
+    let mut taking = caller.transaction(w.tenant).await.unwrap();
+    taking
+        .write_summary(&NewSummary {
+            scope: Scope::new(SCOPE),
+            node,
+            content: "Shared".into(),
+            as_of_valid: at(2024, 3, 1),
+            citations: vec![DerivedCitation::of(e)],
+        })
+        .await
+        .unwrap();
+    let mut t1 = caller.transaction(w.tenant).await.unwrap();
+    let mut t2 = caller.transaction(w.tenant).await.unwrap();
+    let mut replacing = Box::pin(async {
+        t1.store_sentence(version, "Another").await?;
+        t1.commit().await
+    });
+    let done = until_done_or(&w, 1, &mut replacing).await;
+    assert!(done.is_none(), "the replacement waits: {done:?}");
+    let patch = Patch::new(e, ValidTime::UNKNOWN, values(json!({ "share": 5 })));
+    let mut closing = Box::pin(async {
+        t2.write_edge(edge, &patch).await?;
+        t2.commit().await
+    });
+    let done = until_done_or(&w, 2, &mut closing).await;
+    assert!(done.is_none(), "the close waits: {done:?}");
+    drop(taking);
+
+    let (replaced, closed) = tokio::join!(replacing, closing);
+    replaced.unwrap();
+    closed.unwrap();
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+}
+
+#[tokio::test]
+async fn a_sentence_stored_while_its_edge_is_erased_waits_and_is_refused() {
+    // The Erasure has deleted the Edge's rows and not committed. A Sentence
+    // stored for its Version must wait for it, and then be refused as one
+    // for a Version that does not exist.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let (edge, version) = edge_saying(&w, e, "Erased").await;
+    let caller = w.caller();
+    let mut erasing = caller.transaction(w.tenant).await.unwrap();
+    erasing.erase_edge(edge).await.unwrap();
+    let mut storing = Box::pin(caller.store_sentence(w.tenant, version, "Too late"));
+    let done = until_done_or_waiting(&w, &mut storing).await;
+    assert!(done.is_none(), "the Sentence waits: {done:?}");
+    erasing.commit().await.unwrap();
+    let refused = storing.await.unwrap_err();
+    assert!(
+        matches!(refused, gnomon::Error::InvalidWrite(_)),
+        "{refused:?}"
+    );
+    assert_eq!(count(&w, "select count(*) from gnomon.sentence").await, 0);
 }
 
 #[tokio::test]
