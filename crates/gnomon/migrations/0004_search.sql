@@ -708,7 +708,11 @@ create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[
 
 -- Writes the search text rows, token rows and, for Versions, name rows of
 -- these sources, which the search index trigger calls. A source that has its
--- search text already is skipped, or, with `p_replace`, written again.
+-- search text already is skipped, or, with `p_replace`, written again. The
+-- texts are read in order of their IDs, for speed alone. The count trigger
+-- sorts the token rows by text, and for 50,000 texts of 41 words on average
+-- it took 3.8 to 3.9 s when they came in no order and 2.2 to 2.3 s in this
+-- one (#86).
 create function gnomon.index_search_text(
   p_tenant_id uuid,
   p_source text,
@@ -741,6 +745,7 @@ create function gnomon.index_search_text(
              (select coalesce(pg_catalog.sum(pg_catalog.cardinality(u.positions)), 0)::integer
               from pg_catalog.unnest(x.words) u) as length
       from gnomon.search_texts(p_tenant_id, p_source, p_ids) x
+      order by coalesce(x.version_id, x.summary_id, x.community_id)
     ),
     written as (
       insert into gnomon.search_text (tenant_id, scope, version_id, summary_id, community_id,
@@ -775,10 +780,12 @@ create function gnomon.embedding_lock_key(p_tenant_id uuid, p_scope text, p_text
 -- lookup has its whole key as constants. As one statement that joins several
 -- texts, with no statistics, the planner read every full vector of the Scope
 -- for each call, or the Scope's search texts. The embeddings of the
--- 50,000-row data set then took 112 seconds to load on pgvector and did not
--- finish on Supabase. They take 38 and 40 seconds by key, with the keys 0001
--- gives (#86). It is volatile, so it sees what has committed since the
--- statement that calls it began.
+-- 50,000-row data set of number words then took 112 seconds to load on
+-- pgvector and did not finish on Supabase. By key, with the keys 0001 gives
+-- and the same test loader, they took 38 and 40 seconds. The larger loads
+-- were slow for another reason, in that loader (#86, ADR-0010). It is
+-- volatile, so it sees what has committed since the statement that calls it
+-- began.
 create function gnomon.embedding_in_use(p_tenant_id uuid, p_scope text, p_text_hash text)
   returns boolean
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp

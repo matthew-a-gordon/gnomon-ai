@@ -212,9 +212,9 @@ pub async fn load_plan_texts(w: &super::erasure::World) -> Vec<Loaded> {
 
 /// Stores one full vector for every search text of `w`'s Scope that has none,
 /// in one transaction, and gives the texts, and the names with the same text,
-/// their bits. The rows are written
-/// as the superuser with every trigger and check of the tables running, and
-/// with the claims of the Scope's worker, under which the commit checks them.
+/// their bits. The rows are written as the superuser with every trigger and
+/// check of the tables running, and with the claims of the Scope's worker,
+/// under which the commit checks them.
 pub async fn embed_every_text(w: &super::erasure::World) {
     let mut admin = w.db.admin().await;
     let tx = admin.transaction().await.unwrap();

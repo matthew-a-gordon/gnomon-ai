@@ -167,7 +167,10 @@ create table perf.name_word_df as
 -- hash. Parallel callers of `gnomon.store_embedding` blocked each other on
 -- the shared full-vector rows and on their commits, so the loader does not
 -- use them. The triggers and checks of every table still run. The Summaries
--- and the names get no bits, as before #86, so the data is the same.
+-- and the names get no bits, as before #86, so the data is the same. Both
+-- statements find a batch's search texts by their IDs, through the primary
+-- key. As joins, with no statistics for the table, the plans read and sort
+-- every search text for each batch (#86).
 -- per batch
 insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
 select distinct on (st.text_hash) st.tenant_id, st.scope, st.text_hash,
@@ -177,14 +180,18 @@ from perf.vers v
   join perf.centre c on c.id = t.c
   join perf.pool pa on pa.kind = 'a' and pa.i = t.a
   join perf.pool pb on pb.kind = 'b' and pb.i = t.b
-  join gnomon.search_text st on st.tenant_id = $1 and st.id = v.id
+  join (
+    select x.tenant_id, x.scope, x.id, x.text_hash from gnomon.search_text x
+    where x.tenant_id = $1
+      and x.id = any(array(select b.id from perf.vers b where b.batch = $2))
+    offset 0) st on st.id = v.id
 where v.batch = $2
 order by st.text_hash
 on conflict (tenant_id, scope, text_hash) do nothing
 -- then
 update gnomon.search_text st set q = null
-from perf.vers v
-where v.batch = $2 and st.tenant_id = $1 and st.id = v.id
+where st.tenant_id = $1
+  and st.id = any(array(select b.id from perf.vers b where b.batch = $2))
 -- @@
 -- One Edge from each Node to the next, current and valid always, each cited
 -- by the data set's Episode. The tables are analyzed first, so the joins

@@ -1892,8 +1892,8 @@ async fn a_sentence_stored_while_its_edge_is_erased_waits_and_is_refused() {
 async fn the_vector_branch_scans_the_covering_index_when_every_row_has_bits() {
     // Every search text has bits, so the scan returns a large part of the
     // table's rows and the planner prefers to scan the whole table, which is
-    // wider than the index. The scan must read the covering
-    // index and no row of the table. No timing is asserted.
+    // wider than the index. The scan must read the covering index and no row
+    // of the table. No timing is asserted.
     let w = World::new().await;
     let mut rng = Rng::new(87);
     let centres = support::vectors::subtopics(&mut rng, 1, 4);
@@ -1948,10 +1948,10 @@ async fn the_vector_branch_scans_the_covering_index_when_every_row_has_bits() {
 async fn the_cleanup_of_a_replaced_text_reads_its_full_vector_and_what_uses_it_by_key() {
     // A Sentence replaced by another deletes the first one's full vector. The
     // Scope has 8,000 other search texts and 4,000 names, each with a full
-    // vector, and the tables have no statistics, as in a new Store. That is the state in
-    // which the planner chose an index that does not hold the hash. The
-    // cleanup must read only the entries of the replaced text, in the full
-    // vectors, the search texts and the names. No timing is asserted.
+    // vector, and the tables have no statistics, as in a new Store. That is
+    // the state in which the planner chose an index that does not hold the
+    // hash. The cleanup must read only the entries of the replaced text, in
+    // the full vectors, the search texts and the names. No timing is asserted.
     let w = World::new().await;
     support::texts::load_plan_texts(&w).await;
     support::texts::embed_every_text(&w).await;
@@ -2018,7 +2018,8 @@ async fn a_write_finds_the_search_text_it_wrote_by_key() {
     .await;
 }
 
-/// Leaves the tables the cleanup reads with no statistics, as in a new Store.
+/// Leaves the full vectors, the search texts and the names with no statistics,
+/// as in a new Store.
 async fn forget_statistics(w: &World) {
     w.db.admin()
         .await
