@@ -131,8 +131,10 @@
 -- commits. A write to an unaffected one does not wait for these locks, but it
 -- can wait for a full vector until the Erasure commits. It does when it takes
 -- a full vector the Erasure has deleted, and when it replaces a Sentence
--- whose text, with a full vector, the Erasure dropped too. An Edge cannot
--- join a Node while an Erasure decides whether to erase it. Reads never wait.
+-- whose text, with a full vector, the Erasure dropped too. Beside an Erase
+-- Episode over 500 Nodes, which took 7.4 to 11.4 s, such a replacement took
+-- 7.0 to 8.7 s, against 5.4 to 7.0 ms alone (ADR-0010). An Edge cannot join
+-- a Node while an Erasure decides whether to erase it. Reads never wait.
 -- A transaction that writes several Nodes takes their locks in the order it
 -- writes them, so it can still deadlock with an Erasure. Postgres detects the
 -- deadlock and fails one of them, and the Store retries it.

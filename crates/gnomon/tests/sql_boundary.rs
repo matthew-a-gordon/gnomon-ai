@@ -806,12 +806,19 @@ async fn every_gnomon_function_runs_as_the_invoker_with_a_search_path_ending_in_
 async fn the_search_functions_and_resolutions_full_text_half_run_with_jit_off() {
     // At 200,000 visible rows the plan cost of the full-text branch made JIT
     // inline and optimise it: 218 ms against 3.6 ms with JIT off, and 444 ms
-    // against 1.7 ms for Resolution's full-text half (#122). Each function
-    // sets JIT off for its own statements, whatever the caller's session
-    // sets.
+    // against 1.7 ms for Resolution's full-text half (#122). A direct call of
+    // the vector branch took 300 ms at 50,000 visible rows against 43 ms with
+    // JIT off, because its scan settings made JIT compile small lookups
+    // (#86). Each function sets JIT off for its own statements, whatever the
+    // caller's session sets.
     let w = world().await;
     let client = w.db.login().await;
-    let names = ["search", "search_full_text", "resolve_full_text"];
+    let names = [
+        "search",
+        "search_full_text",
+        "search_vector",
+        "resolve_full_text",
+    ];
     let functions = client
         .query_typed(
             "select p.proname::text, p.oid::regprocedure::text, coalesce(p.proconfig, '{}')

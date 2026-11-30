@@ -78,20 +78,23 @@
 -- early stop costs most when almost no scored text is visible at the As-of
 -- instants, because it then looks up every one: with none visible, a common
 -- word took 348 ms at 50,000 visible rows against 9 ms joined, when it
--- looked up Versions (#122), and 224 ms as it is now (#86). This function
--- and `gnomon.search` run with JIT off, because at 200,000 visible rows the
--- branch's plan cost made JIT compile it: 218 ms against 3.6 ms without.
+-- looked up Versions (#122), and 217 to 219 ms as it is now (#86). This
+-- function, `search_vector`, `resolve_full_text` and `gnomon.search` run
+-- with JIT off. At 200,000 visible rows this branch's plan cost made JIT
+-- compile it: 218 ms against 3.6 ms without. The vector branch's reason is
+-- below.
 --
 -- The As-of check reads the time columns of the search text row, and not
 -- those of its source (#86). It was measured on both images at 50,000
 -- visible rows and 200,608 search texts, for 10 results, against a lookup by
 -- key in each of the three source tables, and against one of the search text
 -- and then of its source. With no text visible, so that every scored text is
--- looked up, a common word took 224 ms at p50, against 320 ms and 438 to
--- 459 ms. For results at the current belief a rare word took 0.9 ms, against
--- 1.1 to 1.2 ms and 1.2 to 1.3 ms, and a mid word 2.1 to 2.2 ms, against 2.3
--- to 2.4 ms and 2.4 to 2.5 ms. In every case measured neither of the others
--- was more than 1% faster at p50, and all three returned the same results.
+-- looked up, a common word took 217 to 219 ms at p50, against 322 to 324 ms
+-- and 429 to 439 ms. For results at the current belief a rare word took 0.9
+-- to 1.0 ms, against 1.1 to 1.2 ms and 1.2 to 1.3 ms, and a mid word 2.2 ms,
+-- against 2.3 to 2.4 ms and 2.4 to 2.5 ms. The most that either of the
+-- others gained at p50 was about 2%, for a common word at the current belief
+-- on pgvector (76.2 ms against 77.8 ms). All three returned the same results.
 --
 -- The counts. Each search text is scored as a whole. Its token rows hold
 -- each word, how often the word occurs in the text (`tf`), and the text's
@@ -189,6 +192,16 @@
 -- which the planner cannot pull up into an ordinary join. There is no
 -- `halfvec`, no HNSW and no partitioning. pgvector 0.7.0 has everything this
 -- uses.
+--
+-- `search_vector` turns sequential and bitmap scans off, so the bit scan
+-- reads the covering index. Those settings hold for the functions it calls
+-- too. The policies call `gnomon.tenant_id()`, whose lookup of the default
+-- Tenant has no index to use. With sequential scans off, its plan cost is so
+-- high that JIT compiles it, although the scan does not run when the claims
+-- name the Tenant. So `search_vector` sets JIT off as well. Without that, a
+-- direct call on pgvector compiled the lookup five times, and at 50,000
+-- visible rows took 300 ms at p50 against 43 ms (#86). `gnomon.search`
+-- already ran it with JIT off.
 --
 -- Where pgvector lives. pgvector is in `public` on most hosts and in
 -- `extensions` on Supabase. The functions that use it name its types,
@@ -763,7 +776,7 @@ create function gnomon.embedding_lock_key(p_tenant_id uuid, p_scope text, p_text
 -- texts, with no statistics, the planner read every full vector of the Scope
 -- for each call, or the Scope's search texts. The embeddings of the
 -- 50,000-row data set then took 112 seconds to load on pgvector and did not
--- finish on Supabase. They take 38 and 41 seconds by key, with the keys 0001
+-- finish on Supabase. They take 38 and 40 seconds by key, with the keys 0001
 -- gives (#86). It is volatile, so it sees what has committed since the
 -- statement that calls it began.
 create function gnomon.embedding_in_use(p_tenant_id uuid, p_scope text, p_text_hash text)
@@ -1321,7 +1334,8 @@ create function gnomon.store_embedding(
 -- nothing. Ties go to the lower ID. One pool of candidates covers all three
 -- sources. See the header for the plan. It runs with sequential and bitmap
 -- scans off, so the bit scan reads the covering index and not the wider
--- table.
+-- table, and with JIT off, because those settings reach the helper functions
+-- it calls too.
 create function gnomon.search_vector(
   p_tenant_id uuid,
   p_query real[],
@@ -1339,7 +1353,7 @@ create function gnomon.search_vector(
     rank bigint
   )
   language plpgsql stable security invoker set search_path from current
-  set enable_seqscan = off set enable_bitmapscan = off
+  set enable_seqscan = off set enable_bitmapscan = off set jit = off
   as $fn$
   declare
     v_query vector;
