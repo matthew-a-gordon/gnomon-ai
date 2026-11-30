@@ -365,10 +365,19 @@ async fn a_vector_never_attaches_to_the_same_text_of_another_scope() {
     );
     assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
     assert_eq!(missing_texts(&w, "billing").await, ["Acme"]);
+    // Search and the gap listing would not show bits a search text of
+    // billing got by mistake. Search finds no full vector in its Scope, and
+    // the name is a gap still. So the rows are counted too.
+    let billing_bits = "select (select count(*) from gnomon.search_text
+                                where scope = 'billing' and q is not null)
+                             + (select count(*) from gnomon.node_name
+                                where scope = 'billing' and q is not null)";
+    assert_eq!(count(&w, billing_bits).await, 0);
     // Nor does a row written later in the other Scope take it.
     w.node_in("billing", "account", billing, json!({ "name": "Acme" }))
         .await;
     assert_eq!(missing_texts(&w, "billing").await, ["Acme"]);
+    assert_eq!(count(&w, billing_bits).await, 0);
 
     // Each Scope keeps the vector it stored.
     both.store_embedding(w.tenant, &Scope::new("billing"), &hash, &vb)
