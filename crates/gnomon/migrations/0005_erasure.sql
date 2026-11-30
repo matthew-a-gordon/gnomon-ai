@@ -121,10 +121,11 @@
 -- Two Erasures can still deadlock on the full vectors themselves. A replay
 -- takes the stored full vector of each text it writes, and waits for a
 -- transaction that has deleted it. Two Erase Episodes whose replays each take
--- one that the other deleted deadlock. An Erasure and a call that stores a
--- full vector can deadlock on that vector too. PostgreSQL rolls one of the
--- two back in full, and the Store runs a single call again (#131). 0004 says
--- which cases were run and which were only read.
+-- one that the other deleted deadlock. An Erasure can also deadlock with a
+-- call that stores an embedding. The call waits for a name row the Erasure
+-- deleted, and the Erasure waits to delete the full vector. PostgreSQL rolls
+-- one of the two back in full, and the Store runs a single call again (#131).
+-- 0004 says which cases were run and which were only read.
 --
 -- Every write to a Node or Edge takes that Node's or Edge's lock, and
 -- creating an Edge takes the locks of both its endpoints, in order of their

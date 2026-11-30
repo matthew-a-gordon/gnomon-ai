@@ -709,10 +709,11 @@ create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[
 -- Writes the search text rows, token rows and, for Versions, name rows of
 -- these sources, which the search index trigger calls. A source that has its
 -- search text already is skipped, or, with `p_replace`, written again. The
--- texts are read in order of their IDs, for speed alone. The count trigger
--- sorts the token rows by text, and for 50,000 texts of 41 words on average
--- it took 3.8 to 3.9 s when they came in no order and 2.2 to 2.3 s in this
--- one (#86).
+-- texts are read in order of their IDs, for speed alone. At 50,000 texts of
+-- 41 words on average, on both images, the count trigger, which sorts the
+-- token rows by text, took 2.2 to 2.3 s with this order and 3.8 to 3.9 s
+-- without it. Inserting the token rows was faster too, but their primary key
+-- was larger (#86, ADR-0010).
 create function gnomon.index_search_text(
   p_tenant_id uuid,
   p_source text,
@@ -782,10 +783,10 @@ create function gnomon.embedding_lock_key(p_tenant_id uuid, p_scope text, p_text
 -- for each call, or the Scope's search texts. The embeddings of the
 -- 50,000-row data set of number words then took 112 seconds to load on
 -- pgvector and did not finish on Supabase. By key, with the keys 0001 gives
--- and the same test loader, they took 38 and 40 seconds. The larger loads
--- were slow for another reason, in that loader (#86, ADR-0010). It is
--- volatile, so it sees what has committed since the statement that calls it
--- began.
+-- and the same test loader, they took 38 and 40 seconds. With that loader,
+-- the embeddings of the other data sets still took longer than before #86,
+-- mostly because of its own statements (ADR-0010). It is volatile, so it sees
+-- what has committed since the statement that calls it began.
 create function gnomon.embedding_in_use(p_tenant_id uuid, p_scope text, p_text_hash text)
   returns boolean
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
