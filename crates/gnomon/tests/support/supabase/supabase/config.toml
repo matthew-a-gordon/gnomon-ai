@@ -1,4 +1,4 @@
-# The Supabase CLI local stack for test lane 3 (ADR-0020, docs/testing.md).
+# The Supabase CLI local stack for test lane 3 (ADR-0020, docs/testing/lane-3.md).
 #
 # Only the database and the API (Kong in front of PostgREST) run. Every other
 # service is off, so the stack needs few ports. All ports sit in one block of

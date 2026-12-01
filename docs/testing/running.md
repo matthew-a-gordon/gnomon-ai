@@ -1,0 +1,36 @@
+# Running the database suites
+
+You need Docker. The harness starts the server itself with testcontainers.
+
+```sh
+cargo nextest run                            # pgvector/pgvector:pg17
+GNOMON_TEST_IMAGE=supabase cargo nextest run # supabase/postgres 17.x
+scripts/test.sh                              # both images, one after the other
+```
+
+The container:
+
+- is named `$GNOMON_TEST_CONTAINER_PREFIX-<image>`, with the prefix defaulting to `gnomon-test`. On
+  a machine where several agents or projects run containers, give each its own prefix, such as
+  `gnomon-t2`;
+- publishes 5432 on `127.0.0.1` only, on an ephemeral port that Docker picks, so it never collides
+  with another stack;
+- keeps its data on a tmpfs and is removed when it stops;
+- stops itself about 30 seconds after the last test process disconnects, whether the run passed,
+  failed or was killed. A run that starts within that window reuses it.
+
+`GNOMON_TEST_IDLE_SECONDS`, a whole number of seconds above 0, replaces those 30 seconds, to keep a
+container and its databases for a look after a run. It takes effect when the harness creates the
+container, so a container already running keeps its own time. A container that no client has reached
+yet waits ten minutes, or the set time if that is longer. A test drops its own database when it
+ends. The template databases and the performance data sets stay.
+
+To check that nothing is left: `docker ps -a --filter name=gnomon-test`. To remove one by hand:
+`docker rm -f gnomon-test-pgvector`.
+
+## The shared harness
+
+The database suites share the harness in `crates/gnomon/tests/support`. Each test gets a fresh
+database, created with `CREATE DATABASE ... TEMPLATE` from a template that holds the migration files
+of `gnomon::migrations::MIGRATIONS`, applied in order, each in one transaction, as the migration
+role. The harness builds that template once per server and migration set.
