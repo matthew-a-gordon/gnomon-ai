@@ -190,7 +190,7 @@ impl Models {
     ///
     /// The reply is checked against the schema, with the bounds an adapter
     /// did not send. When it breaks the schema, the model is asked once to
-    /// repair it, with the reply and every violation added to the messages. A
+    /// repair it, with the reply and its violations added to the messages. A
     /// second such reply fails with [`ModelError::InvalidReply`]. `format` is
     /// not checked here. The Store checks it on every write (ADR-0002).
     ///
@@ -294,10 +294,7 @@ impl Retries {
 fn read<T: DeserializeOwned>(reply: &str, schema: &Value) -> Result<T, String> {
     let value: Value = serde_json::from_str(reply)
         .map_err(|_| "the reply must be JSON and nothing else".to_owned())?;
-    let violations = schema::violations(schema, &value);
-    if !violations.is_empty() {
-        return Err(violations.join("; "));
-    }
+    schema::check(schema, &value)?;
     serde_json::from_value(value)
         .map_err(|_| "the reply does not fit the type the call returns".to_owned())
 }

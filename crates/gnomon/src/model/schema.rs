@@ -1,7 +1,7 @@
 //! JSON Schema for structured output, in the profile of ADR-0002.
 //!
 //! The schema a vendor is sent can be looser than the one asked for, because
-//! [`violations`] checks every reply against the one asked for.
+//! [`check`] checks every reply against the one asked for.
 
 use std::cmp::Ordering;
 
@@ -21,22 +21,35 @@ const BOUNDS: [&str; 8] = [
     "maxItems",
 ];
 
-/// `schema` as Anthropic's structured output takes it: with no bounds,
-/// nothing that constrains a value beside an `anyOf`, and every object
-/// closed.
+/// The most bytes of JSON that [`spread`] may add to a schema. A vendor takes
+/// far less. Each copy it makes can hold an `anyOf` of its own, so with no
+/// limit a small Kind could double at each of its levels.
+const MOST_COPIED: usize = 256 * 1024;
+
+/// The most violations a [`check`] names.
+const MOST_VIOLATIONS: usize = 20;
+
+/// The most characters of a violation a [`check`] gives. A violation can hold
+/// a whole `enum`.
+const LONGEST_VIOLATION: usize = 500;
+
+/// `schema` as Anthropic's structured output takes it: [`spread`], with no
+/// bounds and with every object closed.
 pub(super) fn for_anthropic(schema: &Value) -> Value {
-    rewrite(schema, &|schema| {
+    let mut schema = spread(schema);
+    change_each(&mut schema, &|schema| {
         schema.retain(|keyword, _| !BOUNDS.contains(&keyword.as_str()));
         close(schema);
-    })
+    });
+    schema
 }
 
-/// `schema` as OpenAI's strict mode takes it: nothing that constrains a
-/// value beside an `anyOf`, every object closed and every property required,
-/// with each optional one a union with null. [`from_openai`] turns a reply
-/// back.
+/// `schema` as OpenAI's strict mode takes it: [`spread`], with every object
+/// closed and every property required, and each optional one a union with
+/// null. [`from_openai`] turns a reply back.
 pub(super) fn for_openai(schema: &Value) -> Value {
-    rewrite(schema, &|schema| {
+    let mut schema = spread(schema);
+    change_each(&mut schema, &|schema| {
         close(schema);
         let Some(Value::Object(mut properties)) = schema.remove("properties") else {
             return;
@@ -49,7 +62,8 @@ pub(super) fn for_openai(schema: &Value) -> Value {
         let names: Vec<&String> = properties.keys().collect();
         schema.insert("required".to_owned(), json!(names));
         schema.insert("properties".to_owned(), properties.into());
-    })
+    });
+    schema
 }
 
 /// A reply to [`for_openai`]'s schema, as a reply to `schema` itself: without
@@ -60,26 +74,17 @@ pub(super) fn for_openai(schema: &Value) -> Value {
 /// optional property whose own schema allows null is left out too. A reply
 /// that is not JSON comes back as it is.
 pub(super) fn from_openai(schema: &Value, reply: &str) -> String {
-    match serde_json::from_str(reply) {
-        Ok(value) => without_nulls(schema, value).to_string(),
-        Err(_) => reply.to_owned(),
-    }
+    let Ok(value) = serde_json::from_str(reply) else {
+        return reply.to_owned();
+    };
+    // Closed, as OpenAI was sent it, so that an open object of an `anyOf`
+    // does not take a reply written for another.
+    let mut schema = spread(schema);
+    change_each(&mut schema, &close);
+    without_nulls(&schema, value).to_string()
 }
 
 fn without_nulls(schema: &Value, mut value: Value) -> Value {
-    let Value::Object(schema) = schema else {
-        return value;
-    };
-    let schema = any_of_alone(schema.clone());
-    if let Some(Value::Array(schemas)) = schema.get("anyOf") {
-        // The value was written for the schema it comes closest to, whose
-        // bounds it may break. OpenAI was sent each of them closed.
-        return schemas
-            .iter()
-            .map(|schema| (schema, without_nulls(schema, value.clone())))
-            .min_by_key(|(schema, value)| violations(&rewrite(schema, &close), value).len())
-            .map_or(value, |(_, value)| value);
-    }
     match &mut value {
         Value::Object(object) => {
             let properties = schema.get("properties").and_then(Value::as_object);
@@ -101,79 +106,118 @@ fn without_nulls(schema: &Value, mut value: Value) -> Value {
         }
         _ => {}
     }
-    value
+    // The value was written for the schema it comes closest to, whose bounds
+    // it may break.
+    let schemas = schema.get("anyOf").and_then(Value::as_array);
+    schemas
+        .into_iter()
+        .flatten()
+        .map(|schema| (schema, without_nulls(schema, value.clone())))
+        .min_by_key(|(schema, value)| {
+            let mut broken = Broken::counted();
+            find(schema, value, "", &mut broken);
+            broken.count
+        })
+        .map_or(value, |(_, value)| value)
 }
 
-/// A copy of `schema` with `change` made to it and to each schema inside it,
-/// the innermost first, each after [`any_of_alone`]. The names of properties
-/// and the values of `enum` and `const` are not schemas, so `change` never
-/// sees them.
-fn rewrite(schema: &Value, change: &dyn Fn(&mut Map<String, Value>)) -> Value {
-    let Value::Object(schema) = schema else {
-        return schema.clone();
-    };
-    let mut schema = any_of_alone(schema.clone());
-    for (keyword, value) in &mut schema {
-        match (keyword.as_str(), value) {
-            ("properties", Value::Object(properties)) => {
-                for property in properties.values_mut() {
-                    *property = rewrite(property, change);
-                }
+/// The schemas directly inside `schema`. The names of properties and the
+/// values of `enum` and `const` are not schemas.
+fn inside(schema: &mut Map<String, Value>) -> impl Iterator<Item = &mut Value> {
+    schema
+        .iter_mut()
+        .flat_map(|(keyword, value)| -> Vec<&mut Value> {
+            match (keyword.as_str(), value) {
+                ("properties", Value::Object(properties)) => properties.values_mut().collect(),
+                ("anyOf", Value::Array(schemas)) => schemas.iter_mut().collect(),
+                ("items", items) => vec![items],
+                _ => Vec::new(),
             }
-            ("anyOf", Value::Array(schemas)) => {
-                for schema in schemas {
-                    *schema = rewrite(schema, change);
-                }
-            }
-            ("items", items) => *items = rewrite(items, change),
-            _ => {}
+        })
+}
+
+/// Makes `change` to `schema` and each schema inside it, the innermost first.
+fn change_each(schema: &mut Value, change: &dyn Fn(&mut Map<String, Value>)) {
+    if let Value::Object(schema) = schema {
+        for schema in inside(schema) {
+            change_each(schema, change);
         }
+        change(schema);
     }
-    change(&mut schema);
-    Value::Object(schema)
 }
 
-/// `schema` with each keyword beside its `anyOf`, except a description, moved
-/// into each schema of the `anyOf`. Anthropic refuses `type` or `properties`
+/// `schema` with each keyword beside an `anyOf`, except a description, moved
+/// into each schema of that `anyOf`. Anthropic refuses `type` or `properties`
 /// beside an `anyOf`. Once objects are closed, one that names some properties
 /// beside the `anyOf` and others inside it could hold neither.
 ///
-/// `properties` and `required` are merged. Where both have any other keyword,
-/// or both name a property, the one inside the `anyOf` is kept.
-fn any_of_alone(mut schema: Map<String, Value>) -> Map<String, Value> {
-    let Some(Value::Array(mut schemas)) = schema.remove("anyOf") else {
-        return schema;
-    };
-    let mut alone = Map::new();
-    if let Some(description) = schema.remove("description") {
-        alone.insert("description".to_owned(), description);
-    }
-    for inside in schemas.iter_mut().filter_map(Value::as_object_mut) {
-        for (keyword, beside) in &schema {
-            match (keyword.as_str(), inside.get_mut(keyword), beside) {
-                (_, None, beside) => {
-                    inside.insert(keyword.clone(), beside.clone());
-                }
-                ("properties", Some(Value::Object(inside)), Value::Object(beside)) => {
-                    for (name, property) in beside {
-                        inside
-                            .entry(name.clone())
-                            .or_insert_with(|| property.clone());
-                    }
-                }
-                ("required", Some(Value::Array(inside)), Value::Array(beside)) => {
-                    for name in beside {
-                        if !inside.contains(name) {
-                            inside.push(name.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
+/// It copies at most [`MOST_COPIED`] bytes. An `anyOf` that would pass that
+/// is left as it is, for the vendor to refuse.
+fn spread(schema: &Value) -> Value {
+    let mut schema = schema.clone();
+    spread_within(&mut schema, &mut { MOST_COPIED });
+    schema
+}
+
+fn spread_within(schema: &mut Value, left: &mut usize) {
+    if let Value::Object(schema) = schema {
+        spread_one(schema, left);
+        for schema in inside(schema) {
+            spread_within(schema, left);
         }
     }
-    alone.insert("anyOf".to_owned(), schemas.into());
-    alone
+}
+
+/// [`spread`] for the `anyOf` of `schema` itself. `properties` and `required`
+/// are merged. Where both sides have any other keyword, or both name a
+/// property, the one inside the `anyOf` is kept.
+fn spread_one(schema: &mut Map<String, Value>, left: &mut usize) {
+    let Some(Value::Array(mut schemas)) = schema.remove("anyOf") else {
+        return;
+    };
+    let description = schema.remove("description");
+    let beside = Value::Object(std::mem::take(schema));
+    // The size is taken before anything is copied.
+    let copied = beside.to_string().len().saturating_mul(schemas.len());
+    match (beside, left.checked_sub(copied)) {
+        (Value::Object(beside), Some(rest)) => {
+            *left = rest;
+            for inside in schemas.iter_mut().filter_map(Value::as_object_mut) {
+                merge(inside, &beside);
+            }
+        }
+        (Value::Object(beside), None) => *schema = beside,
+        _ => {}
+    }
+    if let Some(description) = description {
+        schema.insert("description".to_owned(), description);
+    }
+    schema.insert("anyOf".to_owned(), schemas.into());
+}
+
+fn merge(inside: &mut Map<String, Value>, beside: &Map<String, Value>) {
+    for (keyword, beside) in beside {
+        match (keyword.as_str(), inside.get_mut(keyword), beside) {
+            (_, None, beside) => {
+                inside.insert(keyword.clone(), beside.clone());
+            }
+            ("properties", Some(Value::Object(inside)), Value::Object(beside)) => {
+                for (name, property) in beside {
+                    inside
+                        .entry(name.clone())
+                        .or_insert_with(|| property.clone());
+                }
+            }
+            ("required", Some(Value::Array(inside)), Value::Array(beside)) => {
+                for name in beside {
+                    if !inside.contains(name) {
+                        inside.push(name.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Lets an object have only the properties its schema names, which both
@@ -188,59 +232,104 @@ fn close(schema: &mut Map<String, Value>) {
     }
 }
 
-/// Each way `value` breaks `schema`. It is empty when `value` satisfies it.
+/// Checks that `value` satisfies `schema`, and otherwise says how it does
+/// not.
 ///
 /// It checks every keyword of the profile except `format`, and an
 /// `additionalProperties` of false. A violation names a place and a rule from
-/// the schema, and repeats nothing the model wrote, so it can be logged.
-pub(super) fn violations(schema: &Value, value: &Value) -> Vec<String> {
-    violations_at(schema, value, "")
+/// the schema, and repeats nothing the model wrote, so it can be logged. It
+/// gives the first [`MOST_VIOLATIONS`], each cut to [`LONGEST_VIOLATION`]
+/// characters, and how many more there are.
+pub(super) fn check(schema: &Value, value: &Value) -> Result<(), String> {
+    let mut broken = Broken::described();
+    find(schema, value, "", &mut broken);
+    if broken.count == 0 {
+        return Ok(());
+    }
+    let more = broken.count - broken.described.len();
+    let mut violation = broken.described.join("; ");
+    if more > 0 {
+        violation.push_str(&format!("; and {more} more"));
+    }
+    Err(violation)
 }
 
-fn violations_at(schema: &Value, value: &Value, at: &str) -> Vec<String> {
+/// The violations found so far: how many, and the first few in words. Only
+/// those few are ever written out.
+struct Broken {
+    count: usize,
+    described: Vec<String>,
+    /// The most to describe.
+    most: usize,
+}
+
+impl Broken {
+    /// Describes none.
+    fn counted() -> Broken {
+        Broken {
+            count: 0,
+            described: Vec::new(),
+            most: 0,
+        }
+    }
+
+    /// Describes the first [`MOST_VIOLATIONS`].
+    fn described() -> Broken {
+        Broken {
+            most: MOST_VIOLATIONS,
+            ..Broken::counted()
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.described.len() >= self.most
+    }
+
+    fn add(&mut self, describe: impl FnOnce() -> String) {
+        if !self.is_full() {
+            let whole = describe();
+            let mut violation: String = whole.chars().take(LONGEST_VIOLATION).collect();
+            if violation.len() < whole.len() {
+                violation.push_str("...");
+            }
+            self.described.push(violation);
+        }
+        self.count += 1;
+    }
+}
+
+/// Adds each way `value`, which is at `at`, breaks `schema`.
+fn find(schema: &Value, value: &Value, at: &str, broken: &mut Broken) {
     let place = if at.is_empty() { "the reply" } else { at };
-    let mut broken = Vec::new();
 
     if let types @ Some(_) = schema.get("type")
         && !strings(types).any(|name| has_type(value, name))
     {
-        let types: Vec<&str> = strings(types).collect();
         // No rule for a value of another type says more.
-        return vec![format!("{place} must be of type {}", types.join(" or "))];
+        return broken.add(|| {
+            let types: Vec<&str> = strings(types).collect();
+            format!("{place} must be of type {}", types.join(" or "))
+        });
     }
     if let Some(Value::Array(allowed)) = schema.get("enum")
         && !allowed.iter().any(|allowed| same(allowed, value))
     {
-        broken.push(format!("{place} must be one of {}", schema["enum"]));
+        broken.add(|| format!("{place} must be one of {}", schema["enum"]));
     }
     if let Some(constant) = schema.get("const")
         && !same(constant, value)
     {
-        broken.push(format!("{place} must be {constant}"));
+        broken.add(|| format!("{place} must be {constant}"));
     }
     if let Some(Value::Array(schemas)) = schema.get("anyOf") {
-        let each: Vec<Vec<String>> = schemas
-            .iter()
-            .map(|schema| violations_at(schema, value, at))
-            .collect();
-        if !each.iter().any(Vec::is_empty) {
-            let each: Vec<String> = each
-                .iter()
-                .map(|broken| format!("({})", broken.join("; ")))
-                .collect();
-            broken.push(format!(
-                "{place} fits none of its anyOf schemas: {}",
-                each.join(" or ")
-            ));
-        }
+        find_any_of(schemas, value, at, broken);
     }
 
     let mut bound = |keyword, measure: &Number, holds: fn(Ordering) -> bool, rule: &str| {
         if let Some(Value::Number(bound)) = schema.get(keyword)
             && !holds(compare(measure, bound))
         {
-            let rule = rule.replace("{}", &bound.to_string());
-            broken.push(format!("{place} must {rule}"));
+            broken.add(|| format!("{place} must {}", rule.replace("{}", &bound.to_string())));
         }
     };
     match value {
@@ -281,15 +370,14 @@ fn violations_at(schema: &Value, value: &Value, at: &str) -> Vec<String> {
             bound("maxItems", length, Ordering::is_le, "have at most {} items");
             if let Some(schema) = schema.get("items") {
                 for (i, item) in items.iter().enumerate() {
-                    broken.extend(violations_at(schema, item, &format!("{at}/{i}")));
+                    find(schema, item, &format!("{at}/{i}"), broken);
                 }
             }
         }
         Value::Object(object) => {
             for name in strings(schema.get("required")) {
                 if !object.contains_key(name) {
-                    let name = Value::from(name);
-                    broken.push(format!("{place} must have the property {name}"));
+                    broken.add(|| format!("{place} must have the property {}", Value::from(name)));
                 }
             }
             let properties = schema.get("properties").and_then(Value::as_object);
@@ -297,20 +385,46 @@ fn violations_at(schema: &Value, value: &Value, at: &str) -> Vec<String> {
             if schema.get("additionalProperties") == Some(&Value::Bool(false))
                 && !object.keys().all(is_named)
             {
-                broken.push(format!(
-                    "{place} must have only the properties its schema names"
-                ));
+                broken.add(|| format!("{place} must have only the properties its schema names"));
             }
             for (name, schema) in properties.into_iter().flatten() {
                 if let Some(value) = object.get(name) {
                     let token = name.replace('~', "~0").replace('/', "~1");
-                    broken.extend(violations_at(schema, value, &format!("{at}/{token}")));
+                    find(schema, value, &format!("{at}/{token}"), broken);
                 }
             }
         }
         Value::Null | Value::Bool(_) => {}
     }
-    broken
+}
+
+/// Adds one violation when `value` satisfies none of `schemas`, which says
+/// how it breaks each.
+fn find_any_of(schemas: &[Value], value: &Value, at: &str, broken: &mut Broken) {
+    let mut each = Vec::new();
+    for schema in schemas {
+        let mut inside = if broken.is_full() {
+            Broken::counted()
+        } else {
+            Broken::described()
+        };
+        find(schema, value, at, &mut inside);
+        if inside.count == 0 {
+            return;
+        }
+        each.push(inside);
+    }
+    broken.add(|| {
+        let each: Vec<String> = each
+            .iter()
+            .map(|inside| format!("({})", inside.described.join("; ")))
+            .collect();
+        let place = if at.is_empty() { "the reply" } else { at };
+        format!(
+            "{place} fits none of its anyOf schemas: {}",
+            each.join(" or ")
+        )
+    });
 }
 
 /// The strings of a keyword that holds one string or a list of them, such as

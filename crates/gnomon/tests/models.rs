@@ -700,3 +700,36 @@ async fn a_reply_may_have_other_properties_unless_its_schema_closes_the_object()
 
     assert_eq!(got.to_string(), reply);
 }
+
+/// A long enum could otherwise be repeated for each element of a long reply.
+#[tokio::test]
+async fn a_long_reply_with_many_violations_gets_a_short_repair() {
+    let names: Vec<String> = (0..2_000).map(|i| format!("name{i}")).collect();
+    let schema = json!({"type": "object", "properties": {"names": {
+        "type": "array",
+        "items": {"anyOf": [{"enum": names}, {"type": "null"}]}
+    }}});
+    let reply = json!({"names": vec![1; 2_000]}).to_string();
+    let answer = || {
+        Ok(ModelReply {
+            text: reply.clone(),
+        })
+    };
+    let model = Arc::new(Scripted {
+        answers: Mutex::new(VecDeque::from([answer(), answer()])),
+        sent: Mutex::default(),
+    });
+    let models = Models::new(model.clone(), model.clone());
+
+    let failed = models
+        .call::<Value>(Call::EdgeExtraction, ChatRequest::new("", "", schema))
+        .await;
+
+    let Err(ModelError::InvalidReply { violation }) = failed else {
+        panic!("the reply was taken: {failed:?}");
+    };
+    assert!(violation.len() < 20_000, "{} bytes", violation.len());
+    assert!(violation.starts_with("/names/0 fits none"), "{violation}");
+    assert!(violation.ends_with("; and 1980 more"), "{violation}");
+    assert!(model.sent()[1].messages[2].text.len() < 20_000);
+}

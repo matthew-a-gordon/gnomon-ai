@@ -335,6 +335,28 @@ mod tests {
         assert_eq!(reply, json!({"a": "x", "b": 1}).to_string());
     }
 
+    /// A Tenant registers Kinds, and the Store takes about 32 levels. Copied
+    /// in full, this schema would double at each.
+    #[test]
+    fn a_small_schema_cannot_become_a_huge_request() {
+        let mut schema = json!({"type": "string"});
+        for _ in 0..30 {
+            schema = json!({
+                "type": "object",
+                "properties": {"a": schema},
+                "anyOf": [{"required": ["a"]}, {"properties": {"b": {"type": "null"}}}]
+            });
+        }
+        let smallest = schema.to_string().len();
+
+        let sent = adapter(None).request(&request(schema.clone()));
+        let reply = parse_as(schema, 200, &completion(&json!({"a": null}))).unwrap();
+
+        let size = sent.body.to_string().len();
+        assert!(size < 1_000_000, "{smallest} bytes became {size}");
+        assert!(reply.len() < 100, "{reply}");
+    }
+
     #[test]
     fn a_reply_that_is_not_json_or_is_empty_is_passed_on_as_it_is() {
         for (content, text) in [(json!("Sure! {"), "Sure! {"), (json!(null), "")] {
