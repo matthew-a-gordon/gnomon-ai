@@ -14,6 +14,27 @@
 //! process exits, whether the run passed, failed or was killed.
 //! `GNOMON_TEST_IDLE_SECONDS` overrides that time for a container the harness
 //! creates, to keep its databases for a look afterwards.
+//!
+//! The container's name is fixed, and container names are host-wide while the
+//! lock is per target directory, so a process can find the previous run's
+//! container at any point of its idle shutdown. [`Server::for_container`]
+//! therefore looks at the state of a container of that name, under the lock,
+//! before it uses it:
+//!
+//! - missing: it creates one;
+//! - running with the port published: it takes a *lease* (see [`LEASE`]) and
+//!   reuses it, and if the lease cannot be taken the container is on its way
+//!   out and is treated as stopping;
+//! - exited, created or dead, or running with no port: a leftover of the
+//!   harness's own, which it removes;
+//! - removing, paused or restarting: it waits, and starts a fresh one once the
+//!   name is free;
+//! - any container of that name without this run's label: not the harness's, so
+//!   an error, and it is left alone.
+//!
+//! A container that dies after it was accepted, while the harness waits for it
+//! to answer, sends the claim round again. The whole claim is bounded, and the
+//! error at the end names the container and the state it stayed in.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -33,10 +54,20 @@ use tokio_postgres::{Config, NoTls};
 const IDLE_SECONDS: u32 = 30;
 const PASSWORD: &str = "gnomon-test";
 
+/// The file a process creates in the container with `docker exec` to say it is
+/// about to use the server. The watcher deletes it and starts its idle count
+/// again, so a server the harness has accepted gets a whole idle period, and
+/// the harness cannot accept it in the last second of the old one.
+const LEASE: &str = "/tmp/gnomon-lease";
+
+/// How long a run waits for the container, from a lookup to a server that
+/// answers: a new container's init scripts, or a stopping one's removal.
+const CLAIM_SECONDS: u64 = 240;
+
 /// Starts Postgres through the image's own entrypoint, then watches for
 /// clients and stops Postgres when none has been connected for a while.
 /// Before the first client it waits ten minutes, or the idle time if that is
-/// longer.
+/// longer. A lease (see [`LEASE`]) restarts the count.
 const WRAPPER: &str = r#"
 set -u
 docker-entrypoint.sh "$@" &
@@ -46,6 +77,7 @@ idle=0
 seen=0
 while kill -0 "$pg" 2>/dev/null; do
   sleep 1
+  if [ -e "$GNOMON_LEASE" ]; then rm -f "$GNOMON_LEASE"; idle=0; fi
   n=$(psql -X -h /var/run/postgresql -U "$GNOMON_ADMIN" -d postgres -tAc \
     "select count(*) from pg_stat_activity where backend_type = 'client backend' and pid <> pg_backend_pid()" \
     2>/dev/null) || continue
@@ -73,7 +105,7 @@ struct TestImage {
 }
 
 /// `.github/workflows/ci.yml` pulls these images before the tests, so a new
-/// tag goes there too.
+/// tag goes there too, with the digest of its mirror.
 const IMAGES: &[TestImage] = &[
     TestImage {
         key: "pgvector",
@@ -152,41 +184,69 @@ impl Server {
                 image: "external server (GNOMON_TEST_DATABASE_URL)".into(),
                 memory_cap: None,
             };
-            server.wait_ready().await;
-            return server;
+            match server
+                .wait_ready(None, Instant::now() + Duration::from_secs(180))
+                .await
+            {
+                Ok(()) => return server,
+                Err(Unready::Timeout(message)) => panic!("{message}"),
+                Err(Unready::Lost) => unreachable!("no container is watched"),
+            }
         }
 
         let key = std::env::var("GNOMON_TEST_IMAGE").unwrap_or_else(|_| "pgvector".into());
+        let prefix =
+            std::env::var("GNOMON_TEST_CONTAINER_PREFIX").unwrap_or_else(|_| "gnomon-test".into());
+        Self::for_container(&key, &prefix, None, Duration::from_secs(CLAIM_SECONDS))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// A server in the container `<prefix>-<key>`, started or found, that has
+    /// answered a query. `idle` replaces the idle time of a container this
+    /// call creates. Everything waits at most `wait`; the error names the
+    /// container and its state.
+    pub async fn for_container(
+        key: &str,
+        prefix: &str,
+        idle: Option<u32>,
+        wait: Duration,
+    ) -> Result<Server, String> {
         let image = IMAGES.iter().find(|i| i.key == key).unwrap_or_else(|| {
             panic!("GNOMON_TEST_IMAGE={key:?} is not an image the suite knows: use pgvector or supabase")
         });
-        let prefix =
-            std::env::var("GNOMON_TEST_CONTAINER_PREFIX").unwrap_or_else(|_| "gnomon-test".into());
         let container_name = format!("{prefix}-{}", image.key);
         let lock_path = lock_path(&container_name);
+        let deadline = Instant::now() + wait;
 
-        let port = {
-            let _lock = Lock::take(&lock_path);
-            start_container(image, &prefix, &container_name).await
-        };
-        let mut admin = Config::new();
-        admin
-            .host("127.0.0.1")
-            .port(port)
-            .user(image.admin)
-            .password(PASSWORD)
-            .dbname("postgres");
-        let server = Server {
-            callers: host_port(&admin),
-            admin,
-            migration_role: image.migration_role.map(str::to_owned),
-            login_user: login_user(),
-            lock_path,
-            image: format!("{}:{}", image.name, image.tag),
-            memory_cap: env("GNOMON_TEST_MEMORY"),
-        };
-        server.wait_ready().await;
-        server
+        loop {
+            let port = {
+                let _lock = Lock::take(&lock_path);
+                claim_container(image, prefix, &container_name, idle, wait, deadline).await?
+            };
+            let mut admin = Config::new();
+            admin
+                .host("127.0.0.1")
+                .port(port)
+                .user(image.admin)
+                .password(PASSWORD)
+                .dbname("postgres");
+            let server = Server {
+                callers: host_port(&admin),
+                admin,
+                migration_role: image.migration_role.map(str::to_owned),
+                login_user: login_user(),
+                lock_path: lock_path.clone(),
+                image: format!("{}:{}", image.name, image.tag),
+                memory_cap: env("GNOMON_TEST_MEMORY"),
+            };
+            match server.wait_ready(Some(&container_name), deadline).await {
+                Ok(()) => return Ok(server),
+                // The container went away after it was accepted. Claim again.
+                Err(Unready::Lost) => continue,
+                Err(Unready::Timeout(message)) => return Err(message),
+            }
+        }
     }
 
     /// Takes the server's cross-process lock.
@@ -205,25 +265,59 @@ impl Server {
         self.callers.clone()
     }
 
+    /// One query as the superuser.
+    pub async fn ping(&self) -> Result<(), tokio_postgres::Error> {
+        let (client, conn) = self.admin.connect(NoTls).await?;
+        tokio::spawn(conn);
+        client.simple_query("select 1").await.map(|_| ())
+    }
+
+    /// Holds one connection open for `how_long`, long enough for the
+    /// container's watcher, which polls once a second, to see a client.
+    pub async fn hold(&self, how_long: Duration) -> Result<(), tokio_postgres::Error> {
+        let (client, conn) = self.admin.connect(NoTls).await?;
+        tokio::spawn(conn);
+        client.simple_query("select 1").await?;
+        tokio::time::sleep(how_long).await;
+        Ok(())
+    }
+
     /// Waits until the superuser can run a query. A new container accepts
-    /// TCP connections only once its init scripts have finished.
-    async fn wait_ready(&self) {
-        let deadline = Instant::now() + Duration::from_secs(180);
+    /// TCP connections only once its init scripts have finished. With
+    /// `container` named, a container that is no longer running ends the wait
+    /// at once, because nothing will answer.
+    async fn wait_ready(&self, container: Option<&str>, deadline: Instant) -> Result<(), Unready> {
         loop {
-            let attempt = async {
-                let (client, conn) = self.admin.connect(NoTls).await?;
-                tokio::spawn(conn);
-                client.simple_query("select 1").await
+            let Err(e) = self.ping().await else {
+                return Ok(());
             };
-            match attempt.await {
-                Ok(_) => return,
-                Err(e) if Instant::now() > deadline => {
-                    panic!("the test server never became ready: {e}")
+            let state = container.map(container_state);
+            if let Some(ContainerState::Found { status, .. }) = &state {
+                if status != "running" {
+                    return Err(Unready::Lost);
                 }
-                Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
+            } else if let Some(ContainerState::Missing) = &state {
+                return Err(Unready::Lost);
             }
+            if Instant::now() > deadline {
+                let which = match (container, &state) {
+                    (Some(name), Some(state)) => format!("container {name} is {state}"),
+                    _ => "the external server".to_owned(),
+                };
+                return Err(Unready::Timeout(format!(
+                    "the test server never became ready ({which}): {e}"
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
+}
+
+/// Why [`Server::wait_ready`] gave up.
+enum Unready {
+    /// The container is gone or stopping, so claim again.
+    Lost,
+    Timeout(String),
 }
 
 impl Lock {
@@ -283,9 +377,138 @@ fn host_port(config: &Config) -> (String, u16) {
     (host, config.get_ports().first().copied().unwrap_or(5432))
 }
 
-/// Starts the image's container, or finds the running one with that name,
-/// and returns its host port.
-async fn start_container(image: &TestImage, prefix: &str, container_name: &str) -> u16 {
+/// What Docker says about the container of one name.
+enum ContainerState {
+    Missing,
+    Found {
+        /// `running`, `exited`, `removing`, `paused` and so on.
+        status: String,
+        /// The `gnomon.test-db` label: the prefix of the run that made it.
+        label: String,
+    },
+    /// Docker would not say.
+    Unknown(String),
+}
+
+impl std::fmt::Display for ContainerState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ContainerState::Missing => write!(f, "missing"),
+            ContainerState::Found { status, .. } => write!(f, "{status}"),
+            ContainerState::Unknown(why) => write!(f, "unknown ({why})"),
+        }
+    }
+}
+
+/// Runs `docker`, and returns its output, or its error text.
+fn docker(args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new("docker")
+        .args(args)
+        .output()
+        .map_err(|e| format!("could not run docker: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
+fn container_state(name: &str) -> ContainerState {
+    let format = r#"{{.State.Status}}|{{index .Config.Labels "gnomon.test-db"}}"#;
+    match docker(&["inspect", "--format", format, name]) {
+        Ok(out) => {
+            let (status, label) = out.split_once('|').unwrap_or((&out, ""));
+            ContainerState::Found {
+                status: status.to_owned(),
+                label: label.to_owned(),
+            }
+        }
+        Err(e) if e.to_ascii_lowercase().contains("no such") => ContainerState::Missing,
+        Err(e) => ContainerState::Unknown(e),
+    }
+}
+
+/// The host port a container publishes 5432 on.
+fn published_port(name: &str) -> Option<u16> {
+    let out = docker(&["port", name, "5432/tcp"]).ok()?;
+    out.lines().next()?.rsplit(':').next()?.parse().ok()
+}
+
+/// Looks at the container of this name and returns the host port of a running
+/// one, creating or replacing it as the module doc says. The caller holds the
+/// file lock. Nothing but a container with this run's label is touched.
+async fn claim_container(
+    image: &TestImage,
+    prefix: &str,
+    name: &str,
+    idle: Option<u32>,
+    wait: Duration,
+    deadline: Instant,
+) -> Result<u16, String> {
+    let mut last_error = String::new();
+    loop {
+        let state = container_state(name);
+        match &state {
+            ContainerState::Missing => {
+                match create_container(image, prefix, name, idle).await {
+                    // Look again: the port is read from the running container.
+                    Ok(()) => continue,
+                    Err(e) => last_error = e,
+                }
+            }
+            ContainerState::Found { label, .. } if label != prefix => {
+                return Err(format!(
+                    "a container named {name} exists that this run did not make (label \
+                     gnomon.test-db={label:?}, not {prefix:?}); the harness leaves it alone. \
+                     Remove it or set GNOMON_TEST_CONTAINER_PREFIX"
+                ));
+            }
+            ContainerState::Found { status, .. } => match status.as_str() {
+                "running" => match published_port(name) {
+                    Some(port) if take_lease(name) => return Ok(port),
+                    // No lease: it is stopping. No port: not a server of ours.
+                    Some(_) => {}
+                    None => {
+                        let _ = docker(&["rm", "--force", name]);
+                    }
+                },
+                // Left behind, with no auto-removal to come.
+                "exited" | "created" | "dead" => {
+                    let _ = docker(&["rm", "--force", name]);
+                }
+                // Being removed, or neither usable nor leaving: wait.
+                _ => {}
+            },
+            ContainerState::Unknown(_) => {}
+        }
+        if Instant::now() > deadline {
+            let error = if last_error.is_empty() {
+                String::new()
+            } else {
+                format!("; the last attempt to start one said: {last_error}")
+            };
+            return Err(format!(
+                "no usable test container after {}s: container {name} is {state}{error}",
+                wait.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Tells the container's watcher a process is about to use it. Fails when the
+/// container is not running any more.
+fn take_lease(name: &str) -> bool {
+    docker(&["exec", name, "touch", LEASE]).is_ok()
+}
+
+/// Creates the container. The caller found no container of this name.
+async fn create_container(
+    image: &TestImage,
+    prefix: &str,
+    container_name: &str,
+    idle: Option<u32>,
+) -> Result<(), String> {
     let mut cmd = vec![
         "-c".to_owned(),
         WRAPPER.to_owned(),
@@ -299,13 +522,14 @@ async fn start_container(image: &TestImage, prefix: &str, container_name: &str) 
     }
     let memory = env("GNOMON_TEST_MEMORY").map(|m| parse_bytes(&m));
     let on_disk = env("GNOMON_TEST_DATA_DIR").as_deref() == Some("disk");
-    let container = GenericImage::new(image.name, image.tag)
+    GenericImage::new(image.name, image.tag)
         .with_exposed_port(5432.tcp())
         .with_entrypoint("bash")
         .with_cmd(cmd)
         .with_env_var("POSTGRES_PASSWORD", PASSWORD)
         .with_env_var("GNOMON_ADMIN", image.admin)
-        .with_env_var("GNOMON_IDLE_SECONDS", idle_seconds().to_string())
+        .with_env_var("GNOMON_IDLE_SECONDS", idle_seconds(idle).to_string())
+        .with_env_var("GNOMON_LEASE", LEASE)
         .with_container_name(container_name)
         .with_label("gnomon.test-db", prefix)
         .with_startup_timeout(Duration::from_secs(180))
@@ -339,16 +563,16 @@ async fn start_container(image: &TestImage, prefix: &str, container_name: &str) 
         })
         .start()
         .await
-        .expect("start the test database container");
-    container
-        .get_host_port_ipv4(5432.tcp())
-        .await
-        .expect("the container publishes 5432")
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
-/// The seconds a new container waits with no client before it stops:
-/// `GNOMON_TEST_IDLE_SECONDS`, or [`IDLE_SECONDS`].
-fn idle_seconds() -> u32 {
+/// The seconds a new container waits with no client before it stops: `idle`,
+/// else `GNOMON_TEST_IDLE_SECONDS`, else [`IDLE_SECONDS`].
+fn idle_seconds(idle: Option<u32>) -> u32 {
+    if let Some(seconds) = idle {
+        return seconds;
+    }
     let Some(set) = env("GNOMON_TEST_IDLE_SECONDS") else {
         return IDLE_SECONDS;
     };

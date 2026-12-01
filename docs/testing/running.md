@@ -17,13 +17,21 @@ The container:
   with another stack;
 - keeps its data on a tmpfs and is removed when it stops;
 - stops itself about 30 seconds after the last test process disconnects, whether the run passed,
-  failed or was killed. A run that starts within that window reuses it.
+  failed or was killed. A run that starts within that window reuses it, and a run that starts while
+  the container is stopping waits for its removal and starts a fresh one under the same name.
 
 `GNOMON_TEST_IDLE_SECONDS`, a whole number of seconds above 0, replaces those 30 seconds, to keep a
 container and its databases for a look after a run. It takes effect when the harness creates the
 container, so a container already running keeps its own time. A container that no client has reached
 yet waits ten minutes, or the set time if that is longer. A test drops its own database when it
 ends. The template databases and the performance data sets stay.
+
+A process that reuses the container tells its watcher with a lease, so the container does not stop
+in the moment after the process accepts it. The wait for a stopping container, or for a new one to
+answer, ends after 240 seconds, and the error names the container and its state. A container of that
+name that the harness did not make (it lacks the `gnomon.test-db` label of the prefix) is never
+removed: the run fails and tells you. The file lock lives in the target directory and container names
+are host-wide, so two worktrees with one prefix do not share the lock: give each its own prefix.
 
 To check that nothing is left: `docker ps -a --filter name=gnomon-test`. To remove one by hand:
 `docker rm -f gnomon-test-pgvector`.

@@ -21,9 +21,15 @@ advisory check in the weekly workflow does not succeed, the workflow opens an is
 the open one.
 
 Both test jobs install the pinned Supabase CLI with Supabase's `setup-cli` action and pull their
-database image before the tests start, so neither download counts against a test's time limit. They
+database image before the tests start, so neither download counts against a test's time limit. The
+pull is `scripts/pull-test-image.sh`: it pulls `TEST_IMAGE_REF`, tries again 4 times in all, 20
+seconds apart, when the registry refuses, and then pulls `TEST_IMAGE_MIRROR_REF`, the same image by
+digest from a second registry (`ghcr.io` or `mirror.gcr.io`), and tags it `TEST_IMAGE_REF`. If all
+of that fails, the step fails and its log shows each registry's error. They
 set `GNOMON_TEST_SUPABASE_CLI=supabase`, so the suite runs the installed CLI. The workflow names
-each image itself, so a new image tag in `tests/support/server.rs` goes into `ci.yml` too. Builds
+each image itself, so a new image tag in `tests/support/server.rs` goes into `ci.yml` too, with the
+digest of the mirror (`docker buildx imagetools inspect <ref>` prints it). A test in
+`tests/image_pull.rs` fails when the two disagree about the tag. Builds
 leave out debug information (`CARGO_PROFILE_DEV_DEBUG=0`).
 
 `rust-toolchain.toml` pins the Rust version, and rustup installs it on your machine as it does in
