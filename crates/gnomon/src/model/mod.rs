@@ -1,0 +1,152 @@
+//! The Pipeline's chat model roles (ADR-0001, #23).
+//!
+//! The Pipeline makes every chat call through [`Models`], which picks the
+//! role a [`Call`] uses and sends a [`ModelRequest`] to that role's
+//! [`ModelClient`]. [`RecordedClient`] replays stored replies in tests.
+
+mod anthropic;
+mod call;
+mod http;
+mod openai;
+mod recorded;
+mod schema;
+
+use std::fmt;
+use std::pin::Pin;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use call::{AttemptBudget, Call, ChatRequest, Models};
+pub use recorded::{RECORD_FLAG, RecordedClient};
+
+/// A chat model role. A deployment configures a model for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRole {
+    /// The stronger model, for judgement.
+    Main,
+    /// The cheaper model, for work that needs less of it.
+    Small,
+}
+
+impl fmt::Display for ModelRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ModelRole::Main => "main",
+            ModelRole::Small => "small",
+        })
+    }
+}
+
+/// Who wrote a [`Message`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    /// The Pipeline.
+    User,
+    /// The model.
+    Assistant,
+}
+
+/// One turn of a [`ModelRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub author: Author,
+    pub text: String,
+}
+
+/// One request to a chat model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelRequest {
+    pub role: ModelRole,
+    /// The system prompt. It holds no Episode text.
+    pub instructions: String,
+    /// The conversation, whose last message is from [`Author::User`].
+    pub messages: Vec<Message>,
+    /// The JSON Schema the reply must have: the profile of ADR-0002, with
+    /// `description` and `additionalProperties` allowed beside it.
+    pub schema: Value,
+}
+
+/// A chat model's reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelReply {
+    /// The JSON the model wrote, in the shape of [`ModelRequest::schema`].
+    pub text: String,
+}
+
+/// Why a call to a chat model failed.
+///
+/// Apart from a refusal's reason, no error holds text the model or its vendor
+/// wrote. That text can repeat the Episode, or the key that was sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ModelError {
+    /// The request did not reach the model, or its response did not come
+    /// back whole: a failed connection, a lost one or a timeout.
+    #[error("the model could not be reached: {reason}")]
+    Network {
+        /// What failed, such as `invalid peer certificate`. It holds no key
+        /// and nothing the request or the response carried.
+        reason: String,
+    },
+    /// The vendor answered with an HTTP status that is not a success.
+    #[error("the model's vendor answered with status {status}{}", in_brackets(.code))]
+    Status {
+        status: u16,
+        /// The vendor's name for the error, such as `rate_limit_error`, when
+        /// it gave one that is an identifier.
+        code: Option<String>,
+    },
+    /// The reply was cut off because it reached `max_tokens`.
+    #[error("the reply was cut off by max_tokens")]
+    CutOff,
+    /// The model, or its vendor's filter, refused to answer. The same request
+    /// would be refused again.
+    #[error("the model refused: {reason}")]
+    Refused {
+        /// The reason as the vendor gave it: a category, the model's own
+        /// words, or both. Those words can repeat the Episode, so they do not
+        /// go in a stage record (ADR-0011).
+        reason: String,
+    },
+    /// The reply broke its schema, and so did its repair. The violation names
+    /// a place and a rule from the schema.
+    #[error("the reply does not fit its schema: {violation}")]
+    InvalidReply { violation: String },
+    /// The vendor answered with a success whose body is not its API's
+    /// response.
+    #[error("the vendor's response cannot be read: {0}")]
+    UnexpectedResponse(&'static str),
+}
+
+impl ModelError {
+    /// Whether the same request can succeed if it is sent again: after a
+    /// network error, a 429, a 5xx or a reply that was cut off.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            ModelError::Network { .. } | ModelError::CutOff => true,
+            ModelError::Status { status, .. } => *status == 429 || (500..600).contains(status),
+            ModelError::Refused { .. }
+            | ModelError::InvalidReply { .. }
+            | ModelError::UnexpectedResponse(_) => false,
+        }
+    }
+}
+
+fn in_brackets(code: &Option<String>) -> String {
+    code.as_ref()
+        .map_or_else(String::new, |code| format!(" ({code})"))
+}
+
+/// The future [`ModelClient::complete`] returns.
+pub type ModelFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<ModelReply, ModelError>> + Send + 'a>>;
+
+/// A chat model, for the main role, the small role or both. A consumer may
+/// implement it in place of the built-in adapters.
+pub trait ModelClient: Send + Sync {
+    /// Sends `request` once. [`Models`] retries, checks the reply and asks
+    /// for its repair, so an implementation does none of these.
+    fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a>;
+}

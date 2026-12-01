@@ -38,7 +38,13 @@ allow = [
   # crate needs this entry today.
   "OpenSSL",
 ]
-exceptions = []
+exceptions = [
+  # Mozilla's root certificates, which are data. reqwest's `rustls` feature
+  # (ADR-0021) depends on rustls-platform-verifier, which uses this crate only
+  # on wasm32. gnomon builds for no wasm32 target (ADR-0016), so it does not
+  # ship the crate. It is seen here because every target is checked.
+  { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
 include-dev = true
 # Some licences above are allowed before any crate uses them.
 unused-allowed-license = "allow"

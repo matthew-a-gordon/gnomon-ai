@@ -1,4 +1,5 @@
-//! gnomon's Rust core: the Store API.
+//! gnomon's Rust core: the Store API, and the model roles and configuration
+//! that the Pipeline is built on.
 //!
 //! A [`Store`] runs every call as a caller under RLS: [`Store::as_user`] for
 //! an end user with verified JWT claims, and [`Store::as_worker`] for
@@ -8,6 +9,11 @@
 //! commit together. [`migrations`] lists the files of the schema the Store
 //! expects, which a consumer copies into its own migration chain.
 //!
+//! [`config`] is a deployment's configuration. [`model`] holds the
+//! Pipeline's chat model roles and their adapters. Its
+//! [`RecordedClient`](model::RecordedClient) replays stored replies in
+//! tests, and its documentation says how to record them.
+//!
 //! Times are [`jiff::Timestamp`]s, version 1, stored as `timestamptz` to
 //! the microsecond. The Store truncates a time with finer digits toward
 //! 2000-01-01 UTC, so a time after it moves down to the microsecond and a time
@@ -16,11 +22,13 @@
 //! any time after [`jiff::Timestamp::MAX`], 9999-12-30T22:00 UTC. A call that
 //! reads one fails with [`Error::Database`].
 
+pub mod config;
 mod connect;
 mod edge;
 mod gap;
 mod kind;
 pub mod migrations;
+pub mod model;
 mod node;
 mod resolution;
 mod search;

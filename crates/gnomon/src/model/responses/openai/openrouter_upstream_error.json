@@ -1,0 +1,18 @@
+{
+  "id": "gen-1764600000-abc",
+  "object": "chat.completion",
+  "created": 1764600000,
+  "model": "example/example-model",
+  "choices": [
+    {
+      "index": 0,
+      "message": {"role": "assistant", "content": "partial output..."},
+      "finish_reason": "error",
+      "error": {
+        "code": 502,
+        "message": "Provider disconnected mid-stream",
+        "metadata": {"error_type": "provider_unavailable"}
+      }
+    }
+  ]
+}

@@ -1,0 +1,632 @@
+//! Seam 1 for the chat model roles (#27): a call by name reaches its role's
+//! [`ModelClient`], and its reply comes back typed. A recorded client stands
+//! in for the model, so nothing here needs a database, a key or a network.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gnomon::model::{
+    AttemptBudget, Author, Call, ChatRequest, Message, ModelClient, ModelError, ModelFuture,
+    ModelReply, ModelRequest, ModelRole, Models, RECORD_FLAG, RecordedClient,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
+/// The recordings checked in beside this file.
+fn recordings() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recordings/models")
+}
+
+/// A model that gives scripted answers in order and keeps what it was sent.
+#[derive(Default)]
+struct Scripted {
+    answers: Mutex<VecDeque<Result<ModelReply, ModelError>>>,
+    sent: Mutex<Vec<ModelRequest>>,
+}
+
+impl Scripted {
+    fn new(answers: impl IntoIterator<Item = Result<&'static str, ModelError>>) -> Arc<Scripted> {
+        let answers = answers.into_iter().map(|answer| {
+            answer.map(|text| ModelReply {
+                text: text.to_owned(),
+            })
+        });
+        Arc::new(Scripted {
+            answers: Mutex::new(answers.collect()),
+            sent: Mutex::default(),
+        })
+    }
+
+    fn sent(&self) -> Vec<ModelRequest> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+impl ModelClient for Scripted {
+    fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
+        self.sent.lock().unwrap().push(request.clone());
+        let answer = self.answers.lock().unwrap().pop_front();
+        Box::pin(async move { answer.expect("the model was sent more than its script answers") })
+    }
+}
+
+fn model_request(input: &str) -> ModelRequest {
+    ModelRequest {
+        role: ModelRole::Main,
+        instructions: "Name the Node.".into(),
+        messages: vec![Message {
+            author: Author::User,
+            text: input.into(),
+        }],
+        schema: json!({"type": "object", "properties": {"name": {"type": "string"}}}),
+    }
+}
+
+fn files(directory: &Path) -> usize {
+    std::fs::read_dir(directory).map_or(0, |entries| entries.count())
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct Mentions {
+    mentions: Vec<Mention>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct Mention {
+    name: String,
+    kind: String,
+}
+
+fn mentions_request() -> ChatRequest {
+    ChatRequest::new(
+        "List every mention of a Node in the Episode, with its Kind.",
+        "<episode>Ada joined Acme.</episode>",
+        json!({
+            "type": "object",
+            "properties": {
+                "mentions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "kind": {"type": "string", "enum": ["person", "company"]}
+                        },
+                        "required": ["name", "kind"]
+                    }
+                }
+            },
+            "required": ["mentions"]
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_call_to_the_main_role_returns_the_recorded_reply_as_its_type() {
+    let client = Arc::new(RecordedClient::replay(recordings()));
+    let models = Models::new(client.clone(), client);
+
+    let reply: Mentions = models
+        .call(Call::MentionExtraction, mentions_request())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        reply.mentions,
+        [("Ada", "person"), ("Acme", "company")].map(|(name, kind)| Mention {
+            name: name.into(),
+            kind: kind.into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_missing_recording_fails_the_test_and_says_how_to_record_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let client = RecordedClient::replay(directory.path());
+
+    let failed = tokio::spawn(async move {
+        // A test that expects an error must fail too, so this is no `Err`.
+        let _ = client.complete(&model_request("Ada")).await;
+    })
+    .await
+    .unwrap_err();
+
+    let message = failed.into_panic().downcast::<String>().unwrap();
+    for part in [
+        "no recording",
+        "main role",
+        directory.path().to_str().unwrap(),
+        "GNOMON_TEST_RECORD=1",
+    ] {
+        assert!(message.contains(part), "{part:?} is not in: {message}");
+    }
+}
+
+#[tokio::test]
+async fn a_recording_is_found_by_role_prompt_and_schema_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = model_request("Ada");
+    let mut other_role = first.clone();
+    other_role.role = ModelRole::Small;
+    let mut other_instructions = first.clone();
+    other_instructions.instructions = "Name the Edge.".into();
+    let other_input = model_request("Acme");
+    let mut other_schema = first.clone();
+    other_schema.schema["required"] = json!(["name"]);
+    let requests = [
+        first,
+        other_role,
+        other_instructions,
+        other_input,
+        other_schema,
+    ];
+    let replies = ["0", "1", "2", "3", "4"];
+
+    let recorder = RecordedClient::record(directory.path(), Scripted::new(replies.map(Ok)));
+    for request in &requests {
+        recorder.complete(request).await.unwrap();
+    }
+
+    assert_eq!(files(directory.path()), requests.len());
+    let replay = RecordedClient::replay(directory.path());
+    for (request, reply) in requests.iter().zip(replies) {
+        assert_eq!(replay.complete(request).await.unwrap().text, reply);
+    }
+}
+
+#[tokio::test]
+async fn recording_again_replaces_the_stored_reply_and_stores_no_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let request = model_request("Ada");
+    for reply in ["old", "new"] {
+        let live = Scripted::new([Err(network()), Ok(reply)]);
+        let recorder = RecordedClient::record(directory.path(), live.clone());
+        let failed = recorder.complete(&request).await;
+        assert_eq!(failed, Err(network()));
+        assert_eq!(recorder.complete(&request).await.unwrap().text, reply);
+        // The replay gives one reply to one request, so the recording run
+        // sees the same one again.
+        assert_eq!(recorder.complete(&request).await.unwrap().text, reply);
+        assert_eq!(live.sent().len(), 2);
+    }
+
+    let replay = RecordedClient::replay(directory.path());
+    assert_eq!(replay.complete(&request).await.unwrap().text, "new");
+}
+
+/// Run by the next test in a process of its own, where it can set the flag.
+/// On its own it does nothing.
+#[tokio::test]
+async fn child_opens_a_recorded_client() {
+    let Some(directory) = std::env::var_os("CHILD_RECORDINGS") else {
+        return;
+    };
+    let client = RecordedClient::open(directory, || {
+        Scripted::new([Ok("live")]) as Arc<dyn ModelClient>
+    });
+    let reply = client.complete(&model_request("Ada")).await.unwrap();
+    println!("reply: {}", reply.text);
+}
+
+#[tokio::test]
+async fn only_the_environment_flag_makes_an_opened_client_record_again() {
+    let directory = tempfile::tempdir().unwrap();
+    RecordedClient::record(directory.path(), Scripted::new([Ok("stored")]))
+        .complete(&model_request("Ada"))
+        .await
+        .unwrap();
+    let reply_with = |flag: Option<&str>| {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", "child_opens_a_recorded_client", "--nocapture"])
+            .env("CHILD_RECORDINGS", directory.path())
+            .env_remove(RECORD_FLAG);
+        if let Some(flag) = flag {
+            child.env(RECORD_FLAG, flag);
+        }
+        let output = child.output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{text}");
+        let (_, reply) = text.split_once("reply: ").expect("the child replied");
+        reply.lines().next().unwrap().to_owned()
+    };
+
+    assert_eq!(reply_with(None), "stored");
+    assert_eq!(reply_with(Some("0")), "stored");
+    assert_eq!(reply_with(Some("1")), "live");
+    assert_eq!(reply_with(None), "live");
+}
+
+/// A request whose reply has an age from 0 to 150.
+fn age_request() -> ChatRequest {
+    ChatRequest::new(
+        "Give the age.",
+        "Ada is 36.",
+        json!({
+            "type": "object",
+            "properties": {"age": {"type": "integer", "minimum": 0, "maximum": 150}},
+            "required": ["age"]
+        }),
+    )
+}
+
+fn seconds(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+fn network() -> ModelError {
+    ModelError::Network {
+        reason: "timed out".into(),
+    }
+}
+
+fn status(status: u16) -> ModelError {
+    ModelError::Status { status, code: None }
+}
+
+#[tokio::test]
+async fn each_call_goes_to_its_role_unless_the_configuration_names_another() {
+    use ModelRole::{Main, Small};
+    // The table of calls in #23.
+    let calls = [
+        (Call::MentionExtraction, Main),
+        (Call::ResolutionJudgement, Main),
+        (Call::NodePropertyExtraction, Small),
+        (Call::EdgeExtraction, Main),
+        (Call::ContradictionLabelling, Main),
+        (Call::Sentence, Small),
+        (Call::NodeSummary, Small),
+        (Call::CommunitySummary, Main),
+    ];
+    for (call, role) in calls {
+        let other = if role == Main { Small } else { Main };
+        for (overrides, expected) in [
+            (BTreeMap::new(), role),
+            (BTreeMap::from([(call, other)]), other),
+        ] {
+            let (main, small) = (Scripted::new([Ok("{}")]), Scripted::new([Ok("{}")]));
+            let models = Models::new(main.clone(), small.clone()).with_call_roles(overrides);
+
+            let request = ChatRequest::new("", "", json!({"type": "object"}));
+            let _: Value = models.call(call, request).await.unwrap();
+
+            let (used, unused) = if expected == Main {
+                (main, small)
+            } else {
+                (small, main)
+            };
+            assert_eq!(used.sent()[0].role, expected, "{call:?}");
+            assert!(unused.sent().is_empty(), "{call:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transient_failure_is_retried_after_a_wait_that_doubles_up_to_its_limit() {
+    let model = Scripted::new([
+        Err(network()),
+        Err(status(429)),
+        Err(status(503)),
+        Err(ModelError::CutOff),
+        Ok(r#"{"age": 36}"#),
+    ]);
+    let models = Models::new(model.clone(), model.clone()).with_budget(AttemptBudget {
+        retries: 4,
+        first_wait: seconds(1),
+        longest_wait: seconds(3),
+    });
+
+    let started = Instant::now();
+    let reply: Value = models
+        .call(Call::EdgeExtraction, age_request())
+        .await
+        .unwrap();
+
+    assert_eq!(reply, json!({"age": 36}));
+    assert_eq!(started.elapsed().as_secs(), 1 + 2 + 3 + 3);
+    let sent = model.sent();
+    assert_eq!(sent.len(), 5);
+    assert!(sent.iter().all(|request| *request == sent[0]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transient_failure_is_returned_once_the_attempt_budget_is_spent() {
+    for error in [
+        network(),
+        ModelError::CutOff,
+        status(429),
+        status(500),
+        status(529),
+    ] {
+        let model = Scripted::new(vec![Err(error.clone()); 3]);
+        let models = Models::new(model.clone(), model.clone()).with_budget(AttemptBudget {
+            retries: 2,
+            ..AttemptBudget::default()
+        });
+
+        let failed = models
+            .call::<Value>(Call::EdgeExtraction, age_request())
+            .await;
+
+        assert_eq!(failed, Err(error));
+        assert_eq!(model.sent().len(), 3);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_or_a_refused_request_is_never_retried() {
+    let refusal = ModelError::Refused {
+        reason: "cyber".into(),
+    };
+    assert!(refusal.to_string().contains("cyber"));
+    for error in [
+        refusal,
+        status(400),
+        status(401),
+        status(307),
+        ModelError::UnexpectedResponse("it is not JSON"),
+    ] {
+        let model = Scripted::new([Err(error.clone())]);
+        let models = Models::new(model.clone(), model.clone());
+
+        let started = Instant::now();
+        let failed = models
+            .call::<Value>(Call::EdgeExtraction, age_request())
+            .await;
+
+        assert_eq!(failed, Err(error));
+        assert_eq!(started.elapsed(), seconds(0));
+        assert_eq!(model.sent().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_reply_that_breaks_a_bound_is_repaired_once_with_the_violation() {
+    let model = Scripted::new([Ok(r#"{"age": 151}"#), Ok(r#"{"age": 36}"#)]);
+    let models = Models::new(model.clone(), model.clone());
+
+    let reply: Value = models
+        .call(Call::EdgeExtraction, age_request())
+        .await
+        .unwrap();
+
+    assert_eq!(reply, json!({"age": 36}));
+    let sent = model.sent();
+    assert_eq!(sent.len(), 2);
+    let repair = &sent[1];
+    assert_eq!(repair.messages[0], sent[0].messages[0]);
+    assert_eq!(
+        repair.messages[1],
+        Message {
+            author: Author::Assistant,
+            text: r#"{"age": 151}"#.into()
+        }
+    );
+    assert_eq!(repair.messages[2].author, Author::User);
+    assert!(
+        repair.messages[2].text.contains("/age must be at most 150"),
+        "{}",
+        repair.messages[2].text
+    );
+    assert_eq!(repair.messages.len(), 3);
+}
+
+#[tokio::test]
+async fn a_repair_that_breaks_a_bound_too_fails_the_call() {
+    let model = Scripted::new([Ok(r#"{"age": 151}"#), Ok(r#"{"age": -1}"#)]);
+    let models = Models::new(model.clone(), model.clone());
+
+    let failed = models
+        .call::<Value>(Call::EdgeExtraction, age_request())
+        .await;
+
+    let violation = "/age must be at least 0".to_owned();
+    assert_eq!(failed, Err(ModelError::InvalidReply { violation }));
+    assert_eq!(model.sent().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_and_its_repair_share_one_attempt_budget() {
+    let model = Scripted::new([
+        Err(network()),
+        Ok(r#"{"age": 151}"#),
+        Err(ModelError::CutOff),
+    ]);
+    let models = Models::new(model.clone(), model.clone()).with_budget(AttemptBudget {
+        retries: 1,
+        ..AttemptBudget::default()
+    });
+
+    let failed = models
+        .call::<Value>(Call::EdgeExtraction, age_request())
+        .await;
+
+    assert_eq!(failed, Err(ModelError::CutOff));
+    assert_eq!(model.sent().len(), 3);
+}
+
+#[tokio::test]
+async fn an_empty_reply_is_repaired_with_no_empty_turn() {
+    let model = Scripted::new([Ok(" "), Ok(r#"{"age": 36}"#)]);
+    let models = Models::new(model.clone(), model.clone());
+
+    let _: Value = models
+        .call(Call::EdgeExtraction, age_request())
+        .await
+        .unwrap();
+
+    let authors: Vec<_> = model.sent()[1].messages.iter().map(|m| m.author).collect();
+    assert_eq!(authors, [Author::User, Author::User]);
+}
+
+/// Every keyword of the profile of ADR-0002 that a reply is checked against,
+/// each with a value that satisfies it and one that breaks it. A violation
+/// is logged and so repeats nothing the model wrote.
+#[tokio::test]
+async fn a_reply_is_checked_against_the_schema_it_was_asked_for() {
+    let cases = [
+        (
+            json!({"minimum": 2}),
+            json!(2),
+            json!(1),
+            "must be at least 2",
+        ),
+        (
+            json!({"maximum": 2.5}),
+            json!(2.5),
+            json!(3),
+            "must be at most 2.5",
+        ),
+        (
+            json!({"exclusiveMinimum": 2}),
+            json!(2.1),
+            json!(2),
+            "must be more than 2",
+        ),
+        (
+            json!({"exclusiveMaximum": 2}),
+            json!(1),
+            json!(2.0),
+            "must be less than 2",
+        ),
+        (
+            json!({"minimum": 0}),
+            json!(-0.0),
+            json!(-1),
+            "must be at least 0",
+        ),
+        // 2^53 and 2^53 + 1 are one f64.
+        (
+            json!({"maximum": 9007199254740992_i64}),
+            json!(9007199254740992_i64),
+            json!(9007199254740993_i64),
+            "must be at most 9007199254740992",
+        ),
+        // A length counts characters. "é" is two bytes.
+        (
+            json!({"maxLength": 2}),
+            json!("éé"),
+            json!("secret"),
+            "must be at most 2 characters long",
+        ),
+        (
+            json!({"minLength": 2}),
+            json!("ab"),
+            json!("é"),
+            "must be at least 2 characters long",
+        ),
+        (
+            json!({"maxItems": 1}),
+            json!([1]),
+            json!([1, 2]),
+            "must have at most 1 items",
+        ),
+        (
+            json!({"minItems": 2}),
+            json!([1, 2]),
+            json!([1]),
+            "must have at least 2 items",
+        ),
+        (
+            json!({"type": "integer"}),
+            json!(2.0),
+            json!(2.5),
+            "must be of type integer",
+        ),
+        (
+            json!({"type": ["string", "null"]}),
+            json!(null),
+            json!(1),
+            "must be of type string or null",
+        ),
+        (
+            json!({"enum": ["a", 1]}),
+            json!(1.0),
+            json!("secret"),
+            "must be one of [\"a\",1]",
+        ),
+        (
+            json!({"const": "a"}),
+            json!("a"),
+            json!("secret"),
+            "must be \"a\"",
+        ),
+        (
+            json!({"anyOf": [{"type": "null"}, {"type": "string", "maxLength": 1}]}),
+            json!("a"),
+            json!("secret"),
+            "must satisfy one of its anyOf schemas",
+        ),
+        (
+            json!({"type": "object", "properties": {"minimum": {"type": "string"}}, "required": ["minimum"]}),
+            json!({"minimum": "a"}),
+            json!({}),
+            "must have the property \"minimum\"",
+        ),
+        (
+            json!({"type": "object", "properties": {"a": {}}}),
+            json!({}),
+            json!({"secret": 1}),
+            "must have only the properties its schema names",
+        ),
+    ];
+    for (schema, fits, breaks, violation) in cases {
+        let request = || {
+            ChatRequest::new(
+                "",
+                "",
+                json!({
+                    "type": "object",
+                    "properties": {"a/b": {"type": "array", "items": schema}}
+                }),
+            )
+        };
+        let reply = |value: &Value| json!({"a/b": [value]}).to_string();
+        let answer = |value: &Value| Ok(ModelReply { text: reply(value) });
+
+        let model = Arc::new(Scripted {
+            answers: Mutex::new(VecDeque::from([answer(&fits)])),
+            sent: Mutex::default(),
+        });
+        let models = Models::new(model.clone(), model);
+        let got: Value = models.call(Call::EdgeExtraction, request()).await.unwrap();
+        assert_eq!(got, json!({"a/b": [fits]}));
+
+        let model = Arc::new(Scripted {
+            answers: Mutex::new(VecDeque::from([answer(&breaks), answer(&breaks)])),
+            sent: Mutex::default(),
+        });
+        let models = Models::new(model.clone(), model);
+        let failed = models.call::<Value>(Call::EdgeExtraction, request()).await;
+        let violation = format!("/a~1b/0 {violation}");
+        assert!(!violation.contains("secret"));
+        assert_eq!(failed, Err(ModelError::InvalidReply { violation }));
+    }
+}
+
+#[tokio::test]
+async fn a_reply_that_is_not_json_or_not_its_type_is_not_repeated_in_the_error() {
+    for (reply, violation) in [
+        ("secret", "the reply must be JSON and nothing else"),
+        (
+            r#"{"mentions": "secret"}"#,
+            "the reply does not fit the type the call returns",
+        ),
+    ] {
+        let model = Scripted::new([Ok(reply), Ok(reply)]);
+        let models = Models::new(model.clone(), model);
+        let request = ChatRequest::new("", "", json!({"type": "object"}));
+
+        let failed = models
+            .call::<Mentions>(Call::MentionExtraction, request)
+            .await;
+
+        let violation = violation.to_owned();
+        assert_eq!(failed, Err(ModelError::InvalidReply { violation }));
+    }
+}

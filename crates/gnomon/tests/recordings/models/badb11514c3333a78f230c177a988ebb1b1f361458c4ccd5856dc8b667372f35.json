@@ -1,0 +1,46 @@
+{
+  "reply": {
+    "text": "{\"mentions\": [{\"name\": \"Ada\", \"kind\": \"person\"}, {\"name\": \"Acme\", \"kind\": \"company\"}]}"
+  },
+  "request": {
+    "instructions": "List every mention of a Node in the Episode, with its Kind.",
+    "messages": [
+      {
+        "author": "user",
+        "text": "<episode>Ada joined Acme.</episode>"
+      }
+    ],
+    "role": "main",
+    "schema": {
+      "properties": {
+        "mentions": {
+          "items": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "person",
+                  "company"
+                ],
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "mentions"
+      ],
+      "type": "object"
+    }
+  }
+}

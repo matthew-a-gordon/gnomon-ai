@@ -305,8 +305,7 @@ impl Tls {
         if matches!(self.0, Mode::Plaintext) {
             return Ok(None);
         }
-        // The library never installs a process-wide default provider (ADR-0021).
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = provider();
         let builder = ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(|e| Error::InvalidConnection(format!("TLS: {e}")))?;
@@ -327,14 +326,25 @@ impl Tls {
     }
 }
 
-/// The platform's trusted roots, loaded once per process.
+/// The crypto provider every TLS config names. The library never installs a
+/// process-wide default provider (ADR-0021).
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+/// The TLS config of the HTTP client that calls the models. It trusts the
+/// platform's roots. With none, every TLS handshake fails, and a model on
+/// plain HTTP can still be reached.
+pub(crate) fn http_tls_config() -> Result<ClientConfig, rustls::Error> {
+    Ok(ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(load_platform_roots())
+        .with_no_client_auth())
+}
+
+/// The platform's trusted roots, of which there must be one.
 fn platform_roots() -> Result<Arc<RootCertStore>, Error> {
-    static ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
-    let roots = ROOTS.get_or_init(|| {
-        let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        Arc::new(roots)
-    });
+    let roots = load_platform_roots();
     if roots.is_empty() {
         return Err(Error::InvalidConnection(
             "the platform has no trusted root certificates; trust the server's CA with \
@@ -342,7 +352,19 @@ fn platform_roots() -> Result<Arc<RootCertStore>, Error> {
                 .into(),
         ));
     }
-    Ok(roots.clone())
+    Ok(roots)
+}
+
+/// The platform's trusted roots, loaded once per process.
+fn load_platform_roots() -> Arc<RootCertStore> {
+    static ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
+    ROOTS
+        .get_or_init(|| {
+            let mut roots = RootCertStore::empty();
+            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+            Arc::new(roots)
+        })
+        .clone()
 }
 
 /// Accepts any certificate, and still checks that the server holds its key.

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": 403,
+    "message": "The provider refused: Ada joined Acme.",
+    "metadata": {"error_type": "refusal"}
+  }
+}
