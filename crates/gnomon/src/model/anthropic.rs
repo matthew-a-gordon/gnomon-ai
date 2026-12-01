@@ -105,13 +105,15 @@ impl ChatApi for Anthropic {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::Anthropic;
     use crate::config::{BaseUrl, ChatAdapter, ChatModelConfig};
     use crate::model::http::ChatApi;
-    use crate::model::http::testing::{header, kind_schema, request, schema_beside_any_of};
-    use crate::model::{Author, Message, ModelError};
+    use crate::model::http::testing::{
+        both_sides_of_an_any_of, code_schema, header, kind_schema, request, schema_beside_any_of,
+    };
+    use crate::model::{Author, Message, ModelError, schema};
 
     fn adapter(base_url: &str) -> Anthropic {
         let config = ChatModelConfig {
@@ -222,6 +224,69 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn a_reply_that_satisfies_both_sides_of_an_any_of_is_allowed_by_the_schema_sent() {
+        for (schema, reply) in both_sides_of_an_any_of() {
+            let sent = adapter("https://api.anthropic.com").request(&request(schema.clone()));
+
+            assert_eq!(schema::check(&schema, &reply), Ok(()));
+            let sent = &sent.body["output_config"]["format"]["schema"];
+            assert_eq!(schema::check(sent, &reply), Ok(()), "{sent}");
+        }
+    }
+
+    #[test]
+    fn a_property_named_on_both_sides_of_an_any_of_is_sent_with_both_its_schemas() {
+        let sent = adapter("https://api.anthropic.com").request(&request(code_schema()));
+
+        let item = &sent.body["output_config"]["format"]["schema"]["properties"]["item"];
+        assert_eq!(
+            item["anyOf"][0]["properties"]["code"],
+            json!({"type": "string"})
+        );
+    }
+
+    /// Every pair of these would pass the limit on copying.
+    #[test]
+    fn two_long_any_ofs_that_name_no_property_are_not_multiplied() {
+        let kinds = |start: &str| -> Value {
+            let kind = |i| json!({"type": "string", "const": format!("{start} kind {i}")});
+            (0..100).map(kind).collect::<Vec<_>>().into()
+        };
+        let schema = json!({"type": "object", "properties": {"home": {
+            "type": "object",
+            "properties": {"kind": {"anyOf": kinds("beside")}},
+            "anyOf": [{"properties": {"kind": {"anyOf": kinds("inside")}}}]
+        }}});
+
+        let sent = adapter("https://api.anthropic.com").request(&request(schema));
+
+        let home = &sent.body["output_config"]["format"]["schema"]["properties"]["home"];
+        assert_eq!(home.as_object().unwrap().len(), 1, "{home}");
+        let kind = &home["anyOf"][0]["properties"]["kind"];
+        assert_eq!(*kind, json!({"anyOf": kinds("inside")}));
+    }
+
+    /// `additionalProperties` is added once for each closed object, after the
+    /// limit on copying has been kept to.
+    #[test]
+    fn the_limit_on_copying_counts_every_byte() {
+        let beside: serde_json::Map<_, _> =
+            (0..1_000).map(|i| (format!("{i}"), json!({}))).collect();
+        for count in (20..40).step_by(4) {
+            let schemas = vec![json!({"properties": {}}); count];
+            let schema = json!({"type": "object", "properties": beside, "anyOf": schemas});
+            let asked = schema.to_string().len();
+
+            let sent = adapter("https://api.anthropic.com").request(&request(schema));
+
+            let sent = sent.body["output_config"]["format"]["schema"].to_string();
+            let closed = r#","additionalProperties":false"#.len() * count;
+            let copied = (sent.len() - closed).saturating_sub(asked);
+            assert!(copied <= 256 * 1024, "{copied} bytes for {count} schemas");
+        }
     }
 
     #[test]

@@ -181,8 +181,9 @@ pub(super) mod testing {
         })
     }
 
-    /// A schema the Store accepts, with keywords beside its `anyOf`, which
-    /// Anthropic's structured output refuses.
+    /// A schema with keywords beside its `anyOf`, which Anthropic's
+    /// structured output refuses. Without its description, the Store accepts
+    /// it as the schema of a Kind's property, but not as a whole Kind's.
     pub fn schema_beside_any_of() -> Value {
         json!({
             "type": "object",
@@ -197,6 +198,58 @@ pub(super) mod testing {
                 {"required": ["note"]}
             ]
         })
+    }
+
+    /// Schemas for a reply whose required `home` has a property named both
+    /// beside an `anyOf` and inside it, each with a reply that satisfies it.
+    pub fn both_sides_of_an_any_of() -> Vec<(Value, Value)> {
+        let address = json!({
+            "type": "object",
+            "properties": {"city": {"type": "string"}, "zip": {"type": "string"}},
+            "required": ["city", "zip"]
+        });
+        let in_oslo = json!({"properties": {"city": {"const": "Oslo"}}});
+        let zip = json!({"properties": {"zip": {"type": "string"}}, "required": ["zip"]});
+        let oslo = json!({"city": "Oslo", "zip": "1"});
+        let home = |beside: &Value, inside: &Value| {
+            json!({
+                "type": "object",
+                "properties": {"address": beside},
+                "required": ["address"],
+                "anyOf": [{"properties": {"address": inside}}]
+            })
+        };
+        let list = |items: &Value| json!({"type": "array", "items": items});
+        let cases = [
+            (home(&address, &in_oslo), json!({"address": oslo})),
+            (
+                home(&list(&address), &list(&in_oslo)),
+                json!({"address": [oslo]}),
+            ),
+            (
+                home(
+                    &json!({"anyOf": [zip]}),
+                    &json!({"anyOf": [in_oslo, {"type": "null"}]}),
+                ),
+                json!({"address": oslo}),
+            ),
+        ];
+        let schema =
+            |home| json!({"type": "object", "properties": {"home": home}, "required": ["home"]});
+        cases
+            .map(|(home, value)| (schema(home), json!({"home": value})))
+            .into()
+    }
+
+    /// A schema for a reply whose `item` has a `code`, with its type beside an
+    /// `anyOf` and its bound inside it.
+    pub fn code_schema() -> Value {
+        json!({"type": "object", "properties": {"item": {
+            "type": "object",
+            "properties": {"code": {"type": "string"}},
+            "required": ["code"],
+            "anyOf": [{"properties": {"code": {"maxLength": 3}}}]
+        }}, "required": ["item"]})
     }
 
     pub fn request(schema: Value) -> ModelRequest {
