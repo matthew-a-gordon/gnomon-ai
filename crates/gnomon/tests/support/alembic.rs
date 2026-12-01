@@ -54,7 +54,9 @@ impl Project {
         if let Some(url) = url {
             cmd.env("GNOMON_ALEMBIC_URL", url);
         }
-        let run = cmd.output().expect("uvx runs; see docs/testing.md");
+        let run = cmd
+            .output()
+            .expect("uvx runs; see docs/testing/migrations.md");
         if run.status.success() {
             Ok(String::from_utf8_lossy(&run.stdout).into_owned())
         } else {

@@ -245,7 +245,7 @@ pub fn supabase_migration_up(workdir: &Path, url: &str) -> Result<String, String
         .arg(workdir)
         .arg(format!("--remote={url}"))
         .output()
-        .expect("the Supabase CLI runs; see docs/testing.md");
+        .expect("the Supabase CLI runs; see docs/testing/migrations.md");
     let output = format!(
         "{}{}",
         String::from_utf8_lossy(&run.stdout),

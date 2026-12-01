@@ -1,0 +1,73 @@
+# Kinds, Nodes, Edges and statements
+
+`erase_episode.rs` is described in [Erasure](erasure.md).
+
+- `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
+  evaluating their compiled rules with `jsonb_path_match`.
+- `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an
+  Episode, the merge order, same-transaction replacement, As-of reads and Citations.
+- `crates/gnomon/tests/precision.rs` is seam 1 for bound precision (ADR-0008): a bound stored as the
+  start of its period in UTC, an unknown start reading as open, the `uncertain` marker inside and
+  outside an imprecise bound's period, a Refinement within the earlier period, a bound outside it
+  recorded as a Correction, the earlier Version staying readable As-of before the statement, and a
+  later write keeping a refined bound.
+- `crates/gnomon/tests/ranked_merge.rs` is seam 1 for ranked merge and Authority (ADR-0007): a
+  higher-Authority Contribution beating a later lower one where Valid times overlap and each period
+  keeping its own winner where they do not, equal Authority falling back to Reference time then
+  Recorded time, an Episode with no Authority ranking as 0, a child Kind turning ranked merge on and
+  being refused when it tries to turn it off, each Version recording the rule that chose it with a
+  rule change leaving existing Versions alone, and a lower-Authority End of validity or bound
+  statement losing and staying held. These tests predate Erasure: the ones that show a held
+  statement taking effect delete the higher-Authority Episode's rows as the operator and let the
+  Node's next write recompute its current Versions. `erase_episode.rs` shows the same through
+  Erasure itself.
+- `crates/gnomon/tests/edges.rs` is seam 1 for Edges: an Edge with no property values holding over
+  its Valid time and citing its Episode, its values going through Contributions and Versions as a
+  Node's do, endpoint Kinds the Edge Kind refuses, endpoints in any Scope the caller can see and
+  none in another Tenant, each Edge Version's Sentence or none until the Store stores one, traversal
+  As-of an instant with the neighbours' Versions then, a Node with no Versions staying while an Edge
+  joins it, the batch As-of read of many Nodes, same-transaction replacement, and ranked merge and
+  bound statements on Edges.
+- `crates/gnomon/tests/reserved_edge_kinds.rs` is seam 1 for the reserved Edge Kinds `same_as` and
+  `different_from` (ADR-0012). A fresh deployment, which has granted no one Kind registration, reads
+  both as Edge Kinds below `edge`. Each joins `node` to `node` and is symmetric. They read the same
+  after the Tenant registers Node Kinds of its own, and in a second Tenant that first appears after
+  the migrations ran and registers nothing. The root Kinds and registered Kinds are not symmetric.
+  Each reserved Kind joins Nodes of any Kinds. Creating the Edge from B to A after the one from A to
+  B returns the same Edge, and its Version then cites both Episodes. A traversal from either Node
+  finds it, whether it follows Edges out, in or both, while the root Kind `edge` keeps its
+  direction. A reserved Edge from a Node to itself is refused. With the grant, Kind registration
+  refuses either name as an Edge Kind, with a definition of its own, below another Edge Kind, or as
+  a Node Kind. It refuses a Kind below either, and the merge-rule setter refuses both, so each reads
+  back as before. A reserved Edge cites its Episode. A Retraction ends it, and it stays readable
+  As-of before. Stating it again from B to A makes the same Edge hold again. Erasing the Edge
+  removes it, and either order then addresses one new Edge. Erasing the one Episode that Edge cites
+  erases it. Last, two Nodes joined by `same_as` each keep their own values in a read, in the batch
+  As-of read and in a traversal.
+- `crates/gnomon/tests/statements.rs` is seam 1 for Correction, End of validity and Retraction
+  (ADR-0007): a Correction replacing the earlier Version for the same Valid time, an End of validity
+  closing what a Version stated at the stated Valid time while it stays current at earlier valid-at
+  instants, a Retraction stopping a Version being current, the earlier Version staying readable
+  As-of an earlier known-at instant in each case, each statement recording its Episode, an End of
+  validity of an Edge leaving it holding no Version whatever property values remain, and, with
+  ranked merge on, a lower-Authority statement not ending a higher-Authority Version, staying held,
+  and taking effect when the higher-Authority Episode's rows are deleted. These tests predate
+  Erasure: the ones that show a held statement taking effect delete an Episode's `contribution`,
+  `statement` and `bound_statement` rows as the operator and let the Node's next write recompute its
+  current Versions. `erase_episode.rs` shows the same through Erasure itself.
+- `crates/gnomon/tests/retract_episode.rs` is seam 1 for Retract Episode (ADR-0003, ADR-0007): a
+  Retraction for every current Version, of a Node or an Edge, that only the Episode cites, no
+  Retraction for a Version another Episode also cites (a value both state, and a Valid time split so
+  that one half is shared), one Retraction for a Version the Episode cites twice, As-of reads before
+  the Retraction still returning the Version with no Contribution, Citation or Episode deleted, and
+  a second call retracting nothing. It also covers the two criteria ticket #11 names for Retract
+  Episode: the lower-Authority Episode's held End of validity or Correction stops counting, so
+  erasing the higher-Authority Episode's rows later leaves it without effect (a control runs the
+  same sequence with no Retract Episode and shows it ending the plan), and, with ranked merge on,
+  retracting a lower-Authority Episode leaves the Version a higher-Authority Episode supplied. These
+  tests predate Erasure, so the ones that erase the higher-Authority Episode delete its rows as the
+  operator.
+- `crates/gnomon/tests/node_oracle.rs` is the oracle test (ADR-0020). An oracle picks each
+  property's winner straight from the Contributions, and `proptest` compares it with As-of reads
+  after random sequences of writes, some batched in one transaction. A failing sequence shrinks to a
+  short one.
