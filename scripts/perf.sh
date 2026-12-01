@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the on-demand performance suite (ticket #21, ADR-0010) on both images,
 # then the 200,000-row Search case again in a container capped at 4 GiB, on
-# each image. See docs/testing.md.
+# each image. See docs/testing/performance.md.
 #
 #   scripts/perf.sh [search|search50k|search200k|patch|capped|words|words50k|words200k|writes|all]
 #                                                                       (default: all)

@@ -1,0 +1,26 @@
+# Search
+
+- `crates/gnomon/tests/search.rs` is seam 1 for Search (ADR-0010, ADR-0014, ADR-0015). One call
+  returns Versions, Summaries and Communities fused by reciprocal rank fusion, each with its rank,
+  distance or score in each branch. The three share one BM25 scale, so a short text holding the word
+  ranks before a longer one. A Summary or Community is found by full text and by vector only while
+  its Recorded time holds the known-at instant and the valid-at instant is on or after its
+  `as_of_valid`: a Search at a past valid-at finds none, a regenerated one is found at a known-at it
+  held, and an embedding stored after a regeneration closed it carries the closed Recorded time.
+  From a seed with 60 Edges the neighbourhood keeps 50, the five more mentioned and the 45 lowest
+  Edge IDs, at depth 1, returns the same results again, and reaches an Edge one step further only at
+  depth 2. Seeded from a Company the hub owns, depth 2 keeps the hub's same 50 Edges, the one back
+  to the seed among them at depth 1, and no seed is ever a result. Depth 1 is the default, and 0 and
+  3 are refused. A `same_as` Edge is followed as any other, and both of its Nodes stay results of
+  their own (ADR-0012). With no seeds it expands from the Node the full-text branch found, and a
+  Node joined only to Nodes no branch found is not reached. A hub much mentioned and much connected
+  never enters the results whatever the signal weights, and is ranked by both signals once a branch
+  finds it. The weights move the fused order as their sums say. A branch weighted 0 adds no result,
+  and a weight below 0 or not finite is refused. At the signals' default weight a branch's tie-break
+  still decides. A caller of one Scope gets the same results, every score, rank and count included,
+  after another Scope gains Edges from its Node, Episodes citing them and a Summary of its Node,
+  while a caller of both Scopes counts them. A retracted Episode is a mention at a known-at before
+  its Retraction and not after, and an Episode that states a value for 2020 alone is a mention at a
+  valid-at in 2020 and not in 2025. Erasing a Node removes the search texts, token rows and full
+  vectors of its Community and of its Summary in a Scope the caller cannot see, and the counts still
+  match the token rows.

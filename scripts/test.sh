@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the whole suite in both container lanes, one image after the other:
-# pgvector/pgvector:pg17, then supabase/postgres 17.x. See docs/testing.md.
+# pgvector/pgvector:pg17, then supabase/postgres 17.x. See docs/testing/running.md.
 #
 #   scripts/test.sh [extra cargo nextest arguments]
 #

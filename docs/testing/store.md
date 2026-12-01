@@ -1,0 +1,53 @@
+# The Store API and its connections
+
+- `crates/gnomon/tests/store_api.rs` is seam 1: the Rust core's Store API against real Postgres.
+  `Store::connect` opens no connection, which a recording proxy shows, and a Store whose server
+  cannot be reached connects and fails its first call with `Error::Unavailable`. `Store::check`
+  refuses a database with no gnomon schema, a newer or half-applied chain and an embedding dimension
+  pgvector cannot store. A failed check is not remembered: once the ledger is put right, the next
+  call passes it. Two tests record the wire through a proxy: every call sends only unnamed
+  statements, inside one transaction that opens with `begin; set local role ...` in one simple query
+  and sets its claims locally, and a batch As-of read of fifty Nodes sends exactly what a read of
+  one Node sends, it and a traversal each one Store function call in one transaction.
+- `crates/gnomon/tests/times.rs` is seam 1 for the times of the public API (ADR-0001). A time with
+  digits below the microsecond is stored truncated toward 2000-01-01. A write and a read are each
+  checked against the server's own count of microseconds, up to the last one a `Timestamp` holds.
+  Tests that bind or read a time in their own SQL compile gnomon's conversion,
+  `crates/gnomon/src/timestamptz.rs`, into the harness. A time outside the range of a
+  `jiff::Timestamp`, written from SQL, fails each call that reads it with an error and no panic, and
+  a failed read leaves its transaction unable to commit. A retry delay that ends past that range is
+  refused and saves nothing.
+- `crates/gnomon/tests/connect.rs` is seam 1 for connecting: TLS with certificate verification by
+  default, no fallback to plain text when the server refuses TLS, `sslmode=disable` refused,
+  `sslmode=verify-full` accepted with the default verification and refused with verification off,
+  and verification or TLS off only through an explicit setting. `Store::connect` opens no
+  connection, so each test that needs one runs `Store::check` after it, through
+  `support::connect_and_check`. A TLS-terminating proxy in `crates/gnomon/tests/support/tls.rs`
+  stands in front of the test server with a certificate from a CA each test makes, because the test
+  images run without TLS.
+- `crates/gnomon/tests/pool.rs` is seam 1 for the connection pool and the public transaction (#82,
+  ADR-0016). Calls run at once: while a transaction holds a Node's lock and a single call waits on
+  it, a write to another Node and a read on other connections finish. A connection the server closed
+  between two calls is replaced, and the second call succeeds. A connection the recording proxy cuts
+  unseen fails when the next call sends its BEGIN; the Store closes it, starts the transaction once
+  more on a new connection, and sends there exactly what a call sends, with no query to test the
+  connection and no second schema check. With every connection held, a call fails with
+  `Error::Unavailable` after the wait timeout. A transaction saves nothing when it is dropped or
+  rolled back, saves everything at once when it commits, and fails its commit with
+  `Error::RolledBack` after a call in it fails, `Error::Forbidden` from a read-only Scope and a
+  Tenant mismatch among them. A deadlock between two transactions fails one with `Error::Conflict`,
+  which says it can be run again. A connection the proxy cuts when COMMIT is sent fails with an
+  unknown outcome. A call cancelled inside a transaction while it waits on a lock leaves the
+  transaction to end, by commit or rollback, without waiting for the statement the server still
+  runs. Last, calls are cancelled once the client has sent their first message, their second, and so
+  on to 24: as a single call, while a transaction starts, and inside a transaction, which then
+  cannot commit. Each is followed by another caller's call on the same pool of one connection. On
+  every connection the proxy saw, each transaction ends before the next begins.
+- `crates/gnomon/tests/concurrency.rs` runs 24 Stores at once, as users and workers. They are on 12
+  Tenants, two callers to a Tenant, each with its own Scope. Six raw login-role connections run
+  beside them as bystanders. Each caller checks that it reads its own Episodes and not its sibling's
+  in the other Scope. It also checks that a call naming another caller's Tenant fails. Each
+  bystander checks that its transactions see no claims and no role but the login role's. On a server
+  reached directly, the test shows Tenant isolation under concurrency. In lane 4, 30 clients share a
+  pool of 20 server connections. There the test also shows that no role or claims outlive the call
+  that set them.

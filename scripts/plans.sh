@@ -2,7 +2,7 @@
 # Opens psql in a running test container, as a caller role with the claims the
 # Store sets, with auto_explain on for nested statements, so each statement
 # shows the plans of the statements inside the functions it calls. See
-# docs/testing.md.
+# docs/testing/query-plans.md.
 #
 #   scripts/plans.sh [-r gnomon_worker|authenticated] [-t TENANT] [-s SCOPE]
 #                    DATABASE [psql arguments...]
@@ -40,7 +40,7 @@ container="${GNOMON_TEST_CONTAINER_PREFIX:-gnomon-test}-${GNOMON_TEST_IMAGE:-pgv
 if [ "$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null)" != true ]; then
   echo "no container $container is running. The harness's running containers:" >&2
   docker ps --filter label=gnomon.test-db --format '  {{.Names}}' >&2
-  echo "A run with GNOMON_TEST_IDLE_SECONDS set keeps its container up. See docs/testing.md." >&2
+  echo "A run with GNOMON_TEST_IDLE_SECONDS set keeps its container up. See docs/testing/query-plans.md." >&2
   exit 1
 fi
 

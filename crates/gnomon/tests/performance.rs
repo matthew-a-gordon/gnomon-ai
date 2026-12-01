@@ -7,7 +7,7 @@
 //! `criterion`: it asserts budgets and does not compare runs.
 //!
 //! Cargo builds it only with `--features performance`, so a plain
-//! `cargo test` or `cargo nextest run` never runs it. See `docs/testing.md`
+//! `cargo test` or `cargo nextest run` never runs it. See `docs/testing/performance.md`
 //! for the command, `scripts/perf.sh` for the runs on both images and in a
 //! container capped at 4 GiB.
 //!

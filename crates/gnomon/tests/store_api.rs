@@ -2,7 +2,7 @@
 //!
 //! Every test applies the migration files to a fresh database and drives
 //! gnomon only through the crate's public methods. The suite runs on
-//! `pgvector/pgvector:pg17` and `supabase/postgres` 17.x; see docs/testing.md.
+//! `pgvector/pgvector:pg17` and `supabase/postgres` 17.x; see docs/testing/running.md.
 
 mod support;
 
