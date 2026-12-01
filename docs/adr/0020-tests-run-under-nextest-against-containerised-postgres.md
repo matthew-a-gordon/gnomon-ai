@@ -53,6 +53,7 @@ Only the performance suite asserts a time budget, and CI does not run it, becaus
 ## Consequences
 
 - Other projects share the machine, so no test assumes a port. Containers publish on `127.0.0.1` with an ephemeral port, and each run names its containers with `GNOMON_TEST_CONTAINER_PREFIX`, so a teardown removes only its own.
+- A new test checks behaviour through the Store. It reads an internal table, the catalog or a query plan only where no public call shows the result, or where `CODING_STANDARDS.md` asks for a plan test. Moving the older tests to this rule (#89) comes after code complete.
 - Tests run in parallel against one server. A test that changes cluster-wide state, such as roles, does so under the server's lock.
 - Template databases outlive the tests and stay on an external server, named by the embedding dimension and a hash of the migration files, so a changed file gets a new template. Test databases are dropped when their test ends.
 - A run that starts in the seconds before an idle container stops can find it shutting down. A rerun starts a new one.

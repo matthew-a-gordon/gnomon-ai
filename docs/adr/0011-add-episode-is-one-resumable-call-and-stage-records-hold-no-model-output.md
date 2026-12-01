@@ -18,6 +18,7 @@ A stage record is a Store table under RLS. It holds the Episode, the stage name,
 
 - The Store needs a stage table and functions to write and read it. It is a new ticket.
 - A retry of an unfinished stage calls the model again, and the output may differ from the lost attempt. Nothing of the lost attempt was committed, so this is safe.
+- When a stage's Store transaction fails with a conflict, such as a deadlock (ADR-0007), the same call is to run that transaction again with backoff, using the model reply it still holds in memory. The reply is never stored, and the conflict costs no second model call. This is planned, not built (#28, #35, #36).
 - Erasure deletes the Episode's stage records.
 - A stage record also stores usage counts: model name, call count, input and output tokens, and the provider's reported cost when given. It holds no text.
 - The server's optional queue is the stage table itself. A worker claims a pending or retry-due record with `FOR UPDATE SKIP LOCKED`, sets a lease time and commits, runs the stage, and writes the next record. A failure sets a retry time with exponential backoff, and after a maximum number of attempts the record stays visible as failed. No separate jobs table exists, and no `pg_cron`.

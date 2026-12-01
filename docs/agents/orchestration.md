@@ -1,7 +1,7 @@
 # Orchestration policy
 
-Tier, database, question and cleanup rules for the coordinator that fans tickets out to workers. Two
-skills hold the procedure: `implement-spec-orca` for a whole spec landing as one PR, and
+Tier, database, timing, question and cleanup rules for the coordinator that fans tickets out to
+workers. Two skills hold the procedure: `implement-spec-orca` for a whole spec landing as one PR, and
 `orchestrate-tickets` for an ad-hoc set of tickets that land in the fewest PRs the grouping rules
 below allow. The rules apply to both unless a section says otherwise.
 
@@ -16,6 +16,19 @@ are private. Never put their code, their ADR or issue text, or links to them in 
 the coordinator writes. Describe a need in gnomon's own terms from `GLOSSARY.md`, and call them "the
 consuming applications".
 
+Check a claim against the code before posting it to an issue or a PR.
+
+## Before a ticket starts
+
+The coordinator settles these before it launches the ticket's worker:
+
+- Every locking and concurrency decision the ticket depends on is recorded in an ADR.
+- A schema change and a strict speed target are in separate tickets where that is possible.
+- A design question that a spec leaves open has the human's answer. One such question is how an
+  API-only replica learns that a worker runs elsewhere (#49).
+- The plan table says whether the ticket changes a measured path, one that a case of the performance
+  suite times.
+
 ## Grouping tickets into PRs
 
 A PR is the unit the human reviews and merges, so the coordinator opens the smallest number that
@@ -23,8 +36,8 @@ keeps each one reviewable. It groups two or more tickets into one PR when all of
 
 - They edit the same file or the same component, or one is blocked by the other. Two PRs touching
   the same lines force a stack or a rebase, which costs the human more than one larger diff.
-- None of them touches a sensitive row in the tier table below, and none adds or changes an exported
-  migration. Those stay in their own PR, so a reviewer can accept or revert one alone.
+- None of them touches a sensitive row in the tier table below, and none adds or changes a migration
+  file. Those stay in their own PR, so a reviewer can accept or revert one alone.
 - The combined diff stays small enough for one review. As a rule of thumb, stay under about 400
   changed lines and 10 files, and split a group that passes either.
 - No ticket in the group is a decision ticket waiting on the human.
@@ -41,8 +54,7 @@ A group is one branch and one PR, built the way a spec run builds its integratio
 
 - The group branch comes off `origin/main`, named `feat/<slug>` or `fix/<slug>` for the group.
 - Its tickets run one after another, each in its own worker session, and each worker starts from the
-  branch tip left by the one before. Database-touching tickets were serial already. On Orca, start
-  each later worker with `--base-branch <previous worker's local branch>`. Each worker names its
+  branch tip left by the one before. On Orca, start each later worker with `--base-branch <previous worker's local branch>`. Each worker names its
   branch `<group-branch>-t<N>` and does not push. The last worker renames its branch to the group
   name before it pushes, so one branch carries every commit in order. Orca names a new worktree's
   branch itself, so every worker renames it first.
@@ -62,7 +74,7 @@ one ticket. The table is the floor.
 | Work | Model | Effort |
 |---|---|---|
 | `/mattpocock-skills:implement` on a ticket that touches none of the sensitive rows | `sonnet` | default |
-| A ticket touching Tenant isolation or RLS, JWT verification or token issuers (ADR-0018), Erasure or Vacuum (ADR-0003), invoker-mode Store functions (ADR-0009), or exported migrations (ADR-0006) | `opus` | `high` |
+| A ticket touching Tenant isolation or RLS, JWT verification or token issuers (ADR-0018), Erasure or Vacuum (ADR-0003), invoker-mode Store functions (ADR-0009), or migration files (ADR-0006) | `opus` | `high` |
 | `/mattpocock-skills:code-review` worker on a diff that touches a sensitive row but was implemented below `opus` | `opus` | `high` |
 | Read-only checks: issue status, CI watching, `gh` queries | `haiku` | default |
 
@@ -94,11 +106,19 @@ every `worker-start` passes a model tier. On Herdr, `orchestrate-tickets/herdr.m
 ## Postgres lanes
 
 A ticket is database-touching when a lane needs a running Postgres: Store and Pipeline integration
-tests, RLS tests, migration export checks, and the PgBouncer and Supavisor conformance runs. Run
-database-touching tickets one at a time, chained with `--deps` on Orca and by starting the next one
-only after the previous worker settles on Herdr. Two workers on one instance see each other's schema
-and rows, and a migration changes what every other branch reads. Tickets with no database need
-(docs, pure unit tests, type and stub generation) run in parallel with anything.
+tests, RLS tests, the Supabase CLI apply test, and the PgBouncer and Supavisor conformance runs.
+Tickets with no database need (docs, pure unit tests, type and stub generation) run in parallel with
+anything, except during a timed set (*Timing runs*).
+
+Run at most two database-touching tickets at once. This is a trial: if a failure traces to the two
+sharing the machine, go back to one at a time and tell the human.
+
+- Each worker sets its own `GNOMON_TEST_CONTAINER_PREFIX`, so the two never share a Postgres server.
+- Two tickets that edit the same migration file run one after the other.
+- Lanes 3 and 4 use fixed port blocks, so one worker at a time runs either of them.
+
+Chain a waiting ticket with `--deps` on Orca. On Herdr, start it only after the worker it waits for
+settles.
 
 A worker owns the lifecycle of any database it starts. It uses the repo's documented command to
 start one, stops it when the lane ends, and confirms it is down before it reports done. If the repo
@@ -108,15 +128,32 @@ Each worker's report has four fields: its branch (and the PR link, where it open
 wall-clock time inside database lanes, its total wall-clock time, and "database stopped: yes". A
 report missing a field goes back to the worker.
 
+## Timing runs
+
+A timed set is a run of the performance suite, or of other timings, that a ticket's result rests on.
+Only a ticket that changes a measured path runs the full set.
+
+- Before a timed set starts, the coordinator asks the human to pause other heavy work on the host. No
+  other worker runs database work or a heavy build until the set ends.
+- No timed set runs during the host's weekly disk trim, which starts early on Monday and has taken up
+  to 8 hours.
+- A run flagged only for disk I/O pressure counts.
+- A missed budget, a p95 up by about 20% or more, or a pair with a run flagged for load gets one
+  paired rerun without asking: the run before the change and the run after it, back to back on the
+  same data. If the same result comes back, ask the human.
+- A ticket's stop condition on a timing result applies after that rerun.
+
 ## Worker briefs
 
-Both briefs go into every worker's spec, copied in whole, since the worker has no other copy. Steps
-1 to 3 and 6 to 8 are common. A spec run (`implement-spec-orca`) and a standalone run
+Both briefs go into every worker's spec, copied in whole, since the worker has no other copy. A
+worker on a ticket that changes a measured path also gets *Timing runs* copied in. Steps 1 to 3 and
+6 to 8 are common. A spec run (`implement-spec-orca`) and a standalone run
 (`orchestrate-tickets`) differ in steps 4 and 5.
 
 > 1. Read `GLOSSARY.md` and the ADRs the ticket cites, and use the glossary's terms in code, tests
 >    and comments. If your work contradicts an ADR, stop and say so in your report, citing the ADR
->    number.
+>    number. Where the spec leaves a value open (an attempt limit, a timeout, a page size, a name),
+>    pick one and record it with the code that uses it.
 > 2. Run `/mattpocock-skills:implement #N` when it is typed into your terminal. It drives
 >    `/mattpocock-skills:tdd` at the seams the ticket names. When the tests are green, apply the
 >    ticket's named mutation to the finished code, keep the failing run, and revert the mutation.
@@ -126,7 +163,8 @@ Both briefs go into every worker's spec, copied in whole, since the worker has n
 > 5. `<finish>`
 > 6. Comment on your issue: the design chosen, the test that proves it, the named mutation's failing
 >    run, the `/mattpocock-skills:code-review` result, and your branch (and PR, where you open one).
->    List every out-of-scope finding there too.
+>    List there too every out-of-scope finding and every value you picked, and put the picked values
+>    in the PR body where you open the PR.
 > 7. If you are blocked, comment the blocker on the issue before you report.
 > 8. Report done with the four fields in *Postgres lanes*.
 >
@@ -150,7 +188,8 @@ Before merging or releasing a worker, confirm with `gh` and `git`:
   mutation's failing run, shown after the test went green. Transcripts never show
   `/mattpocock-skills:tdd` or `/mattpocock-skills:code-review` as skill calls, so this comment is the
   evidence that `/mattpocock-skills:implement` ran.
-- Out-of-scope findings appear in that comment.
+- Out-of-scope findings and picked values appear in that comment. The PR body lists the picked
+  values, so the human can change one at review.
 - The report has all four fields.
 - No database is left running.
 - `git diff --stat <base>...<branch>` touches no sensitive row in the tier table, or the worker ran
@@ -168,8 +207,16 @@ workers.
 ## Questions from workers
 
 The coordinator answers a worker's `ask` (on Herdr, a worker in the `blocked` state) only from the
-ticket, `GLOSSARY.md` or an ADR, and quotes the source. A question that conflicts with an ADR,
-changes scope, or blocks the worker goes to the human. The worker records the blocker in the issue.
+ticket, `GLOSSARY.md`, an ADR or this file, and quotes the source. It applies the rerun rules in
+*Timing runs* without asking. A question that conflicts with an ADR, changes scope, or blocks the
+worker with no answer in those sources goes to the human. The worker records the blocker in the
+issue.
+
+Whenever a question waits on the human, the coordinator also sends a push notification with the
+`PushNotification` tool, which reaches the human's phone when Remote Control is connected.
+
+When a ticket has run for 12 hours, waits included, the coordinator asks the human whether to
+continue, cut scope or park it.
 
 ## Integration branch (spec runs)
 
@@ -180,8 +227,8 @@ once the whole is green. Three rules keep that branch sound.
   in one worktree for the run, fast-forwards the integration branch to each verified worker branch
   and pushes it. A branch with no open PR runs no CI.
 - A ticket starts only after its blockers have merged, not when they report done, so its worktree
-  contains their code. A dependent ticket that waits for a merge still waits on the database chain
-  too.
+  contains their code. A dependent ticket that waits for a merge still waits for the *Postgres lanes*
+  limits too.
 - The PR opens after the final lanes and review pass on the integration branch, never as a draft
   after the first merge. Opening it earlier starts CI runs on a branch that has not been verified
   locally.
@@ -189,9 +236,20 @@ once the whole is green. Three rules keep that branch sound.
 ## Cleanup and follow-ups
 
 The closing comment is the record of out-of-scope findings, and the repo has no `has-followups`
-label. After the PR opens, the coordinator files each finding as its own issue with the
-`needs-triage` label and links it in the report. A finding that is a kill gets no issue, and the
-report says so.
+label. After the PR opens, the coordinator files a finding as its own issue, with the `needs-triage`
+label, only when it:
+
+1. breaks correctness, Tenant or Scope isolation, or Erasure,
+2. misses a performance budget,
+3. needs a SQL change before the first tagged release (ADR-0006),
+4. blocks a spec ticket, or
+5. makes a test or CI fail for a reason unrelated to the change under test.
+
+The issue says which of these it meets, and the report links it. Every other finding stays in the
+closing comment, and the report says so.
+
+At each merge, the coordinator asks the human to triage the new issues, including whether each joins
+the *Code complete* milestone, whose description defines code complete.
 
 Before `worker-stop` or removing a worktree, run `git status` in it. A worker that looks idle may
 hold uncommitted edits, and a stop leaves them on disk with no session to finish them.
