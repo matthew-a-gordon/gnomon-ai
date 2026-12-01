@@ -67,15 +67,17 @@ pub struct ModelRequest {
     /// The JSON Schema the reply must have: the profile of ADR-0002, with
     /// `description` and `additionalProperties` allowed beside it.
     ///
-    /// Both vendors take only closed objects. So the schema they are sent
-    /// lets no object hold a property that its `properties` does not name: an
-    /// object whose schema has none is `{}`, and cannot satisfy one that
-    /// requires a property it does not name.
+    /// Both vendors take only closed objects. So in the schema they are sent,
+    /// an object of `type` object, or with `properties`, can hold no property
+    /// that `properties` does not name: it is `{}` for a schema with none,
+    /// and cannot satisfy one that requires a property it does not name.
     ///
-    /// [`Models`] closes only the top level of a reply, when its schema has
-    /// `properties`. From a [`ModelClient`] that does not close the rest, it
-    /// takes an object inside a property's value that has other properties,
-    /// unless its schema closes it.
+    /// [`Models`] closes the top level of every reply whose schema has
+    /// `properties`. A [`ModelClient`] may leave the rest open, and then an
+    /// object inside a property's value may have other properties, unless its
+    /// schema closes it. But a value that fits one schema of an `anyOf` only
+    /// because that one is open is refused when it was written for another
+    /// and breaks a bound there.
     pub schema: Value,
 }
 
@@ -123,8 +125,8 @@ pub enum ModelError {
         /// a stage record (ADR-0011).
         reason: String,
     },
-    /// The reply broke its schema, and so did its repair. The violation names
-    /// a place and a rule from the schema.
+    /// The reply failed its check, and so did its repair. The violation says
+    /// how the repair failed. It names places and rules from the schema.
     #[error("the reply does not fit its schema: {violation}")]
     InvalidReply { violation: String },
     /// The vendor answered with a success whose body is not its API's

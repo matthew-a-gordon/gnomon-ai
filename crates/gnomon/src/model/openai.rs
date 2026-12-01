@@ -301,8 +301,8 @@ mod tests {
         assert_eq!(reply, json!({"place": {"lat": 91}}).to_string());
     }
 
-    /// The two steps a reply to this adapter goes through: its nulls are left
-    /// out, and it is checked. Returns the reply and what the check says.
+    /// What becomes of a reply: this adapter reads it, and it is checked.
+    /// Returns the reply as read and what the check says.
     fn read(schema: &Value, content: &Value) -> (Value, Result<(), String>) {
         let text = parse_as(schema.clone(), 200, &completion(content)).unwrap();
         let reply = serde_json::from_str(&text).unwrap();
@@ -310,9 +310,8 @@ mod tests {
         (reply, checked)
     }
 
-    /// `place` is one of two objects. Neither is closed, and the first has no
-    /// required property, so it takes any object, such as one written for the
-    /// second.
+    /// `place` is one of two objects. Neither is closed, and the one with
+    /// `city` requires nothing. So it takes a reply written for the other.
     #[test]
     fn a_reply_that_breaks_a_bound_is_repaired_though_an_open_schema_takes_it() {
         let city = json!({"type": "object", "properties": {"city": {"type": "string"}}});
@@ -387,6 +386,71 @@ mod tests {
         }
     }
 
+    /// An endpoint that does not hold the model to the schema can also leave
+    /// out a required property, or mix the schemas of an `anyOf`.
+    #[test]
+    fn a_null_for_an_optional_property_is_never_accepted() {
+        let city = json!({"type": "object", "properties": {"city": {"type": "string"}}});
+        let mut point = json!({
+            "type": "object",
+            "properties": {
+                "lat": {"type": "number", "maximum": 90},
+                "note": {"type": "string"}
+            },
+            "required": ["lat"]
+        });
+        let place = |schemas: [&Value; 2]| json!({"type": "object", "properties": {"place": {"anyOf": schemas}}});
+        for schemas in [[&city, &point], [&point, &city]] {
+            for content in [
+                json!({"note": null}),
+                json!({"city": "Oslo", "note": null}),
+                json!({"lat": "north", "note": null}),
+            ] {
+                let (reply, _) = read(&place(schemas), &json!({"place": content}));
+                assert!(reply["place"].get("note").is_none(), "{reply}");
+            }
+        }
+
+        point["required"] = json!(["lat", "lon", "alt"]);
+        for schemas in [[&city, &point], [&point, &city]] {
+            let content = json!({"place": {"lat": 91, "note": null}});
+            let (reply, checked) = read(&place(schemas), &content);
+            assert_eq!(reply, json!({"place": {"lat": 91}}));
+            let violations = checked.unwrap_err();
+            assert!(
+                violations.contains("/place/lat must be at most 90"),
+                "{violations}"
+            );
+        }
+
+        for other in [json!({"enum": ["unknown"]}), json!({"const": "unknown"})] {
+            let content = json!({"place": {"lat": "north", "note": null}});
+            let (_, checked) = read(&place([&other, &point]), &content);
+            let violations = checked.unwrap_err();
+            assert!(!violations.contains("note"), "{violations}");
+        }
+    }
+
+    #[test]
+    fn a_null_that_its_schema_requires_is_kept_though_another_schema_is_open() {
+        let city = json!({"type": "object", "properties": {"city": {"type": "string"}}});
+        let ended = json!({
+            "type": "object",
+            "properties": {"end": {"type": ["string", "null"]}},
+            "required": ["end"]
+        });
+        let nested = json!({"type": "object", "properties": {"of": {"anyOf": [city]}}});
+        let of_ended = json!({"type": "object", "properties": {"of": ended}, "required": ["of"]});
+        for (schemas, content) in [
+            ([&city, &ended], json!({"end": null})),
+            ([&nested, &of_ended], json!({"of": {"end": null}})),
+        ] {
+            let schema = json!({"type": "object", "properties": {"place": {"anyOf": schemas}}});
+            let content = json!({"place": content});
+            assert_eq!(read(&schema, &content), (content, Ok(())));
+        }
+    }
+
     #[test]
     fn a_null_is_left_out_though_an_earlier_any_of_schema_takes_any_object() {
         let schema = json!({"anyOf": [
@@ -453,6 +517,17 @@ mod tests {
         // An endpoint that does not hold the model to the schema.
         assert_eq!(read(&schema, &written), (asked, Ok(())));
         assert_eq!(read(&schema, &json!(1)).0, json!(1));
+
+        // A schema may have a property with the same name.
+        let own = json!({"anyOf": [{
+            "type": "object",
+            "properties": {"reply": {"type": "string"}},
+            "required": ["reply"]
+        }]});
+        let asked = json!({"reply": "yes"});
+        for written in [json!({"reply": asked}), asked.clone()] {
+            assert_eq!(read(&own, &written), (asked.clone(), Ok(())));
+        }
     }
 
     #[test]
@@ -477,6 +552,35 @@ mod tests {
         );
     }
 
+    /// It is past the limit on copying, so it is sent as it was asked for.
+    /// Closed, it would refuse the properties on one side or the other.
+    #[test]
+    fn an_any_of_too_large_to_spread_is_not_sent_stricter() {
+        let named = |start: &str, count| -> Value {
+            let one = |i| (format!("{start}{i}"), json!({"type": "string"}));
+            (0..count)
+                .map(one)
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        let schemas: Vec<Value> = (0..40)
+            .map(|i| json!({"type": "object", "properties": named(&format!("inside{i}_"), 1)}))
+            .collect();
+        let home = json!({
+            "type": "object",
+            "properties": named("beside", 300),
+            "anyOf": schemas
+        });
+        let schema = json!({"type": "object", "properties": {"home": home}, "required": ["home"]});
+        let reply = json!({"home": {"beside1": "a", "inside1_0": "b"}});
+
+        let sent = adapter(None).request(&request(schema.clone()));
+
+        let sent = &sent.body["response_format"]["json_schema"]["schema"];
+        assert_eq!(sent["properties"]["home"], schema["properties"]["home"]);
+        assert_eq!(read(&schema, &reply), (reply, Ok(())));
+    }
+
     /// A Tenant registers Kinds, and the Store takes about 32 levels. Copied
     /// in full, this schema would double at each.
     #[test]
@@ -497,6 +601,25 @@ mod tests {
         let size = sent.body.to_string().len();
         assert!(size < 1_000_000, "{smallest} bytes became {size}");
         assert!(reply.len() < 100, "{reply}");
+    }
+
+    /// Twice the work at each level would take hours.
+    #[test]
+    fn a_reply_to_many_nested_any_ofs_is_read_and_checked_at_once() {
+        let mut schema = json!({"type": "integer", "maximum": 100});
+        for _ in 0..30 {
+            schema = json!({"anyOf": [{"type": "null"}, schema]});
+        }
+        let schema = json!({"type": "object", "properties": {"value": schema}});
+
+        for (value, is_allowed) in [(100, true), (101, false)] {
+            let started = std::time::Instant::now();
+            let reply = json!({"value": value});
+            let (read, checked) = read(&schema, &reply);
+            assert!(started.elapsed().as_secs() < 10);
+            assert_eq!(read, reply);
+            assert_eq!(checked.is_ok(), is_allowed, "{checked:?}");
+        }
     }
 
     #[test]

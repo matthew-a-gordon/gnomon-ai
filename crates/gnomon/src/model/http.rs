@@ -200,8 +200,8 @@ pub(super) mod testing {
         })
     }
 
-    /// Schemas of a required property `home` that say one thing beside an
-    /// `anyOf` and another inside it, each with a value that satisfies it.
+    /// Schemas for a reply whose required `home` has a property named both
+    /// beside an `anyOf` and inside it, each with a reply that satisfies it.
     pub fn both_sides_of_an_any_of() -> Vec<(Value, Value)> {
         let address = json!({
             "type": "object",
@@ -241,8 +241,8 @@ pub(super) mod testing {
             .into()
     }
 
-    /// An object whose `code` has its type beside an `anyOf` and its bound
-    /// inside it.
+    /// A schema for a reply whose `item` has a `code`, with its type beside an
+    /// `anyOf` and its bound inside it.
     pub fn code_schema() -> Value {
         json!({"type": "object", "properties": {"item": {
             "type": "object",

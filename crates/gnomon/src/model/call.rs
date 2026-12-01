@@ -189,10 +189,11 @@ impl Models {
     /// `request`'s schema describes.
     ///
     /// The reply is checked against the schema, with the bounds an adapter
-    /// did not send. When it breaks the schema, the model is asked once to
-    /// repair it, with the reply and its violations added to the messages.
-    /// Limits on how many violations are given, and how long each is, keep
-    /// the repair short. A second such reply fails with
+    /// did not send and the two rules of [`ModelRequest::schema`] for objects
+    /// left open. When it fails, the model is asked once to repair it, with
+    /// the reply and its violations added to the messages. Limits on how many
+    /// violations are given, and how long each is, keep the repair short. A
+    /// second such reply fails with
     /// [`ModelError::InvalidReply`]. `format` is not checked here. The Store
     /// checks it on every write (ADR-0002).
     ///

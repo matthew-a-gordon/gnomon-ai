@@ -105,7 +105,7 @@ impl ChatApi for Anthropic {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::Anthropic;
     use crate::config::{BaseUrl, ChatAdapter, ChatModelConfig};
@@ -246,6 +246,47 @@ mod tests {
             item["anyOf"][0]["properties"]["code"],
             json!({"type": "string"})
         );
+    }
+
+    /// Every pair of these would pass the limit on copying.
+    #[test]
+    fn two_long_any_ofs_that_name_no_property_are_not_multiplied() {
+        let kinds = |start: &str| -> Value {
+            let kind = |i| json!({"type": "string", "const": format!("{start} kind {i}")});
+            (0..100).map(kind).collect::<Vec<_>>().into()
+        };
+        let schema = json!({"type": "object", "properties": {"home": {
+            "type": "object",
+            "properties": {"kind": {"anyOf": kinds("beside")}},
+            "anyOf": [{"properties": {"kind": {"anyOf": kinds("inside")}}}]
+        }}});
+
+        let sent = adapter("https://api.anthropic.com").request(&request(schema));
+
+        let home = &sent.body["output_config"]["format"]["schema"]["properties"]["home"];
+        assert_eq!(home.as_object().unwrap().len(), 1, "{home}");
+        let kind = &home["anyOf"][0]["properties"]["kind"];
+        assert_eq!(*kind, json!({"anyOf": kinds("inside")}));
+    }
+
+    /// `additionalProperties` is added once for each closed object, after the
+    /// limit on copying has been kept to.
+    #[test]
+    fn the_limit_on_copying_counts_every_byte() {
+        let beside: serde_json::Map<_, _> =
+            (0..1_000).map(|i| (format!("{i}"), json!({}))).collect();
+        for count in (20..40).step_by(4) {
+            let schemas = vec![json!({"properties": {}}); count];
+            let schema = json!({"type": "object", "properties": beside, "anyOf": schemas});
+            let asked = schema.to_string().len();
+
+            let sent = adapter("https://api.anthropic.com").request(&request(schema));
+
+            let sent = sent.body["output_config"]["format"]["schema"].to_string();
+            let closed = r#","additionalProperties":false"#.len() * count;
+            let copied = (sent.len() - closed).saturating_sub(asked);
+            assert!(copied <= 256 * 1024, "{copied} bytes for {count} schemas");
+        }
     }
 
     #[test]
