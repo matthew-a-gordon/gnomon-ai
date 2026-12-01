@@ -243,7 +243,12 @@ impl Server {
             match server.wait_ready(Some(&container_name), deadline).await {
                 Ok(()) => return Ok(server),
                 // The container went away after it was accepted. Claim again.
-                Err(Unready::Lost) => continue,
+                Err(Unready::Lost) if Instant::now() < deadline => continue,
+                Err(Unready::Lost) => {
+                    return Err(format!(
+                        "container {container_name} kept stopping while the harness waited for it to answer"
+                    ));
+                }
                 Err(Unready::Timeout(message)) => return Err(message),
             }
         }
