@@ -122,9 +122,10 @@
 -- takes the stored full vector of each text it writes, and waits for a
 -- transaction that has deleted it. Two Erase Episodes whose replays each take
 -- one that the other deleted deadlock. An Erasure can also deadlock with a
--- call that stores an embedding. The call waits for a name row the Erasure
--- deleted, and the Erasure waits to delete the full vector. PostgreSQL rolls
--- one of the two back in full, and the Store runs a single call again (#131).
+-- call that stores an embedding. The call gives its bits to a row a race left
+-- without them, and waits for a name row the Erasure deleted. The Erasure
+-- waits to delete the full vector. PostgreSQL rolls one of the two back in
+-- full, and the Store runs a single call again (#131).
 -- 0004 says which cases were run and which were only read.
 --
 -- Every write to a Node or Edge takes that Node's or Edge's lock, and

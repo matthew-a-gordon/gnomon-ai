@@ -21,7 +21,7 @@ An Episode is an immutable record of its own, not a Node. A Version, Summary, Co
   - the token rows and the BM25 counts they feed;
   - the name and Alias rows.
 
-  The Pipeline re-embeds recomputed text afterwards. There is no adjacency table to delete from: the neighbourhood branch of Search reads `gnomon.edge` and `gnomon.version` under RLS, through the `edge_source` and `edge_target` indexes, and meets the Search budgets that way (ADR-0010).
+  The Pipeline re-embeds recomputed text afterwards. There is no adjacency table to delete from: the neighbourhood branch of Search reads `gnomon.edge` and `gnomon.version` under RLS, through the `edge_source` and `edge_target` indexes, and the Search budgets are measured that way. ADR-0010 has the results, including two runs after #86 that missed one.
 - An Erasure is complete at commit, when no role can read anything derived from the erased Episode.
   - Dead tuples and index pages keep copies of the erased bytes until Postgres vacuums the tables, which autovacuum does, or until the operator runs `VACUUM`.
   - gnomon offers no call for it and promises nothing about the bytes on disk, in WAL, in backups or on replicas.

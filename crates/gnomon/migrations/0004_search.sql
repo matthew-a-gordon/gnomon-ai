@@ -782,11 +782,12 @@ create function gnomon.embedding_lock_key(p_tenant_id uuid, p_scope text, p_text
 -- texts, with no statistics, the planner read every full vector of the Scope
 -- for each call, or the Scope's search texts. The embeddings of the
 -- 50,000-row data set of number words then took 112 seconds to load on
--- pgvector and did not finish on Supabase. By key, with the keys 0001 gives
--- and the same test loader, they took 38 and 40 seconds. With that loader,
--- the embeddings of the other data sets still took longer than before #86,
--- mostly because of its own statements (ADR-0010). It is volatile, so it sees
--- what has committed since the statement that calls it began.
+-- pgvector and did not finish on Supabase. By key, with the keys 0001 gives,
+-- they took 38 and 40 seconds. Both used the first test loader after #86.
+-- With that loader, the embeddings of the other data sets still took longer
+-- than before #86, mostly because of its own statements (ADR-0010). It is
+-- volatile, so it sees what has committed since the statement that calls it
+-- began.
 create function gnomon.embedding_in_use(p_tenant_id uuid, p_scope text, p_text_hash text)
   returns boolean
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
