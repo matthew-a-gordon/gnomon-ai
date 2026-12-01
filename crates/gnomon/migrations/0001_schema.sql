@@ -731,7 +731,6 @@ create table gnomon.version (
   -- that transaction may delete the row, or reopen it.
   written_in xid8 not null default pg_current_xact_id(),
   closed_in xid8,
-  text_hash text generated always as (encode(sha256(jsonb_send(props)), 'hex')) stored,
   edge_id uuid,
   versioned_id uuid generated always as (coalesce(node_id, edge_id)) stored,
   primary key (tenant_id, id),
@@ -972,26 +971,9 @@ alter table gnomon.stage_record enable row level security;
 
 alter table gnomon.stage_usage enable row level security;
 
--- The token table: one row per word of each Version's searchable text.
-create table gnomon.search_token (
-  tenant_id uuid not null,
-  scope text not null,
-  token text not null check (token <> ''),
-  version_id uuid not null,
-  -- How often the word occurs in the Version's text, and the text's length
-  -- in words.
-  tf integer not null check (tf > 0),
-  dl integer not null check (dl >= tf),
-  primary key (tenant_id, scope, token, version_id) include (tf, dl),
-  foreign key (tenant_id, scope, version_id)
-    references gnomon.version (tenant_id, scope, id) on delete cascade
-);
-
--- Writing, re-indexing and deleting a Version's rows, and the foreign key.
-create index search_token_version on gnomon.search_token (tenant_id, scope, version_id);
-
--- The BM25 counts of a Scope: how many Versions' texts hold each word, and
--- how many Versions and words the Scope holds.
+-- The BM25 counts of a Scope: how many search texts hold each word, and how
+-- many search texts with at least one word, and how many words, the Scope
+-- holds. The `versions` columns count search texts of every source.
 create table gnomon.search_token_frequency (
   tenant_id uuid not null,
   scope text not null,
@@ -1022,8 +1004,6 @@ create table gnomon.search_count_delta (
   constraint search_count_delta_once unique nulls not distinct
     (tenant_id, written_in, scope, token)
 );
-
-alter table gnomon.search_token enable row level security;
 
 alter table gnomon.search_token_frequency enable row level security;
 
@@ -1084,10 +1064,12 @@ create policy search_scope_length_pending on gnomon.search_scope_length
                             and d.written_in = pg_current_xact_id_if_assigned()
                             and d.scope = search_scope_length.scope));
 
--- The key of a quantized row's foreign key to its Version.
-create unique index version_embedding_key on gnomon.version (tenant_id, scope, id, recorded_to);
+-- The key of the foreign keys to a Version that carry its Recorded-time end,
+-- a search text's and a name row's.
+create unique index version_recorded_key on gnomon.version (tenant_id, scope, id, recorded_to);
 
--- The full vector of one text in one Scope.
+-- The full vector of one text in one Scope, whichever search texts and
+-- names hold the text.
 create table gnomon.embedding (
   tenant_id uuid not null,
   scope text not null,
@@ -1098,24 +1080,6 @@ create table gnomon.embedding (
   primary key (tenant_id, scope, text_hash)
 );
 
--- The quantized row of one Version.
-create table gnomon.embedding_bit (
-  tenant_id uuid not null,
-  scope text not null,
-  version_id uuid not null,
-  text_hash text not null,
-  q bit varying not null check (length(q) = gnomon.embedding_dimension()),
-  valid_from timestamptz not null,
-  valid_to timestamptz not null,
-  recorded_from timestamptz not null,
-  recorded_to timestamptz not null,
-  primary key (tenant_id, scope, version_id),
-  foreign key (tenant_id, scope, version_id, recorded_to)
-    references gnomon.version (tenant_id, scope, id, recorded_to)
-    on update cascade on delete cascade,
-  foreign key (tenant_id, scope, text_hash)
-    references gnomon.embedding (tenant_id, scope, text_hash)
-);
 -- A full vector is read by a re-rank probe from one heap page. A row of
 -- more than about 1,900 dimensions does not fit in a page, and is stored out
 -- of line without compression instead.
@@ -1129,18 +1093,7 @@ begin
 end
 $$;
 
--- The bit scan reads only this index: the policy's conditions are its index
--- conditions and the As-of conditions are checked on its tuples.
-create index embedding_bit_scan on gnomon.embedding_bit (tenant_id, scope)
-  include (version_id, text_hash, q, valid_from, valid_to, recorded_from, recorded_to);
-
--- The quantized rows that use a full vector, for its foreign key and for
--- Erasure.
-create index embedding_bit_text on gnomon.embedding_bit (tenant_id, scope, text_hash);
-
 alter table gnomon.embedding enable row level security;
-
-alter table gnomon.embedding_bit enable row level security;
 
 create table gnomon.summary (
   tenant_id uuid not null,
@@ -1274,7 +1227,7 @@ create table gnomon.node_name (
   scope text not null,
   version_id uuid not null,
   node_id uuid not null,
-  -- `gnomon.sentence_text_hash` of the text.
+  -- `gnomon.text_hash` of the text.
   text_hash text not null check (text_hash ~ '^[0-9a-f]{64}$'),
   name text not null check (name <> ''),
   alias boolean not null,
@@ -1288,11 +1241,14 @@ create table gnomon.node_name (
   -- The text's hash while the row has bits, for the foreign key to the full
   -- vector.
   embedded_hash text generated always as (case when q is not null then text_hash end) stored,
-  primary key (tenant_id, scope, version_id, text_hash),
+  -- The Version leads, for the reason the ID leads the key of
+  -- `gnomon.search_text`.
+  primary key (version_id, tenant_id, scope, text_hash),
   foreign key (tenant_id, scope, version_id, recorded_to)
     references gnomon.version (tenant_id, scope, id, recorded_to)
     on update cascade on delete cascade,
-  foreign key (tenant_id, scope, embedded_hash)
+  -- The Store runs a call again that this key fails (see 0004).
+  constraint node_name_embedding foreign key (tenant_id, scope, embedded_hash)
     references gnomon.embedding (tenant_id, scope, text_hash)
 );
 
@@ -1302,96 +1258,124 @@ create index node_name_current_bits on gnomon.node_name (tenant_id, scope)
   include (version_id, text_hash, q, valid_from, valid_to)
   where recorded_to = 'infinity' and q is not null;
 
--- The name rows of a text: storing its embedding, the foreign key from the
--- full vector, and Erasure.
-create index node_name_text on gnomon.node_name (tenant_id, scope, text_hash);
+-- The rows with no bits, which the gap listing lists and storing an
+-- embedding fills.
+create index node_name_missing on gnomon.node_name (tenant_id, scope, text_hash)
+  where q is null;
+
+-- The rows that use a full vector, for its foreign key and to find whether
+-- any is left.
+create index node_name_embedded on gnomon.node_name (tenant_id, scope, embedded_hash)
+  where embedded_hash is not null;
 
 alter table gnomon.node_name enable row level security;
 
--- The token table of Summaries and Communities.
-create table gnomon.derived_search_token (
-  tenant_id uuid not null,
-  scope text not null,
-  token text not null check (token <> ''),
-  summary_id uuid,
-  community_id uuid,
-  derived_id uuid generated always as (coalesce(summary_id, community_id)) stored,
-  tf integer not null check (tf > 0),
-  dl integer not null check (dl >= tf),
-  primary key (tenant_id, scope, token, derived_id) include (tf, dl, summary_id, community_id),
-  foreign key (tenant_id, scope, summary_id)
-    references gnomon.summary (tenant_id, scope, id) on delete cascade,
-  foreign key (tenant_id, scope, community_id)
-    references gnomon.community (tenant_id, scope, id) on delete cascade,
-  check (num_nonnulls(summary_id, community_id) = 1)
-);
+-- The keys of a search text's foreign keys to a Summary and a Community,
+-- which carry the Recorded-time end.
+create unique index summary_recorded_key on gnomon.summary (tenant_id, scope, id, recorded_to);
 
--- Erasure, the foreign keys, and writing a row's tokens.
-create index derived_search_token_summary on gnomon.derived_search_token
-  (tenant_id, scope, summary_id) where summary_id is not null;
-
-create index derived_search_token_community on gnomon.derived_search_token
-  (tenant_id, scope, community_id) where community_id is not null;
-
-alter table gnomon.derived_search_token enable row level security;
-
--- The keys of the embedding rows' foreign keys, which carry the Recorded-time
--- end.
-create unique index summary_embedding_key on gnomon.summary (tenant_id, scope, id, recorded_to);
-
-create unique index community_embedding_key on gnomon.community
+create unique index community_recorded_key on gnomon.community
   (tenant_id, scope, id, recorded_to);
 
--- The embedding of one Summary's or Community's text.
-create table gnomon.derived_embedding (
+-- The search texts: one row for each Node Version, Edge Version, Summary and
+-- Community, its source (0004). Deleting the source deletes the row.
+create table gnomon.search_text (
   tenant_id uuid not null,
   scope text not null,
+  version_id uuid,
   summary_id uuid,
   community_id uuid,
-  derived_id uuid generated always as (coalesce(summary_id, community_id)) stored,
-  embedding vector not null
-    check (vector_dims(embedding) = gnomon.embedding_dimension())
-    check (vector_norm(embedding) > 0),
-  -- The bits of `embedding`, and the row's `as_of_valid` and Recorded time,
-  -- which a trigger sets.
-  q bit varying not null check (length(q) = gnomon.embedding_dimension()),
-  as_of_valid timestamptz not null,
+  -- The source's ID, which breaks a tie in Search.
+  id uuid generated always as (coalesce(version_id, summary_id, community_id)) stored,
+  -- The length of the searchable text in words, as its token rows hold it.
+  words integer not null check (words >= 0),
+  -- The hash of the text to embed, `gnomon.text_hash` of it, or null when
+  -- there is none.
+  text_hash text check (text_hash ~ '^[0-9a-f]{64}$'),
+  -- The bits of the stored full vector of that text, or null while none is
+  -- stored. A trigger derives them.
+  q bit varying check (length(q) = gnomon.embedding_dimension()),
+  -- The hash while the row has bits, for the foreign key to the full vector.
+  embedded_hash text generated always as (case when q is not null then text_hash end) stored,
+  -- The source's time columns. The Valid time of a Summary or a Community
+  -- runs from its `as_of_valid` to infinity.
+  valid_from timestamptz not null,
+  valid_to timestamptz not null,
   recorded_from timestamptz not null,
   recorded_to timestamptz not null,
-  primary key (tenant_id, scope, derived_id),
+  -- The ID leads, so only a lookup that has it uses this key, and the
+  -- policy's Tenant and Scopes are still index conditions (ADR-0005). A key
+  -- that led with the Tenant could serve a lookup that has no ID, such as
+  -- the one that finds whether a full vector is still used. With no
+  -- statistics the planner took such a key over the index the lookup needs,
+  -- and read the whole Scope (#86).
+  primary key (id, tenant_id, scope),
+  -- Closing the source reaches the row through its key.
+  foreign key (tenant_id, scope, version_id, recorded_to)
+    references gnomon.version (tenant_id, scope, id, recorded_to)
+    on update cascade on delete cascade,
   foreign key (tenant_id, scope, summary_id, recorded_to)
     references gnomon.summary (tenant_id, scope, id, recorded_to)
     on update cascade on delete cascade,
   foreign key (tenant_id, scope, community_id, recorded_to)
     references gnomon.community (tenant_id, scope, id, recorded_to)
     on update cascade on delete cascade,
-  check (num_nonnulls(summary_id, community_id) = 1)
+  -- The Store runs a call again that this key fails (see 0004).
+  constraint search_text_embedding foreign key (tenant_id, scope, embedded_hash)
+    references gnomon.embedding (tenant_id, scope, text_hash),
+  constraint search_text_one_source
+    check (num_nonnulls(version_id, summary_id, community_id) = 1),
+  check (q is null or text_hash is not null)
 );
--- A full vector is read by a re-rank probe from one heap page, as
--- `gnomon.embedding` stores it.
-do $$
-begin
-  if gnomon.embedding_dimension() <= 1900 then
-    alter table gnomon.derived_embedding alter column embedding set storage plain;
-  else
-    alter table gnomon.derived_embedding alter column embedding set storage external;
-  end if;
-end
-$$;
+
+-- The foreign keys from the sources.
+create index search_text_version on gnomon.search_text (tenant_id, scope, version_id)
+  where version_id is not null;
+
+create index search_text_summary on gnomon.search_text (tenant_id, scope, summary_id)
+  where summary_id is not null;
+
+create index search_text_community on gnomon.search_text (tenant_id, scope, community_id)
+  where community_id is not null;
+
+-- The rows with a text to embed and no bits, which the gap listing lists and
+-- storing an embedding fills.
+create index search_text_missing on gnomon.search_text (tenant_id, scope, text_hash)
+  where q is null and text_hash is not null;
+
+-- The rows that use a full vector, for its foreign key and to find whether
+-- any is left.
+create index search_text_embedded on gnomon.search_text (tenant_id, scope, embedded_hash)
+  where embedded_hash is not null;
 
 -- The bit scan reads only this index: the policy's conditions are its index
 -- conditions and the As-of conditions are checked on its tuples.
-create index derived_embedding_scan on gnomon.derived_embedding (tenant_id, scope)
-  include (derived_id, summary_id, community_id, q, as_of_valid, recorded_from, recorded_to);
+create index search_text_scan on gnomon.search_text (tenant_id, scope)
+  include (id, text_hash, q, valid_from, valid_to, recorded_from, recorded_to)
+  where q is not null;
 
--- Erasure and the foreign keys.
-create index derived_embedding_summary on gnomon.derived_embedding
-  (tenant_id, scope, summary_id, recorded_to) where summary_id is not null;
+alter table gnomon.search_text enable row level security;
 
-create index derived_embedding_community on gnomon.derived_embedding
-  (tenant_id, scope, community_id, recorded_to) where community_id is not null;
+-- The token table: one row per word of each search text.
+create table gnomon.search_token (
+  tenant_id uuid not null,
+  scope text not null,
+  token text not null check (token <> ''),
+  text_id uuid not null,
+  -- How often the word occurs in the search text, and the text's length in
+  -- words, which is here too so that scoring reads no other table.
+  tf integer not null check (tf > 0),
+  dl integer not null check (dl >= tf),
+  primary key (tenant_id, scope, token, text_id) include (tf, dl),
+  foreign key (tenant_id, scope, text_id)
+    references gnomon.search_text (tenant_id, scope, id) on delete cascade
+);
 
-alter table gnomon.derived_embedding enable row level security;
+-- Re-indexing and deleting a search text's rows, by its ID, and the foreign
+-- key.
+create index search_token_text on gnomon.search_token (tenant_id, text_id, scope);
+
+alter table gnomon.search_token enable row level security;
 
 -- The Tenant and Scope policies of the graph tables (ADR-0005, ADR-0009).
 --
@@ -1427,18 +1411,16 @@ alter table gnomon.derived_embedding enable row level security;
 --   community   transaction.
 --   the others  any change to the columns its grants allow.
 --
--- The writer reads none of the token tables of Search and none of the BM25
--- count tables (the latter have policies of their own above): only the
--- search index trigger writes them, as `gnomon_definer`. It reads and writes
--- the embedding tables, and updates the bits of a name row, as the table
--- above says.
+-- The writer reads neither the token table of Search nor the BM25 count
+-- tables (the latter have policies of their own above): only the search
+-- index trigger writes them, as `gnomon_definer`. It reads and inserts full
+-- vectors, and updates the bits of a search text and of a name row.
 --
 -- The definer reads the tables the search index trigger derives text from,
 -- and reads and writes the tables it writes:
 --
 --   select  version, node, edge, sentence, summary, community
---   all     search_token, embedding, embedding_bit, node_name,
---           derived_search_token
+--   all     search_text, search_token, embedding, node_name
 do $$
 declare
   t record;
@@ -1470,9 +1452,9 @@ begin
       ('episode_retraction',   true,  true,  null, null, false, null),
       ('stage_record',         true,  true,  'true', 'true', false, null),
       ('stage_usage',          true,  true,  'true', 'true', false, null),
+      ('search_text',          true,  false, 'true', 'true', false, 'all'),
       ('search_token',         false, false, null, null, false, 'all'),
       ('embedding',            true,  true,  null, null, false, 'all'),
-      ('embedding_bit',        true,  true,  'true', 'true', false, 'all'),
       ('summary',              true,  true,
          'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select'),
       ('summary_citation',     true,  true,  null, null, true,  null),
@@ -1480,9 +1462,7 @@ begin
          'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select'),
       ('community_member',     true,  true,  null, null, true,  null),
       ('community_citation',   true,  true,  null, null, true,  null),
-      ('node_name',            true,  false, 'true', 'true', false, 'all'),
-      ('derived_search_token', false, false, null, null, false, 'all'),
-      ('derived_embedding',    true,  true,  null, null, false, null)
+      ('node_name',            true,  false, 'true', 'true', false, 'all')
     ) x(name, reads, inserts, update_using, update_check, deletes, definer)
   loop
     execute format(

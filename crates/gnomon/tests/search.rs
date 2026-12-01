@@ -16,7 +16,7 @@ use gnomon::{
 use jiff::Timestamp;
 use serde_json::json;
 use support::erasure::{ALL_SCOPES, SCOPE, World, at};
-use support::vectors::Rng;
+use support::vectors::{Rng, embed_text};
 
 /// A valid-at instant after every `as_of_valid` the tests write.
 fn now() -> Timestamp {
@@ -115,19 +115,13 @@ async fn one_search_returns_versions_summaries_and_communities_fused_with_each_b
 
     let near = |rng: &mut Rng| rng.near(&centre, 0.05);
     let (va, vs, vc) = (near(&mut rng), near(&mut rng), near(&mut rng));
-    let caller = w.caller();
-    caller
-        .store_embedding(w.tenant, acme_version.id, &acme_version.text_hash, &va)
-        .await
-        .unwrap();
-    caller
-        .store_summary_embedding(w.tenant, s, &vs)
-        .await
-        .unwrap();
-    caller
-        .store_community_embedding(w.tenant, c, &vc)
-        .await
-        .unwrap();
+    for (text, v) in [
+        ("Acme widgets", &va),
+        ("Acme sells widgets to schools.", &vs),
+        ("Makers of widgets around Acme.", &vc),
+    ] {
+        embed_text(&w, SCOPE, text, v).await.unwrap();
+    }
 
     let query = SearchRequest::text("widgets", current()).with_embedding(&centre);
     let results = search(&w, &query, 10).await;
@@ -231,11 +225,8 @@ async fn a_summary_or_community_is_found_only_when_its_recorded_time_holds_known
     // stored after a regeneration closed it, carries its Recorded time.
     let mut rng = Rng::new(5);
     let v = rng.unit();
-    for id in [old, new] {
-        w.caller()
-            .store_summary_embedding(w.tenant, id, &v)
-            .await
-            .unwrap();
+    for text in ["Acme sells gadgets.", "Acme sells gadgets and gizmos."] {
+        embed_text(&w, SCOPE, text, &v).await.unwrap();
     }
     let by_vector = |as_of: AsOf| {
         let w = &w;
@@ -509,10 +500,7 @@ async fn per_query_weights_move_the_fused_order_by_their_share_of_each_reciproca
     let (a, _) = named(&w, "Sprocket").await;
     let (b, _) = named(&w, "Other").await;
     let b_version = version_of(&w, b).await;
-    w.caller()
-        .store_embedding(w.tenant, b_version.id, &b_version.text_hash, &query_vector)
-        .await
-        .unwrap();
+    embed_text(&w, SCOPE, "Other", &query_vector).await.unwrap();
     let a_version = version_of(&w, a).await.id;
     let order = |weights: SearchWeights| {
         let w = &w;
@@ -801,11 +789,10 @@ async fn erasure_removes_the_search_rows_of_every_summary_and_community_it_remov
     let w = World::new().await;
     let hidden = "billing";
     let (acme, e) = named(&w, "Acme").await;
-    let c = community(&w, &[acme], "The anvils circle.", &[e]).await;
+    community(&w, &[acme], "The anvils circle.", &[e]).await;
     // A Summary of Acme in a Scope the worker cannot see.
     let he = w.episode_in(hidden, at(2024, 1, 1), "billing's").await;
-    let s = w
-        .seeing(ALL_SCOPES)
+    w.seeing(ALL_SCOPES)
         .write_summary(
             w.tenant,
             &NewSummary {
@@ -819,12 +806,10 @@ async fn erasure_removes_the_search_rows_of_every_summary_and_community_it_remov
         .await
         .unwrap();
     let mut rng = Rng::new(3);
-    w.seeing(ALL_SCOPES)
-        .store_summary_embedding(w.tenant, s, &rng.unit())
+    embed_text(&w, hidden, "Acme buys anvils.", &rng.unit())
         .await
         .unwrap();
-    w.caller()
-        .store_community_embedding(w.tenant, c, &rng.unit())
+    embed_text(&w, SCOPE, "The anvils circle.", &rng.unit())
         .await
         .unwrap();
     fn everyone(w: &World) -> gnomon::Caller<'_> {
@@ -840,7 +825,7 @@ async fn erasure_removes_the_search_rows_of_every_summary_and_community_it_remov
     // in the hidden Scope go, with their token rows and embeddings.
     w.erase_node(acme).await;
     let admin = w.db.admin().await;
-    for table in ["derived_search_token", "derived_embedding"] {
+    for table in ["search_text", "search_token", "embedding"] {
         let n: i64 = admin
             .query_typed(&format!("select count(*) from gnomon.{table}"), &[])
             .await

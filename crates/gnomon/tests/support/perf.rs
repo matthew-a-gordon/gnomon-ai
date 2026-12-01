@@ -310,6 +310,75 @@ fn write_record(path: &Path, record: &Value) {
     std::fs::write(path, serde_json::to_string_pretty(record).unwrap()).unwrap();
 }
 
+/// One branch of Search alone, for the records. The Store has no call for
+/// one branch, so this opens a transaction as the Store does, with the
+/// caller role and the claims, and calls the branch's SQL function, which
+/// covers Versions, Summaries and Communities as a Search does.
+pub struct Branches {
+    client: tokio_postgres::Client,
+    tenant: gnomon::TenantId,
+}
+
+impl Branches {
+    /// How many results the full-text branch finds.
+    pub async fn full_text(&self, text: &str, limit: i32) -> i64 {
+        self.call(
+            "select count(*) from gnomon.search_full_text($1, $2, $3, null, $4)",
+            (&text, Type::TEXT),
+            limit,
+        )
+        .await
+    }
+
+    /// How many results the vector branch finds.
+    pub async fn vector(&self, embedding: &[f32], limit: i32) -> i64 {
+        self.call(
+            "select count(*) from gnomon.search_vector($1, $2, $3, null, $4)",
+            (&embedding, Type::FLOAT4_ARRAY),
+            limit,
+        )
+        .await
+    }
+
+    async fn call(
+        &self,
+        sql: &str,
+        query: (&(dyn tokio_postgres::types::ToSql + Sync), Type),
+        limit: i32,
+    ) -> i64 {
+        let claims = json!({ "role": "gnomon_worker",
+            "app_metadata": { "tenant_id": self.tenant.0.to_string(), "scopes": [SCOPE] } })
+        .to_string();
+        self.client
+            .batch_execute("begin; set local role gnomon_worker")
+            .await
+            .unwrap();
+        self.client
+            .query_typed(
+                "select set_config('request.jwt.claims', $1, true)",
+                &[(&claims, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+        let found = self
+            .client
+            .query_typed(
+                sql,
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    query,
+                    (&Timestamptz(valid_at()), Type::TIMESTAMPTZ),
+                    (&limit, Type::INT4),
+                ],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        self.client.batch_execute("commit").await.unwrap();
+        found
+    }
+}
+
 /// The words a data set's texts hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vocabulary {
@@ -442,6 +511,19 @@ impl Dataset {
     /// The caller the cases search as: a worker of the data set's Scope.
     pub fn worker<'s>(&self, store: &'s gnomon::Store) -> gnomon::Caller<'s> {
         store.as_worker(self.tenant(), gnomon::Scope::new(SCOPE), None)
+    }
+
+    /// A connection that calls one branch of Search alone, as the worker.
+    pub async fn branches(&self) -> Branches {
+        let (client, connection) =
+            tokio_postgres::connect(&super::login_url_to(&self.db).await, tokio_postgres::NoTls)
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        Branches {
+            client,
+            tenant: self.tenant(),
+        }
     }
 
     /// The subtopic centres of the data set, to draw query vectors near.
@@ -664,62 +746,35 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
     );
 }
 
-/// The token rows, which the inserts with triggers off did not write,
-/// through the function the search index trigger calls, in chunks of
-/// Versions, then the token rows of the Summaries, as that trigger writes
-/// them.
+/// The search texts and token rows, which the inserts with triggers off did
+/// not write, through the function the search index trigger calls, in chunks:
+/// those of the Versions, then those of the Summaries.
 async fn index_search_text(db: &TestDb, tenant: gnomon::TenantId) {
-    let claims = json!({ "role": "gnomon_worker",
-        "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [SCOPE] } })
-    .to_string();
     let mut admin = db.admin().await;
-    let ids: Vec<uuid::Uuid> = admin
-        .query_typed("select id from gnomon.version order by id", &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
-    for chunk in ids.chunks(50_000) {
-        let tx = admin.transaction().await.unwrap();
-        tx.query_typed(
-            "select set_config('request.jwt.claims', $1, true)",
-            &[(&claims, Type::TEXT)],
-        )
-        .await
-        .unwrap();
-        tx.execute_typed(
-            "select gnomon.index_search_text($1, $2, false)",
-            &[(&tenant.0, Type::UUID), (&chunk.to_vec(), Type::UUID_ARRAY)],
-        )
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
+    for source in ["version", "summary"] {
+        let ids: Vec<uuid::Uuid> = admin
+            .query_typed(&format!("select id from gnomon.{source} order by id"), &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        for chunk in ids.chunks(50_000) {
+            super::vectors::index(&mut admin, tenant, SCOPE, source, chunk).await;
+        }
     }
-    let tx = admin.transaction().await.unwrap();
-    tx.query_typed(
-        "select set_config('request.jwt.claims', $1, true)",
-        &[(&claims, Type::TEXT)],
-    )
-    .await
-    .unwrap();
-    tx.execute_typed(
-        "insert into gnomon.derived_search_token
-           (tenant_id, scope, token, summary_id, community_id, tf, dl)
-         select * from gnomon.derived_text_tokens(
-           $1, 'summary', array(select id from gnomon.summary where tenant_id = $1))",
-        &[(&tenant.0, Type::UUID)],
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
 }
 
 /// Stores every Version's embedding on one connection, in batches of
 /// Versions. Each batch is two statements in one transaction: the full
-/// vectors, then the quantized rows. The vector of a text is computed from the
-/// pools in `perf` inside the statement.
+/// vectors, then the bits of the search texts. The vector of a text is
+/// computed from the pools in `perf` inside the statement. The claims are
+/// those of the Scope's worker, because the commit checks that each full
+/// vector is used under them.
 async fn embeddings(db: &TestDb, sql: &str, tenant: gnomon::TenantId) {
+    let claims = json!({ "role": "gnomon_worker",
+        "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [SCOPE] } })
+    .to_string();
     let mut admin = db.admin().await;
     // The section holds the statements to run per batch, after a marker line.
     let (_, per_batch) = sql.split_once("-- per batch\n").unwrap();
@@ -731,6 +786,12 @@ async fn embeddings(db: &TestDb, sql: &str, tenant: gnomon::TenantId) {
         .get(0);
     for batch in 0..batches {
         let tx = admin.transaction().await.unwrap();
+        tx.query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&claims, Type::TEXT)],
+        )
+        .await
+        .unwrap();
         for statement in [vectors, bits] {
             tx.execute_typed(statement, &[(&tenant.0, Type::UUID), (&batch, Type::INT4)])
                 .await

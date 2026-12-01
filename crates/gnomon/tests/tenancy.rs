@@ -318,10 +318,24 @@ async fn switching_to_multi_tenant_mode_keeps_every_row_readable_under_the_forme
     let version = written.opened[0];
     let citations = single.list_citations(None, version).await.unwrap();
     assert_eq!(citations.len(), 2);
-    // The Node's name, embedded for Resolution (`0004_search.sql`).
+    // The Node's name, which is its text too, embedded for Search and
+    // Resolution (`0004_search.sql`).
     let name_vector = support::vectors::Rng::new(7).unit();
+    let scope = Scope::new("support");
+    let gaps = single
+        .list_gaps(None, &scope, None, 100)
+        .await
+        .unwrap()
+        .gaps;
+    let hash = gaps
+        .iter()
+        .find_map(|g| match g {
+            gnomon::Gap::Embedding { text_hash, text } if text == "Ada" => Some(text_hash),
+            _ => None,
+        })
+        .expect("the name is a gap");
     single
-        .store_name_embedding(None, node, "Ada", &name_vector)
+        .store_embedding(None, &scope, hash, &name_vector)
         .await
         .unwrap();
 

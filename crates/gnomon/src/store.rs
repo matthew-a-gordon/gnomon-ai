@@ -20,16 +20,16 @@ use crate::migrations::{EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::{CLAIMS, Conn, Transaction};
 use crate::{
     AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, EdgeId, EdgeVersion,
-    EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, FullTextCandidate,
-    GapCursor, GapPage, GraphErasure, Kind, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode,
-    NewKind, NewNode, NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate,
-    Retraction, Scope, SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary,
-    SummaryId, TenantId, Traversal, UnavailableReason, VectorCandidate, VersionId, WriteOutcome,
+    EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, GapCursor,
+    GapPage, GraphErasure, Kind, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind,
+    NewNode, NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction,
+    Scope, SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary, SummaryId,
+    TenantId, Traversal, UnavailableReason, VersionId, WriteOutcome,
 };
 
-/// How many times a single call runs again when Postgres fails it with a
-/// serialization failure or a deadlock, which a write to a Node that a
-/// concurrent transaction wrote first can raise.
+/// How many times a single call runs again after an [`Error::Conflict`],
+/// which a write to a Node that a concurrent transaction wrote first can
+/// raise.
 const CONFLICT_RETRIES: usize = 8;
 
 /// The caller role a call runs as. Neither can bypass RLS.
@@ -260,8 +260,8 @@ fn is_missing_schema(e: &tokio_postgres::Error) -> bool {
 ///
 /// Every method is a single call: one transaction of its own, which commits
 /// when the call succeeds, on a connection of its own. A single call that
-/// fails with a serialization failure or a deadlock runs again from the
-/// start, a few times, before it returns [`Error::Conflict`]. To make several calls in
+/// conflicts with a concurrent transaction runs again from the start, a few
+/// times, before it returns [`Error::Conflict`]. To make several calls in
 /// one transaction, such as a stage's output and its stage records, start a
 /// [`Transaction`] with [`transaction`](Self::transaction).
 pub struct Caller<'s> {
@@ -537,95 +537,39 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.traverse(node, as_of, traversal))
     }
 
-    /// The full-text branch of Search (ADR-0010): the Versions whose
-    /// searchable text holds a word of `query`, As-of `as_of`, best first,
-    /// at most `limit` of them. Each is ranked by BM25 from the word counts
-    /// of the caller's allowed Scopes only, so another Scope's text never
-    /// changes the order. Words are lower-cased and split as Postgres's
-    /// `simple` text search configuration splits them, with no stemming and
-    /// no stop words. A Version is found as soon as the write that opened it
-    /// commits, before any embedding is stored.
+    /// Stores the embedding of a text of `scope`, after the write that gave
+    /// the text committed (ADR-0010). `text_hash` is SHA-256 of the text's
+    /// UTF-8 bytes in hex. The gap listing returns it with the text to embed:
+    /// see [`Gap::Embedding`](crate::Gap::Embedding).
     ///
-    /// The searchable text of a Version is what its Kind marks: the
-    /// properties it names, a Node's name and Aliases, and an Edge
-    /// Version's Sentence once one is stored. A `limit` below 1 fails with
-    /// [`Error::Database`] and SQLSTATE 22023.
-    pub async fn search_full_text(
-        &self,
-        tenant: impl Into<Option<TenantId>>,
-        query: &str,
-        as_of: AsOf,
-        limit: i32,
-    ) -> Result<Vec<FullTextCandidate>, Error> {
-        single!(self, tenant.into(), tx => tx.search_full_text(query, as_of, limit))
-    }
-
-    /// Stores the embedding of a Version's text, after the write that opened
-    /// the Version committed (ADR-0010). `text_hash` names the text that was
-    /// embedded: the Version's [`text_hash`](NodeVersion::text_hash), or, for
-    /// an Edge Version, the hash of its Sentence, which SQL's
-    /// `gnomon.sentence_text_hash` gives. Versions with the same text in a
-    /// Scope share one full vector: when one is stored already it stays, and
-    /// `embedding` is not used, so a Refinement needs no new embedding. Each
-    /// Version gets its own quantized row. Storing a Version's embedding again
-    /// with another of its texts moves it to that text.
+    /// The vector is stored once for each distinct text in the Scope, and
+    /// attached to every row of the Scope with that text: the Versions,
+    /// Summaries and Communities it makes vector Search find, and the names
+    /// and Aliases it makes [`resolve`](Self::resolve) match. When the text
+    /// has a vector already, that one stays and `embedding` is not used, and
+    /// a row with the text that lacks it gets it. A text written later gets
+    /// the stored vector when it is written, so a Refinement, or a new
+    /// Version that keeps its name, needs no new embedding.
     ///
-    /// An `embedding` of another length than the embedding dimension, of
-    /// length zero, or holding a number that is not finite fails with
-    /// [`Error::Database`] and SQLSTATE 22023. A Version the caller cannot
-    /// see, or a hash of neither of its texts, fails with
-    /// [`Error::InvalidWrite`].
+    /// An embedding is a stage's output, so a stage stores it and the
+    /// stage's records in one [`Transaction`] (ADR-0011). If the transaction
+    /// goes on to replace every row with the text, its commit stores no
+    /// vector.
+    ///
+    /// A `text_hash` that no text of the Scope has, or a Scope the caller
+    /// cannot see, fails with [`Error::InvalidWrite`]. A Scope the caller may
+    /// only read fails with [`Error::Forbidden`]. An `embedding` of another
+    /// length than the embedding dimension, of length zero, or holding a
+    /// number that is not finite fails with [`Error::Database`] and SQLSTATE
+    /// 22023.
     pub async fn store_embedding(
         &self,
         tenant: impl Into<Option<TenantId>>,
-        version: VersionId,
+        scope: &Scope,
         text_hash: &str,
         embedding: &[f32],
     ) -> Result<(), Error> {
-        single!(self, tenant.into(), tx => tx.store_embedding(version, text_hash, embedding))
-    }
-
-    /// Stores the embedding of `name`, a current name or Alias of `node`,
-    /// for Resolution (`0004_search.sql`). The full vector is stored once per
-    /// text in the Node's Scope, the same row a Sentence or another name with
-    /// that text uses: when one is stored already it stays, and `embedding`
-    /// is not used. Every current name and Alias of the Scope with that text
-    /// is then matched by vector, and so is every one written later, so a
-    /// new Version that keeps its name needs no new embedding.
-    ///
-    /// An `embedding` that [`store_embedding`](Self::store_embedding) would
-    /// refuse fails with [`Error::Database`] and SQLSTATE 22023. A Node the
-    /// caller cannot see, or a text that is not one of its current names or
-    /// Aliases, fails with [`Error::InvalidWrite`].
-    pub async fn store_name_embedding(
-        &self,
-        tenant: impl Into<Option<TenantId>>,
-        node: NodeId,
-        name: &str,
-        embedding: &[f32],
-    ) -> Result<(), Error> {
-        single!(self, tenant.into(), tx => tx.store_name_embedding(node, name, embedding))
-    }
-
-    /// The vector branch of Search (ADR-0010): the Versions whose stored
-    /// embeddings are nearest `query` by cosine distance, As-of `as_of`,
-    /// nearest first, at most `limit` of them. The search is exact over the
-    /// Versions the caller can see, whatever the size of its Tenant and
-    /// Scopes: the 400 nearest by the quantized embeddings, or `limit` when it
-    /// is larger, are re-ranked at full precision. A Version whose embedding
-    /// is not stored yet is not found here; the full-text branch finds it.
-    ///
-    /// A `limit` below 1, or a `query` that
-    /// [`store_embedding`](Self::store_embedding) would refuse, fails with
-    /// [`Error::Database`] and SQLSTATE 22023.
-    pub async fn search_vector(
-        &self,
-        tenant: impl Into<Option<TenantId>>,
-        query: &[f32],
-        as_of: AsOf,
-        limit: i32,
-    ) -> Result<Vec<VectorCandidate>, Error> {
-        single!(self, tenant.into(), tx => tx.search_vector(query, as_of, limit))
+        single!(self, tenant.into(), tx => tx.store_embedding(scope, text_hash, embedding))
     }
 
     /// Resolution (`0004_search.sql`): the Nodes whose current names and
@@ -1051,34 +995,6 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.search(request, limit))
     }
 
-    /// Stores the embedding of a Summary's text, after the write that made
-    /// it committed, for the vector branch of [`search`](Self::search). A
-    /// Summary's text never changes, so its first embedding stays and a
-    /// second call does not use `embedding`. A Summary the caller cannot see
-    /// fails with [`Error::InvalidWrite`], and an `embedding` that
-    /// [`store_embedding`](Self::store_embedding) would refuse with
-    /// [`Error::Database`] and SQLSTATE 22023.
-    pub async fn store_summary_embedding(
-        &self,
-        tenant: impl Into<Option<TenantId>>,
-        summary: SummaryId,
-        embedding: &[f32],
-    ) -> Result<(), Error> {
-        single!(self, tenant.into(), tx => tx.store_summary_embedding(summary, embedding))
-    }
-
-    /// Stores the embedding of a Community's text, as
-    /// [`store_summary_embedding`](Self::store_summary_embedding) stores a
-    /// Summary's.
-    pub async fn store_community_embedding(
-        &self,
-        tenant: impl Into<Option<TenantId>>,
-        community: CommunityId,
-        embedding: &[f32],
-    ) -> Result<(), Error> {
-        single!(self, tenant.into(), tx => tx.store_community_embedding(community, embedding))
-    }
-
     /// Stores the Sentence of an Edge Version, after the write that made the
     /// Version committed, replacing any stored before (ADR-0013). It writes
     /// no Version and changes no Recorded time. The Version may be closed: a
@@ -1086,11 +1002,10 @@ impl Caller<'_> {
     ///
     /// The Sentence's words and BM25 counts are written in the same
     /// transaction, so full-text Search finds the Version by them once this
-    /// call returns, before any embedding exists. The Pipeline then embeds
-    /// it with [`store_embedding`](Self::store_embedding) and the hash
-    /// `gnomon.sentence_text_hash` gives. A replaced Sentence's embedding is
-    /// deleted with it, and its full vector unless another row uses it, so
-    /// the replaced text is found by no Search.
+    /// call returns, before any embedding exists. The gap listing then names
+    /// it for an embedding, unless the Scope already has one of the same
+    /// text. A replaced Sentence's vector is deleted unless another row uses
+    /// it, so the replaced text is found by no Search.
     ///
     /// A Sentence is a stage's output, so a stage stores it and the stage's
     /// records in one [`Transaction`] (ADR-0011).
@@ -1110,7 +1025,7 @@ impl Caller<'_> {
     /// that `maintain` repairs: at most `limit`, after `after`, or from the
     /// first when it is `None`. See [`Gap`](crate::Gap) for each kind. The order is the
     /// same on every call: by kind, in the order of [`Gap`](crate::Gap)'s variants, then
-    /// by ID and text hash. A gap that is listed on every call is listed once
+    /// by ID, or by text hash for a missing embedding. A gap that is listed on every call is listed once
     /// as the pages are read, however the gaps change between them.
     ///
     /// A Scope the caller cannot see fails with [`Error::InvalidWrite`], and

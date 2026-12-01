@@ -71,8 +71,6 @@ pub struct EdgeVersion {
     /// Whether the read's valid-at instant falls inside the period of this
     /// Version's imprecise start bound (ADR-0008).
     pub uncertain: bool,
-    /// The hash of the Version's values.
-    pub text_hash: String,
     /// The rule that chose this Version's values (ADR-0007).
     pub merge_rule: MergeRule,
     /// What this Version says in plain language, or `None` until the

@@ -82,9 +82,10 @@
 --
 -- Erasure also deletes what was derived from the text of every Version it
 -- deletes or recomputes, which is every Version of an affected Node or Edge
--- held at or after T0: its token rows and name rows, its quantized row and
--- the full vectors no other row uses, and the Sentence of each such Edge
--- Version (ADR-0013). The Pipeline writes new ones afterwards.
+-- held at or after T0: its search text, token rows and name rows, the full
+-- vectors no other row uses, and the Sentence of each such Edge Version
+-- (ADR-0013). The Store writes the search text of a Version that survives
+-- again from its text as it stands, and the Pipeline writes the rest.
 --
 -- A Node or Edge the Episode touched that is left with no Contribution, and
 -- so with no Version, is erased with it. A Node left so stays as a bare
@@ -103,7 +104,7 @@
 --   2. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge the
 --      Episode touched and of both endpoints of every such Edge, in order of
 --      their IDs, so two Erasures, or an Erasure and a Retract Episode,
---      cannot deadlock;
+--      cannot deadlock on these locks;
 --   3. the Episode's row FOR UPDATE. A write takes its Node's or Edge's lock
 --      and then, through a Contribution's foreign key, a share lock on the
 --      Episode's row, so this is the same order. Taking the row waits for
@@ -111,26 +112,48 @@
 --      then locks whatever those writes touched, and from then on a write
 --      that cites the Episode waits for the Erasure and fails its foreign key.
 --
+-- Then, for each full vector its deleted texts used that another row still
+-- appears to use, it takes the advisory lock of that vector, in order of
+-- Scope and hash (`gnomon.delete_unused_embeddings`, see 0004). It does so
+-- once, after every lock above, before it deletes any full vector, and before
+-- it reopens or replays any Version.
+--
+-- Two Erasures can still deadlock on the full vectors themselves. A replay
+-- takes the stored full vector of each text it writes, and waits for a
+-- transaction that has deleted it. Two Erase Episodes whose replays each take
+-- one that the other deleted deadlock. An Erasure can also deadlock with a
+-- call that stores an embedding. The call gives its bits to a row a race left
+-- without them, and waits for a name row the Erasure deleted. The Erasure
+-- waits to delete the full vector. PostgreSQL rolls one of the two back in
+-- full, and the Store runs a single call again (#131).
+-- 0004 says which cases were run and which were only read.
+--
 -- Every write to a Node or Edge takes that Node's or Edge's lock, and
 -- creating an Edge takes the locks of both its endpoints, in order of their
--- IDs. A write to an affected Node therefore waits until the
--- Erasure commits, and a write to an unaffected one does not. An Edge cannot
--- join a Node while an Erasure decides whether to erase it. Reads never wait.
+-- IDs. A write to an affected Node therefore waits until the Erasure
+-- commits. A write to an unaffected one does not wait for these locks, but it
+-- can wait for a full vector until the Erasure commits. It does when it takes
+-- a full vector the Erasure has deleted, and when it replaces a Sentence
+-- whose text, with a full vector, the Erasure dropped too. Beside an Erase
+-- Episode over 500 Nodes, which took 7.4 to 11.4 s, such a replacement took
+-- 7.0 to 8.7 s, against 5.4 to 7.0 ms alone (ADR-0010). An Edge cannot join
+-- a Node while an Erasure decides whether to erase it. Reads never wait.
 -- A transaction that writes several Nodes takes their locks in the order it
--- writes them, so it can still deadlock with an Erasure. Postgres detects
--- the deadlock and fails one of them, and the Store retries it.
+-- writes them, so it can still deadlock with an Erasure. Postgres detects the
+-- deadlock and fails one of them, and the Store retries it.
 --
 -- Each advisory lock is an entry in the server's shared lock table, which
 -- holds `max_locks_per_transaction * (max_connections +
 -- max_prepared_transactions)` entries for every session together. One
 -- transaction may hold more than `max_locks_per_transaction` while the table
 -- has room. An Erasure holds one advisory lock for the Episode, one for each
--- Node and Edge it touched and one for each endpoint of those Edges, beside
--- its ordinary table locks. An Erasure that needs more than the table has
--- free fails with SQLSTATE 53200 (out of shared memory). It rolls back and
--- erases nothing. The locks are not batched, because a batch would have to
--- commit, and an Erasure is one transaction. A deployment that erases
--- Episodes cited across many thousands of Nodes raises
+-- Node and Edge it touched, one for each endpoint of those Edges and one for
+-- each full vector it locks, beside its ordinary table locks. An Erasure that
+-- needs more than the table has free fails with SQLSTATE 53200 (out of shared
+-- memory). It rolls back and erases nothing. The locks are not batched,
+-- because a batch would have to commit, and an Erasure is one transaction. A
+-- deployment that erases Episodes cited across many thousands of Nodes, or
+-- texts that share many thousands of full vectors with other rows, raises
 -- `max_locks_per_transaction` first. Prototype 4 needed 1024 for 500 Nodes
 -- on a server with few connections.
 --
@@ -152,15 +175,19 @@
 -- with a serialization failure, which the caller retries, when a transaction
 -- that started later wrote one first.
 --
--- Erasure reaches the tables beyond the graph's own in two places, and only
--- there:
+-- Erasure reaches the tables beyond the graph's own in three places, and
+-- only there:
 --
 --   `gnomon.erase_episode_rows`  every row that names the Episode: stage
 --                                records and usage counts, and Summaries and
 --                                Communities with their Citations.
 --   `gnomon.erase_version_text`  every row derived from a Version's text:
---                                token rows and BM25 counts, name rows, full
---                                and quantized embeddings, and Sentences.
+--                                its search text, with its bits, token rows
+--                                and BM25 counts, name rows and Sentences.
+--   `gnomon.delete_unused_embeddings`
+--                                the full vectors that only the rows deleted
+--                                in the other two used. `gnomon.erase_episode`
+--                                calls it once.
 --
 -- Erase a Node, an Edge or a Scope. Erasure physically deletes what it names
 -- and leaves no tombstone (ADR-0003, GLOSSARY.md: Erasure). Beside Erase
@@ -210,7 +237,10 @@
 --      IDs. A write to one of them, and an Edge that would join one, waits
 --      until the Erasure commits;
 --   3. for a Scope, its Episodes' rows FOR UPDATE, so a write citing one of
---      them waits, and fails its foreign key once the Erasure commits.
+--      them waits, and fails its foreign key once the Erasure commits;
+--   4. the advisory lock (`gnomon.embedding_lock_key`) of each full vector
+--      its deleted texts used that another row still appears to use, once,
+--      in order of Scope and hash, as Erase Episode does.
 --
 -- Each lock step re-reads what it erases, since a write that held a lock
 -- first may have added an Edge or a Node, and locks what is new until nothing
@@ -233,7 +263,7 @@
 -- Copies of the erased bytes stay in dead tuples and index pages until
 -- Postgres vacuums the tables (ADR-0003).
 --
--- These Erasures reach the tables beyond the graph's own in three places,
+-- These Erasures reach the tables beyond the graph's own in four places,
 -- and only there:
 --
 --   `gnomon.erase_versioned_rows`  every row of a Node or an Edge: name and
@@ -246,6 +276,10 @@
 --   `gnomon.erase_episode_rows`    every row that names an Episode, which a
 --                                  Scope's Erasure calls for each of its
 --                                  Episodes.
+--   `gnomon.delete_unused_embeddings`
+--                                  the full vectors that only the rows
+--                                  deleted in the other three used.
+--                                  `gnomon.erase_graph` calls it once.
 --
 -- Every table of the graph has the `<table>_eraser` policy of 0001, so an
 -- Erasure reaches it in every Scope of the Tenant. A table added later
@@ -290,65 +324,19 @@ create trigger version_erasure_update before update on gnomon.version
   execute function gnomon.version_erasure_update();
 
 -- Erasure (ADR-0003). Every row derived from the text of a Version an
--- Erasure deletes or recomputes goes: its name rows, its quantized row, the
--- full vector of each of its texts that no other quantized row or name row
--- with bits uses, its Sentence and its token rows. The texts' hashes are read first, while the name
--- rows and the Sentences still give them. Then the name rows and quantized
--- rows go, and then the full vectors that nothing uses any more.
+-- Erasure deletes or recomputes goes: its search text and token rows, its
+-- name rows and its Sentence. It returns the texts whose full vectors they
+-- used. So does every function below that deletes such rows, and each
+-- Erasure passes all of them to `gnomon.delete_unused_embeddings` once (see
+-- Locks in the header).
 create function gnomon.erase_version_text(p_tenant_id uuid, p_versions uuid[])
-  returns void
+  returns gnomon.scoped_hash[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
-  declare
-    v_scopes text[];
-    v_hashes text[];
   begin
-    select coalesce(pg_catalog.array_agg(t.scope), '{}'), coalesce(pg_catalog.array_agg(t.text_hash), '{}')
-      into v_scopes, v_hashes
-      from (
-        select v.scope, v.text_hash
-        from gnomon.version v
-        where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-        union
-        select s.scope, gnomon.sentence_text_hash(s.sentence)
-        from gnomon.sentence s
-        where s.tenant_id = p_tenant_id and s.version_id = any(p_versions)
-        union
-        select b.scope, b.text_hash
-        from gnomon.embedding_bit b
-        join gnomon.version v
-          on v.tenant_id = b.tenant_id and v.scope = b.scope and v.id = b.version_id
-        where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-        union
-        select n.scope, n.text_hash
-        from gnomon.node_name n
-        join gnomon.version v
-          on v.tenant_id = n.tenant_id and v.scope = n.scope and v.id = n.version_id
-        where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-      ) t;
-    delete from gnomon.node_name n
-      using gnomon.version v
-      where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-        and n.tenant_id = v.tenant_id and n.scope = v.scope and n.version_id = v.id;
-    delete from gnomon.embedding_bit b
-      using gnomon.version v
-      where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-        and b.tenant_id = v.tenant_id and b.scope = v.scope and b.version_id = v.id;
-    delete from gnomon.embedding e
-      using unnest(v_scopes, v_hashes) t(scope, text_hash)
-      where e.tenant_id = p_tenant_id and e.scope = t.scope and e.text_hash = t.text_hash
-        and not exists (select from gnomon.embedding_bit b
-                        where b.tenant_id = e.tenant_id and b.scope = e.scope
-                          and b.text_hash = e.text_hash)
-        and not exists (select from gnomon.node_name n
-                        where n.tenant_id = e.tenant_id and n.scope = e.scope
-                          and n.text_hash = e.text_hash and n.q is not null);
     delete from gnomon.sentence s
       where s.tenant_id = p_tenant_id and s.version_id = any(p_versions);
-    delete from gnomon.search_token t
-      using gnomon.version v
-      where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-        and t.tenant_id = v.tenant_id and t.scope = v.scope and t.version_id = v.id;
+    return gnomon.delete_search_texts(p_tenant_id, p_versions);
   end
   $$;
 
@@ -358,9 +346,11 @@ create function gnomon.erase_version_text(p_tenant_id uuid, p_versions uuid[])
 -- mark, its stage records and usage counts, and the Summaries and
 -- Communities that cite it.
 create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
-  returns void
+  returns gnomon.scoped_hash[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
+  declare
+    v_texts gnomon.scoped_hash[];
   begin
     delete from gnomon.statement s
       where s.tenant_id = p_tenant_id and s.episode_id <> p_episode_id
@@ -389,7 +379,7 @@ create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
       where u.tenant_id = p_tenant_id and u.episode_id = p_episode_id;
     delete from gnomon.stage_record r
       where r.tenant_id = p_tenant_id and r.episode_id = p_episode_id;
-    perform gnomon.erase_summaries_and_communities(
+    v_texts := gnomon.erase_summaries_and_communities(
       p_tenant_id,
       array(select distinct c.summary_id from gnomon.summary_citation c
             where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id),
@@ -397,6 +387,7 @@ create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
             where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id));
     delete from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.id = p_episode_id;
+    return v_texts;
   end
   $$;
 
@@ -610,6 +601,7 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     v_plan jsonb := '[]';
     it record;
     v_text uuid[];
+    v_texts gnomon.scoped_hash[];
     v_open uuid[] := '{}';
     v_edges uuid[] := '{}';
     v_nodes uuid[] := '{}';
@@ -758,10 +750,12 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
 
     -- The Episode's rows, while the Citations still show what it alone
     -- supplied.
-    perform gnomon.erase_episode_rows(p_tenant_id, p_episode_id);
+    v_texts := gnomon.erase_episode_rows(p_tenant_id, p_episode_id);
 
-    -- Each Node and Edge back to where it stood just before T0, losing the
-    -- text derived from every Version held at or after T0.
+    -- The text derived from every Version held at or after T0 goes, of every
+    -- Node and Edge. Then the full vectors only those texts used go, before
+    -- any Version is reopened or replayed. A text indexed first would take
+    -- the bits of one of them.
     for it in
       select (p ->> 'id')::uuid as id, (p ->> 't0')::timestamptz as t0
       from jsonb_array_elements(v_plan) p
@@ -773,7 +767,15 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
         select v.id from gnomon.version v
         where v.tenant_id = p_tenant_id and v.versioned_id = it.id
           and v.recorded_to = 'infinity' and v.recorded_from < it.t0);
-      perform gnomon.erase_version_text(p_tenant_id, v_text);
+      v_texts := v_texts || gnomon.erase_version_text(p_tenant_id, v_text);
+    end loop;
+    perform gnomon.delete_unused_embeddings(p_tenant_id, v_texts);
+
+    -- Each Node and Edge back to where it stood just before T0.
+    for it in
+      select (p ->> 'id')::uuid as id, (p ->> 't0')::timestamptz as t0
+      from jsonb_array_elements(v_plan) p
+    loop
       delete from gnomon.citation c
         using gnomon.version v
         where c.tenant_id = p_tenant_id and v.tenant_id = p_tenant_id and v.id = c.version_id
@@ -848,17 +850,19 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
 -- them, then what derives from their Versions' text, then their own
 -- rows.
 create function gnomon.erase_versioned_rows(p_tenant_id uuid, p_ids uuid[])
-  returns void
+  returns gnomon.scoped_hash[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
+  declare
+    v_texts gnomon.scoped_hash[];
   begin
-    perform gnomon.erase_summaries_and_communities(
+    v_texts := gnomon.erase_summaries_and_communities(
       p_tenant_id,
       array(select s.id from gnomon.summary s
             where s.tenant_id = p_tenant_id and s.node_id = any(p_ids)),
       array(select distinct m.community_id from gnomon.community_member m
             where m.tenant_id = p_tenant_id and m.node_id = any(p_ids)));
-    perform gnomon.erase_version_text(p_tenant_id, array(
+    v_texts := v_texts || gnomon.erase_version_text(p_tenant_id, array(
       select v.id from gnomon.version v
       where v.tenant_id = p_tenant_id and v.versioned_id = any(p_ids)));
     delete from gnomon.bound_statement b
@@ -873,6 +877,7 @@ create function gnomon.erase_versioned_rows(p_tenant_id uuid, p_ids uuid[])
         and v.versioned_id = any(p_ids);
     delete from gnomon.version v
       where v.tenant_id = p_tenant_id and v.versioned_id = any(p_ids);
+    return v_texts;
   end
   $$;
 
@@ -902,6 +907,7 @@ create function gnomon.erase_graph(
     -- Whether the Episodes' rows are locked. An Erasure of a Node or an Edge
     -- erases no Episode, so it has none to lock.
     v_episodes_locked boolean := p_scope is null;
+    v_texts gnomon.scoped_hash[];
     v_candidates uuid[];
     v_bare uuid[];
     v_seen_edges uuid[];
@@ -998,11 +1004,12 @@ create function gnomon.erase_graph(
       where x.id <> all (v_nodes)
       order by x.id);
 
-    perform gnomon.erase_versioned_rows(p_tenant_id, v_edges || v_nodes);
+    v_texts := gnomon.erase_versioned_rows(p_tenant_id, v_edges || v_nodes);
     delete from gnomon.edge e where e.tenant_id = p_tenant_id and e.id = any(v_edges);
     foreach v_id in array v_episodes loop
-      perform gnomon.erase_episode_rows(p_tenant_id, v_id);
+      v_texts := v_texts || gnomon.erase_episode_rows(p_tenant_id, v_id);
     end loop;
+    perform gnomon.delete_unused_embeddings(p_tenant_id, v_texts);
     delete from gnomon.node n where n.tenant_id = p_tenant_id and n.id = any(v_nodes);
 
     -- Each endpoint left with nothing, in whichever Scope it is, as Erase
@@ -1111,24 +1118,19 @@ create function gnomon.erase_scope(p_tenant_id uuid, p_scope text)
   $$;
 
 -- Deletes the Summaries `p_summaries` and the Communities `p_communities`
--- with their Citations and members, their token rows and embedding rows
--- first.
+-- with their Citations and members. Their search texts and token rows go
+-- first. It returns the texts whose full vectors those used.
 create function gnomon.erase_summaries_and_communities(
   p_tenant_id uuid,
   p_summaries uuid[],
   p_communities uuid[]
-) returns void
+) returns gnomon.scoped_hash[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
+  declare
+    v_texts gnomon.scoped_hash[] :=
+      gnomon.delete_search_texts(p_tenant_id, p_summaries || p_communities);
   begin
-    delete from gnomon.derived_search_token t
-      where t.tenant_id = p_tenant_id and t.summary_id = any(p_summaries);
-    delete from gnomon.derived_search_token t
-      where t.tenant_id = p_tenant_id and t.community_id = any(p_communities);
-    delete from gnomon.derived_embedding e
-      where e.tenant_id = p_tenant_id and e.summary_id = any(p_summaries);
-    delete from gnomon.derived_embedding e
-      where e.tenant_id = p_tenant_id and e.community_id = any(p_communities);
     delete from gnomon.summary_citation c
       where c.tenant_id = p_tenant_id and c.summary_id = any(p_summaries);
     delete from gnomon.summary s
@@ -1139,6 +1141,7 @@ create function gnomon.erase_summaries_and_communities(
       where m.tenant_id = p_tenant_id and m.community_id = any(p_communities);
     delete from gnomon.community c
       where c.tenant_id = p_tenant_id and c.id = any(p_communities);
+    return v_texts;
   end
   $$;
 

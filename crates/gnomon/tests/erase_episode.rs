@@ -156,26 +156,17 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     w.write_stage_records(SCOPE, e, &format!("{MARKER}-model"))
         .await;
     let f_stages = w.write_stage_records(SCOPE, f, "claude-sonnet-5-5").await;
-    // Embeddings the Pipeline would have stored (ADR-0010): one of every
-    // Version's values, current and closed, and one of the Sentence of the
-    // Version derived from E alone and of the one F alone gave the shared
-    // Edge, each moving that Version's embedding to its Sentence.
+    // Embeddings the Pipeline would have stored (ADR-0010): one of every text
+    // the gap listing names, those of current names and Aliases, Versions and
+    // Sentences, what E alone gave among them.
     let mut rng = support::vectors::Rng::new(3);
-    support::vectors::embed_every_version(&w, SCOPE, &mut rng).await;
-    // And one of every current name and Alias, for Resolution (migration
-    // 0019), the Alias E alone gave among them. Its name rows and its full
-    // vector go.
-    let names = support::vectors::embed_every_name(&w, SCOPE, &mut rng).await;
-    assert!(names.contains_key(&format!("{MARKER}-alias")));
-    for (version, sentence) in [
-        (e_only_version, format!("{MARKER}: b owns 7% of Acme")),
-        (shared_first, "a holds forty percent of Acme".to_owned()),
+    let embedded = support::vectors::embed_every_gap(&w, SCOPE, &mut rng).await;
+    for text in [
+        format!("{MARKER}-alias"),
+        format!("{MARKER}: b owns 7% of Acme"),
+        "a holds forty percent of Acme".into(),
     ] {
-        let hash = support::vectors::sentence_hash(&w, &sentence).await;
-        w.caller()
-            .store_embedding(w.tenant, version, &hash, &rng.unit())
-            .await
-            .unwrap();
+        assert!(embedded.contains_key(&text), "{text:?} is embedded");
     }
     // A Sentence the Pipeline embedded and then replaced, on the Edge E never
     // touches, and the replacement's embedding. The replaced text's
@@ -186,9 +177,9 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         "d owns 1% of Acme".into(),
     ] {
         w.store_sentence(untouched_version, &sentence).await;
-        let hash = support::vectors::sentence_hash(&w, &sentence).await;
-        w.caller()
-            .store_embedding(w.tenant, untouched_version, &hash, &rng.unit())
+        // The replacement's text is the first Sentence's, whose vector went
+        // when it was replaced.
+        support::vectors::embed_text(&w, SCOPE, &sentence, &rng.unit())
             .await
             .unwrap();
     }
@@ -240,19 +231,12 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         .unwrap();
     // Each is embedded for Search (`0004_search.sql`), and each has token rows
     // of its text, E's marker among them for the two that cite E.
-    for (i, id) in [e_summary, f_summary].into_iter().enumerate() {
-        let v = support::vectors::Rng::new(40 + i as u64).unit();
-        w.caller()
-            .store_summary_embedding(w.tenant, id, &v)
-            .await
-            .unwrap();
-    }
-    for (i, id) in [e_community, f_community].into_iter().enumerate() {
-        let v = support::vectors::Rng::new(50 + i as u64).unit();
-        w.caller()
-            .store_community_embedding(w.tenant, id, &v)
-            .await
-            .unwrap();
+    let embedded = support::vectors::embed_every_gap(&w, SCOPE, &mut rng).await;
+    for text in [
+        format!("{MARKER}: a's plan"),
+        format!("{MARKER}: a and Acme"),
+    ] {
+        assert!(embedded.contains_key(&text), "{text:?} is embedded");
     }
     // Last, E is retracted, which marks it and retracts what only it cites.
     w.caller().retract_episode(w.tenant, e).await.unwrap();
@@ -283,29 +267,27 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     assert!(recomputed.contains(&e_only_version.0));
     assert!(!recomputed.contains(&untouched_version.0));
 
-    // E's words are in the token table, its Alias of a, which Node Kinds
-    // search, and its Sentence, so the check below finds any it leaves.
-    let marked: i64 = admin
-        .query_typed(
-            "select count(*) from gnomon.search_token where strpos(token, $1) > 0",
-            &[(&MARKER, Type::TEXT)],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
-    assert!(marked >= 2, "E's words are indexed: {marked}");
-    let marked: i64 = admin
-        .query_typed(
-            "select count(*) from gnomon.derived_search_token where strpos(token, $1) > 0",
-            &[(&MARKER, Type::TEXT)],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
-    assert!(
-        marked >= 2,
-        "the words of E's Summary and Community are indexed: {marked}"
-    );
+    // E's words are in the token table: its Alias of a, which Node Kinds
+    // search, its Sentence, its Summary and its Community. So the check below
+    // finds any it leaves.
+    for (source, at_least) in [("version_id", 2), ("summary_id", 1), ("community_id", 1)] {
+        let marked: i64 = admin
+            .query_typed(
+                &format!(
+                    "select count(*) from gnomon.search_token k
+                     join gnomon.search_text t on t.id = k.text_id and t.{source} is not null
+                     where strpos(k.token, $1) > 0"
+                ),
+                &[(&MARKER, Type::TEXT)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert!(
+            marked >= at_least,
+            "E's words are indexed by {source}: {marked}"
+        );
+    }
     // E's Alias of a is in name rows with bits, which Resolution finds.
     let alias = format!("{MARKER}-alias");
     let resolved = |text: String| {
@@ -400,11 +382,8 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     assert_eq!(members, 0, "the erased Community's members stand");
     // Their Search rows go with them, and those of the rows that cite F
     // alone stand.
-    for (column, gone, kept) in [
-        ("summary_id", e_summary.0, f_summary.0),
-        ("community_id", e_community.0, f_community.0),
-    ] {
-        for table in ["derived_search_token", "derived_embedding"] {
+    for (gone, kept) in [(e_summary.0, f_summary.0), (e_community.0, f_community.0)] {
+        for (table, column) in [("search_text", "id"), ("search_token", "text_id")] {
             let count = |id: Uuid| {
                 let admin = &admin;
                 async move {
@@ -422,6 +401,29 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
             assert!(count(kept).await > 0, "{table} lost the rows of {kept}");
         }
     }
+    // No full vector of a text E alone gave is left, though its row names no
+    // Episode, and none of a Sentence the Erasure deleted.
+    for text in [
+        format!("{MARKER}-alias"),
+        format!("{MARKER}: b owns 7% of Acme"),
+        format!("{MARKER}: d held 1% of Acme"),
+        format!("{MARKER}: a's plan"),
+        format!("{MARKER}: a and Acme"),
+        "a holds forty percent of Acme".into(),
+    ] {
+        let hash = support::vectors::text_hash(&w, &text).await;
+        for table in ["embedding", "search_text"] {
+            let n: i64 = admin
+                .query_typed(
+                    &format!("select count(*) from gnomon.{table} where text_hash = $1"),
+                    &[(&hash, Type::TEXT)],
+                )
+                .await
+                .unwrap()[0]
+                .get(0);
+            assert_eq!(n, 0, "gnomon.{table} keeps a row of {text:?}");
+        }
+    }
     support::erasure::assert_search_counts_match_the_token_rows(&admin).await;
     assert!(w.stage_records_of(SCOPE, e).await.is_empty());
     assert_eq!(w.stage_records_of(SCOPE, f).await, f_stages);
@@ -433,7 +435,7 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     assert_eq!(w.sentence_of(shared_first).await, None);
     let forty: i64 = admin
         .query_typed(
-            "select count(*) from gnomon.search_token where version_id = $1 and token = 'forty'",
+            "select count(*) from gnomon.search_token where text_id = $1 and token = 'forty'",
             &[(&shared_first.0, Type::UUID)],
         )
         .await
@@ -445,8 +447,8 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     );
     let derived = tables_derived_from_version_text(&admin).await;
     assert!(derived.iter().any(|t| t == "sentence"), "{derived:?}");
-    assert!(derived.iter().any(|t| t == "search_token"), "{derived:?}");
-    assert!(derived.iter().any(|t| t == "embedding_bit"), "{derived:?}");
+    assert!(derived.iter().any(|t| t == "search_text"), "{derived:?}");
+    assert!(derived.iter().any(|t| t == "node_name"), "{derived:?}");
     let full_vectors: i64 = admin
         .query_typed("select count(*) from gnomon.embedding", &[])
         .await
@@ -1313,9 +1315,7 @@ async fn full_text_search_and_resolution_find_a_node_by_its_name_after_erasing_a
     let found = |when: &'static str| {
         let w = &w;
         async move {
-            let text = w
-                .caller()
-                .search_full_text(w.tenant, "acme", as_of, 10)
+            let text = support::branches::full_text(&w.caller(), w.tenant, "acme", as_of, 10)
                 .await
                 .unwrap();
             assert_eq!(

@@ -1115,7 +1115,6 @@ async fn ranked_merge_and_bound_statements_apply_to_edges_as_to_nodes() {
     );
     assert!(refined.uncertain);
     assert_eq!(refined.values["role"], "cto");
-    assert_eq!(refined.text_hash, v.text_hash);
     let before = "2023-12-31T00:00:00Z".parse().unwrap();
     assert_eq!(w.read_edge(edge, AsOf::current(before)).await, None);
 }

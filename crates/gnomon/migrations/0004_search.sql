@@ -2,79 +2,146 @@
 -- neighbourhood and fusion, Sentences, and the gap listing (ADR-0010,
 -- ADR-0013).
 --
--- The full-text branch. A consumer searches with query text at a valid-at and a known-at instant.
--- Search returns the Versions whose searchable text matches, ranked by BM25
--- and filtered by Tenant, Scope and the As-of instants (ADR-0010).
+-- Search texts (#86). A search text is one searchable text: that of a Node
+-- Version, an Edge Version, a Summary or a Community, its source.
+-- `gnomon.search_text` holds one row for each source, whichever it is, so
+-- one set of tables and functions searches all of them:
+--
+--   the source   one of three foreign keys, and a check requires exactly
+--                one. Deleting the source deletes the row. The row's ID is
+--                the source's, so a tie in Search goes to the lower ID of the
+--                source.
+--   `words`      the length of the text in words, zero when it has none.
+--   the times    the source's four time columns. The Valid time of a Summary
+--                or a Community runs from its `as_of_valid` to infinity
+--                (ADR-0015). Closing the source reaches the row's
+--                Recorded-time end through the foreign key
+--                `(tenant_id, scope, ..., recorded_to)` with ON UPDATE
+--                CASCADE. The other three never change.
+--   `text_hash`  the hash of the text to embed, or null when there is none.
+--   `q`          the bits of that text's vector, null until one is stored.
+--
+-- `gnomon.search_token` holds one row for each word of each search text, and
+-- refers to it.
+--
+-- The searchable text. Full-text Search matches a Version on what its Kind
+-- marks as searchable (ADR-0002): the properties the Kind or an ancestor
+-- names, a Node's `name` and `aliases`, and an Edge Version's Sentence once
+-- the Pipeline has stored one (ADR-0013). No other property is indexed.
+-- String and number values are indexed, inside arrays and objects too, and
+-- keys are not. It matches a Summary or a Community on its text. The
+-- `simple` text search configuration splits and lower-cases the words, with
+-- no stemming and no stop words, so every image splits a text the same way.
+-- Postgres keeps at most 256 positions of one word in a text, so a word's
+-- count in one text stops at 256.
+--
+-- The text to embed. The Store defines it, returns it with the gap (see the
+-- gaps below) and hashes exactly that text, SHA-256 of its UTF-8 bytes
+-- (`gnomon.text_hash`):
+--
+--   a Node Version         the string and number values of its marked
+--                          properties, in mark order, one value on each
+--                          line. Values inside arrays and objects count.
+--   an Edge Version        its Sentence, and none until it has one.
+--   a Summary, Community   its text.
+--   a name or Alias        the name (see Resolution below).
+--
+-- A text that is empty or only white space has no hash, so it is no gap. A
+-- Kind cannot change once registered, so `gnomon.search_texts` builds the
+-- text again from its source whenever it is asked. It is the one function
+-- that does: the trigger hashes what it returns, and the gap listing returns
+-- it to the caller.
+--
+-- The full-text branch. A consumer searches with query text at a valid-at
+-- and a known-at instant. The branch returns the Versions, Summaries and
+-- Communities whose searchable text matches, ranked by BM25 and filtered by
+-- Tenant, Scope and the As-of instants (ADR-0010).
 --
 -- GIN on `tsvector` cannot serve this under RLS. Its operator `@@` is not
 -- leakproof, so it can never be an index condition, and every visible row
--- would be scanned (prototype 5: 253 ms at 200,000 visible rows). Instead a
--- token table holds one row per word of each Version's searchable text. A
--- lookup is an equality on the word, `texteq`, which is leakproof. It runs
--- through a B-tree that leads with the Tenant and the Scope, so the policy's
--- conditions are index conditions too (ADR-0004, ADR-0005). Prototype 5
--- measured 4.7 ms at 200,000 visible rows.
+-- would be scanned (prototype 5: 253 ms at 200,000 visible rows). Instead the
+-- token table holds one row per word of each text. A lookup is an equality
+-- on the word, `texteq`, which is leakproof. It runs through a B-tree that
+-- leads with the Tenant and the Scope, so the policy's conditions are index
+-- conditions too (ADR-0004, ADR-0005). Prototype 5 measured 4.7 ms at
+-- 200,000 visible rows. A token row holds the text's length too (`dl`), so
+-- scoring reads no other table.
 --
 -- The plan (#122). Under RLS the planner can misjudge row counts, so the
--- full-text functions read by key rather than by a join it may plan as a
--- scan. Each query word's token rows are read by one lookup in a lateral
--- subquery with `offset 0`. The scored Versions are then taken best first,
--- Version ID breaking a tie, and each is looked up by its key and checked at
--- the As-of instants, until `p_limit` are visible. Joined to the Versions
--- instead, 49 scored rows that the planner took for 2,868 were hashed
--- against a sequential scan of 111,346 Versions, 90 of 91 ms. The early stop
--- costs most when almost no scored Version is visible at the As-of instants,
--- because it then looks up every one: with none visible, a common word took
--- 348 ms at 50,000 visible rows against 9 ms joined. The Search functions run
--- with JIT off, because at 200,000 visible rows the branch's plan cost made
--- JIT compile it: 218 ms against 3.6 ms without.
+-- full-text function reads by key rather than by a join it may plan as a
+-- scan. Each query word's counts, and then its token rows, are read by one
+-- lookup in a lateral subquery with `offset 0`. The scored texts are then
+-- taken best first, ID breaking a tie, and each is looked up by its key and
+-- checked at the As-of instants, until `p_limit` are visible. Joined to the
+-- Versions instead, 49 scored rows that the planner took for 2,868 were
+-- hashed against a sequential scan of 111,346 Versions, 90 of 91 ms. The
+-- early stop costs most when almost no scored text is visible at the As-of
+-- instants, because it then looks up every one: with none visible, a common
+-- word took 348 ms at 50,000 visible rows against 9 ms joined, when it
+-- looked up Versions (#122), and 217 to 219 ms as it is now (#86). This
+-- function, `search_vector`, `resolve_full_text` and `gnomon.search` run
+-- with JIT off. At 200,000 visible rows this branch's plan cost made JIT
+-- compile it: 218 ms against 3.6 ms without. The vector branch's reason is
+-- below.
 --
--- What is searched. A Version's searchable text is what its Kind marks as
--- searchable (ADR-0002): the properties the Kind or an ancestor names, a
--- Node's `name` and `aliases`, and an Edge Version's Sentence once the
--- Pipeline has stored one (ADR-0013). No other property is indexed. String
--- and number values are indexed, inside arrays and objects too, and keys are
--- not. The `simple` text search configuration splits and lower-cases the
--- words, with no stemming and no stop words, so every image splits a text
--- the same way. Postgres keeps at most 256 positions of one word in a text,
--- so a word's count in one Version stops at 256.
+-- The As-of check reads the time columns of the search text row, and not
+-- those of its source (#86). It was measured on both images at 50,000
+-- visible rows and 200,608 search texts, for 10 results, against a lookup by
+-- key in each of the three source tables, and against one of the search text
+-- and then of its source. With no text visible, so that every scored text is
+-- looked up, a common word took 217 to 219 ms at p50, against 322 to 324 ms
+-- and 429 to 439 ms. For results at the current belief a rare word took 0.9
+-- to 1.0 ms, against 1.1 to 1.2 ms and 1.2 to 1.3 ms, and a mid word 2.2 ms,
+-- against 2.3 to 2.4 ms and 2.4 to 2.5 ms. The most that either of the
+-- others gained at p50 was about 2%, for a common word at the current belief
+-- on pgvector (76.2 ms against 77.8 ms). All three returned the same results.
 --
--- The counts. Each Version's text is scored as a whole. Its token rows hold
+-- The counts. Each search text is scored as a whole. Its token rows hold
 -- each word, how often the word occurs in the text (`tf`), and the text's
--- length in words (`dl`). Closed Versions keep their rows, so a past As-of
--- read finds them. The BM25 counts are kept per Scope: how many Versions'
--- texts hold each word, and how many Versions and words the Scope holds.
--- Search sums them over the caller's allowed Scopes, which RLS selects, so
--- the ranking reveals nothing about a Scope the caller cannot read
--- (ADR-0010). The counts cover every Version of those Scopes whatever its
--- time. The As-of instants decide only which Versions are returned.
+-- length in words (`dl`). Closed sources keep their rows, so a past As-of
+-- read finds them. The BM25 counts are kept per Scope: how many texts hold
+-- each word, and how many texts with at least one word, and how many words,
+-- the Scope holds. They count the texts of every source, so one scale covers
+-- a Version's score and a Summary's. Search sums them over the caller's
+-- allowed Scopes, which RLS selects, so the ranking reveals nothing about a
+-- Scope the caller cannot read (ADR-0010). The counts cover every text of
+-- those Scopes whatever its time. The As-of instants decide only which are
+-- returned.
 --
 -- Who writes. One trigger function, `gnomon.maintain_search_index`, writes
--- the token rows and the counts. It is a definer owned by the NOLOGIN
--- `gnomon_definer` (ADR-0009), and it is granted to no
--- role. No caller can execute it or attach it to a table of its own, because
--- both need EXECUTE. Callers hold SELECT on the search tables and no write
+-- the search text rows, the token rows and the counts. It is a definer owned
+-- by the NOLOGIN `gnomon_definer` (ADR-0009), and it is granted to no role.
+-- No caller can execute it or attach it to a table of its own, because both
+-- need EXECUTE. Callers hold SELECT on the search tables and no write
 -- privilege, so no caller's statement, nor a trigger of a caller's own, can
 -- write them. The function runs under the caller's claims and the definer's
 -- policies, and writes only what its triggering rows give:
 --
---   A Version inserted     its token rows, from its text, in its Tenant and
---                          Scope. One statement indexes a whole batch.
---   A Sentence stored      its Version's token rows again, from its text with
---                          the Sentence.
---   An Erasure reopening   the Version's token rows again (see Erasure).
+--   A Version, Summary     its search text, token rows and, for a Version,
+--   or Community inserted  name rows, in its Tenant and Scope. One statement
+--                          indexes a whole batch.
+--   A Sentence stored      its Version's search text and token rows again,
+--                          with the Sentence. Those of a Sentence it replaces
+--                          are deleted first, with a full vector that only
+--                          they used.
+--   An Erasure reopening   the Version's rows again (see Erasure).
 --   a Version
 --   Token rows written     the count changes of their Scopes, kept for the
 --   or deleted             transaction in `gnomon.search_count_delta`.
 --   Commit                 the transaction's count changes, applied to the
 --                          counts in key order, and a count that reaches zero
 --                          is deleted, so an erased Scope leaves no count row.
+--                          Each full vector that the transaction stored, or
+--                          that a row deleted by a foreign key used, is
+--                          deleted too when nothing uses it, before or after
+--                          the counts (see below).
 --
--- A deleted Version's token rows go by the foreign key, which only the
--- transaction that wrote the Version, or an Erasure, can set off. Every row is
--- written in the write's own transaction, so a Version is findable when the
--- write commits, before its embedding exists (ADR-0010). Within the
--- transaction, Search adds the transaction's own count changes to the counts.
+-- A deleted source's search text goes by the foreign key, and its token rows
+-- with it. Only the transaction that wrote the source, or an Erasure, can set
+-- that off. Every row is written in the write's own transaction, so a source
+-- is findable when the write commits, before its embedding exists (ADR-0010).
+-- Within the transaction, Search adds the transaction's own count changes to
+-- the counts.
 --
 -- Why the counts change at commit. Every write in a Scope changes the
 -- Scope's row, and most change some word's row. A row changed statement by
@@ -83,31 +150,16 @@
 -- Each transaction instead records its changes in rows of its own, which no
 -- other transaction touches. A deferred trigger applies them once at commit,
 -- every word's row in key order and then every Scope's row, so two committing
--- transactions take the rows in one order and wait at most for each other's
--- commit.
+-- transactions take the count rows in one order, and on those rows they wait
+-- at most for each other's commit. A check of a full vector at commit can come
+-- after the counts change, and its delete can wait for a transaction that has
+-- not begun to commit. That can deadlock (see Transactions that overlap).
 --
--- Erasure (ADR-0003). `gnomon.erase_version_text` deletes the token rows of
--- every Version an Erasure deletes or recomputes, besides its Sentence.
--- The counts go down at commit. Erase Episode inserts the Versions it
--- replays, so they are indexed from their recomputed text. A Version it
--- reopens is the one that stood just before the Episode first touched its
--- Node or Edge, so its text owes nothing to the erased Episode. It is indexed
--- again from its text as it stands, with no Sentence, and so is a Version
--- that was current then and that the Episode never closed. Erasure deletes
--- token rows as `gnomon_eraser`, in every Scope of the Tenant. Some belong
--- to an erased Edge of a Scope the caller cannot see (see 0005). The search
--- index trigger then runs as its own owner, `gnomon_definer`, and needs no
--- more than its usual rights for that: it records the count changes of its
--- own transaction in any Scope of the Tenant, and changes the counts only
--- of a Scope whose changes its own transaction recorded. Everything else it
--- reads and writes, it reads and writes in the caller's Scopes, which hold
--- every Version an Erasure inserts or reopens.
---
--- The vector branch. The Pipeline stores an embedding of a Version's search text after the
--- write commits. A consumer searches with a query embedding at a valid-at
--- and a known-at instant, and gets the nearest Versions at full precision,
--- exactly over the rows the caller can see, for every Tenant and Scope size
--- (ADR-0010).
+-- The vector branch. The Pipeline stores an embedding of a text after the
+-- write commits. A consumer searches with a query embedding at a valid-at and
+-- a known-at instant, and gets the nearest Versions, Summaries and
+-- Communities at full precision, exactly over the rows the caller can see,
+-- for every Tenant and Scope size (ADR-0010).
 --
 -- No vector index is used. A vector index scan applies Tenant, Scope and
 -- As-of only to the rows it returns, so a small Scope inside a large Tenant
@@ -115,35 +167,49 @@
 -- 100-row Tenant in a 1M-row table. Instead, as prototype 5 measured
 -- (`prototype/exact-search`, FINDINGS.md):
 --
---   `gnomon.embedding`      the full vector, once per distinct text, keyed by
---                           Tenant, Scope and the text's hash, with PLAIN
---                           storage so a re-rank probe reads one heap page.
---   `gnomon.embedding_bit`  one row per Version: the bits that
---                           `binary_quantize` gives, the text's hash and the
---                           Version's four time columns, behind a covering
---                           B-tree on (tenant_id, scope). The policy's
---                           conditions are its index conditions (ADR-0005),
---                           and the As-of conditions are checked on the index
---                           tuples, which are leakproof `timestamptz`
---                           comparisons (ADR-0004).
+--   `gnomon.embedding`    the full vector, once for each distinct text of a
+--                         Scope, keyed by Tenant, Scope and the text's hash,
+--                         with PLAIN storage so a re-rank probe reads one
+--                         heap page. Every search text and every name of the
+--                         Scope with the hash uses it.
+--   `search_text_scan`    the bits that `binary_quantize` gives, the hash and
+--                         the four time columns of each search text that has
+--                         bits, in a covering B-tree on (tenant_id, scope).
+--                         The policy's conditions are its index conditions
+--                         (ADR-0005), and the As-of conditions are checked on
+--                         the index tuples, which are leakproof `timestamptz`
+--                         comparisons (ADR-0004).
 --
 -- Search scans the bit distance over the covering index, keeps the 400
--- nearest, and re-ranks them at full precision. Prototype 5 found recall@10
--- of 0.99 at 200,000 visible rows with 400, against 0.83 with 200. Under RLS
--- the planner estimates one row for every scan, so it would join the
--- candidates to the full vectors by scanning every visible full vector (660
--- ms against 96 ms). The re-rank is pinned: each candidate's full vector is
--- read by one primary-key probe in a lateral subquery with `limit 1`, which
--- the planner cannot pull up into an ordinary join. There is no `halfvec`,
--- no HNSW and no partitioning. pgvector 0.7.0 has everything this uses.
+-- nearest, or the limit when it is larger, and re-ranks them at full
+-- precision. That is one pool of candidates for every source, so Versions,
+-- Summaries and Communities compete for its places. Prototype 5 found
+-- recall@10 of 0.99 at 200,000 visible rows with 400, against 0.83 with 200.
+-- Under RLS the planner estimates one row for every scan, so it would join
+-- the candidates to the full vectors by scanning every visible full vector
+-- (660 ms against 96 ms). The re-rank is pinned: each candidate's full vector
+-- is read by one primary-key probe in a lateral subquery with `limit 1`,
+-- which the planner cannot pull up into an ordinary join. There is no
+-- `halfvec`, no HNSW and no partitioning. pgvector 0.7.0 has everything this
+-- uses.
+--
+-- `search_vector` turns sequential and bitmap scans off, so the bit scan
+-- reads the covering index. Those settings hold for the functions it calls
+-- too. The policies call `gnomon.tenant_id()`, whose lookup of the default
+-- Tenant has no index to use. With sequential scans off, its plan cost is so
+-- high that JIT compiles it, although the scan does not run when the claims
+-- name the Tenant. So `search_vector` sets JIT off as well. Without that, a
+-- direct call on pgvector compiled the lookup five times, and at 50,000
+-- visible rows took 300 ms at p50 against 43 ms (#86). `gnomon.search`
+-- already ran it with JIT off.
 --
 -- Where pgvector lives. pgvector is in `public` on most hosts and in
 -- `extensions` on Supabase. The functions that use it name its types,
 -- operators and functions without a schema, under the path this file sets
 -- (see pgvector's names below), which each keeps. The read functions run as
--- the caller and the store functions as `gnomon_writer`, so 0001 grants
--- those roles USAGE on that schema when they lack it, and fails when the
--- role that applies it cannot grant that.
+-- the caller and the store function as `gnomon_writer`, so 0001 grants those
+-- roles USAGE on that schema when they lack it, and fails when the role that
+-- applies it cannot grant that.
 --
 -- The dimension. The vector columns are of type `vector` and the bit
 -- columns `bit varying`, untyped by width, and a check holds each to
@@ -151,60 +217,139 @@
 -- A vector index such as HNSW needs a typed width, so a future index will
 -- be an expression index with a cast.
 --
--- Text hashes. A Version's embedding is of its search text: its properties,
--- whose hash is `version.text_hash`, or, for an Edge Version, its Sentence,
--- whose hash is `gnomon.sentence_text_hash(sentence)` (ADR-0013). Versions
--- with the same text share one full vector, so a Refinement, which changes
--- no text, costs no new embedding. A Sentence is stored after its Version
--- commits and is not carried to a Refinement Version, so the Pipeline stores
--- the Refinement's Sentence and then calls `gnomon.store_embedding` with the
--- Sentence's hash, which finds the full vector already stored.
+-- One embedding call. The Pipeline calls `gnomon.store_embedding` with a
+-- Scope, the hash of a text and its embedding. The full vector is stored once
+-- and attached to every search text and name row of the Scope with that hash,
+-- closed ones too. When the text has a full vector already, that one stays
+-- and the call's is not used. A hash that nothing in the Scope has is
+-- refused.
 --
--- Who writes. The Pipeline calls `gnomon.store_embedding`, an invoker, as
--- any caller would (ADR-0009). Callers may insert into both tables and
--- change a quantized row's text hash, and nothing else: no update of a full
--- vector, no delete. Every row a caller writes, by the function or by its
--- own statement, passes the same checks:
+-- A write attaches a stored vector too. Each search text and name row takes
+-- the bits of its text's vector when it is written, by one lookup by key in
+-- its trigger. So a Refinement, a regenerated Summary or another Node with a
+-- text the Scope has embedded is no gap. A write and a store of the same text
+-- that overlap see nothing of each other, and leave the new row without
+-- bits. The gap listing then names the text, and the next call attaches the
+-- vector stored.
 --
---   RLS          the row is in the caller's Tenant and one of its Scopes.
---   The trigger  a quantized row names a Version the caller can see in that
---                Scope, and a hash of that Version's text or Sentence. Its
---                bits come from the full vector stored for that hash in the
---                same Scope, and its time columns from the Version, whatever
---                the caller supplied. No full vector of another Scope can be
---                attached: the foreign key to the full vector carries the
---                Scope.
---   Commit       a full vector inserted in the transaction is the vector of
---                a quantized row by then, so none is stored for a hash no
---                Version has.
+-- Who writes the vectors. `gnomon.store_embedding` is a definer owned by
+-- `gnomon_writer` (ADR-0009, #81). The call's Tenant must be the caller's,
+-- and its Scope one it may read and write. Callers write no table. The writer
+-- role may insert a full vector and update the bits of a search text or a
+-- name row, and nothing else: no update of a full vector, and no delete. It
+-- passes these checks:
 --
--- The write path gains no trigger function of gnomon's. The triggers above
--- run only when an embedding is stored. A Version is closed by an update of
--- its Recorded-time end, which reaches its quantized row through the foreign
--- key `(tenant_id, scope, version_id, recorded_to)` with ON UPDATE CASCADE.
--- That key costs the write path Postgres's own referential triggers on
--- `gnomon.version`, which look up a closed or deleted Version's quantized row
--- by its primary key, and the unique index on those columns of
--- `gnomon.version` the key needs. A Version deleted by the transaction that
--- wrote it, or by an Erasure, takes its quantized row with it.
+--   RLS          the row is in the caller's Tenant and in one of its Scopes
+--                that it may write.
+--   The trigger  `gnomon.derive_bits` takes a row's bits from the full vector
+--                stored for its hash in its own Tenant and Scope, whatever
+--                the statement supplied, and refuses an update with none
+--                stored.
+--   The key      a row with bits has a foreign key to the full vector of its
+--                text, which carries the Scope. So no vector of another
+--                Scope or Tenant can be attached, and none goes while a row
+--                uses it.
 --
--- Erasure (ADR-0003). `gnomon.erase_version_text` deletes the quantized
--- rows of every Version an Erasure deletes or recomputes, then the full
--- vector of each text those Versions had, their properties' and their
--- Sentences', unless a quantized row of another Version still uses it. A
--- Version uses a full vector through its quantized row, so a full vector
--- shared with a surviving Version stays, and one a recomputed Version alone
--- used goes with its row. The Pipeline embeds the recomputed text afterwards.
--- A full vector is kept while a quantized row uses it, not while some
--- Version merely has its text: a surviving Version with no quantized row yet
--- gets its vector again when the Pipeline embeds it, and checking every
--- Version of a Scope by text would cost an Erasure a scan of the Scope or the
--- write path an index on the text hash. No embedding row names an Episode,
--- and an embedding reaches its Episodes through its Version's Citations, so
--- `gnomon.erase_episode_rows` needs nothing more. The eraser reads and
--- deletes them in every Scope of the Tenant, so it keeps a full vector
--- another Version of the same Scope still uses, whether or not the caller
--- can see that Scope.
+-- No full vector is left that no row uses. A row that stops using one is
+-- always deleted: no row's hash changes, and no bits are cleared. Rows are
+-- deleted in two ways.
+--
+--   by a call   `gnomon.delete_search_texts` deletes the rows of a replaced
+--               Sentence's Version, or of what an Erasure removes, and
+--               returns the texts whose full vectors they used.
+--               `gnomon.delete_unused_embeddings` then deletes each of those
+--               that nothing uses. An Erasure calls it once, for all the rows
+--               it deletes, and before any Version is indexed again.
+--   by a key    A transaction that replaces a source it wrote itself deletes
+--               the source, and its rows by the foreign key (ADR-0008). The
+--               full vector cannot go then, because the replacement may have
+--               the same text. So the search index trigger looks at it at
+--               commit, as it does at each full vector the transaction
+--               stored. It reads under the claims set then, so it refuses a
+--               commit whose claims no longer show the Scope.
+--
+-- Transactions that overlap. Two that each delete, by a call, one of the last
+-- two rows that use a full vector each see the other's row. So one that finds
+-- full vectors in use takes an advisory lock for each, for the rest of its
+-- transaction, and then looks again at every one in new statements. The
+-- second waits for the first, sees its delete, and deletes the full vector. A
+-- full vector that no other row uses takes no lock. A check at commit takes
+-- none either: the rows a key deletes are ones the transaction wrote itself,
+-- and no other transaction saw them. The second look needs READ COMMITTED,
+-- PostgreSQL's default. By reading, and not by a test, a transaction at
+-- REPEATABLE READ would look with its old snapshot and could leave the full
+-- vector, which may come from an erased value. The Store sets no isolation
+-- level (#132).
+--
+-- The locks come after the Node locks of ADR-0007. A call takes all of its
+-- own before it deletes any full vector, in order of Scope and hash. So two
+-- calls do not deadlock on these locks alone, and no call waits for one while
+-- another waits for a full vector it has deleted. A transaction of several
+-- calls can deadlock on them, as it can on the Node locks.
+--
+-- A write can also take a full vector while another transaction deletes it,
+-- in either order. The later of the two waits, and the foreign key then fails
+-- it. The Store treats that as a conflict, and runs a single call again.
+--
+-- Those waits are in no fixed order, so they can deadlock. These were run on
+-- both images, and each deadlocked:
+--
+--   two Erase Episodes      each replays a text whose full vector the other
+--                           deleted.
+--   two Sentences replaced  each new Sentence has the text of the other's
+--                           old one, on another Edge.
+--   a store and an Erasure  `gnomon.store_embedding` gives its bits to a row
+--                           a race left without them, and waits for a name
+--                           row the Erasure deleted. The Erasure waits to
+--                           delete the full vector.
+--   a check at commit and   the check comes after its transaction changed the
+--   a write                 counts, and waits to delete a full vector the
+--                           write has taken. The write commits, and waits for
+--                           the counts. The first transaction used the full
+--                           vector itself, dropped its other use and replaced
+--                           its own, so it made several calls.
+--
+-- By reading, and not by a test, any transaction that deletes one full vector
+-- and takes another can be one of the two. A transaction that takes two can
+-- also deadlock with one that deletes the same two, such as the Erasure of a
+-- Node. PostgreSQL fails one of the two and rolls it back in full. The Store
+-- treats that as a conflict too (#131).
+--
+-- The keys. The planner may take any index that leads with the Tenant and the
+-- Scope for a lookup by those and a hash, when the tables have no statistics.
+-- It then reads the whole Scope. So in the search text and name tables, the
+-- only index on every row is the primary key, which leads with the ID, and
+-- each other index of a hash covers only the rows its lookups want (#86).
+--
+-- Erasure (ADR-0003). `gnomon.erase_version_text` deletes the search text,
+-- token rows and name rows of every Version an Erasure deletes or recomputes,
+-- and its Sentence. `gnomon.erase_summaries_and_communities`, which every
+-- Erasure that removes a Summary or Community calls, deletes the search text
+-- and token rows of those. Both return the texts whose full vectors the rows
+-- used. The Erasure passes them all to `gnomon.delete_unused_embeddings`
+-- once, which deletes each that nothing else uses. The counts go down
+-- at commit. A full vector shared with a surviving row that has its bits
+-- stays. One that a recomputed Version alone used goes with its rows, and the
+-- Pipeline embeds the recomputed text afterwards. No search row names an
+-- Episode, so `gnomon.erase_episode_rows` needs nothing more.
+--
+-- Erase Episode inserts the Versions it replays, so they are indexed from
+-- their recomputed text. A Version it reopens is the one that stood just
+-- before the Episode first touched its Node or Edge, so its text owes nothing
+-- to the erased Episode. It is indexed again from its text as it stands, with
+-- no Sentence, and so is a Version that was current then and that the Episode
+-- never closed.
+--
+-- Erasure deletes these rows as `gnomon_eraser`, in every Scope of the
+-- Tenant. Some belong to an erased Edge or Summary of a Scope the caller
+-- cannot see (see 0005). It keeps a full vector another row of that Scope
+-- still uses, whether or not the caller can see the Scope. The search index
+-- trigger then runs as its own owner, `gnomon_definer`, and needs no more
+-- than its usual rights for that: it records the count changes of its own
+-- transaction in any Scope of the Tenant, and changes the counts only of a
+-- Scope whose changes its own transaction recorded. Everything else it reads
+-- and writes, it reads and writes in the caller's Scopes, which hold every
+-- Version an Erasure inserts or reopens.
 --
 -- Resolution. The Pipeline or a consumer matches a mention against the Nodes the graph
 -- already has (GLOSSARY: Resolution). The call searches the current names
@@ -227,16 +372,15 @@
 -- also name a valid-at instant, and then matches only the names that held
 -- then.
 --
--- Who writes. The name rows are Search's rows, derived from a Version's
--- text, so the search index trigger, `gnomon.maintain_search_index`, writes
--- them, as it writes the token rows (ADR-0009). It calls
--- `gnomon.index_search_text`, which writes a Version's name rows with its
--- token rows. Callers hold SELECT on the table and no write privilege, and
--- the writer role updates only the bits, through `gnomon.store_name_embedding`. A Version is closed by an update of
--- its Recorded-time end, which reaches its name rows through the foreign key
+-- Who writes. The name rows are derived from a Version's text, so the search
+-- index trigger, `gnomon.maintain_search_index`, writes them with its search
+-- text (ADR-0009). Callers hold SELECT on the table and no write privilege,
+-- and the writer role updates only the bits, through
+-- `gnomon.store_embedding`. A Version is closed by an update of its
+-- Recorded-time end, which reaches its name rows through the foreign key
 -- `(tenant_id, scope, version_id, recorded_to)` with ON UPDATE CASCADE, as it
--- reaches its quantized row. A Version deleted by the
--- transaction that wrote it, or by an Erasure, takes its name rows with it.
+-- reaches its search text. A Version deleted by the transaction that wrote
+-- it, or by an Erasure, takes its name rows with it.
 --
 -- The full-text half reuses the full-text branch's token table, with no
 -- token table of its own. Every Node Kind marks its name and Aliases as
@@ -247,16 +391,17 @@
 -- then read by key, and each name or Alias is scored on its own, by BM25
 -- with k1 = 1.2 and b = 0.75. A word's frequency, the number of texts and
 -- their mean length are the counts of the caller's allowed Scopes and the
--- transaction's own changes to them, as
--- `gnomon.search_full_text` reads them. Those counts are of whole Version
+-- transaction's own changes to them, the same counts that
+-- `gnomon.search_full_text` uses. Those counts are of whole Version
 -- texts, closed ones and Sentences among them, so the scores rank names
 -- against each other and are not BM25 over the names alone. The length is
 -- that of the name or Alias in words. The token lookup reaches closed
 -- Versions and Edge Versions too, and the probe of their name rows drops
 -- them, so its cost grows with a word's history in the Scope. That is the
--- price of one token table, against a second one written on every write. A
--- word that only another searchable property holds matches no name, so it
--- finds nothing.
+-- price of one token table, against a second one written on every write. The
+-- token rows of Summaries and Communities are read too, and the probe drops
+-- them in the same way. A word that only another searchable property holds
+-- matches no name, so it finds nothing.
 -- A Node's best-scoring name is its match.
 --
 -- The vector half has its own quantized copy, as prototype 5 measured it
@@ -269,36 +414,17 @@
 -- one pinned primary-key probe per candidate, as `gnomon.search_vector` does.
 -- A Node's nearest name is its match.
 --
--- Full vectors. A name's text is hashed as a Sentence's is,
--- `gnomon.sentence_text_hash`, and its full vector is the row of
--- `gnomon.embedding` for that hash in the name's Scope.
--- There is no second full-vector table. A Version, a Sentence or another
--- name of the Scope may already have an embedding of the same text. The name
--- then uses that full vector, and the Pipeline stores none. The Pipeline calls
--- `gnomon.store_name_embedding` with a Node, one of its current names or
--- Aliases and the embedding of that text. The full vector is stored once
--- per text in the Scope, and every current name row of the Scope with that
--- text gets its bits. A name row written later, for a new Version or another
--- Node with the same text, gets its bits from the stored full vector when
--- the row is written, so a Version that keeps its name needs no new
--- embedding.
+-- Full vectors. A name is a text of its Scope as a search text's is, with
+-- the same hash and the same full vector, and there is no second full-vector
+-- table. A Node Version whose only marked value is its name has one text with
+-- it, and one vector. `gnomon.store_embedding` gives every name row of the
+-- Scope with a text its bits, replaced names too, which Resolution does not
+-- read. A name row written later takes its bits from the stored full vector
+-- when it is written, so a Version that keeps its name needs no new
+-- embedding. A name that is empty or only white space has no row.
 --
--- What callers may write. Callers update the bits of a name row in their
--- own Scopes, and nothing else, and a trigger sets the bits from the stored
--- full vector of the row's text whatever the caller supplied, refusing a
--- text with none. A foreign key from the rows with bits to the full vector
--- of their text, carrying the Scope, keeps any full vector from going while
--- a name row uses it, and the deferred check at commit accepts a full vector
--- that a name row uses.
---
--- Erasure (ADR-0003). `gnomon.erase_version_text` deletes the name rows
--- of every Version an Erasure deletes or recomputes, and the full vector of
--- each of their texts unless a quantized row or a name row with bits still
--- uses it. A Version an Erasure reopens gets its name rows again from its
--- text, through the search index trigger, as it gets its token rows. No name
--- row names an Episode, so `gnomon.erase_episode_rows` needs nothing more.
--- The eraser reads the name rows of every Scope of the Tenant, so it keeps
--- a full vector a name of that Scope still uses.
+-- Erasure deletes the name rows with their Version's search text (see
+-- above).
 --
 -- Neighbourhood search and fusion. A consumer runs one Search call, `gnomon.search`, and gets one fused,
 -- ranked list of the Versions, Summaries and Communities that match its
@@ -307,12 +433,11 @@
 --
 -- Three branches find candidates:
 --
---   vector          the Versions nearest the query embedding
---                   (`gnomon.search_vector`), and the
---                   Summaries and Communities nearest it (below);
---   full text       the Versions whose searchable text matches the query
---                   by BM25 (`gnomon.search_full_text`),
---                   and the Summaries and Communities whose text does;
+--   vector          the Versions, Summaries and Communities nearest the
+--                   query embedding (`gnomon.search_vector`);
+--   full text       the Versions, Summaries and Communities whose
+--                   searchable text matches the query by BM25
+--                   (`gnomon.search_full_text`);
 --   neighbourhood   the Edges that join the seed Nodes, and the Nodes at
 --                   their other ends, at depth 1 by default and at most 2.
 --
@@ -374,87 +499,38 @@
 -- `different_from` Edge is followed as any other Edge (ADR-0012): Search
 -- collapses no two Nodes. A seed the caller cannot see expands to nothing.
 --
--- Summaries and Communities searched alongside Versions (ADR-0014). Their
--- text is indexed as a Version's is, in tables of their own:
+-- Storing a Sentence (ADR-0013), and the gaps `maintain` repairs. The
+-- Pipeline writes the Sentence of an Edge Version in its own stage, from the
+-- Version as the Store committed it, and stores it with
+-- `gnomon.store_sentence`, a definer owned by `gnomon_writer` (ADR-0009). It
+-- takes the Edge's lock (ADR-0007), then inserts the row into
+-- `gnomon.sentence`, keyed by the Edge Version, or replaces the text of the
+-- one stored already. It writes no Version and changes no Recorded time: the
+-- Sentence is held outside the Version's values, so a Version stays
+-- immutable. A Sentence is stored for any Edge Version the caller sees,
+-- closed ones too, since a Search at a past known-at instant reads them.
 --
---   `gnomon.derived_search_token`  one row per word of each Summary's or
---                                  Community's text, with `tf` and `dl`, as
---                                  `gnomon.search_token` holds a Version's.
---                                  The search index trigger writes the rows
---                                  when the row is inserted, in the write's
---                                  transaction, and they go with the row.
---                                  Their words join the Scope's BM25 counts,
---                                  which count every text Search scores,
---                                  so a Version's score and a Summary's are
---                                  on one scale. The counts' `versions`
---                                  columns count those texts.
---   `gnomon.derived_embedding`     the full vector of each Summary's or
---                                  Community's text, stored by the Pipeline
---                                  with `gnomon.store_summary_embedding` or
---                                  `gnomon.store_community_embedding`, with
---                                  the bits `binary_quantize` gives and the
---                                  row's `as_of_valid` and Recorded time
---                                  behind a covering B-tree on
---                                  (tenant_id, scope). Search scans the bit
---                                  distance over that index, keeps the 400
---                                  nearest and re-ranks them at full
---                                  precision through one pinned primary-key
---                                  probe each, as the vector branch does. A
---                                  Summary's text is its own, so its vector
---                                  is not shared with any other row.
+-- Callers write a Sentence only through the function, which may insert one
+-- and change its text, and nothing else: no delete, and no change to its
+-- Tenant, Scope or Version. RLS keeps it in the caller's Tenant and Scopes,
+-- the insert trigger refuses a Version that is not an Edge Version the caller
+-- can see, and a check refuses a text with no word.
 --
--- Who writes them (ADR-0009). The search index trigger,
--- `gnomon.maintain_search_index`, also fires when a Summary or a Community is inserted and when its token rows are written or
--- deleted, and writes those rows and their count changes as it writes a
--- Version's. Callers hold SELECT on the token rows and no write privilege.
--- The embedding functions run as `gnomon_writer` and check the call's
--- Tenant and Scope. The writer role may insert an embedding row and nothing
--- more, and a trigger sets its bits and time columns from the stored row,
--- whatever the insert supplied. Closing a Summary or Community reaches its embedding row's
--- Recorded-time end through the foreign key
--- `(tenant_id, scope, ..., recorded_to)` with ON UPDATE CASCADE.
+-- Its words. The search index trigger writes the Version's search text and
+-- token rows again on the insert or the update, with the Sentence, in the
+-- store's own transaction, and its BM25 count changes are applied at commit.
+-- So full-text Search finds the Edge Version by its Sentence when the store
+-- commits, before any embedding exists (ADR-0010).
 --
--- Erasure (ADR-0003). `gnomon.erase_summaries_and_communities`, which every
--- Erasure that removes a Summary or Community calls, deletes their token
--- rows and embedding rows first, and the counts go down at commit. The
--- eraser reads and deletes them in every Scope of the Tenant.
--- A row the transaction that wrote it deletes takes them
--- with it through the foreign keys.
---
--- Storing a Sentence, and the gaps `maintain` repairs. Storing a Sentence (ADR-0013). The Pipeline writes the Sentence of an Edge
--- Version in its own stage, from the Version as the Store committed it, and
--- stores it with `gnomon.store_sentence`, an invoker under RLS (ADR-0009).
--- It inserts the row into `gnomon.sentence`, keyed by the Edge Version, or replaces the text of the one stored
--- already. It writes no Version and changes no Recorded time: the Sentence is
--- held outside the Version's values, so a Version stays immutable. A Sentence
--- is stored for any Edge Version the caller sees, closed ones too, since a
--- Search at a past known-at instant reads them.
---
--- Callers may insert a Sentence and change its text, and nothing else:
--- no delete, and no change to its Tenant, Scope or Version. Every row a
--- caller writes, through the function or by its own statement, passes the
--- same checks. RLS keeps it in the caller's Tenant and Scopes, the insert
--- trigger refuses a Version that is not an Edge Version
--- the caller can see, and a check refuses a text with no word.
---
--- Its words. The search index trigger writes the Version's
--- token rows again on the insert or the update, with the Sentence's words, in
--- the store's own transaction, and its BM25 count changes are applied at
--- commit. So full-text Search finds the Edge Version by its Sentence when the
--- store commits, before any embedding exists (ADR-0010).
---
--- Its embedding. The Pipeline then calls `gnomon.store_embedding` with
--- `gnomon.sentence_text_hash(sentence)`, a separate call. A
--- replaced Sentence's old embedding must not stay: vector Search would find
--- the Version by a text it no longer has, and once the Version was embedded
--- again no row would use the old full vector, so no Erasure would ever find
--- it (ADR-0003). No caller and not the writer role holds DELETE on the
--- embedding tables, so the
--- search index trigger, a definer (ADR-0009), also deletes them
--- when a Sentence is stored. That is the Version's quantized row of a text it
--- no longer has, and that text's full vector unless a quantized row or a name
--- row of the Scope still uses it. It touches only rows of the stored
--- Sentence's own Tenant and Scope.
+-- Its embedding. The Sentence is the Edge Version's text to embed. When the
+-- Scope has its vector already, the new search text takes it. Otherwise the
+-- text is a gap, and the Pipeline calls `gnomon.store_embedding` with its
+-- hash. A replaced Sentence's vector must not stay: vector Search would find
+-- the Version by a text it no longer has, and no Erasure would ever find a
+-- full vector that no row uses (ADR-0003). So the trigger deletes the old
+-- search text with its bits, and the full vector unless another row of the
+-- Scope still uses it. It touches only rows of the stored Sentence's own
+-- Tenant and Scope.
 --
 -- A Sentence row is not carried to a new Version: it is keyed by the Edge
 -- Version, and an Erasure deletes the Sentence of every Edge Version it
@@ -462,40 +538,30 @@
 -- Erasure that reopens or replays an Edge Version leaves that Version with
 -- no Sentence, and the gap listing below names it. A Refinement changes no
 -- Valid time a Sentence states, so the Pipeline stores the same text again,
--- and its full vector is reused (ADR-0013).
+-- and the new Version's search text takes its full vector (ADR-0013).
 --
 -- The gaps (`gnomon.list_gaps`). `maintain` finds what is missing in one
 -- Scope and repairs it. The listing is an invoker under RLS, so it reads only
--- the rows the caller sees, and names one Scope of the caller's. Each gap has
--- a kind, an ID and, for an embedding of a text, the text's hash. The kinds,
+-- the rows the caller sees, and names one Scope of the caller's. The kinds,
 -- in the order they are listed:
 --
---   sentence             An Edge Version, open or closed, with no Sentence.
---                        A Search at a past known-at instant reaches closed
---                        Versions, so they are repaired too.
---   sentence_embedding   An Edge Version with a Sentence, and no quantized
---                        row of the Sentence's hash. An embedding of its
---                        values does not count: once the Sentence exists the
---                        Version is searched by it. An Edge Version with no
---                        Sentence is listed for the Sentence only, since its
---                        embedding follows the Sentence.
---   node_embedding       A Node Version, open or closed, with no quantized
---                        row of its text's hash.
---   name_embedding       A current name or Alias of a Node, one per Node and
---                        text, whose name rows have no bits.
---                        Resolution reads only current names, so a replaced
---                        name is not a gap.
---   summary_embedding    A Summary, open or closed, with no embedding.
---   community_embedding  A Community, open or closed, with no embedding.
---   summary              A Node of the Scope that has a current Version and
---                        no current Summary in the Scope. "Current" means an
---                        open Recorded time (ADR-0015). A Node with no
---                        current Version, bare or retracted, has nothing to
---                        summarise.
---   community            A closed Community of the Scope that lost its
---                        replacement: no Community of the Scope opened at the
---                        instant it closed, and no current Community of the
---                        Scope holds any of its Nodes.
+--   sentence    An Edge Version, open or closed, with no Sentence. A Search
+--               at a past known-at instant reaches closed Versions, so they
+--               are repaired too.
+--   embedding   A text of the Scope with no bits, listed once however many
+--               rows have it, with its hash and the text itself. It is the
+--               text to embed of a search text, open or closed, or a current
+--               name or Alias. Resolution reads only current names, so a
+--               replaced name is not a gap. An Edge Version with no Sentence
+--               has no text to embed, so it is listed for its Sentence only.
+--   summary     A Node of the Scope that has a current Version and no
+--               current Summary in the Scope. "Current" means an open
+--               Recorded time (ADR-0015). A Node with no current Version,
+--               bare or retracted, has nothing to summarise.
+--   community   A closed Community of the Scope that lost its replacement:
+--               no Community of the Scope opened at the instant it closed,
+--               and no current Community of the Scope holds any of its
+--               Nodes.
 --
 -- Why a Community that lost its replacement is a gap. A Community's text is
 -- its Summary. `gnomon.write_community` closes the Communities it replaces
@@ -512,13 +578,15 @@
 -- several Communities and an Erasure deleted only some of the new ones, the
 -- old rows still have a replacement that stands and are not listed.
 --
--- Paging. The order is fixed: by kind as above, then by ID, then by hash in
--- byte order. A page holds at most the limit, and the next page starts after
--- the last gap's key, the page token: its kind, ID and hash. The key of a
--- gap never changes while it is listed, so a gap that is there on every call
--- is listed exactly once however the set changes between pages, and a gap
--- added behind the token is listed on the next pass. The same set lists the
--- same way on every call.
+-- Paging. The order is fixed: by kind as above, then by ID, or for a missing
+-- embedding by hash in byte order. A page holds at most the limit, and the
+-- next page starts after the last gap's key, the page token: its kind and its
+-- ID, or, for a missing embedding, its kind and its hash. The key of a gap
+-- never changes while it is listed, so a gap that is there on every call is
+-- listed exactly once however the set changes between pages, and a gap added
+-- behind the token is listed on the next pass. The same set lists the same
+-- way on every call. The text of each missing embedding on a page is read by
+-- key from one of the rows that have it.
 
 -- pgvector's names. The SQL in this file names pgvector's types, functions
 -- and operators without a schema, so the file sets `search_path` to
@@ -554,23 +622,43 @@ create function gnomon.kind_search(p_tenant_id uuid, p_kind text)
       '{}')
   $$;
 
--- The token rows of these Versions, from their text as it stands now. Each
--- row has its Version's Tenant and Scope.
-create function gnomon.search_text_tokens(p_tenant_id uuid, p_versions uuid[])
+-- The hash of a text to embed, as search texts, name rows and full vectors
+-- hold it: SHA-256 of its UTF-8 bytes, in hex.
+create function gnomon.text_hash(p_text text) returns text
+  language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_text, 'UTF8')), 'hex')
+  $$;
+
+-- The search texts of these sources as they stand now. `p_source` says what
+-- `p_ids` are: 'version', 'summary' or 'community'. Each has its source's
+-- Tenant, Scope and time columns, the words full-text Search matches, and
+-- the text to embed, which is null when it is empty or only white space (see
+-- the header). The trigger hashes that text and the gap listing returns it,
+-- so the hash is always of the text a caller gets.
+create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[])
   returns table (
     tenant_id uuid,
     scope text,
-    token text,
     version_id uuid,
-    tf integer,
-    dl integer
+    summary_id uuid,
+    community_id uuid,
+    valid_from timestamptz,
+    valid_to timestamptz,
+    recorded_from timestamptz,
+    recorded_to timestamptz,
+    words tsvector,
+    embed_text text
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
-    select d.tenant_id, d.scope, t.lexeme, d.id, pg_catalog.cardinality(t.positions),
-           (pg_catalog.sum(pg_catalog.cardinality(t.positions)) over (partition by d.id))::integer
+    select x.tenant_id, x.scope, x.version_id, x.summary_id, x.community_id,
+           x.valid_from, x.valid_to, x.recorded_from, x.recorded_to, x.words,
+           case when x.embed_text ~ '[^[:space:]]' then x.embed_text end
     from (
-      select v.tenant_id, v.scope, v.id,
+      select v.tenant_id, v.scope, v.id as version_id, null::uuid as summary_id,
+             null::uuid as community_id,
+             v.valid_from, v.valid_to, v.recorded_from, v.recorded_to,
              pg_catalog.jsonb_to_tsvector(
                'simple'::pg_catalog.regconfig,
                coalesce((select pg_catalog.jsonb_agg(v.props -> m.mark order by m.ord)
@@ -580,47 +668,223 @@ create function gnomon.search_text_tokens(p_tenant_id uuid, p_versions uuid[])
              || case when v.edge_id is not null and 'sentence' = any(k.marks)
                      then pg_catalog.to_tsvector('simple'::pg_catalog.regconfig,
                                                  coalesce(s.sentence, ''))
-                     else ''::pg_catalog.tsvector end as words
+                     else ''::pg_catalog.tsvector end as words,
+             -- An Edge Version's Sentence, or a Node Version's marked values.
+             -- `strict` keeps the path from returning an array's elements
+             -- twice.
+             case when v.edge_id is not null then s.sentence
+                  else (select pg_catalog.string_agg(u.value #>> '{}', E'\n'
+                                                     order by m.ord, u.ord)
+                        from unnest(k.marks) with ordinality m(mark, ord)
+                        cross join lateral pg_catalog.jsonb_path_query(
+                          v.props -> m.mark,
+                          'strict $.** ? (@.type() == "string" || @.type() == "number")')
+                          with ordinality u(value, ord)) end as embed_text
       from gnomon.version v
       left join gnomon.node n on n.tenant_id = v.tenant_id and n.id = v.node_id
       left join gnomon.edge e on e.tenant_id = v.tenant_id and e.id = v.edge_id
       left join gnomon.sentence s
         on s.tenant_id = v.tenant_id and s.scope = v.scope and s.version_id = v.id
       cross join lateral (
-        select gnomon.kind_search(v.tenant_id, coalesce(n.kind, e.kind)) as marks) k
-      where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-    ) d
-    cross join lateral pg_catalog.unnest(d.words) t
+        select gnomon.kind_search(v.tenant_id, coalesce(n.kind, e.kind)) as marks
+        offset 0
+      ) k
+      where p_source = 'version' and v.tenant_id = p_tenant_id and v.id = any(p_ids)
+      union all
+      select y.tenant_id, y.scope, null, y.id, null,
+             y.as_of_valid, 'infinity', y.recorded_from, y.recorded_to,
+             pg_catalog.to_tsvector('simple'::pg_catalog.regconfig, y.content), y.content
+      from gnomon.summary y
+      where p_source = 'summary' and y.tenant_id = p_tenant_id and y.id = any(p_ids)
+      union all
+      select c.tenant_id, c.scope, null, null, c.id,
+             c.as_of_valid, 'infinity', c.recorded_from, c.recorded_to,
+             pg_catalog.to_tsvector('simple'::pg_catalog.regconfig, c.content), c.content
+      from gnomon.community c
+      where p_source = 'community' and c.tenant_id = p_tenant_id and c.id = any(p_ids)
+      offset 0
+    ) x
   $$;
 
--- The token rows and name rows of `p_versions`, which the search index
--- trigger writes for a Version inserted, a Sentence stored or a Version an
--- Erasure reopened.
+-- Writes the search text rows, token rows and, for Versions, name rows of
+-- these sources, which the search index trigger calls. A source that has its
+-- search text already is skipped, or, with `p_replace`, written again. The
+-- texts are read in order of their IDs, for speed alone. At 50,000 texts of
+-- 41 words on average, on both images, the count trigger, which sorts the
+-- token rows by text, took 2.2 to 2.3 s with this order and 3.8 to 3.9 s
+-- without it. Inserting the token rows was faster too, but their primary key
+-- was larger (#86, ADR-0010).
 create function gnomon.index_search_text(
   p_tenant_id uuid,
-  p_versions uuid[],
+  p_source text,
+  p_ids uuid[],
   p_replace boolean
 )
   returns void
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
   begin
-    perform gnomon.index_node_names(p_tenant_id, p_versions);
     if p_replace then
-      delete from gnomon.search_token t
-        using gnomon.version v
-        where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-          and t.tenant_id = v.tenant_id and t.scope = v.scope and t.version_id = v.id;
-    else
-      p_versions := array(
-        select v.id from gnomon.version v
-        where v.tenant_id = p_tenant_id and v.id = any(p_versions)
-          and not exists (select from gnomon.search_token t
-                          where t.tenant_id = v.tenant_id and t.scope = v.scope
-                            and t.version_id = v.id));
+      perform gnomon.delete_unused_embeddings(
+        p_tenant_id, gnomon.delete_search_texts(p_tenant_id, p_ids));
     end if;
-    insert into gnomon.search_token (tenant_id, scope, token, version_id, tf, dl)
-      select * from gnomon.search_text_tokens(p_tenant_id, p_versions);
+    if p_source = 'version' then
+      perform gnomon.index_node_names(p_tenant_id, p_ids);
+    end if;
+    if not p_replace then
+      p_ids := array(
+        select i.id from unnest(p_ids) i(id)
+        left join lateral (
+          select true as indexed from gnomon.search_text t
+          where t.tenant_id = p_tenant_id and t.id = i.id
+          offset 0
+        ) t on true
+        where t.indexed is null);
+    end if;
+    with texts as materialized (
+      select x.*,
+             (select coalesce(pg_catalog.sum(pg_catalog.cardinality(u.positions)), 0)::integer
+              from pg_catalog.unnest(x.words) u) as length
+      from gnomon.search_texts(p_tenant_id, p_source, p_ids) x
+      order by coalesce(x.version_id, x.summary_id, x.community_id)
+    ),
+    written as (
+      insert into gnomon.search_text (tenant_id, scope, version_id, summary_id, community_id,
+                                      words, text_hash,
+                                      valid_from, valid_to, recorded_from, recorded_to)
+        select x.tenant_id, x.scope, x.version_id, x.summary_id, x.community_id,
+               x.length, gnomon.text_hash(x.embed_text),
+               x.valid_from, x.valid_to, x.recorded_from, x.recorded_to
+        from texts x
+    )
+    insert into gnomon.search_token (tenant_id, scope, token, text_id, tf, dl)
+      select x.tenant_id, x.scope, w.lexeme, coalesce(x.version_id, x.summary_id, x.community_id),
+             pg_catalog.cardinality(w.positions), x.length
+      from texts x
+      cross join lateral pg_catalog.unnest(x.words) w;
+  end
+  $$;
+
+-- A text of a Scope, by its hash: one full vector, where one is stored.
+create type gnomon.scoped_hash as (scope text, text_hash text);
+
+-- The key of the advisory lock of a text's full vector (see the header).
+create function gnomon.embedding_lock_key(p_tenant_id uuid, p_scope text, p_text_hash text)
+  returns bigint
+  language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select pg_catalog.hashtextextended(
+      p_tenant_id::text || '/' || p_text_hash || '/' || p_scope, 1)
+  $$;
+
+-- Whether a search text or a name row uses the full vector of a text. Each
+-- lookup has its whole key as constants. As one statement that joins several
+-- texts, with no statistics, the planner read every full vector of the Scope
+-- for each call, or the Scope's search texts. The embeddings of the
+-- 50,000-row data set of number words then took 112 seconds to load on
+-- pgvector and did not finish on Supabase. By key, with the keys 0001 gives,
+-- they took 38 and 40 seconds. Both used the first test loader after #86.
+-- With that loader, the embeddings of the other data sets still took longer
+-- than before #86, mostly because of its own statements (ADR-0010). It is
+-- volatile, so it sees what has committed since the statement that calls it
+-- began.
+create function gnomon.embedding_in_use(p_tenant_id uuid, p_scope text, p_text_hash text)
+  returns boolean
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    return exists (select from gnomon.search_text t
+                   where t.tenant_id = p_tenant_id and t.scope = p_scope
+                     and t.embedded_hash = p_text_hash)
+        or exists (select from gnomon.node_name n
+                   where n.tenant_id = p_tenant_id and n.scope = p_scope
+                     and n.embedded_hash = p_text_hash);
+  end
+  $$;
+
+-- Deletes the full vectors of these texts that nothing uses, after their rows
+-- are deleted. First, in order of Scope and hash, each that still looks used
+-- is locked (see the header). Only then is any deleted, so this never waits
+-- for one of these locks while another transaction waits for a full vector it
+-- has deleted. A full vector that had no use at first, and has one now, was
+-- taken meanwhile. Its lock would come out of order, so the call fails and
+-- can run again.
+create function gnomon.delete_unused_embeddings(
+  p_tenant_id uuid,
+  p_texts gnomon.scoped_hash[]
+)
+  returns void
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    d record;
+    v_texts gnomon.scoped_hash[];
+    v_locked boolean[] := '{}';
+  begin
+    -- The order's collation must not reach the values. A value with a
+    -- collation of its own cannot use the index of a column without one.
+    v_texts := array(
+      select (x.scope, x.text_hash)::gnomon.scoped_hash from unnest(p_texts) x
+      group by x.scope, x.text_hash
+      order by x.scope collate "C", x.text_hash collate "C");
+    for d in select x.scope, x.text_hash from unnest(v_texts) with ordinality x(scope, text_hash, i)
+             order by x.i loop
+      if gnomon.embedding_in_use(p_tenant_id, d.scope, d.text_hash) then
+        perform pg_catalog.pg_advisory_xact_lock(
+          gnomon.embedding_lock_key(p_tenant_id, d.scope, d.text_hash));
+        v_locked := v_locked || true;
+      else
+        v_locked := v_locked || false;
+      end if;
+    end loop;
+    for d in select x.scope, x.text_hash, x.locked
+             from unnest(v_texts, v_locked) with ordinality x(scope, text_hash, locked, i)
+             order by x.i loop
+      if not gnomon.embedding_in_use(p_tenant_id, d.scope, d.text_hash) then
+        delete from gnomon.embedding e
+          where e.tenant_id = p_tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+      elsif not d.locked then
+        raise exception using errcode = 'serialization_failure',
+          message = 'another transaction took an embedding while this one deleted its last '
+            'use; run it again';
+      end if;
+    end loop;
+  end
+  $$;
+
+-- Deletes the token rows, search text rows and name rows of these sources,
+-- and returns the texts whose full vectors they used. Whoever calls it passes
+-- those to `gnomon.delete_unused_embeddings`, an Erasure once for all it
+-- deletes. The search index trigger calls it as `gnomon_definer` when a
+-- Sentence replaces another, and Erasure as `gnomon_eraser`, each under its
+-- own policies. The hashes come from the rows as they are deleted, so a
+-- vector another transaction attached just before is found too.
+create function gnomon.delete_search_texts(p_tenant_id uuid, p_ids uuid[])
+  returns gnomon.scoped_hash[]
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    v_texts gnomon.scoped_hash[];
+  begin
+    -- The token rows go in one statement, and not one search text at a time
+    -- by the foreign key.
+    delete from gnomon.search_token k
+      where k.tenant_id = p_tenant_id and k.text_id = any(p_ids);
+    with texts as (
+      delete from gnomon.search_text t
+        where t.tenant_id = p_tenant_id and t.id = any(p_ids)
+        returning t.scope, t.embedded_hash
+    ),
+    names as (
+      delete from gnomon.node_name n
+        where n.tenant_id = p_tenant_id and n.version_id = any(p_ids)
+        returning n.scope, n.embedded_hash
+    )
+    select coalesce(pg_catalog.array_agg((x.scope, x.embedded_hash)::gnomon.scoped_hash), '{}')
+      into v_texts
+      from (select * from texts union select * from names) x
+      where x.embedded_hash is not null;
+    return v_texts;
   end
   $$;
 
@@ -630,12 +894,35 @@ create function gnomon.maintain_search_index() returns trigger
   declare
     t uuid;
     v_sign bigint;
-    v_versions uuid[];
-    v_rows uuid[];
+    v_source text;
+    v_ids uuid[];
     d record;
-    v_scopes text[];
-    v_hashes text[];
   begin
+    -- At commit: a full vector the transaction stored, or one that a row it
+    -- deleted used, deleted when nothing uses it (see the header). The
+    -- trigger reads what uses it under the caller's claims, so it refuses a
+    -- commit whose claims no longer show the Scope rather than keep the
+    -- vector unchecked.
+    if tg_table_name in ('embedding', 'search_text', 'node_name') then
+      if tg_op = 'DELETE' then
+        d := old;
+      else
+        d := new;
+      end if;
+      if d.tenant_id is distinct from gnomon.tenant_id()
+         or not coalesce(d.scope = any(gnomon.allowed_scopes()), false) then
+        raise exception using errcode = 'insufficient_privilege',
+          message = 'a transaction that stored an embedding, or deleted a row that used one, '
+            'commits under the claims of a caller who can see its Scope, and these claims do '
+            'not show it';
+      end if;
+      if not gnomon.embedding_in_use(d.tenant_id, d.scope, d.text_hash) then
+        delete from gnomon.embedding e
+          where e.tenant_id = d.tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+      end if;
+      return null;
+    end if;
+
     -- At commit: the transaction's changes to the counts of the Tenant that
     -- fired it, one row at a time, every word's row in key order and then
     -- every Scope's row. Each statement reaches one row by its key. A change
@@ -708,21 +995,7 @@ create function gnomon.maintain_search_index() returns trigger
         select c.tenant_id, c.scope, c.token, v_sign * pg_catalog.count(*), 0
         from changed c group by c.tenant_id, c.scope, c.token
         union all
-        select c.tenant_id, c.scope, null, v_sign * pg_catalog.count(distinct c.version_id),
-               v_sign * pg_catalog.sum(c.tf)
-        from changed c group by c.tenant_id, c.scope
-        on conflict (tenant_id, written_in, scope, token)
-          do update set versions = x.versions + excluded.versions,
-                        words = x.words + excluded.words;
-      return null;
-    end if;
-    if tg_table_name = 'derived_search_token' then
-      v_sign := case when tg_op = 'INSERT' then 1 else -1 end;
-      insert into gnomon.search_count_delta as x (tenant_id, scope, token, versions, words)
-        select c.tenant_id, c.scope, c.token, v_sign * pg_catalog.count(*), 0
-        from changed c group by c.tenant_id, c.scope, c.token
-        union all
-        select c.tenant_id, c.scope, null, v_sign * pg_catalog.count(distinct c.derived_id),
+        select c.tenant_id, c.scope, null, v_sign * pg_catalog.count(distinct c.text_id),
                v_sign * pg_catalog.sum(c.tf)
         from changed c group by c.tenant_id, c.scope
         on conflict (tenant_id, written_in, scope, token)
@@ -731,78 +1004,30 @@ create function gnomon.maintain_search_index() returns trigger
       return null;
     end if;
 
-    -- A Summary or a Community inserted: its token rows, from its text. It
-    -- is read under the caller's claims, as a Version is below.
-    if tg_table_name in ('summary', 'community') then
-      for t in select distinct c.tenant_id from changed c loop
-        v_rows := array(select c.id from changed c where c.tenant_id = t);
-        if tg_table_name = 'summary' and exists (
-             select from unnest(v_rows) x(id)
-             where not exists (select from gnomon.summary s
-                               where s.tenant_id = t and s.id = x.id))
-           or tg_table_name = 'community' and exists (
-             select from unnest(v_rows) x(id)
-             where not exists (select from gnomon.community k
-                               where k.tenant_id = t and k.id = x.id)) then
-          raise exception using errcode = 'insufficient_privilege',
-            message = 'a Summary or Community is indexed for Search under the claims of a '
-              'caller who can see it, and these claims do not show it';
-        end if;
-        insert into gnomon.derived_search_token
-            (tenant_id, scope, token, summary_id, community_id, tf, dl)
-          select * from gnomon.derived_text_tokens(t, tg_table_name, v_rows);
-      end loop;
-      return null;
-    end if;
-
-    -- A Version inserted, a Sentence stored, or a Version an Erasure
-    -- reopened: their token rows, from their text. The function reads them
-    -- under the caller's claims, so it refuses a Version they do not let it
+    -- A Version, Summary or Community inserted, a Sentence stored, or a
+    -- Version an Erasure reopened: its search text. The function reads the
+    -- source under the caller's claims, so it refuses one they do not let it
     -- see rather than index nothing.
     for t in select distinct c.tenant_id from changed c loop
       if tg_table_name = 'sentence' then
-        v_versions := array(select c.version_id from changed c where c.tenant_id = t);
+        v_source := 'version';
+        v_ids := array(select c.version_id from changed c where c.tenant_id = t);
       else
-        v_versions := array(select c.id from changed c where c.tenant_id = t);
+        v_source := tg_table_name;
+        v_ids := array(select c.id from changed c where c.tenant_id = t);
       end if;
-      if exists (select from unnest(v_versions) x(id)
-                 where not exists (select from gnomon.version v
-                                   where v.tenant_id = t and v.id = x.id)) then
+      perform gnomon.index_search_text(t, v_source, v_ids, tg_table_name = 'sentence');
+      if exists (select from unnest(v_ids) x(id)
+                 left join lateral (
+                   select true as indexed from gnomon.search_text y
+                   where y.tenant_id = t and y.id = x.id
+                   offset 0
+                 ) s on true
+                 where s.indexed is null) then
         raise exception using errcode = 'insufficient_privilege',
-          message = 'a Version is indexed for Search under the claims of a caller who can '
-            'see it, and these claims do not show it';
-      end if;
-      perform gnomon.index_search_text(t, v_versions, tg_table_name = 'sentence');
-      -- A Sentence stored or replaced: each of its Versions' quantized rows
-      -- of a text the Version no longer has, neither its values nor its
-      -- Sentence, and the full vector of that text unless a quantized row
-      -- or a name row of the Scope still uses it. Only rows of the stored
-      -- Sentences' own Tenant and Scope are touched.
-      if tg_table_name = 'sentence' then
-        with stale as (
-          delete from gnomon.embedding_bit b
-            using changed c
-            join gnomon.version v
-              on v.tenant_id = c.tenant_id and v.scope = c.scope and v.id = c.version_id
-            where c.tenant_id = t
-              and b.tenant_id = c.tenant_id and b.scope = c.scope and b.version_id = c.version_id
-              and b.text_hash <> v.text_hash
-              and b.text_hash <> gnomon.sentence_text_hash(c.sentence)
-            returning b.scope, b.text_hash
-        )
-        select coalesce(pg_catalog.array_agg(x.scope), '{}'),
-               coalesce(pg_catalog.array_agg(x.text_hash), '{}')
-          into v_scopes, v_hashes
-          from (select distinct s.scope, s.text_hash from stale s) x;
-        delete from gnomon.embedding e
-          using unnest(v_scopes, v_hashes) x(scope, text_hash)
-          where e.tenant_id = t and e.scope = x.scope and e.text_hash = x.text_hash
-            and not exists (select from gnomon.embedding_bit b
-                            where b.tenant_id = e.tenant_id and b.scope = e.scope
-                              and b.text_hash = e.text_hash)
-            and not exists (select from gnomon.node_name n
-                            where n.tenant_id = e.tenant_id and n.scope = e.scope
-                              and n.embedded_hash = e.text_hash);
+          message = pg_catalog.format(
+            'a %s is indexed for Search under the claims of a caller who can see it, and '
+            'these claims do not show it', pg_catalog.initcap(v_source));
       end if;
     end loop;
     return null;
@@ -813,9 +1038,9 @@ create trigger version_index_search_text after insert on gnomon.version
   referencing new table as changed
   for each statement execute function gnomon.maintain_search_index();
 
--- Only an Erasure rewrites a Version's Recorded time so that it lacks token
--- rows: `gnomon.erase_version_text` deleted those of a Version it then
--- reopens. A caller's update closes a Version, whose rows stay.
+-- Only an Erasure leaves a Version without its search text:
+-- `gnomon.erase_version_text` deleted that of a Version it then reopens. A
+-- caller's update closes a Version, whose search text stays.
 create trigger version_reindex_search_text after update on gnomon.version
   referencing new table as changed
   for each statement when (gnomon.running_as_eraser())
@@ -826,6 +1051,14 @@ create trigger sentence_index_search_text_insert after insert on gnomon.sentence
   for each statement execute function gnomon.maintain_search_index();
 
 create trigger sentence_index_search_text_update after update on gnomon.sentence
+  referencing new table as changed
+  for each statement execute function gnomon.maintain_search_index();
+
+create trigger summary_index_search_text after insert on gnomon.summary
+  referencing new table as changed
+  for each statement execute function gnomon.maintain_search_index();
+
+create trigger community_index_search_text after insert on gnomon.community
   referencing new table as changed
   for each statement execute function gnomon.maintain_search_index();
 
@@ -844,18 +1077,41 @@ create constraint trigger search_count_delta_apply after insert on gnomon.search
   for each row when (new.token is null)
   execute function gnomon.maintain_search_index();
 
--- The full-text branch of Search: the Versions whose searchable text holds
--- a word of `p_query`, As-of the valid-at and known-at instants (a null
--- known-at reads the current belief), best first, at most `p_limit`.
+-- Once per full vector a transaction stored, at commit.
+create constraint trigger embedding_unused after insert on gnomon.embedding
+  deferrable initially deferred
+  for each row execute function gnomon.maintain_search_index();
+
+-- Once per row with bits that a foreign key deleted, at commit. A write that
+-- replaces a source of its own transaction deletes the source's rows so. The
+-- foreign key deletes as the table's owner. `gnomon_definer` and
+-- `gnomon_eraser` delete rows only in `gnomon.delete_search_texts`, which
+-- checks their full vectors itself, an Erasure's in every Scope (0005).
+create constraint trigger search_text_unused after delete on gnomon.search_text
+  deferrable initially deferred
+  for each row
+  when (old.q is not null and current_user not in ('gnomon_definer', 'gnomon_eraser'))
+  execute function gnomon.maintain_search_index();
+
+create constraint trigger node_name_unused after delete on gnomon.node_name
+  deferrable initially deferred
+  for each row
+  when (old.q is not null and current_user not in ('gnomon_definer', 'gnomon_eraser'))
+  execute function gnomon.maintain_search_index();
+
+-- The full-text branch of Search: the Versions, Summaries and Communities
+-- whose search text holds a word of `p_query`, As-of the valid-at and
+-- known-at instants (a null known-at reads the current belief), best first,
+-- at most `p_limit`, each with its rank.
 --
--- BM25 with k1 = 1.2 and b = 0.75. The number of Versions, their mean length
--- and each word's frequency are the sums of the counts of the caller's
--- allowed Scopes, which RLS selects, with the changes the caller's own
--- transaction has recorded. Every Version of those Scopes is scored from its
--- token rows, read by key one query word at a time, and the As-of instants
--- are then checked on each scored Version, best first, by a lookup by key,
--- until `p_limit` are visible, so the result is exact (see the header). Ties
--- go to the lower Version ID.
+-- BM25 with k1 = 1.2 and b = 0.75. The number of search texts, their mean
+-- length and each word's frequency are the sums of the counts of the
+-- caller's allowed Scopes, which RLS selects, with the changes the caller's
+-- own transaction has recorded. So one scale covers all three sources. Every
+-- search text of those Scopes is scored from its token rows, read by key one
+-- query word at a time, and the As-of instants are then checked on each,
+-- best first, by a lookup by key, until `p_limit` are visible, so the result
+-- is exact (see the header). Ties go to the lower ID.
 create function gnomon.search_full_text(
   p_tenant_id uuid,
   p_query text,
@@ -864,7 +1120,8 @@ create function gnomon.search_full_text(
   p_limit integer
 )
   returns table (
-    version_id uuid,
+    kind text,
+    id uuid,
     node_id uuid,
     edge_id uuid,
     scope text,
@@ -897,8 +1154,11 @@ create function gnomon.search_full_text(
           union all
           select d.versions, d.words from gnomon.search_count_delta d
           where d.tenant_id = p_tenant_id and d.token is null
+            and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
         ) x
       ),
+      -- The counts of each query word, read by key. The changes a caller can
+      -- see are its own transaction's, whose ID is part of their key.
       idf as materialized (
         select q.token,
                pg_catalog.ln(1 + (t.versions - f.versions + 0.5) / (f.versions + 0.5)) as idf
@@ -912,49 +1172,64 @@ create function gnomon.search_full_text(
             union all
             select d.versions from gnomon.search_count_delta d
             where d.tenant_id = p_tenant_id and d.token = q.token
+              and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
           ) x
+          offset 0
         ) f
         where f.versions > 0
       ),
       -- The token rows of each query word, read by key.
       scored as materialized (
-        select p.version_id,
+        select p.text_id,
                pg_catalog.sum(i.idf * p.tf * 2.2
                  / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / (t.words / t.versions)))) as score
         from idf i
         cross join totals t
         cross join lateral (
-          select x.version_id, x.tf, x.dl from gnomon.search_token x
+          select x.text_id, x.tf, x.dl from gnomon.search_token x
           where x.tenant_id = p_tenant_id and x.token = i.token
           offset 0
         ) p
-        group by p.version_id
+        group by p.text_id
+      ),
+      -- Each scored search text, best first, looked up by key and checked at
+      -- the As-of instants, until `p_limit` are visible.
+      visible as materialized (
+        select s.text_id, s.score, v.vscope, v.version_id, v.summary_id
+        from (select o.text_id, o.score from scored o order by o.score desc, o.text_id) s
+        cross join lateral (
+          select x.scope as vscope, x.version_id, x.summary_id
+          from gnomon.search_text x
+          where x.tenant_id = p_tenant_id and x.id = s.text_id
+            and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
+            and case
+                  when p_known_at is null then x.recorded_to = 'infinity'
+                  else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
+                end
+          offset 0
+        ) v
+        order by s.score desc, s.text_id
+        limit p_limit
       )
-      -- Each scored Version, best first, looked up by key and checked at the
-      -- As-of instants, until `p_limit` are visible.
-      select v.id, v.node_id, v.edge_id, v.scope, s.score,
-             pg_catalog.row_number() over (order by s.score desc, s.version_id)
-      from (select o.version_id, o.score from scored o order by o.score desc, o.version_id) s
-      cross join lateral (
-        select x.id, x.node_id, x.edge_id, x.scope from gnomon.version x
-        where x.tenant_id = p_tenant_id and x.id = s.version_id
-          and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
-          and case
-                when p_known_at is null then x.recorded_to = 'infinity'
-                else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
-              end
+      -- Then the Node or Edge of each, from its source, by key.
+      select case when r.version_id is not null then 'version'
+                  when r.summary_id is not null then 'summary'
+                  else 'community' end,
+             r.text_id, coalesce(v.node_id, y.node_id), v.edge_id, r.vscope, r.score,
+             pg_catalog.row_number() over (order by r.score desc, r.text_id)
+      from visible r
+      left join lateral (
+        select x.node_id, x.edge_id from gnomon.version x
+        where x.tenant_id = p_tenant_id and x.id = r.version_id
         offset 0
-      ) v
-      order by s.score desc, s.version_id
-      limit p_limit;
+      ) v on true
+      left join lateral (
+        select x.node_id from gnomon.summary x
+        where x.tenant_id = p_tenant_id and x.id = r.summary_id
+        offset 0
+      ) y on true
+      order by r.score desc, r.text_id;
   end
-  $$;
-
--- The hash of a Sentence's text, as a quantized row of its Version names it.
-create function gnomon.sentence_text_hash(p_sentence text) returns text
-  language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
-  as $$
-    select pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_sentence, 'UTF8')), 'hex')
   $$;
 
 -- A query or stored embedding as a vector of the embedding dimension. It
@@ -985,57 +1260,44 @@ create function gnomon.embedding_vector(p_embedding real[])
   end
   $fn$;
 
--- A quantized row as the Store derives it (see the header). It runs as
--- `gnomon_writer`, under RLS.
-create function gnomon.embedding_bit_derive() returns trigger
+-- The bits of a search text or a name row, from the stored full vector of
+-- its text in its Scope, by one lookup by key, whatever the statement
+-- supplied. A row written with no full vector stored has none. An update of
+-- its bits with none stored is refused: `gnomon.store_embedding` stores the
+-- vector or finds it stored first, so another transaction has deleted it
+-- since, and the call can run again. It runs as whoever writes the row.
+create function gnomon.derive_bits() returns trigger
   language plpgsql security invoker set search_path from current
   as $fn$
-  declare
-    v record;
   begin
-    select x.valid_from, x.valid_to, x.recorded_from, x.recorded_to, x.text_hash into v
-      from gnomon.version x
-      where x.tenant_id = new.tenant_id and x.scope = new.scope and x.id = new.version_id;
-    if not found then
-      raise exception using errcode = 'GNW01',
-        message = pg_catalog.format('Version %s is not visible to the caller in Scope %s',
-                                    new.version_id, new.scope);
-    end if;
-    if new.text_hash is distinct from v.text_hash
-       and not exists (select from gnomon.sentence s
-                       where s.tenant_id = new.tenant_id and s.scope = new.scope
-                         and s.version_id = new.version_id
-                         and gnomon.sentence_text_hash(s.sentence) = new.text_hash) then
-      raise exception using errcode = 'GNW01',
-        message = pg_catalog.format(
-          'an embedding of Version %s is of its text or its Sentence, and %s is the hash of neither',
-          new.version_id, new.text_hash);
-    end if;
-    select binary_quantize(e.embedding) into new.q
-      from gnomon.embedding e
-      where e.tenant_id = new.tenant_id and e.scope = new.scope and e.text_hash = new.text_hash;
-    if not found then
-      raise exception using errcode = 'GNW01',
+    new.q := (select binary_quantize(e.embedding)
+              from gnomon.embedding e
+              where e.tenant_id = new.tenant_id and e.scope = new.scope
+                and e.text_hash = new.text_hash);
+    if new.q is null and tg_op = 'UPDATE' then
+      raise exception using errcode = 'serialization_failure',
         message = pg_catalog.format('no embedding of the text %s is stored in Scope %s',
                                     new.text_hash, new.scope);
     end if;
-    new.valid_from := v.valid_from;
-    new.valid_to := v.valid_to;
-    new.recorded_from := v.recorded_from;
-    new.recorded_to := v.recorded_to;
     return new;
   end
   $fn$;
 
--- Stores the embedding of Version `p_version_id`'s text, whose hash is
--- `p_text_hash`: the Version's `text_hash`, or, for an Edge Version, its
--- Sentence's `gnomon.sentence_text_hash`. The full vector is stored once
--- per text in the Version's Scope: when one is stored already, it stays and
--- `p_embedding` is not used. The Version's quantized row is written, or
--- moved to this text.
+create trigger search_text_derive_bits before insert or update of q on gnomon.search_text
+  for each row execute function gnomon.derive_bits();
+
+create trigger node_name_derive_bits before insert or update of q on gnomon.node_name
+  for each row execute function gnomon.derive_bits();
+
+-- Stores the embedding of the text whose hash is `p_text_hash` in Scope
+-- `p_scope`, and attaches it to every search text and name row of the Scope
+-- with that hash, closed ones too. When a full vector of the text is stored
+-- already, it stays, `p_embedding` is not used, and any row without its bits
+-- gets them. A hash that no search text and no name row of the Scope has is
+-- refused. It runs as `gnomon_writer`, under its policies (ADR-0009).
 create function gnomon.store_embedding(
   p_tenant_id uuid,
-  p_version_id uuid,
+  p_scope text,
   p_text_hash text,
   p_embedding real[]
 )
@@ -1044,30 +1306,45 @@ create function gnomon.store_embedding(
   as $fn$
   declare
     v_vector vector := gnomon.embedding_vector(p_embedding);
-    v_scope text;
   begin
-    select x.scope into v_scope
-      from gnomon.version x where x.tenant_id = p_tenant_id and x.id = p_version_id;
-    if not found then
+    perform gnomon.check_write_scope(p_tenant_id, p_scope);
+    if not exists (select from gnomon.search_text t
+                   where t.tenant_id = p_tenant_id and t.scope = p_scope
+                     and t.text_hash = p_text_hash and t.q is null)
+       and not exists (select from gnomon.search_text t
+                       where t.tenant_id = p_tenant_id and t.scope = p_scope
+                         and t.embedded_hash = p_text_hash)
+       and not exists (select from gnomon.node_name n
+                       where n.tenant_id = p_tenant_id and n.scope = p_scope
+                         and n.text_hash = p_text_hash and n.q is null)
+       and not exists (select from gnomon.node_name n
+                       where n.tenant_id = p_tenant_id and n.scope = p_scope
+                         and n.embedded_hash = p_text_hash) then
       raise exception using errcode = 'GNW01',
-        message = pg_catalog.format('Version %s is not visible to the caller', p_version_id);
+        message = pg_catalog.format('no text of Scope %s has the hash %s', p_scope, p_text_hash);
     end if;
-    perform gnomon.refuse_read_only_scope(v_scope);
     insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
-      values (p_tenant_id, v_scope, p_text_hash, v_vector)
+      values (p_tenant_id, p_scope, p_text_hash, v_vector)
       on conflict (tenant_id, scope, text_hash) do nothing;
-    insert into gnomon.embedding_bit as b (tenant_id, scope, version_id, text_hash)
-      values (p_tenant_id, v_scope, p_version_id, p_text_hash)
-      on conflict (tenant_id, scope, version_id)
-        do update set text_hash = excluded.text_hash
-        where b.text_hash <> excluded.text_hash;
+    -- The trigger sets the bits from the stored full vector.
+    update gnomon.search_text t set q = null
+      where t.tenant_id = p_tenant_id and t.scope = p_scope and t.text_hash = p_text_hash
+        and t.q is null;
+    update gnomon.node_name n set q = null
+      where n.tenant_id = p_tenant_id and n.scope = p_scope and n.text_hash = p_text_hash
+        and n.q is null;
   end
   $fn$;
 
--- The vector branch of Search: the Versions nearest `p_query` by cosine
--- distance at full precision, As-of the valid-at and known-at instants (a
--- null known-at reads the current belief), nearest first, at most `p_limit`.
--- Ties go to the lower Version ID. See the header for the plan.
+-- The vector branch of Search: the Versions, Summaries and Communities
+-- nearest `p_query` by cosine distance at full precision, As-of the valid-at
+-- and known-at instants (a null known-at reads the current belief), nearest
+-- first, at most `p_limit`, each with its rank. A null `p_query` finds
+-- nothing. Ties go to the lower ID. One pool of candidates covers all three
+-- sources. See the header for the plan. It runs with sequential and bitmap
+-- scans off, so the bit scan reads the covering index and not the wider
+-- table, and with JIT off, because those settings reach the helper functions
+-- it calls too.
 create function gnomon.search_vector(
   p_tenant_id uuid,
   p_query real[],
@@ -1076,7 +1353,8 @@ create function gnomon.search_vector(
   p_limit integer
 )
   returns table (
-    version_id uuid,
+    kind text,
+    id uuid,
     node_id uuid,
     edge_id uuid,
     scope text,
@@ -1084,6 +1362,7 @@ create function gnomon.search_vector(
     rank bigint
   )
   language plpgsql stable security invoker set search_path from current
+  set enable_seqscan = off set enable_bitmapscan = off set jit = off
   as $fn$
   declare
     v_query vector;
@@ -1097,80 +1376,66 @@ create function gnomon.search_vector(
       raise exception using errcode = 'invalid_parameter_value',
         message = 'a Search needs a valid-at instant';
     end if;
+    if p_query is null then
+      return;
+    end if;
     v_query := gnomon.embedding_vector(p_query);
     v_bits := binary_quantize(v_query);
     return query
       with candidates as materialized (
-        select b.version_id as vid, b.scope as vscope, b.text_hash as vhash
-        from gnomon.embedding_bit b
-        where b.tenant_id = p_tenant_id
-          and b.valid_from <= p_valid_at and p_valid_at < b.valid_to
+        select t.id as tid, t.scope as tscope, t.text_hash as thash
+        from gnomon.search_text t
+        where t.tenant_id = p_tenant_id and t.q is not null
+          and t.valid_from <= p_valid_at and p_valid_at < t.valid_to
           and case
-                when p_known_at is null then b.recorded_to = 'infinity'
-                else b.recorded_from <= p_known_at and p_known_at < b.recorded_to
+                when p_known_at is null then t.recorded_to = 'infinity'
+                else t.recorded_from <= p_known_at and p_known_at < t.recorded_to
               end
-        order by b.q <~> v_bits, b.version_id
+        order by t.q <~> v_bits, t.id
         limit greatest(400, p_limit)
       ),
       reranked as materialized (
-        select c.vid, c.vscope,
-               (f.embedding <=> v_query)::double precision as dist
+        select c.tid, c.tscope, (f.embedding <=> v_query)::double precision as dist
         from candidates c
         -- The pin: one primary-key probe per candidate (see the header).
         cross join lateral (
           select e.embedding from gnomon.embedding e
-          where e.tenant_id = p_tenant_id and e.scope = c.vscope and e.text_hash = c.vhash
+          where e.tenant_id = p_tenant_id and e.scope = c.tscope and e.text_hash = c.thash
           limit 1
         ) f
-        order by 3, c.vid
+        order by 3, c.tid
         limit p_limit
       )
-      select r.vid, x.node_id, x.edge_id, r.vscope, r.dist,
-             pg_catalog.row_number() over (order by r.dist, r.vid)
+      -- Then what each is, and its Node or Edge from its source, by key.
+      select case when s.version_id is not null then 'version'
+                  when s.summary_id is not null then 'summary'
+                  else 'community' end,
+             r.tid, coalesce(v.node_id, y.node_id), v.edge_id, r.tscope, r.dist,
+             pg_catalog.row_number() over (order by r.dist, r.tid)
       from reranked r
       cross join lateral (
-        select y.node_id, y.edge_id from gnomon.version y
-        where y.tenant_id = p_tenant_id and y.scope = r.vscope and y.id = r.vid
-        limit 1
-      ) x
-      order by r.dist, r.vid;
+        select x.version_id, x.summary_id from gnomon.search_text x
+        where x.tenant_id = p_tenant_id and x.scope = r.tscope and x.id = r.tid
+        offset 0
+      ) s
+      left join lateral (
+        select x.node_id, x.edge_id from gnomon.version x
+        where x.tenant_id = p_tenant_id and x.id = s.version_id
+        offset 0
+      ) v on true
+      left join lateral (
+        select x.node_id from gnomon.summary x
+        where x.tenant_id = p_tenant_id and x.id = s.summary_id
+        offset 0
+      ) y on true
+      order by r.dist, r.tid;
   end
   $fn$;
-create trigger embedding_bit_derive before insert or update of text_hash, q, valid_from,
-  valid_to, recorded_from on gnomon.embedding_bit
-  for each row execute function gnomon.embedding_bit_derive();
-
--- The check at commit that every full vector the transaction stored is
--- used, by a quantized row or by a name row with bits.
-create function gnomon.embedding_check_used() returns trigger
-  language plpgsql security invoker set search_path = pg_catalog, pg_temp
-  as $$
-  begin
-    if exists (select from gnomon.embedding e
-               where e.tenant_id = new.tenant_id and e.scope = new.scope
-                 and e.text_hash = new.text_hash)
-       and not exists (select from gnomon.embedding_bit b
-                       where b.tenant_id = new.tenant_id and b.scope = new.scope
-                         and b.text_hash = new.text_hash)
-       and not exists (select from gnomon.node_name n
-                       where n.tenant_id = new.tenant_id and n.scope = new.scope
-                         and n.text_hash = new.text_hash and n.q is not null) then
-      raise exception using errcode = 'GNW01',
-        message = pg_catalog.format(
-          'an embedding of the text %s is stored for a Version, and no Version''s embedding uses it',
-          new.text_hash);
-    end if;
-    return null;
-  end
-  $$;
-
-create constraint trigger embedding_check_used after insert on gnomon.embedding
-  deferrable initially deferred
-  for each row execute function gnomon.embedding_check_used();
 
 -- The name rows of these Versions, from their text as it stands now: the
 -- `name` and each of the `aliases` of each Node Version, once per distinct
--- text, the name before an Alias with the same text.
+-- text, the name before an Alias with the same text. A name that is empty
+-- or only white space has no row.
 create function gnomon.node_names(p_tenant_id uuid, p_versions uuid[])
   returns table (
     tenant_id uuid,
@@ -1199,9 +1464,9 @@ create function gnomon.node_names(p_tenant_id uuid, p_versions uuid[])
              case when pg_catalog.jsonb_typeof(v.props -> 'aliases') = 'array'
                   then v.props -> 'aliases' else '[]'::jsonb end) a(name)
     ) x
-    cross join lateral (select gnomon.sentence_text_hash(x.name) as text_hash) h
+    cross join lateral (select gnomon.text_hash(x.name) as text_hash) h
     where v.tenant_id = p_tenant_id and v.id = any(p_versions) and v.node_id is not null
-      and x.name <> ''
+      and x.name ~ '[^[:space:]]'
     order by v.id, h.text_hash, x.alias
   $$;
 
@@ -1270,17 +1535,18 @@ create function gnomon.resolve_full_text(
       ) f
       where f.versions > 0
     ),
-    -- The Versions whose searchable text holds a word of the mention.
+    -- The search texts that hold a word of the mention.
     hits as materialized (
-      select distinct p.scope, p.version_id
+      select distinct p.scope, p.text_id
       from idf i
       cross join lateral (
-        select x.scope, x.version_id from gnomon.search_token x
+        select x.scope, x.text_id from gnomon.search_token x
         where x.tenant_id = p_tenant_id and x.token = i.token
         offset 0
       ) p
     ),
-    -- Their current names and Aliases, read by key. `offset 0` keeps the
+    -- The current names and Aliases of those that are of Node Versions, read
+    -- by key. `offset 0` keeps the
     -- planner from turning the probe into a join that scans every name row
     -- (ADR-0010: under RLS it estimates one row for every scan).
     names as materialized (
@@ -1290,7 +1556,7 @@ create function gnomon.resolve_full_text(
         select x.node_id, x.scope, x.version_id, x.name, x.alias,
                pg_catalog.to_tsvector('simple'::pg_catalog.regconfig, x.name) as words
         from gnomon.node_name x
-        where x.tenant_id = p_tenant_id and x.scope = h.scope and x.version_id = h.version_id
+        where x.tenant_id = p_tenant_id and x.scope = h.scope and x.version_id = h.text_id
           and x.recorded_to = 'infinity'
           and (p_valid_at is null or (x.valid_from <= p_valid_at and p_valid_at < x.valid_to))
         offset 0
@@ -1322,69 +1588,6 @@ create function gnomon.resolve_full_text(
     order by b.score desc, b.node_id
     limit p_limit
   $$;
-
--- A name row's bits, from the stored full vector of its text in its Scope.
--- A row written with no full vector stored has none, and an update of its
--- bits with none stored is refused. It runs as whoever writes the row.
-create function gnomon.node_name_derive() returns trigger
-  language plpgsql security invoker set search_path from current
-  as $fn$
-  begin
-    new.q := (select binary_quantize(e.embedding)
-              from gnomon.embedding e
-              where e.tenant_id = new.tenant_id and e.scope = new.scope
-                and e.text_hash = new.text_hash);
-    if new.q is null and tg_op = 'UPDATE' then
-      raise exception using errcode = 'GNW01',
-        message = pg_catalog.format('no embedding of the name %s is stored in Scope %s',
-                                    new.text_hash, new.scope);
-    end if;
-    return new;
-  end
-  $fn$;
-
--- Stores the embedding of `p_name`, a current name or Alias of Node
--- `p_node_id`, in the Node's Scope (see the header). When a full vector of
--- that text is stored already, it stays and `p_embedding` is not used.
--- Every current name row of the Scope with that text gets its bits.
-create function gnomon.store_name_embedding(
-  p_tenant_id uuid,
-  p_node_id uuid,
-  p_name text,
-  p_embedding real[]
-)
-  returns void
-  language plpgsql volatile security definer set search_path from current
-  as $fn$
-  declare
-    v_vector vector := gnomon.embedding_vector(p_embedding);
-    v_hash text := gnomon.sentence_text_hash(p_name);
-    v_scope text;
-  begin
-    select x.scope into v_scope
-      from gnomon.node x where x.tenant_id = p_tenant_id and x.id = p_node_id;
-    if not found then
-      raise exception using errcode = 'GNW01',
-        message = pg_catalog.format('Node %s is not visible to the caller', p_node_id);
-    end if;
-    perform gnomon.refuse_read_only_scope(v_scope);
-    if not exists (select from gnomon.node_name n
-                   where n.tenant_id = p_tenant_id and n.scope = v_scope
-                     and n.text_hash = v_hash and n.node_id = p_node_id
-                     and n.recorded_to = 'infinity') then
-      raise exception using errcode = 'GNW01',
-        message = pg_catalog.format('Node %s has no current name or Alias %L',
-                                    p_node_id, p_name);
-    end if;
-    insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
-      values (p_tenant_id, v_scope, v_hash, v_vector)
-      on conflict (tenant_id, scope, text_hash) do nothing;
-    -- The trigger sets the bits from the stored full vector.
-    update gnomon.node_name n set q = null
-      where n.tenant_id = p_tenant_id and n.scope = v_scope and n.text_hash = v_hash
-        and n.recorded_to = 'infinity' and n.q is null;
-  end
-  $fn$;
 
 -- The vector half of Resolution: the Nodes whose current names and Aliases
 -- have stored embeddings nearest `p_embedding` by cosine distance at full
@@ -1461,9 +1664,6 @@ create function gnomon.resolve_vector(
       limit p_limit;
   end
   $fn$;
-create trigger node_name_derive before insert or update of q on gnomon.node_name
-  for each row execute function gnomon.node_name_derive();
-
 -- Resolution: the Nodes whose current names and Aliases match `p_mention`,
 -- fused from the full-text and vector halves by reciprocal rank fusion with
 -- k = 60, as prototype 5 fused Search, best first, at most `p_limit`. Each
@@ -1536,409 +1736,6 @@ create function gnomon.resolve(
              f.v_version, f.v_name, f.v_alias, f.v_distance, f.v_rank
       from fused f
       order by f.score desc, f.node_id
-      limit p_limit;
-  end
-  $$;
-
--- The token rows of these Summaries or Communities, from their text. Each
--- row has its Summary's or Community's Tenant and Scope.
-create function gnomon.derived_text_tokens(p_tenant_id uuid, p_table text, p_ids uuid[])
-  returns table (
-    tenant_id uuid,
-    scope text,
-    token text,
-    summary_id uuid,
-    community_id uuid,
-    tf integer,
-    dl integer
-  )
-  language sql stable security invoker set search_path = pg_catalog, pg_temp
-  as $$
-    select d.tenant_id, d.scope, t.lexeme, d.summary_id, d.community_id,
-           pg_catalog.cardinality(t.positions),
-           (pg_catalog.sum(pg_catalog.cardinality(t.positions)) over (partition by d.id))::integer
-    from (
-      select s.tenant_id, s.scope, s.id, s.id as summary_id, null::uuid as community_id,
-             pg_catalog.to_tsvector('simple'::pg_catalog.regconfig, s.content) as words
-      from gnomon.summary s
-      where p_table = 'summary' and s.tenant_id = p_tenant_id and s.id = any(p_ids)
-      union all
-      select c.tenant_id, c.scope, c.id, null, c.id,
-             pg_catalog.to_tsvector('simple'::pg_catalog.regconfig, c.content)
-      from gnomon.community c
-      where p_table = 'community' and c.tenant_id = p_tenant_id and c.id = any(p_ids)
-    ) d
-    cross join lateral pg_catalog.unnest(d.words) t
-  $$;
-
-create trigger summary_index_search_text after insert on gnomon.summary
-  referencing new table as changed
-  for each statement execute function gnomon.maintain_search_index();
-
-create trigger community_index_search_text after insert on gnomon.community
-  referencing new table as changed
-  for each statement execute function gnomon.maintain_search_index();
-
-create trigger derived_search_token_count_inserted after insert on gnomon.derived_search_token
-  referencing new table as changed
-  for each statement execute function gnomon.maintain_search_index();
-
-create trigger derived_search_token_count_deleted after delete on gnomon.derived_search_token
-  referencing old table as changed
-  for each statement execute function gnomon.maintain_search_index();
-
--- The words of `p_query`, each with its BM25 inverse document frequency,
--- and the mean length of a text, from the counts of the caller's allowed
--- Scopes and the changes the caller's own transaction recorded, as
--- `gnomon.search_full_text` computes them.
-create function gnomon.search_query_words(p_tenant_id uuid, p_query text)
-  returns table (token text, idf double precision, mean_length double precision)
-  language sql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
-  as $$
-    with query as materialized (
-      select distinct w.lexeme as token
-      from pg_catalog.unnest(pg_catalog.to_tsvector(
-             'simple'::pg_catalog.regconfig, coalesce(p_query, ''))) w
-    ),
-    totals as materialized (
-      select pg_catalog.sum(x.versions)::float8 as versions,
-             pg_catalog.sum(x.words)::float8 as words
-      from (
-        select s.versions, s.words from gnomon.search_scope_length s
-        where s.tenant_id = p_tenant_id
-        union all
-        select d.versions, d.words from gnomon.search_count_delta d
-        where d.tenant_id = p_tenant_id and d.token is null
-      ) x
-    )
-    select q.token,
-           pg_catalog.ln(1 + (t.versions - f.versions + 0.5) / (f.versions + 0.5)),
-           t.words / t.versions
-    from query q
-    cross join totals t
-    cross join lateral (
-      select pg_catalog.sum(x.versions)::float8 as versions
-      from (
-        select c.versions from gnomon.search_token_frequency c
-        where c.tenant_id = p_tenant_id and c.token = q.token
-        union all
-        select d.versions from gnomon.search_count_delta d
-        where d.tenant_id = p_tenant_id and d.token = q.token
-      ) x
-    ) f
-    where f.versions > 0
-  $$;
-
--- The full-text branch over Summaries and Communities: those whose text
--- holds a word of `p_query`, visible at the As-of instants, best first by
--- BM25 with k1 = 1.2 and b = 0.75, at most `p_limit`. Every row of the
--- caller's Scopes is scored from its token rows, read by key one query word
--- at a time, and the As-of conditions are then checked on each, so the
--- result is exact. Ties go to the lower ID. The planner expects 1,000 rows
--- from `gnomon.search_query_words`, so a join of the words to the token rows
--- was left to the `analyze` sample: at 50,000 visible rows, 9 of 14 samples
--- of identical data planned a read of all 433,121 token rows, about 197 ms,
--- against about 16 ms by key (#122).
-create function gnomon.search_full_text_derived(
-  p_tenant_id uuid,
-  p_query text,
-  p_valid_at timestamptz,
-  p_known_at timestamptz,
-  p_limit integer
-)
-  returns table (
-    summary_id uuid,
-    community_id uuid,
-    node_id uuid,
-    scope text,
-    score double precision
-  )
-  language sql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
-  as $$
-    with words as materialized (
-      select * from gnomon.search_query_words(p_tenant_id, p_query)
-    ),
-    scored as materialized (
-      select p.scope, p.summary_id, p.community_id, p.derived_id,
-             pg_catalog.sum(w.idf * p.tf * 2.2
-               / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / w.mean_length))) as score
-      from words w
-      cross join lateral (
-        select x.scope, x.summary_id, x.community_id, x.derived_id, x.tf, x.dl
-        from gnomon.derived_search_token x
-        where x.tenant_id = p_tenant_id and x.token = w.token
-        offset 0
-      ) p
-      group by p.scope, p.summary_id, p.community_id, p.derived_id
-    )
-    select s.summary_id, s.community_id, h.node_id, s.scope, s.score
-    from scored s
-    -- One probe by key of the row each scored text belongs to.
-    cross join lateral (
-      select x.node_id, x.as_of_valid, x.recorded_from, x.recorded_to
-      from gnomon.summary x
-      where s.summary_id is not null
-        and x.tenant_id = p_tenant_id and x.scope = s.scope and x.id = s.summary_id
-      union all
-      select null::uuid, x.as_of_valid, x.recorded_from, x.recorded_to
-      from gnomon.community x
-      where s.community_id is not null
-        and x.tenant_id = p_tenant_id and x.scope = s.scope and x.id = s.community_id
-      limit 1
-    ) h
-    where h.as_of_valid <= p_valid_at
-      and case
-            when p_known_at is null then h.recorded_to = 'infinity'
-            else h.recorded_from <= p_known_at and h.recorded_to > p_known_at
-          end
-    order by s.score desc, s.derived_id
-    limit p_limit
-  $$;
-
--- The full-text branch of Search: the Versions, Summaries and Communities
--- whose text holds a word of `p_query`, best first, at most `p_limit`, each
--- with its rank. One BM25 scale covers all three (see the header). Ties go
--- to the lower ID.
-create function gnomon.search_full_text_branch(
-  p_tenant_id uuid,
-  p_query text,
-  p_valid_at timestamptz,
-  p_known_at timestamptz,
-  p_limit integer
-)
-  returns table (
-    kind text,
-    id uuid,
-    node_id uuid,
-    edge_id uuid,
-    scope text,
-    score double precision,
-    rank bigint
-  )
-  language sql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
-  as $$
-    select x.kind, x.id, x.node_id, x.edge_id, x.scope, x.score,
-           pg_catalog.row_number() over (order by x.score desc, x.id)
-    from (
-      select 'version'::text as kind, f.version_id as id, f.node_id, f.edge_id, f.scope, f.score
-      from gnomon.search_full_text(p_tenant_id, p_query, p_valid_at, p_known_at, p_limit) f
-      union all
-      select case when d.summary_id is not null then 'summary' else 'community' end,
-             coalesce(d.summary_id, d.community_id), d.node_id, null::uuid, d.scope, d.score
-      from gnomon.search_full_text_derived(p_tenant_id, p_query, p_valid_at, p_known_at,
-                                           p_limit) d
-    ) x
-    order by x.score desc, x.id
-    limit p_limit
-  $$;
-
--- An embedding row as the Store derives it: of a Summary or Community the
--- caller can see in that Scope, with its bits and the row's time columns,
--- whatever the insert supplied. It runs as `gnomon_writer`, under RLS.
-create function gnomon.derived_embedding_derive() returns trigger
-  language plpgsql security invoker set search_path from current
-  as $fn$
-  declare
-    r record;
-  begin
-    if new.summary_id is not null then
-      select s.as_of_valid, s.recorded_from, s.recorded_to into r
-        from gnomon.summary s
-        where s.tenant_id = new.tenant_id and s.scope = new.scope and s.id = new.summary_id;
-    else
-      select c.as_of_valid, c.recorded_from, c.recorded_to into r
-        from gnomon.community c
-        where c.tenant_id = new.tenant_id and c.scope = new.scope and c.id = new.community_id;
-    end if;
-    if not found then
-      raise exception using errcode = 'GNW01',
-        message = pg_catalog.format('%s %s is not visible to the caller in Scope %s',
-                                    case when new.summary_id is not null then 'Summary'
-                                         else 'Community' end,
-                                    coalesce(new.summary_id, new.community_id), new.scope);
-    end if;
-    new.q := binary_quantize(new.embedding);
-    new.as_of_valid := r.as_of_valid;
-    new.recorded_from := r.recorded_from;
-    new.recorded_to := r.recorded_to;
-    return new;
-  end
-  $fn$;
-
--- Stores the embedding of a Summary's or a Community's text, after the write
--- that made it committed. `p_table` is 'summary' or 'community'. The call's
--- Tenant and the row's Scope are the caller's. A row's text never changes,
--- so its first embedding stays, and a second call does not use
--- `p_embedding`.
-create function gnomon.store_derived_embedding(
-  p_tenant_id uuid,
-  p_table text,
-  p_id uuid,
-  p_embedding real[]
-)
-  returns void
-  language plpgsql volatile security invoker set search_path from current
-  as $fn$
-  declare
-    v_vector vector := gnomon.embedding_vector(p_embedding);
-    v_scope text;
-  begin
-    if p_table = 'summary' then
-      select s.scope into v_scope from gnomon.summary s
-        where s.tenant_id = p_tenant_id and s.id = p_id;
-    elsif p_table = 'community' then
-      select c.scope into v_scope from gnomon.community c
-        where c.tenant_id = p_tenant_id and c.id = p_id;
-    else
-      raise exception using errcode = 'invalid_parameter_value',
-        message = pg_catalog.format('a Summary or Community is embedded, not a %s', p_table);
-    end if;
-    if v_scope is null then
-      raise exception using errcode = 'GNW01',
-        message = pg_catalog.format('%s %s is not visible to the caller',
-                                    case when p_table = 'summary' then 'Summary'
-                                         else 'Community' end, p_id);
-    end if;
-    perform gnomon.check_write_scope(p_tenant_id, v_scope);
-    insert into gnomon.derived_embedding (tenant_id, scope, summary_id, community_id, embedding,
-                                          q, as_of_valid, recorded_from, recorded_to)
-      values (p_tenant_id, v_scope,
-              case when p_table = 'summary' then p_id end,
-              case when p_table = 'community' then p_id end,
-              v_vector,
-              -- The trigger sets these four from the stored row.
-              binary_quantize(v_vector),
-              '-infinity', '-infinity', 'infinity')
-      on conflict (tenant_id, scope, derived_id) do nothing;
-  end
-  $fn$;
-create function gnomon.store_summary_embedding(
-  p_tenant_id uuid,
-  p_summary_id uuid,
-  p_embedding real[]
-)
-  returns void
-  language sql volatile security definer set search_path = pg_catalog, pg_temp
-  as $fn$
-    select gnomon.store_derived_embedding(p_tenant_id, 'summary', p_summary_id, p_embedding)
-  $fn$;
-
-create function gnomon.store_community_embedding(
-  p_tenant_id uuid,
-  p_community_id uuid,
-  p_embedding real[]
-)
-  returns void
-  language sql volatile security definer set search_path = pg_catalog, pg_temp
-  as $fn$
-    select gnomon.store_derived_embedding(p_tenant_id, 'community', p_community_id, p_embedding)
-  $fn$;
-
--- The vector branch over Summaries and Communities: those nearest `p_query`
--- by cosine distance at full precision, visible at the As-of instants,
--- nearest first, at most `p_limit`. Ties go to the lower ID. The plan is
--- the vector branch's: the 400 nearest by bits over the covering index, then
--- one pinned primary-key probe per candidate.
-create function gnomon.search_vector_derived(
-  p_tenant_id uuid,
-  p_query real[],
-  p_valid_at timestamptz,
-  p_known_at timestamptz,
-  p_limit integer
-)
-  returns table (
-    summary_id uuid,
-    community_id uuid,
-    node_id uuid,
-    scope text,
-    distance double precision
-  )
-  language plpgsql stable security invoker set search_path from current
-  as $fn$
-  declare
-    v_query vector := gnomon.embedding_vector(p_query);
-    v_bits bit varying :=
-      binary_quantize(v_query);
-  begin
-    return query
-      with candidates as materialized (
-        select b.scope as cscope, b.derived_id as cid, b.summary_id as csummary,
-               b.community_id as ccommunity
-        from gnomon.derived_embedding b
-        where b.tenant_id = p_tenant_id and b.as_of_valid <= p_valid_at
-          and case
-                when p_known_at is null then b.recorded_to = 'infinity'
-                else b.recorded_from <= p_known_at and p_known_at < b.recorded_to
-              end
-        order by b.q <~> v_bits, b.derived_id
-        limit greatest(400, p_limit)
-      ),
-      reranked as materialized (
-        select c.cscope, c.cid, c.csummary, c.ccommunity,
-               (f.embedding <=> v_query)::double precision as dist
-        from candidates c
-        -- The pin: one primary-key probe per candidate (see the header).
-        cross join lateral (
-          select e.embedding from gnomon.derived_embedding e
-          where e.tenant_id = p_tenant_id and e.scope = c.cscope and e.derived_id = c.cid
-          limit 1
-        ) f
-        order by 5, c.cid
-        limit p_limit
-      )
-      select r.csummary, r.ccommunity, s.node_id, r.cscope, r.dist
-      from reranked r
-      left join lateral (
-        select x.node_id from gnomon.summary x
-        where x.tenant_id = p_tenant_id and x.scope = r.cscope and x.id = r.csummary
-        limit 1
-      ) s on true
-      order by r.dist, r.cid;
-  end
-  $fn$;
-create trigger derived_embedding_derive before insert on gnomon.derived_embedding
-  for each row execute function gnomon.derived_embedding_derive();
-
--- The vector branch of Search: the Versions, Summaries and Communities
--- nearest `p_embedding`, nearest first, at most `p_limit`, each with its
--- rank. A null embedding finds nothing. Ties go to the lower ID.
-create function gnomon.search_vector_branch(
-  p_tenant_id uuid,
-  p_embedding real[],
-  p_valid_at timestamptz,
-  p_known_at timestamptz,
-  p_limit integer
-)
-  returns table (
-    kind text,
-    id uuid,
-    node_id uuid,
-    edge_id uuid,
-    scope text,
-    distance double precision,
-    rank bigint
-  )
-  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
-  as $$
-  begin
-    if p_embedding is null then
-      return;
-    end if;
-    return query
-      select x.kind, x.id, x.node_id, x.edge_id, x.scope, x.distance,
-             pg_catalog.row_number() over (order by x.distance, x.id)
-      from (
-        select 'version'::text as kind, v.version_id as id, v.node_id, v.edge_id, v.scope,
-               v.distance
-        from gnomon.search_vector(p_tenant_id, p_embedding, p_valid_at, p_known_at, p_limit) v
-        union all
-        select case when d.summary_id is not null then 'summary' else 'community' end,
-               coalesce(d.summary_id, d.community_id), d.node_id, null::uuid, d.scope,
-               d.distance
-        from gnomon.search_vector_derived(p_tenant_id, p_embedding, p_valid_at, p_known_at,
-                                          p_limit) d
-      ) x
-      order by x.distance, x.id
       limit p_limit;
   end
   $$;
@@ -2304,12 +2101,10 @@ create function gnomon.search(
     n := greatest(100, p_limit);
     return query
       with vec as materialized (
-        select * from gnomon.search_vector_branch(p_tenant_id, p_embedding, p_valid_at,
-                                                  p_known_at, n)
+        select * from gnomon.search_vector(p_tenant_id, p_embedding, p_valid_at, p_known_at, n)
       ),
       ft as materialized (
-        select * from gnomon.search_full_text_branch(p_tenant_id, p_query, p_valid_at,
-                                                     p_known_at, n)
+        select * from gnomon.search_full_text(p_tenant_id, p_query, p_valid_at, p_known_at, n)
       ),
       -- The seeds the caller named, or the ten Nodes the vector and
       -- full-text branches rank best together.
@@ -2441,6 +2236,7 @@ create function gnomon.store_sentence(
   as $$
   declare
     v_scope text;
+    v_edge uuid;
   begin
     if p_sentence is null or p_sentence !~ '[^[:space:]]' then
       raise exception using errcode = 'invalid_parameter_value',
@@ -2450,9 +2246,19 @@ create function gnomon.store_sentence(
       raise exception using errcode = 'insufficient_privilege',
         message = 'a Sentence is stored only in the caller''s own Tenant';
     end if;
-    select v.scope into v_scope
+    -- The Edge's lock, as every write to the Edge takes it, and then the
+    -- Version again. A write or an Erasure of the Edge that held the lock
+    -- may have closed or erased it. Without the lock, a replaced Sentence
+    -- and a write that closes the Version can each wait for the other (#86).
+    select v.edge_id into v_edge
       from gnomon.version v
       where v.tenant_id = p_tenant_id and v.id = p_version_id and v.edge_id is not null;
+    if found then
+      perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_edge));
+      select v.scope into v_scope
+        from gnomon.version v
+        where v.tenant_id = p_tenant_id and v.id = p_version_id and v.edge_id is not null;
+    end if;
     if not found then
       raise exception using errcode = 'GNW01',
         message = pg_catalog.format(
@@ -2470,9 +2276,9 @@ create function gnomon.store_sentence(
 
 -- The gaps of Scope `p_scope` the caller sees, in the order the header
 -- gives, after the page token `(p_after_kind, p_after_id, p_after_hash)`,
--- at most `p_limit`. A null token starts at the first gap. `text_hash` is
--- the hash of the text to embed, and `search_text` that text, for a Sentence
--- or a name; both are null where they do not apply.
+-- at most `p_limit`. A null token starts at the first gap. A missing
+-- embedding has the hash of the text to embed, `text_hash`, and that text,
+-- `embed_text`, and no ID. Every other kind has an ID and neither of those.
 create function gnomon.list_gaps(
   p_tenant_id uuid,
   p_scope text,
@@ -2485,16 +2291,14 @@ create function gnomon.list_gaps(
     kind text,
     id uuid,
     text_hash text,
-    node_id uuid,
-    edge_id uuid,
-    search_text text
+    embed_text text,
+    edge_id uuid
   )
   language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
   #variable_conflict use_column
   declare
-    v_kinds constant text[] := array['sentence', 'sentence_embedding', 'node_embedding',
-      'name_embedding', 'summary_embedding', 'community_embedding', 'summary', 'community'];
+    v_kinds constant text[] := array['sentence', 'embedding', 'summary', 'community'];
     v_after integer := 0;
     v_id uuid := coalesce(p_after_id, '00000000-0000-0000-0000-000000000000');
     v_hash text := coalesce(p_after_hash, '');
@@ -2505,10 +2309,11 @@ create function gnomon.list_gaps(
     end if;
     if p_after_kind is not null or p_after_id is not null or p_after_hash is not null then
       v_after := pg_catalog.array_position(v_kinds, p_after_kind);
-      -- The kinds of an embedding of a text carry its hash, and the others
-      -- none, so a token names one gap.
-      if v_after is null or p_after_id is null
-         or (p_after_hash is null) = (v_after in (2, 3, 4)) then
+      -- A missing embedding is named by its hash alone, and every other gap
+      -- by its ID alone, so a token names one gap.
+      if v_after is null
+         or (p_after_hash is null) = (v_after = 2)
+         or (p_after_id is null) <> (v_after = 2) then
         raise exception using errcode = 'invalid_parameter_value',
           message = pg_catalog.format('%s %s %s is not a page token of the gap listing',
                                       p_after_kind, p_after_id, p_after_hash);
@@ -2523,110 +2328,102 @@ create function gnomon.list_gaps(
         message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
     end if;
     return query
-      select g.kind, g.id, nullif(g.hash, ''), g.node_id, g.edge_id, g.search_text
-      from (
-        (select 1 as ord, 'sentence'::text as kind, v.id, ''::text as hash,
-                null::uuid as node_id, v.edge_id, null::text as search_text
-         from gnomon.version v
-         where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
-           and not exists (select from gnomon.sentence s
-                           where s.tenant_id = v.tenant_id and s.scope = v.scope
-                             and s.version_id = v.id)
-           and (v_after < 1 or v_after = 1 and v.id > v_id)
-         order by v.id
-         limit p_limit)
-        union all
-        (select 2, 'sentence_embedding', v.id, h.hash, null, v.edge_id, s.sentence
-         from gnomon.version v
-         join gnomon.sentence s
-           on s.tenant_id = v.tenant_id and s.scope = v.scope and s.version_id = v.id
-         cross join lateral (select gnomon.sentence_text_hash(s.sentence) as hash) h
-         where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
-           and not exists (select from gnomon.embedding_bit b
-                           where b.tenant_id = v.tenant_id and b.scope = v.scope
-                             and b.version_id = v.id and b.text_hash = h.hash)
-           and (v_after < 2
-                or v_after = 2 and (v.id, h.hash collate "C") > (v_id, v_hash collate "C"))
-         order by v.id, h.hash collate "C"
-         limit p_limit)
-        union all
-        (select 3, 'node_embedding', v.id, v.text_hash, v.node_id, null, null
-         from gnomon.version v
-         where v.tenant_id = p_tenant_id and v.scope = p_scope and v.node_id is not null
-           and not exists (select from gnomon.embedding_bit b
-                           where b.tenant_id = v.tenant_id and b.scope = v.scope
-                             and b.version_id = v.id and b.text_hash = v.text_hash)
-           and (v_after < 3
-                or v_after = 3 and (v.id, v.text_hash collate "C") > (v_id, v_hash collate "C"))
-         order by v.id, v.text_hash collate "C"
-         limit p_limit)
-        union all
-        (select 4, 'name_embedding', n.node_id, n.text_hash, n.node_id, null,
-                pg_catalog.min(n.name)
-         from gnomon.node_name n
-         where n.tenant_id = p_tenant_id and n.scope = p_scope
-           and n.recorded_to = 'infinity' and n.q is null
-           and (v_after < 4
-                or v_after = 4 and (n.node_id, n.text_hash collate "C") > (v_id, v_hash collate "C"))
-         group by n.node_id, n.text_hash
-         order by n.node_id, n.text_hash collate "C"
-         limit p_limit)
-        union all
-        (select 5, 'summary_embedding', s.id, '', s.node_id, null, null
-         from gnomon.summary s
-         where s.tenant_id = p_tenant_id and s.scope = p_scope
-           and not exists (select from gnomon.derived_embedding d
-                           where d.tenant_id = s.tenant_id and d.scope = s.scope
-                             and d.summary_id = s.id)
-           and (v_after < 5 or v_after = 5 and s.id > v_id)
-         order by s.id
-         limit p_limit)
-        union all
-        (select 6, 'community_embedding', c.id, '', null, null, null
-         from gnomon.community c
-         where c.tenant_id = p_tenant_id and c.scope = p_scope
-           and not exists (select from gnomon.derived_embedding d
-                           where d.tenant_id = c.tenant_id and d.scope = c.scope
-                             and d.community_id = c.id)
-           and (v_after < 6 or v_after = 6 and c.id > v_id)
-         order by c.id
-         limit p_limit)
-        union all
-        (select 7, 'summary', n.id, '', n.id, null, null
-         from gnomon.node n
-         where n.tenant_id = p_tenant_id and n.scope = p_scope
-           and exists (select from gnomon.version v
-                       where v.tenant_id = n.tenant_id and v.scope = n.scope
-                         and v.node_id = n.id and v.recorded_to = 'infinity')
-           and not exists (select from gnomon.summary s
-                           where s.tenant_id = n.tenant_id and s.scope = p_scope
-                             and s.node_id = n.id and s.recorded_to = 'infinity')
-           and (v_after < 7 or v_after = 7 and n.id > v_id)
-         order by n.id
-         limit p_limit)
-        union all
-        (select 8, 'community', c.id, '', null, null, null
-         from gnomon.community c
-         where c.tenant_id = p_tenant_id and c.scope = p_scope
-           and c.recorded_to <> 'infinity'
-           and not exists (
-             select from gnomon.community r
-             where r.tenant_id = c.tenant_id and r.scope = c.scope
-               and r.recorded_from = c.recorded_to)
-           and not exists (
-             select from gnomon.community_member cm
-             join gnomon.community_member rm
-               on rm.tenant_id = cm.tenant_id and rm.scope = cm.scope and rm.node_id = cm.node_id
-             join gnomon.community r
-               on r.tenant_id = rm.tenant_id and r.scope = rm.scope and r.id = rm.community_id
-             where cm.tenant_id = c.tenant_id and cm.scope = c.scope and cm.community_id = c.id
-               and r.recorded_to = 'infinity')
-           and (v_after < 8 or v_after = 8 and c.id > v_id)
-         order by c.id
-         limit p_limit)
-      ) g
-      order by g.ord, g.id, g.hash collate "C"
-      limit p_limit;
+      with page as materialized (
+        select g.*
+        from (
+          (select 1 as ord, v.id, ''::text as hash, v.edge_id
+           from gnomon.version v
+           where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
+             and not exists (select from gnomon.sentence s
+                             where s.tenant_id = v.tenant_id and s.scope = v.scope
+                               and s.version_id = v.id)
+             and (v_after < 1 or v_after = 1 and v.id > v_id)
+           order by v.id
+           limit p_limit)
+          union all
+          (select 2, null, m.text_hash, null
+           from (
+             select t.text_hash from gnomon.search_text t
+             where t.tenant_id = p_tenant_id and t.scope = p_scope
+               and t.text_hash is not null and t.q is null
+               and (v_after < 2
+                    or v_after = 2 and t.text_hash collate "C" > v_hash collate "C")
+             union
+             select n.text_hash from gnomon.node_name n
+             where n.tenant_id = p_tenant_id and n.scope = p_scope
+               and n.recorded_to = 'infinity' and n.q is null
+               and (v_after < 2
+                    or v_after = 2 and n.text_hash collate "C" > v_hash collate "C")
+             offset 0
+           ) m
+           order by m.text_hash collate "C"
+           limit p_limit)
+          union all
+          (select 3, n.id, '', null
+           from gnomon.node n
+           where n.tenant_id = p_tenant_id and n.scope = p_scope
+             and exists (select from gnomon.version v
+                         where v.tenant_id = n.tenant_id and v.scope = n.scope
+                           and v.node_id = n.id and v.recorded_to = 'infinity')
+             and not exists (select from gnomon.summary s
+                             where s.tenant_id = n.tenant_id and s.scope = p_scope
+                               and s.node_id = n.id and s.recorded_to = 'infinity')
+             and (v_after < 3 or v_after = 3 and n.id > v_id)
+           order by n.id
+           limit p_limit)
+          union all
+          (select 4, c.id, '', null
+           from gnomon.community c
+           where c.tenant_id = p_tenant_id and c.scope = p_scope
+             and c.recorded_to <> 'infinity'
+             and not exists (
+               select from gnomon.community r
+               where r.tenant_id = c.tenant_id and r.scope = c.scope
+                 and r.recorded_from = c.recorded_to)
+             and not exists (
+               select from gnomon.community_member cm
+               join gnomon.community_member rm
+                 on rm.tenant_id = cm.tenant_id and rm.scope = cm.scope
+                and rm.node_id = cm.node_id
+               join gnomon.community r
+                 on r.tenant_id = rm.tenant_id and r.scope = rm.scope and r.id = rm.community_id
+               where cm.tenant_id = c.tenant_id and cm.scope = c.scope
+                 and cm.community_id = c.id and r.recorded_to = 'infinity')
+             and (v_after < 4 or v_after = 4 and c.id > v_id)
+           order by c.id
+           limit p_limit)
+          offset 0
+        ) g(ord, id, hash, edge_id)
+        order by g.ord, g.id, g.hash collate "C"
+        limit p_limit
+      )
+      -- The text of each missing embedding on the page, read by key from one
+      -- of the rows that have its hash: a name, or else a search text, whose
+      -- text is built again from its source.
+      select v_kinds[p.ord], p.id, nullif(p.hash, ''), coalesce(n.name, t.embed_text),
+             p.edge_id
+      from page p
+      left join lateral (
+        select x.name from gnomon.node_name x
+        where x.tenant_id = p_tenant_id and x.scope = p_scope and x.text_hash = p.hash
+          and x.q is null
+        offset 0 limit 1
+      ) n on true
+      left join lateral (
+        select b.embed_text
+        from (
+          select case when x.version_id is not null then 'version'
+                      when x.summary_id is not null then 'summary'
+                      else 'community' end as source, x.id
+          from gnomon.search_text x
+          where n.name is null and x.tenant_id = p_tenant_id and x.scope = p_scope
+            and x.text_hash = p.hash and x.q is null
+          offset 0 limit 1
+        ) s
+        cross join lateral gnomon.search_texts(p_tenant_id, s.source, array[s.id]) b
+        offset 0
+      ) t on true
+      order by p.ord, p.id, p.hash collate "C";
   end
   $$;
 

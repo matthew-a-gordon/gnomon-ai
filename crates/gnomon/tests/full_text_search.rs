@@ -5,10 +5,11 @@
 
 mod support;
 
-use gnomon::{AsOf, Caller, FullTextCandidate, KindOf, NewKind, ValidTime, Versioned};
+use gnomon::{AsOf, Caller, KindOf, NewKind, ValidTime, Versioned};
 use gnomon::{NewEdge, NewNode, Patch, Scope};
 use jiff::SignedDuration;
 use serde_json::json;
+use support::branches::{self, Found};
 use support::erasure::{SCOPE, World, assert_search_counts_match_the_token_rows, at, values};
 use support::timestamptz::Timestamptz;
 use tokio_postgres::Client;
@@ -72,14 +73,8 @@ async fn found(caller: &Caller<'_>, w: &World, query: &str, as_of: AsOf) -> Vec<
         .collect()
 }
 
-async fn candidates(
-    caller: &Caller<'_>,
-    w: &World,
-    query: &str,
-    as_of: AsOf,
-) -> Vec<FullTextCandidate> {
-    let hits = caller
-        .search_full_text(w.tenant, query, as_of, 50)
+async fn candidates(caller: &Caller<'_>, w: &World, query: &str, as_of: AsOf) -> Vec<Found> {
+    let hits = branches::full_text(caller, w.tenant, query, as_of, 50)
         .await
         .unwrap();
     for (i, c) in hits.iter().enumerate() {
@@ -105,16 +100,14 @@ async fn a_node_is_found_by_a_word_of_its_name() {
         )
         .await;
 
-    let found = w
-        .caller()
-        .search_full_text(w.tenant, "lovelace", now(), 10)
+    let found = branches::full_text(&w.caller(), w.tenant, "lovelace", now(), 10)
         .await
         .unwrap();
 
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].of, Versioned::Node(ada));
     assert_eq!(found[0].rank, 1);
-    assert!(found[0].score > 0.0);
+    assert!(found[0].value > 0.0);
 }
 
 #[tokio::test]
@@ -145,9 +138,9 @@ async fn the_score_is_bm25_over_the_scope() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].of, Versioned::Node(a));
     assert!(
-        (found[0].score - std::f64::consts::LN_2).abs() < 1e-12,
+        (found[0].value - std::f64::consts::LN_2).abs() < 1e-12,
         "score {} is not ln 2",
-        found[0].score
+        found[0].value
     );
 }
 
@@ -273,7 +266,7 @@ async fn an_edge_version_is_found_by_its_sentence_once_one_is_stored() {
 async fn words_of(admin: &Client, version: uuid::Uuid) -> Vec<String> {
     admin
         .query_typed(
-            "select token from gnomon.search_token where version_id = $1 order by 1",
+            "select token from gnomon.search_token where text_id = $1 order by 1",
             &[(&version, Type::UUID)],
         )
         .await
@@ -562,7 +555,7 @@ async fn ranking_does_not_change_when_a_scope_outside_the_callers_set_gains_the_
         .iter()
         .find(|c| c.of == Versioned::Node(alpha))
         .unwrap();
-    assert!(alpha_both.score < before[0].score);
+    assert!(alpha_both.value < before[0].value);
     assert_search_counts_match_the_token_rows(&w.db.admin().await).await;
 }
 
@@ -988,81 +981,161 @@ async fn erasing_a_words_only_text_keeps_the_count_of_a_concurrent_write() {
 // table's reads in one call, at the default settings and with nested loops
 // off, and asserts no time.
 
-#[tokio::test]
-async fn the_full_text_branch_looks_up_scored_versions_by_key_best_first_and_stops_at_the_limit() {
-    // 200 Versions hold `alpha3`, all visible and all scored alike. The
-    // lookup must take them in score order and stop at the tenth visible
-    // one, reading no other Version.
-    let w = World::new().await;
-    support::texts::load_plan_texts(&w).await;
-    let reads = support::texts::reads_of_call(
-        &w,
-        "gnomon.version",
-        "select count(*) from gnomon.search_full_text($1, 'alpha3', $2, null, 10)",
+/// The reads of `table` one full-text branch call for `query` makes under
+/// each plan setting, and how many results it returns, at a limit of 10.
+async fn branch_reads(
+    w: &World,
+    table: &str,
+    query: &str,
+) -> Vec<(&'static str, support::texts::Reads, i64)> {
+    support::texts::reads_of_call(
+        w,
+        table,
+        "select count(*) from gnomon.search_full_text($1, $2, $3, null, 10)",
         &[
             (&w.tenant.0, Type::UUID),
+            (&query, Type::TEXT),
             (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
         ],
     )
-    .await;
-    for (setting, r, found) in reads {
+    .await
+}
+
+#[tokio::test]
+async fn the_full_text_branch_looks_up_scored_texts_by_key_best_first_and_stops_at_the_limit() {
+    // 200 Versions and 200 Summaries hold `alpha3`, all visible and all
+    // scored alike. The lookup must take them in score order and stop at the
+    // tenth visible one, reading no other search text.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    for (setting, r, found) in branch_reads(&w, "gnomon.search_text", "alpha3").await {
         assert_eq!(found, 10, "with {setting:?}");
         assert_eq!(
             (r.sequential_scans, r.index_scans, r.rows_fetched),
             (0, 10, 10),
-            "with {setting:?}, the branch read gnomon.version by {r:?}, where 10 lookups by key \
-             of one row each are the plan; {} Versions are visible",
-            support::texts::PLAN_NODES
+            "with {setting:?}, the branch read gnomon.search_text by {r:?}, where 10 lookups by \
+             key of one row each are the plan; {} search texts are visible",
+            2 * support::texts::PLAN_NODES
         );
     }
 }
 
 #[tokio::test]
 async fn the_full_text_branch_reads_only_the_token_rows_of_the_query_words() {
-    // `alpha3` has 200 token rows and `beta7` 10, among 12,000.
+    // `alpha3` has 400 token rows, 200 of Versions and 200 of Summaries,
+    // `beta7` 10 of Versions and `gamma7` 10 of Summaries, among 24,000.
     let w = World::new().await;
     support::texts::load_plan_texts(&w).await;
-    let reads = support::texts::reads_of_call(
-        &w,
-        "gnomon.search_token",
-        "select count(*) from gnomon.search_full_text($1, 'alpha3 beta7', $2, null, 10)",
-        &[
-            (&w.tenant.0, Type::UUID),
-            (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
-        ],
-    )
-    .await;
-    for (setting, r, found) in reads {
+    for query in ["alpha3 beta7", "alpha3 gamma7"] {
+        for (setting, r, found) in branch_reads(&w, "gnomon.search_token", query).await {
+            assert_eq!(found, 10, "with {setting:?}");
+            assert!(
+                r.sequential_scans == 0 && r.index_entries == 410 && r.rows_fetched <= 410,
+                "with {setting:?}, the branch read gnomon.search_token for {query:?} by {r:?}, \
+                 where the 410 token rows of its two words, read by key, are the plan"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_full_text_branch_reads_the_source_of_each_result_by_key() {
+    // `beta7` is in 10 Versions and `gamma7` in 10 Summaries, so each query
+    // returns 10 results of one source. The branch must look up the source
+    // of each by key, and read no other row of that table.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    for (query, table) in [("beta7", "gnomon.version"), ("gamma7", "gnomon.summary")] {
+        for (setting, r, found) in branch_reads(&w, table, query).await {
+            assert_eq!(found, 10, "with {setting:?}");
+            assert!(
+                r.sequential_scans == 0 && r.index_entries == 10 && r.rows_fetched <= 10,
+                "with {setting:?}, the branch read {table} for {query:?} by {r:?}, where 10 \
+                 lookups by key of one row each are the plan"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_full_text_branch_reads_only_its_transactions_count_changes_of_the_query_words() {
+    // The caller's transaction has changed the counts of 5,000 words and of
+    // its Scope. A call in it must read the changes of its two query words
+    // by key, and those of the Scope once. The rows are inserted as the
+    // superuser in the caller's transaction, whose mark they carry.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    let mut client = w.db.admin().await;
+    for setting in support::texts::PLAN_SETTINGS {
+        let tx = client.transaction().await.unwrap();
+        tx.batch_execute("set constraints all deferred")
+            .await
+            .unwrap();
+        tx.execute_typed(
+            "insert into gnomon.search_count_delta (tenant_id, scope, token, versions, words)
+             select $1, $2, t, 1, 0
+             from (select 'word' || i as t from generate_series(1, 4998) i
+                   union all values ('alpha3'), ('beta7'), (null)) x",
+            &[(&w.tenant.0, Type::UUID), (&SCOPE, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        tx.batch_execute(&format!(
+            "analyze gnomon.search_count_delta; set local role gnomon_worker; {setting}"
+        ))
+        .await
+        .unwrap();
+        tx.query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&w.claims(), Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        let before = support::texts::reads(&tx, "gnomon.search_count_delta").await;
+        let found: i64 = tx
+            .query_typed(
+                "select count(*) from gnomon.search_full_text($1, 'alpha3 beta7', $2, null, 10)",
+                &[
+                    (&w.tenant.0, Type::UUID),
+                    (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+                ],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let r = support::texts::reads(&tx, "gnomon.search_count_delta").await - before;
+        tx.rollback().await.unwrap();
         assert_eq!(found, 10, "with {setting:?}");
-        assert!(
-            r.sequential_scans == 0 && r.index_entries == 210 && r.rows_fetched <= 210,
-            "with {setting:?}, the branch read gnomon.search_token by {r:?}, where the 210 token \
-             rows of the two query words, read by key, are the plan"
+        assert_eq!(
+            (r.sequential_scans, r.index_scans, r.index_entries),
+            (0, 3, 3),
+            "with {setting:?}, the branch read gnomon.search_count_delta by {r:?}, where one \
+             lookup by key of the Scope's change and of each query word's is the plan"
         );
     }
 }
 
 #[tokio::test]
-async fn the_full_text_branch_over_summaries_reads_only_the_token_rows_of_the_query_words() {
-    // `alpha3` has 200 Summary token rows and `gamma7` 10, among 12,000.
+async fn the_full_text_branch_reads_only_the_counts_of_the_query_words() {
+    // Each query word has one count in the Scope, among the 8,820 words the
+    // texts hold. The counts of no other word may be read. The Summaries'
+    // counts update those of the Versions, so the table is vacuumed first,
+    // and no index entry of an old row version is left to read.
     let w = World::new().await;
     support::texts::load_plan_texts(&w).await;
-    let reads = support::texts::reads_of_call(
-        &w,
-        "gnomon.derived_search_token",
-        "select count(*) from gnomon.search_full_text_derived($1, 'alpha3 gamma7', $2, null, 10)",
-        &[
-            (&w.tenant.0, Type::UUID),
-            (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
-        ],
-    )
-    .await;
-    for (setting, r, found) in reads {
+    let admin = w.db.admin().await;
+    admin
+        .batch_execute("vacuum analyze gnomon.search_token_frequency")
+        .await
+        .unwrap();
+    for (setting, r, found) in
+        branch_reads(&w, "gnomon.search_token_frequency", "alpha3 beta7").await
+    {
         assert_eq!(found, 10, "with {setting:?}");
         assert!(
-            r.sequential_scans == 0 && r.index_entries == 210 && r.rows_fetched <= 210,
-            "with {setting:?}, the branch read gnomon.derived_search_token by {r:?}, where the \
-             210 token rows of the two query words, read by key, are the plan"
+            r.sequential_scans == 0 && r.index_entries == 2 && r.rows_fetched <= 2,
+            "with {setting:?}, the branch read gnomon.search_token_frequency by {r:?}, where \
+             the counts of the two query words, read by key, are the plan"
         );
     }
 }

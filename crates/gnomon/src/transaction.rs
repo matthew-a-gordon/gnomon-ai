@@ -29,13 +29,12 @@ use crate::{
     AsOf, Bound, BoundChange, BoundOutcome, BoundSide, BoundStatement, BranchRank, Citation,
     Community, CommunityId, DerivedCitation, Direction, EdgeId, EdgeVersion, EndOfValidity,
     Episode, EpisodeErasure, EpisodeId, EpisodeRetracted, EpisodeRetraction, Error,
-    FullTextCandidate, FullTextNameMatch, Gap, GapCursor, GapPage, GraphErasure, Kind, KindOf,
-    Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary,
-    NodeEpisode, NodeId, NodeVersion, Patch, Precision, ResolutionCandidate, Retraction, Scope,
-    SearchHit, SearchRequest, SearchResult, SignalRank, StageError, StageOutcome, StageRecord,
-    StageStatus, StageUsage, StageWrite, StatementKind, Step, Summary, SummaryId, TenantId,
-    Traversal, ValidTime, VectorCandidate, VectorNameMatch, VersionId, Versioned, WriteOutcome,
-    WriteStatus,
+    FullTextNameMatch, Gap, GapCursor, GapPage, GraphErasure, Kind, KindOf, Mention, MergeRule,
+    NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary, NodeEpisode, NodeId,
+    NodeVersion, Patch, Precision, ResolutionCandidate, Retraction, Scope, SearchHit,
+    SearchRequest, SearchResult, SignalRank, StageError, StageOutcome, StageRecord, StageStatus,
+    StageUsage, StageWrite, StatementKind, Step, Summary, SummaryId, TenantId, Traversal,
+    ValidTime, VectorNameMatch, VersionId, Versioned, WriteOutcome, WriteStatus,
 };
 
 /// The statement that sets a call's claims and checks its Tenant. The
@@ -141,11 +140,12 @@ impl Drop for Conn {
 ///
 /// ```no_run
 /// # async fn stage(store: &gnomon::Store, tenant: gnomon::TenantId,
-/// #     version: gnomon::VersionId, hash: &str, embedding: &[f32],
+/// #     hash: &str, embedding: &[f32],
 /// #     finish: gnomon::StageWrite) -> Result<(), gnomon::Error> {
-/// let worker = store.as_worker(tenant, gnomon::Scope::new("ingest"), None);
+/// let scope = gnomon::Scope::new("ingest");
+/// let worker = store.as_worker(tenant, scope.clone(), None);
 /// let mut tx = worker.transaction(tenant).await?;
-/// tx.store_embedding(version, hash, embedding).await?;
+/// tx.store_embedding(&scope, hash, embedding).await?;
 /// tx.write_stages(&[finish]).await?;
 /// tx.commit().await?;
 /// # Ok(()) }
@@ -832,7 +832,7 @@ impl Transaction {
                 "select id, node_id, scope, kind, props,
                         nullif(valid_from, '-infinity'), valid_from_precision::text,
                         nullif(valid_to, 'infinity'), valid_to_precision::text,
-                        recorded_from, nullif(recorded_to, 'infinity'), uncertain, text_hash,
+                        recorded_from, nullif(recorded_to, 'infinity'), uncertain,
                         merge_rule::text
                  from gnomon.read_node($1, $2, $3, $4)",
                 &[
@@ -861,7 +861,7 @@ impl Transaction {
                 "select id, node_id, scope, kind, props,
                         nullif(valid_from, '-infinity'), valid_from_precision::text,
                         nullif(valid_to, 'infinity'), valid_to_precision::text,
-                        recorded_from, nullif(recorded_to, 'infinity'), uncertain, text_hash,
+                        recorded_from, nullif(recorded_to, 'infinity'), uncertain,
                         merge_rule::text
                  from gnomon.read_nodes($1, $2, $3, $4)",
                 &[
@@ -892,7 +892,7 @@ impl Transaction {
                 "select id, edge_id, scope, kind, source_id, target_id, props,
                         nullif(valid_from, '-infinity'), valid_from_precision::text,
                         nullif(valid_to, 'infinity'), valid_to_precision::text,
-                        recorded_from, nullif(recorded_to, 'infinity'), uncertain, text_hash,
+                        recorded_from, nullif(recorded_to, 'infinity'), uncertain,
                         merge_rule::text, sentence
                  from gnomon.read_edge($1, $2, $3, $4)",
                 &[
@@ -922,7 +922,7 @@ impl Transaction {
                 "select id, edge_id, scope, kind, source_id, target_id, props,
                         nullif(valid_from, '-infinity'), valid_from_precision::text,
                         nullif(valid_to, 'infinity'), valid_to_precision::text,
-                        recorded_from, nullif(recorded_to, 'infinity'), uncertain, text_hash,
+                        recorded_from, nullif(recorded_to, 'infinity'), uncertain,
                         merge_rule::text, sentence,
                         neighbour_version_id, neighbour_id, neighbour_scope, neighbour_kind,
                         neighbour_props,
@@ -931,7 +931,7 @@ impl Transaction {
                         nullif(neighbour_valid_to, 'infinity'),
                         neighbour_valid_to_precision::text,
                         neighbour_recorded_from, nullif(neighbour_recorded_to, 'infinity'),
-                        neighbour_uncertain, neighbour_text_hash, neighbour_merge_rule::text,
+                        neighbour_uncertain, neighbour_merge_rule::text,
                         direction
                  from gnomon.traverse($1, $2, $3, $4, $5, $6)",
                 &[
@@ -948,12 +948,12 @@ impl Transaction {
             .iter()
             .map(|r| {
                 Ok(Step {
-                    direction: Direction::from_sql(r.get(31)),
+                    direction: Direction::from_sql(r.get(29)),
                     edge: edge_version(r, 0)?,
-                    neighbour: NodeId(r.get(18)),
+                    neighbour: NodeId(r.get(17)),
                     neighbour_version: r
-                        .get::<_, Option<uuid::Uuid>>(17)
-                        .map(|_| node_version(r, 17))
+                        .get::<_, Option<uuid::Uuid>>(16)
+                        .map(|_| node_version(r, 16))
                         .transpose()?,
                 })
             })
@@ -1062,49 +1062,11 @@ impl Transaction {
 
 /// Search, Resolution, embeddings, Sentences and the gaps.
 impl Transaction {
-    /// As [`Caller::search_full_text`](crate::Caller::search_full_text), in
-    /// this transaction.
-    pub async fn search_full_text(
-        &mut self,
-        query: &str,
-        as_of: AsOf,
-        limit: i32,
-    ) -> Result<Vec<FullTextCandidate>, Error> {
-        let call = self.call();
-        let rows = self
-            .query(
-                "select version_id, node_id, edge_id, scope, score, rank
-                 from gnomon.search_full_text($1, $2, $3, $4, $5)",
-                &[
-                    (&self.tenant.0, Type::UUID),
-                    (&query, Type::TEXT),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
-                    (&limit, Type::INT4),
-                ],
-            )
-            .await?;
-        let found = rows
-            .iter()
-            .map(|r| FullTextCandidate {
-                version: VersionId(r.get(0)),
-                of: match r.get::<_, Option<uuid::Uuid>>(1) {
-                    Some(node) => Versioned::Node(NodeId(node)),
-                    None => Versioned::Edge(EdgeId(r.get(2))),
-                },
-                scope: Scope::new(r.get::<_, String>(3)),
-                score: r.get(4),
-                rank: r.get(5),
-            })
-            .collect();
-        self.done(call, found)
-    }
-
     /// As [`Caller::store_embedding`](crate::Caller::store_embedding), in
     /// this transaction.
     pub async fn store_embedding(
         &mut self,
-        version: VersionId,
+        scope: &Scope,
         text_hash: &str,
         embedding: &[f32],
     ) -> Result<(), Error> {
@@ -1113,73 +1075,13 @@ impl Transaction {
             "select gnomon.store_embedding($1, $2, $3, $4)",
             &[
                 (&self.tenant.0, Type::UUID),
-                (&version.0, Type::UUID),
+                (&scope.as_str(), Type::TEXT),
                 (&text_hash, Type::TEXT),
                 (&embedding, Type::FLOAT4_ARRAY),
             ],
         )
         .await?;
         self.done(call, ())
-    }
-
-    /// As [`Caller::store_name_embedding`](crate::Caller::store_name_embedding),
-    /// in this transaction.
-    pub async fn store_name_embedding(
-        &mut self,
-        node: NodeId,
-        name: &str,
-        embedding: &[f32],
-    ) -> Result<(), Error> {
-        let call = self.call();
-        self.query(
-            "select gnomon.store_name_embedding($1, $2, $3, $4)",
-            &[
-                (&self.tenant.0, Type::UUID),
-                (&node.0, Type::UUID),
-                (&name, Type::TEXT),
-                (&embedding, Type::FLOAT4_ARRAY),
-            ],
-        )
-        .await?;
-        self.done(call, ())
-    }
-
-    /// As [`Caller::search_vector`](crate::Caller::search_vector), in this
-    /// transaction.
-    pub async fn search_vector(
-        &mut self,
-        query: &[f32],
-        as_of: AsOf,
-        limit: i32,
-    ) -> Result<Vec<VectorCandidate>, Error> {
-        let call = self.call();
-        let rows = self
-            .query(
-                "select version_id, node_id, edge_id, scope, distance, rank
-                 from gnomon.search_vector($1, $2, $3, $4, $5)",
-                &[
-                    (&self.tenant.0, Type::UUID),
-                    (&query, Type::FLOAT4_ARRAY),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
-                    (&limit, Type::INT4),
-                ],
-            )
-            .await?;
-        let found = rows
-            .iter()
-            .map(|r| VectorCandidate {
-                version: VersionId(r.get(0)),
-                of: match r.get::<_, Option<uuid::Uuid>>(1) {
-                    Some(node) => Versioned::Node(NodeId(node)),
-                    None => Versioned::Edge(EdgeId(r.get(2))),
-                },
-                scope: Scope::new(r.get::<_, String>(3)),
-                distance: r.get(4),
-                rank: r.get(5),
-            })
-            .collect();
-        self.done(call, found)
     }
 
     /// As [`Caller::resolve`](crate::Caller::resolve), in this transaction.
@@ -1276,55 +1178,6 @@ impl Transaction {
         self.done(call, rows.iter().map(search_result).collect())
     }
 
-    /// As [`Caller::store_summary_embedding`](crate::Caller::store_summary_embedding),
-    /// in this transaction.
-    pub async fn store_summary_embedding(
-        &mut self,
-        summary: SummaryId,
-        embedding: &[f32],
-    ) -> Result<(), Error> {
-        self.store_derived_embedding(
-            "select gnomon.store_summary_embedding($1, $2, $3)",
-            summary.0,
-            embedding,
-        )
-        .await
-    }
-
-    /// As [`Caller::store_community_embedding`](crate::Caller::store_community_embedding),
-    /// in this transaction.
-    pub async fn store_community_embedding(
-        &mut self,
-        community: CommunityId,
-        embedding: &[f32],
-    ) -> Result<(), Error> {
-        self.store_derived_embedding(
-            "select gnomon.store_community_embedding($1, $2, $3)",
-            community.0,
-            embedding,
-        )
-        .await
-    }
-
-    async fn store_derived_embedding(
-        &mut self,
-        sql: &'static str,
-        id: uuid::Uuid,
-        embedding: &[f32],
-    ) -> Result<(), Error> {
-        let call = self.call();
-        self.query(
-            sql,
-            &[
-                (&self.tenant.0, Type::UUID),
-                (&id, Type::UUID),
-                (&embedding, Type::FLOAT4_ARRAY),
-            ],
-        )
-        .await?;
-        self.done(call, ())
-    }
-
     /// As [`Caller::store_sentence`](crate::Caller::store_sentence), in this
     /// transaction.
     pub async fn store_sentence(
@@ -1356,14 +1209,14 @@ impl Transaction {
         let call = self.call();
         let rows = self
             .query(
-                "select kind, id, text_hash, node_id, edge_id, search_text
+                "select kind, id, text_hash, embed_text, edge_id
                  from gnomon.list_gaps($1, $2, $3, $4, $5, $6)",
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&scope.as_str(), Type::TEXT),
-                    (&after.map(|a| a.kind), Type::TEXT),
-                    (&after.map(|a| a.id), Type::UUID),
-                    (&after.and_then(|a| a.text_hash.as_deref()), Type::TEXT),
+                    (&after.map(GapCursor::kind), Type::TEXT),
+                    (&after.and_then(GapCursor::id), Type::UUID),
+                    (&after.and_then(GapCursor::text_hash), Type::TEXT),
                     (&limit, Type::INT4),
                 ],
             )
@@ -1725,10 +1578,10 @@ fn write_outcome(r: &Row) -> Result<WriteOutcome, Error> {
     })
 }
 
-/// A Node Version from the 14 columns of `row` from `at` on: ID, Node,
+/// A Node Version from the 13 columns of `row` from `at` on: ID, Node,
 /// Scope, Kind, values, the four bounds with their precisions, the two
-/// Recorded-time bounds, the `uncertain` marker, the text hash and the merge
-/// rule, with open bounds as nulls.
+/// Recorded-time bounds, the `uncertain` marker and the merge rule, with open
+/// bounds as nulls.
 fn node_version(row: &Row, at: usize) -> Result<NodeVersion, Error> {
     Ok(NodeVersion {
         id: VersionId(row.get(at)),
@@ -1743,12 +1596,11 @@ fn node_version(row: &Row, at: usize) -> Result<NodeVersion, Error> {
         recorded_from: time(row, at + 9)?,
         recorded_to: optional_time(row, at + 10)?,
         uncertain: row.get(at + 11),
-        text_hash: row.get(at + 12),
-        merge_rule: MergeRule::from_sql(row.get(at + 13)),
+        merge_rule: MergeRule::from_sql(row.get(at + 12)),
     })
 }
 
-/// An Edge Version from the 17 columns of `row` from `at` on: ID, Edge,
+/// An Edge Version from the 16 columns of `row` from `at` on: ID, Edge,
 /// Scope, Kind, source, target, then as [`node_version`] from the values on,
 /// and last the Sentence.
 fn edge_version(row: &Row, at: usize) -> Result<EdgeVersion, Error> {
@@ -1767,9 +1619,8 @@ fn edge_version(row: &Row, at: usize) -> Result<EdgeVersion, Error> {
         recorded_from: time(row, at + 11)?,
         recorded_to: optional_time(row, at + 12)?,
         uncertain: row.get(at + 13),
-        text_hash: row.get(at + 14),
-        merge_rule: MergeRule::from_sql(row.get(at + 15)),
-        sentence: row.get(at + 16),
+        merge_rule: MergeRule::from_sql(row.get(at + 14)),
+        sentence: row.get(at + 15),
     })
 }
 
@@ -2068,42 +1919,20 @@ fn search_result(r: &Row) -> SearchResult {
 }
 
 fn gap(r: &Row) -> Gap {
-    let id: uuid::Uuid = r.get(1);
-    let hash = || r.get::<_, String>(2);
-    let node = || NodeId(r.get(3));
-    let edge = || EdgeId(r.get(4));
-    let text = || r.get::<_, String>(5);
+    // A missing embedding has a hash and a text, and no ID.
+    let id = || r.get::<_, uuid::Uuid>(1);
     match r.get::<_, &str>(0) {
         "sentence" => Gap::Sentence {
-            version: VersionId(id),
-            edge: edge(),
+            version: VersionId(id()),
+            edge: EdgeId(r.get(4)),
         },
-        "sentence_embedding" => Gap::SentenceEmbedding {
-            version: VersionId(id),
-            edge: edge(),
-            text_hash: hash(),
-            sentence: text(),
+        "embedding" => Gap::Embedding {
+            text_hash: r.get(2),
+            text: r.get(3),
         },
-        "node_embedding" => Gap::NodeEmbedding {
-            version: VersionId(id),
-            node: node(),
-            text_hash: hash(),
-        },
-        "name_embedding" => Gap::NameEmbedding {
-            node: NodeId(id),
-            text_hash: hash(),
-            name: text(),
-        },
-        "summary_embedding" => Gap::SummaryEmbedding {
-            summary: SummaryId(id),
-            node: node(),
-        },
-        "community_embedding" => Gap::CommunityEmbedding {
-            community: CommunityId(id),
-        },
-        "summary" => Gap::Summary { node: NodeId(id) },
+        "summary" => Gap::Summary { node: NodeId(id()) },
         "community" => Gap::Community {
-            community: CommunityId(id),
+            community: CommunityId(id()),
         },
         other => unreachable!("gnomon.list_gaps returns no {other} gaps"),
     }

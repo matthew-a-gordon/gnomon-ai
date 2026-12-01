@@ -9,11 +9,12 @@ mod support;
 
 use gnomon::{AsOf, Error, StageWrite, ValidTime, VersionId, Versioned};
 use serde_json::json;
+use support::branches;
 use support::erasure::{
     World, assert_no_unused_full_vector, assert_search_counts_match_the_token_rows, at,
 };
 use support::timestamptz::Timestamptz;
-use support::vectors::{Rng, sentence_hash};
+use support::vectors::{Rng, embed_text, text_hash};
 use tokio_postgres::Client;
 use tokio_postgres::types::Type;
 use uuid::Uuid;
@@ -54,8 +55,7 @@ async fn versions(admin: &Client) -> Vec<(Uuid, String, String, String)> {
 }
 
 async fn found(w: &World, query: &str) -> Vec<Versioned> {
-    w.caller()
-        .search_full_text(w.tenant, query, now(), 10)
+    branches::full_text(&w.caller(), w.tenant, query, now(), 10)
         .await
         .unwrap()
         .into_iter()
@@ -96,7 +96,7 @@ async fn storing_a_sentence_creates_no_version_changes_no_recorded_time_and_is_f
     // embedding exists.
     assert_eq!(found(&w, "holds").await, vec![Versioned::Edge(owns)]);
     let embeddings: i64 = admin
-        .query_typed("select count(*) from gnomon.embedding_bit", &[])
+        .query_typed("select count(*) from gnomon.embedding", &[])
         .await
         .unwrap()[0]
         .get(0);
@@ -187,12 +187,14 @@ async fn storing_again_replaces_the_sentence_and_its_words() {
     assert_search_counts_match_the_token_rows(&admin).await;
 }
 
-/// The quantized rows of a Version and the full vectors of a Scope, read
-/// past RLS: `(version, hash)` and the hashes.
+/// The search texts of a Scope's Edge Versions that have bits, and its full
+/// vectors, read past RLS: `(version, hash)` and the hashes.
 async fn embeddings(admin: &Client, scope: &str) -> (Vec<(Uuid, String)>, Vec<String>) {
     let bits = admin
         .query_typed(
-            "select version_id, text_hash from gnomon.embedding_bit where scope = $1 order by 1, 2",
+            "select t.version_id, t.text_hash from gnomon.search_text t
+             join gnomon.version v on v.id = t.version_id and v.edge_id is not null
+             where t.scope = $1 and t.q is not null order by 1, 2",
             &[(&scope, Type::TEXT)],
         )
         .await
@@ -221,18 +223,12 @@ async fn replacing_a_sentence_removes_its_old_embedding_from_vector_search_and_t
     let mut rng = Rng::new(26);
     let (old_vector, new_vector) = (rng.unit(), rng.unit());
     let old = "Ada holds seven percent of Acme";
-    let old_hash = sentence_hash(&w, old).await;
     w.caller()
         .store_sentence(w.tenant, version, old)
         .await
         .unwrap();
-    w.caller()
-        .store_embedding(w.tenant, version, &old_hash, &old_vector)
-        .await
-        .unwrap();
-    let hits = w
-        .caller()
-        .search_vector(w.tenant, &old_vector, now(), 10)
+    embed_text(&w, "support", old, &old_vector).await.unwrap();
+    let hits = branches::vector(&w.caller(), w.tenant, &old_vector, now(), 10)
         .await
         .unwrap();
     assert_eq!(hits.len(), 1);
@@ -244,12 +240,11 @@ async fn replacing_a_sentence_removes_its_old_embedding_from_vector_search_and_t
         .await
         .unwrap();
 
-    // The old text's quantized row and full vector are gone, so vector
-    // Search no longer finds the Version by them, and nothing of the old
-    // text is left for an Erasure to miss.
+    // The old text's bits and full vector are gone, so vector Search no
+    // longer finds the Version by them, and nothing of the old text is left
+    // for an Erasure to miss.
     assert_eq!(
-        w.caller()
-            .search_vector(w.tenant, &old_vector, now(), 10)
+        branches::vector(&w.caller(), w.tenant, &old_vector, now(), 10)
             .await
             .unwrap(),
         vec![]
@@ -258,14 +253,9 @@ async fn replacing_a_sentence_removes_its_old_embedding_from_vector_search_and_t
     assert_no_unused_full_vector(&admin).await;
 
     // The new Sentence is embedded as any other.
-    let new_hash = sentence_hash(&w, new).await;
-    w.caller()
-        .store_embedding(w.tenant, version, &new_hash, &new_vector)
-        .await
-        .unwrap();
-    let hits = w
-        .caller()
-        .search_vector(w.tenant, &new_vector, now(), 10)
+    let new_hash = text_hash(&w, new).await;
+    embed_text(&w, "support", new, &new_vector).await.unwrap();
+    let hits = branches::vector(&w.caller(), w.tenant, &new_vector, now(), 10)
         .await
         .unwrap();
     assert_eq!(hits.len(), 1);
@@ -283,7 +273,7 @@ async fn replacing_a_sentence_keeps_a_full_vector_another_version_or_a_name_stil
     let admin = w.db.admin().await;
     let mut rng = Rng::new(27);
     let shared = "Acme Holdings";
-    let shared_hash = sentence_hash(&w, shared).await;
+    let shared_hash = text_hash(&w, shared).await;
     let vector = rng.unit();
 
     // Another Edge's Version and a Node's name have the same text, and use
@@ -304,28 +294,22 @@ async fn replacing_a_sentence_keeps_a_full_vector_another_version_or_a_name_stil
             .store_sentence(w.tenant, v, shared)
             .await
             .unwrap();
-        w.caller()
-            .store_embedding(w.tenant, v, &shared_hash, &vector)
-            .await
-            .unwrap();
     }
-    w.caller()
-        .store_name_embedding(w.tenant, holdings, shared, &vector)
-        .await
-        .unwrap();
+    embed_text(&w, "support", shared, &vector).await.unwrap();
 
     w.caller()
         .store_sentence(w.tenant, version, "Ada owns a stake in Acme")
         .await
         .unwrap();
 
-    // Only the replaced Version's quantized row goes. The full vector stays
-    // while the other Version's row uses it.
+    // Only the replaced Version's bits go. The full vector stays while the
+    // other Version's row uses it.
     let (bits, full) = embeddings(&admin, "support").await;
     assert_eq!(bits, vec![(other.0, shared_hash.clone())]);
     assert_eq!(full, vec![shared_hash.clone()]);
 
-    // With that Version's Sentence replaced too, the name still uses it.
+    // With that Version's Sentence replaced too, the Node's name and text
+    // still use it.
     w.caller()
         .store_sentence(w.tenant, other, "Bob owns one percent of Acme Holdings")
         .await
@@ -440,11 +424,15 @@ async fn a_sentence_of_a_closed_version_is_stored_and_found_as_of_then() {
         .store_sentence(w.tenant, first, "Ada holds seven percent of Acme")
         .await
         .unwrap();
-    let past = w
-        .caller()
-        .search_full_text(w.tenant, "holds", AsOf::at(at(2024, 6, 1), written), 10)
-        .await
-        .unwrap();
+    let past = branches::full_text(
+        &w.caller(),
+        w.tenant,
+        "holds",
+        AsOf::at(at(2024, 6, 1), written),
+        10,
+    )
+    .await
+    .unwrap();
     assert_eq!(past.len(), 1);
     assert_eq!(past[0].version, first);
     assert_eq!(found(&w, "holds").await, vec![]);
