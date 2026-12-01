@@ -26,10 +26,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2, cargo-deny 0.21.0
-        with:
-          arguments: --all-features --locked
-          command: check advisories
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Install cargo-deny
+        run: scripts/install-cargo-deny.sh
+
+      - run: cargo deny --all-features --locked check advisories
 
   report:
     needs: advisories

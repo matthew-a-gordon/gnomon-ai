@@ -96,11 +96,11 @@ jobs:
 
       # deny.toml holds the rules. This step runs before Clippy, which would
       # rewrite an out-of-date Cargo.lock, and --locked fails on one. The
-      # action's commit pins the cargo-deny version.
-      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2, cargo-deny 0.21.0
-        with:
-          arguments: --all-features --locked
-          command: check bans licenses sources
+      # script pins the cargo-deny version and checks its checksum.
+      - name: Install cargo-deny
+        run: scripts/install-cargo-deny.sh
+
+      - run: cargo deny --all-features --locked check bans licenses sources
 
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -112,7 +112,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2, cargo-deny 0.21.0
-        with:
-          arguments: --all-features --locked
-          command: check advisories
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Install cargo-deny
+        run: scripts/install-cargo-deny.sh
+
+      - run: cargo deny --all-features --locked check advisories
