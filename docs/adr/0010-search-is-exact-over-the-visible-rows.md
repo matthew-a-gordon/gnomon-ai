@@ -46,6 +46,8 @@ We chose this because, under RLS, only a leakproof condition can be an index con
   - If the budgets are still missed with both paths, the next option is a decision of its own, not a wider cutoff or a looser budget. The `SECURITY DEFINER` function using GIN, judged against the threat model of #81, is the option to revisit.
   - Resolution's full-text half keeps exact BM25 with no cutoff, because a missed candidate can create a duplicate Node. If it misses a budget, max-score pruning is the only allowed change.
   - The values of X and M, and the timings with them, are to be added by #87.
+  - By reading the design, it does little for a query of one common word: there is no rarer word to prune against, and the cutoff keeps that word. So #87 measures and records those cases, the suite's number-word `text` query among them, and does not stop when they miss a budget. We judge them on its final timings. This is an exception to the two statements above that the budgets apply to every query class.
+  - Resolution's full-text half has no budget, so #87 leaves it unchanged, although a common name word took 0.6 to 3.5 s at p95 there after #86.
 - Larger visible sets need an approximate path: a static partial HNSW index on current Versions with an iterative scan. It is planned, not built. Running the three branches concurrently on separate connections may be enough first, and is to be measured before HNSW is added.
 - The pgvector floor is 0.7.0. It becomes 0.8.0 if the HNSW path is added.
 - Embeddings arrive after the write commits. The Pipeline adds them, and the token table covers the gap because it is written in the write's own transaction.

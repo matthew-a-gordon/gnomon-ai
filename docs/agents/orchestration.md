@@ -138,9 +138,9 @@ Only a ticket that changes a measured path runs the full set.
 - No timed set runs during the host's weekly disk trim, which starts early on Monday and has taken up
   to 8 hours.
 - A run flagged only for disk I/O pressure counts.
-- A missed budget, a p95 up by about 20% or more, or a pair with a run flagged for load gets one
-  paired rerun without asking: the run before the change and the run after it, back to back on the
-  same data. If the same result comes back, ask the human.
+- A missed budget, a Search or Resolution p95 up by 20% or more, or a pair with a run flagged for
+  load gets one paired rerun without asking: the run before the change and the run after it, back to
+  back on the same seeded content. If the same result comes back, ask the human.
 - A ticket's stop condition on a timing result applies after that rerun.
 
 ## Worker briefs
