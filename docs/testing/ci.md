@@ -29,8 +29,9 @@ leave out debug information (`CARGO_PROFILE_DEV_DEBUG=0`).
 `rust-toolchain.toml` pins the Rust version, and rustup installs it on your machine as it does in
 CI. It is also the minimum supported Rust version: change `rust-version` in `Cargo.toml` with it.
 `ci.yml` sets the versions of cargo-nextest and uv on the steps that install them. The commit of
-`cargo-deny-action` pins the version of cargo-deny, so a new version changes that commit in `ci.yml`
-and `advisories.yml`, and the command above.
+`scripts/install-cargo-deny.sh` pins the version of cargo-deny and checks the release archive against
+`.github/cargo-deny.sha256`, so a new version changes `VERSION` in the script, the checksum file, and
+the command above.
 
 Lanes 3 and 4 and the performance suite run on demand. Only the performance suite asserts a time
 budget.
