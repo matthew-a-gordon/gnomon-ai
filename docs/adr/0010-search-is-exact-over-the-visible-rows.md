@@ -40,6 +40,7 @@ We chose this because, under RLS, only a leakproof condition can be an index con
 - Measured on 1.8M embeddings, the whole fused Search took 66 ms at p95 for 50,000 visible rows and 167 to 204 ms for 200,000. The budget is 100 ms at p95 up to 50,000 visible rows and 250 ms up to 200,000.
 - That measurement used a query word found in one text. With realistic word frequencies, a natural-language question took 526 ms at p95 for 50,000 visible rows and 1,820 ms for 200,000 (#87). The budgets apply to every query class of the performance suite, natural-language questions included.
   - After the full-text branch read by key (#122), a rare word took 59 to 60 ms at p95 at 50,000 visible rows and 182 to 186 ms at 200,000, and a mid word 60 to 61 ms and 190 to 191 ms, on both images. The performance suite asserts the budgets for those two classes. A common word still took 203 to 206 ms and 822 to 828 ms, and a natural-language question 282 to 285 ms and 1,167 to 1,175 ms.
+  - After #86, two of the five runs on Supabase at 200,000 rows with realistic words missed a budget, one for a rare word and one for a mid word. The human accepted this. Both budgets stay. See "Timings before and after #86" below.
   - The max-score path is tested against an unpruned BM25 function kept for tests only: the top k must match in IDs, scores and order.
   - The cutoff path changes ranking on purpose. Its recall@10 against unpruned BM25, over the full-text branch alone, must be at least 0.9. That floor is lowered only after a measurement is reported.
   - If the budgets are still missed with both paths, the next option is a decision of its own, not a wider cutoff or a looser budget. The `SECURITY DEFINER` function using GIN, judged against the threat model of #81, is the option to revisit.
@@ -118,6 +119,100 @@ The test data loads were slower after #86 for three reasons, found with plans an
 - Each text now has a `search_text` row. At 200,000 rows of number words, the same step took 111.4 s before #86, 132.6 s without the order and 132.7 s with it on pgvector, and 123.4, 150.3 and 146.0 s on Supabase. One build of each cannot show whether the order made the 4.3 s difference on Supabase. Inserting 50,000 such rows alone took 1.95 s on pgvector and 2.30 s on Supabase, at the median of five rounds, each into new empty tables and with no plan logged. Each figure here is what one part added, on pgvector and then Supabase: the plain row 46 and 48 ms, the hash 147 and 180 ms, the generated columns and the checks 341 and 375 ms, the primary key 81 and 78 ms, the six other indexes 325 and 343 ms, the vector lookup by key 396 and 554 ms, and the four foreign keys 617 and 720 ms. In the logged chunks, making the token rows, with the read of the texts and their lengths, also took 0.3 to 0.6 s longer for 50,000 texts than before #86. The step before this one took 1.4 s less than before #86 on pgvector and 1.7 s less on Supabase, where `version` had a generated hash column before #86, so some of this rise may be work that moved. We accept this part as the cost of the new row. No part of it stands out, and #86 asks for most of them.
 
 The full-text branch's As-of check reads the time columns of the search text row. It was measured on both images at 50,000 visible rows and 200,608 search texts, for 10 results, against a lookup by key in each of the three source tables, and against a lookup of the search text and then of its source. With no text visible, so that every scored text is looked up, a common word took 217 to 219 ms at p50, against 322 to 324 ms and 429 to 439 ms. At the current belief a rare word took 0.9 to 1.0 ms, against 1.1 to 1.2 ms and 1.2 to 1.3 ms. Common words, questions and long queries with results took about as long in each. The most that either of the others gained at p50 was about 2%, for a common word at the current belief on pgvector (76.2 ms against 77.8 ms), and all three returned the same results. The check keeps the order and the early stop of #122. The only difference in what it finds is at the valid-at instant `infinity`, which no `Timestamp` holds. A Summary's Valid time ends there, so a raw SQL call at that instant finds no Summary or Community, as it found no Version before.
+
+### Timings before and after #86
+
+**The performance suite missed two budgets after #86, and the human accepted that.** Both misses are on Supabase at 200,000 visible rows with realistic word frequencies, where the budget is 250 ms at p95 for the fused Search. Both runs of this case before #86 met its budgets. Below, runs 1 to 5 are the runs of this case after #86, in order. Three of them met its budgets, and the other two missed one each:
+
+- Run 4 took 408.7 ms at p95 for a mid word. The logged load was high during it, up to 33.3.
+- Run 5 took 300.6 ms at p95 for a rare word. The logged load was not high during it, at most 7.3. It is the second run of a pair, one before #86 and one after it, whose rule was set before they ran. The run before #86 took 184.0 ms for a rare word, so the rise is 63.4%.
+
+The cause of the misses is unknown, and #86 is not ruled out. Two of the issue's stop conditions occurred: a query that met its budget before #86 missed it after, and a Search p95 rose by more than 20%. So its "Done when" item about timings with no stop condition met is not met as written, by the human's decision. Three other p95 values of these runs rose by more than 20%, and none of them has a budget. A common word took 1,319.7 ms at p95 in run 4, against 833.9 and 865.2 ms before. In run 3, Resolution's rare name word took 14.9 ms, against 2.7 ms in both runs before. In run 4 the full-text branch alone took 38.0 ms at p95 for a mid word, against 14.3 and 14.6 ms. The saved plans of the rare and mid words are the same in all five runs after #86: the same nodes, indexes, tables and buffer hits, with no disk reads, temporary files or JIT. They come from separate calls and do not show the plan of a slow call.
+
+The runs before #86 are of `fe12523`, with the test loader before #86. The runs after it are of `47f49d3`, with the loader that finds its rows by key and with the search texts written in order of their IDs. So full-text Search was timed with the larger token key described above. Every run uses the same texts, vectors, times and IDs, and each builds its own data set, whose updated rows may lie in a different order on disk. `fsync` is off.
+
+The values of a cell are in the order of the runs. The cases have different numbers of runs, because only some were run again. † marks a run the suite flagged for I/O pressure only, and ‡ one it flagged for load. The suite reads both only at the start and end of the timed part, so it can miss a peak between them. A separate log read the load every 30 seconds. Outside the two load-flagged runs it reached 24, the suite's limit on this host, in two more: run 4 of the case above, and the first run before #86 of pgvector at 200,000 rows with realistic words (27.1). In run 3 of the case above the load was 17.4 at the end. The log has no reading in the timed part of six short runs, so it cannot clear them: the first two runs before #86 on pgvector and the first on Supabase at 50,000 rows with number words, the second run of the long-text writes before #86 on pgvector, and the first run of those writes after #86 on each image.
+
+The human accepted pairs whose runs are flagged for I/O only. Of the 14 cases, 11 have an unflagged run on each side. The patch cases rest on I/O-only pairs: pgvector has no unflagged run after #86, and Supabase has none before it. In the case of the missed budgets all five runs after #86 are flagged for I/O only, and the one unflagged run before it makes a mixed pair with each. The I/O pressure of the first two sets of runs before #86 matched background TRIM on one of the host's disks. The cause of the pressure in the later flagged runs is unknown. Other test runs on the same host started shortly before and during run 4, and another started near the end of run 3. They are a likely cause of the higher load, and not a shown one. Nothing shows that the load caused the miss in run 4.
+
+| p95 in ms | Image | Before #86 | After #86 |
+|---|---|---|---|
+| 50,000: fused Search | pgvector | 58.9†, 60.3†, 59.3 | 54.7†, 56.2†, 55.5 |
+| 50,000: fused Search | supabase | 60.1†, 59.1 | 59.9 |
+| 50,000: `search_vector` alone | pgvector | 48.6†, 48.3†, 47.8 | 51.0†, 46.8†, 51.1 |
+| 50,000: `search_vector` alone | supabase | 48.8†, 48.2 | 49.4 |
+| 50,000: fused Search for "text" | pgvector | 223.7†, 226.3†, 226.2 | 221.0†, 223.8†, 227.8 |
+| 50,000: fused Search for "text" | supabase | 239.9†, 233.9 | 230.6 |
+| 200,000: fused Search | pgvector | 187.2†, 178.4†, 178.5 | 169.1 |
+| 200,000: fused Search | supabase | 181.2 | 179.9 |
+| 200,000: `search_vector` alone | pgvector | 165.9†, 163.5†, 173.6 | 155.7 |
+| 200,000: `search_vector` alone | supabase | 167.2 | 174.0 |
+| 200,000: fused Search for "text" | pgvector | 936.6†, 1058.4†, 916.4 | 907.5 |
+| 200,000: fused Search for "text" | supabase | 974.7 | 962.4 |
+| 200,000, 4 GiB: fused Search | pgvector | 228.9†, 227.0†, 229.0 | 217.9 |
+| 200,000, 4 GiB: fused Search | supabase | 216.4†, 224.1†, 226.2 | 225.8†, 223.1 |
+| 200,000, 4 GiB: `search_vector` alone | pgvector | 190.9†, 160.8†, 160.8 | 158.5 |
+| 200,000, 4 GiB: `search_vector` alone | supabase | 168.0†, 181.8†, 167.0 | 163.1†, 169.6 |
+| 200,000, 4 GiB: fused Search for "text" | pgvector | 1024.6†, 1017.3†, 1015.2 | 999.3 |
+| 200,000, 4 GiB: fused Search for "text" | supabase | 1053.8†, 1039.3†, 1040.1 | 1036.0†, 1040.6 |
+| 50,000 realistic: rare word | pgvector | 62.4‡, 62.5 | 56.1†, 58.4 |
+| 50,000 realistic: rare word | supabase | 60.0†, 62.9 | 61.2 |
+| 50,000 realistic: mid word | pgvector | 61.5‡, 63.0 | 58.0†, 57.7 |
+| 50,000 realistic: mid word | supabase | 61.1†, 63.0 | 61.6 |
+| 50,000 realistic: common word | pgvector | 206.6‡, 205.5 | 198.2†, 196.3 |
+| 50,000 realistic: common word | supabase | 207.0†, 208.5 | 203.1 |
+| 50,000 realistic: question | pgvector | 290.0‡, 286.3 | 270.4†, 269.2 |
+| 50,000 realistic: question | supabase | 290.7†, 287.3 | 280.4 |
+| 50,000 realistic: Resolution, common name word | pgvector | 1286.1‡, 717.3 | 635.7†, 658.5 |
+| 50,000 realistic: Resolution, common name word | supabase | 739.5†, 746.2 | 651.8 |
+| 50,000 realistic: Resolution, rare name word | pgvector | 3.6‡, 2.5 | 2.4†, 2.4 |
+| 50,000 realistic: Resolution, rare name word | supabase | 2.5†, 2.5 | 2.6 |
+| 200,000 realistic: rare word | pgvector | 185.7†, 184.3 | 172.0 |
+| 200,000 realistic: rare word | supabase | 184.6, 184.0† | 184.0†, 190.2†, 185.6†, 185.8†, 300.6† |
+| 200,000 realistic: mid word | pgvector | 189.8†, 189.4 | 171.9 |
+| 200,000 realistic: mid word | supabase | 189.9, 198.3† | 188.3†, 188.3†, 189.3†, 408.7†, 189.6† |
+| 200,000 realistic: common word | pgvector | 821.7†, 825.8 | 775.6 |
+| 200,000 realistic: common word | supabase | 833.9, 865.2† | 813.6†, 828.0†, 859.3†, 1319.7†, 847.1† |
+| 200,000 realistic: question | pgvector | 1194.6†, 1175.2 | 1111.0 |
+| 200,000 realistic: question | supabase | 1173.8, 1214.1† | 1164.6†, 1171.2†, 1180.4†, 1253.8†, 1164.0† |
+| 200,000 realistic: Resolution, common name word | pgvector | 3486.4†, 3201.6 | 2860.7 |
+| 200,000 realistic: Resolution, common name word | supabase | 3188.2, 3283.7† | 2915.9†, 2949.8†, 3192.7†, 3123.1†, 2984.9† |
+| 200,000 realistic: Resolution, rare name word | pgvector | 2.8†, 2.6 | 2.6 |
+| 200,000 realistic: Resolution, rare name word | supabase | 2.7, 2.7† | 2.9†, 2.8†, 14.9†, 3.0†, 2.8† |
+
+Leaving out Supabase at 200,000 rows with realistic words, the largest rise in fused Search's p95 is 4.4%, for Supabase at 200,000 rows with 4 GiB, and that of `search_vector` alone is 6.9%, for pgvector at 50,000 rows. Both compare the highest value after #86 with the lowest before it.
+
+| p50/p95 in ms | Image | Before #86 | After #86 |
+|---|---|---|---|
+| long text: create | pgvector | 17.1/17.8†, 17.6/18.3 | 17.7/18.3†, 17.6/18.1 |
+| long text: create | supabase | 19.2/19.8 | 19.8/21.0 |
+| long text: patch | pgvector | 17.1/18.9†, 17.7/19.1 | 17.8/18.6†, 17.8/18.4 |
+| long text: patch | supabase | 19.3/20.5 | 20.1/21.0 |
+| long text: 25 creates | pgvector | 382.2/397.8†, 373.5/384.8 | 372.0/388.3†, 374.0/387.1 |
+| long text: 25 creates | supabase | 403.1/420.5 | 416.9/435.2 |
+| patch, rewriting every one of 200 Versions, small store | pgvector | 191.6/193.9†, 159.6/164.9†, 159.4/161.0 | 182.4/212.1†, 177.3/179.4† |
+| patch, rewriting every one of 200 Versions, small store | supabase | 217.3/223.7†, 195.5/209.4‡, 217.6/225.4† | 235.1/240.6†, 242.0/245.3 |
+| patch, rewriting every one of 200 Versions, large store | pgvector | 176.7/192.2†, 205.6/212.2†, 206.6/215.3 | 191.9/195.1†, 221.8/227.3† |
+| patch, rewriting every one of 200 Versions, large store | supabase | 203.8/218.5†, 208.6/255.2‡, 201.5/206.5† | 218.8/223.3†, 220.2/223.1 |
+
+**The human accepted the rewrite of 200 Versions on pgvector as part of the cost of #86.** It met its limits: 182.4 ms at p50 on the small Store (the limit is 338.4 ms) and 221.8 ms on the large one (359 ms), and the large Store took 1.05 and 1.25 times as long as the small one (1.5). Each cell has 19 calls, so its p95 is the slowest one. On unchanged code, the three runs before #86 already differ by 20.4% in p95 on the small Store and by 12.0% on the large one, and by 20.2% and 16.9% in p50. In the pairs the human accepted, the p95 changes by -7.5% to +28.6% on the small Store and by -8.1% to +18.2% on the large one. The unflagged third run before #86 is not in those pairs. Against it, the runs after #86 changed by +31.7% and +11.4% on the small Store and by -9.4% and +5.6% on the large one. No pair on the final code has both sides unflagged. An unflagged run of `647787a`, before the texts were written in order, took 177.3 ms at p50 and 180.4 ms at p95 on the small Store, and 220.5 and 227.6 ms on the large one. Against the third run before #86 its p95 is 12.0% and 5.7% higher. These runs do not show how much of the rise comes from the new row.
+
+In the second run before #86, the patches of 10 Contributions missed their p50 limits on Supabase: 16.7 ms on the small Store (the limit is 13.8 ms) and 16.8 ms on the large one (14.4 ms). The suite flagged that run for load, so it is not used for comparison. In the pgvector case, the largest rise of any other patch is 15.2% in p95, for 10 Contributions on the large Store (8.3 to 9.6 ms). On Supabase, the rewrite of 200 Versions rose by at most 9.7% in p95 against the runs before #86 that were not flagged for load, and by 17.1% against the one that was.
+
+The data sets loaded in these times with the suite's loaders, in seconds, for the runs in order. The last two columns are the step that writes the search texts. The loader after #86 finds its rows by key and avoids a read of all of `version`, so these times do not show that #86 made writes faster.
+
+| Data set | Image | Whole load before | After | Embeddings before | After | Search texts before | After |
+|---|---|---|---|---|---|---|---|
+| 50,000, number words | pgvector | 92, 91, 91 | 71, 70, 73 | 48.4, 48.2, 48.1 | 24.2, 24.0, 24.7 | 26.3, 25.6, 25.8 | 30.0, 29.5, 30.9 |
+| 50,000, number words | supabase | 99, 99 | 77 | 51.0, 51.0 | 26.0 | 29.8, 29.5 | 33.9 |
+| 200,000, number words | pgvector | 617, 628, 610 | 395 | 443.8, 453.3, 439.3 | 208.8 | 110.3, 110.2, 108.7 | 126.5 |
+| 200,000, number words | supabase | 668 | 421 | 472.8 | 217.3 | 124.3 | 142.1 |
+| 200,000, number words, 4 GiB | pgvector | 742, 731, 720 | 408 | 561.0, 549.9, 543.3 | 214.1 | 110.0, 113.0, 108.1 | 127.4 |
+| 200,000, number words, 4 GiB | supabase | 806, 772, 760 | 435, 435 | 608.6, 575.5, 567.9 | 222.8, 223.4 | 124.9, 125.5, 121.9 | 142.0, 142.4 |
+| 50,000, realistic words | pgvector | 169, 167 | 166, 166 | 25.4, 25.2 | 24.0, 24.3 | 115.8, 113.8 | 113.4, 113.0 |
+| 50,000, realistic words | supabase | 183, 184 | 182 | 26.9, 27.1 | 26.3 | 124.2, 125.0 | 124.6 |
+| 200,000, realistic words | pgvector | 1050, 1068 | 775 | 478.8, 501.1 | 211.5 | 465.0, 462.0 | 456.3 |
+| 200,000, realistic words | supabase | 1084, 1117 | 828, 839, 841, 857, 861 | 473.9, 485.1 | 219.8, 221.6, 222.2, 223.4, 228.1 | 490.3, 508.0 | 488.5, 497.0, 497.9, 511.1, 508.7 |
 
 ## Amendment: the vector columns and a change of model (#80)
 
