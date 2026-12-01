@@ -639,13 +639,14 @@ async fn a_reply_that_is_not_json_or_not_its_type_is_not_repeated_in_the_error()
 }
 
 /// The one repair must fix every violation, and the model may never have seen
-/// the bounds.
+/// the bounds. Only the limits on a repair's length leave any out.
 #[tokio::test]
-async fn a_repair_is_told_every_violation() {
+async fn a_repair_is_told_every_violation_within_the_limits() {
     let schema = json!({
         "type": "object",
         "properties": {
             "age": {"anyOf": [{"type": "integer", "maximum": 150}, {"type": "null"}]},
+            "kind": {"type": "string"},
             "names": {"type": "array", "maxItems": 1, "items": {"type": "string", "minLength": 2}}
         },
         "required": ["age", "kind"]
@@ -677,11 +678,211 @@ async fn a_repair_is_told_every_violation() {
     }
 }
 
-/// The Store accepts an object with a property its schema does not name, and
+/// Sends `reply`, which must break `schema`, and returns what the repair is
+/// told.
+async fn repair(schema: Value, reply: Value) -> String {
+    let answer = || {
+        Ok(ModelReply {
+            text: reply.to_string(),
+        })
+    };
+    let model = Arc::new(Scripted {
+        answers: Mutex::new(VecDeque::from([answer(), answer()])),
+        sent: Mutex::default(),
+    });
+    let models = Models::new(model.clone(), model.clone());
+    let got = models
+        .call::<Value>(Call::EdgeExtraction, ChatRequest::new("", "", schema))
+        .await;
+    assert!(
+        matches!(got, Err(ModelError::InvalidReply { .. })),
+        "{got:?}"
+    );
+    model.sent()[1].messages[2].text.clone()
+}
+
+#[track_caller]
+fn assert_names(repair: &str, violation: &str) {
+    assert!(
+        repair.contains(violation),
+        "{violation} is not in: {repair}"
+    );
+}
+
+/// Anthropic is never sent a bound, so one that the repair does not name has
+/// to be guessed.
+#[tokio::test]
+async fn a_long_enum_in_an_any_of_does_not_hide_a_broken_bound() {
+    let names: Vec<String> = (0..60).map(|i| format!("name{i:05}")).collect();
+    let schema = json!({"type": "object", "properties": {"value": {
+        "anyOf": [{"enum": names}, {"type": "integer", "maximum": 150}]
+    }}});
+
+    let repair = repair(schema, json!({"value": 151})).await;
+
+    assert_names(&repair, "/value must be at most 150");
+}
+
+/// The reply was written for the last of these, and breaks only its bound.
+#[tokio::test]
+async fn the_other_schemas_of_an_any_of_do_not_hide_a_broken_bound() {
+    let event = |kind: &str, first: &str, second: &str| {
+        json!({
+            "type": "object",
+            "properties": {
+                "kind": {"const": kind},
+                first: {"type": "string"},
+                second: {"type": "string"}
+            },
+            "required": ["kind", first, second]
+        })
+    };
+    let mut events = vec![
+        event("appointment", "appointed_by", "appointed_on"),
+        event("registration", "registered_by", "registered_on"),
+        event("cancellation", "cancelled_by", "cancelled_on"),
+    ];
+    let measurement = json!({
+        "type": "object",
+        "properties": {"kind": {"const": "measurement"}, "value": {"type": "number", "maximum": 100}},
+        "required": ["kind", "value"]
+    });
+    let reply = json!({"event_payload": {"kind": "measurement", "value": 101}});
+    for more in [0, 20] {
+        for i in 0..more {
+            let kind = format!("event_number_{i}");
+            events.push(event(&kind, "requested_by", "requested_on"));
+        }
+        let mut schemas = events.clone();
+        schemas.push(measurement.clone());
+        let schema = json!({"type": "object", "properties": {"event_payload": {"anyOf": schemas}}});
+
+        let repair = repair(schema, reply.clone()).await;
+
+        assert_names(&repair, "/event_payload/value must be at most 100");
+        assert!(repair.len() < 700, "{repair}");
+    }
+}
+
+#[tokio::test]
+async fn one_array_does_not_hide_another_broken_rule() {
+    let title = json!({"type": "string", "maxLength": 5});
+    let of = |items: Value| {
+        json!({"type": "object", "properties": {
+            "ages": {"type": "array", "items": items},
+            "title": title
+        }})
+    };
+
+    let ages = of(json!({"type": "integer", "maximum": 150}));
+    let repair_of_ages = repair(ages, json!({"ages": vec![151; 20], "title": "Doctor"})).await;
+    assert_names(&repair_of_ages, "/ages/0 must be at most 150");
+    assert_names(&repair_of_ages, "/title must be at most 5 characters long");
+    assert_names(&repair_of_ages, "; and 1 more");
+
+    // Each element breaks several rules.
+    let objects = of(json!({"type": "object", "required": ["a", "b", "c", "d", "e"]}));
+    let reply = json!({"ages": vec![json!({}); 20], "title": "Doctor"});
+    let repair_of_objects = repair(objects, reply).await;
+    assert_names(
+        &repair_of_objects,
+        "/title must be at most 5 characters long",
+    );
+
+    // All but the last element break the same bound of an `anyOf`.
+    let either = of(json!({"anyOf": [
+        {"type": "integer", "maximum": 150},
+        {"type": "string", "maxLength": 3}
+    ]}));
+    let mut ages = vec![json!(151); 20];
+    ages.push(json!("young"));
+    let repair_of_either = repair(either, json!({"ages": ages, "title": "Doctor"})).await;
+    for violation in [
+        "/ages/0 must be at most 150",
+        "/ages/20 must be at most 3 characters long",
+        "/title must be at most 5 characters long",
+    ] {
+        assert_names(&repair_of_either, violation);
+    }
+}
+
+#[tokio::test]
+async fn a_deep_or_long_place_does_not_hide_a_broken_bound() {
+    let mut schema = json!({"type": "integer", "maximum": 100});
+    let mut reply = json!(101);
+    for _ in 0..12 {
+        schema = json!({"type": "object", "properties": {"measurement": {"anyOf": [
+            {"type": "object", "properties": {"kind": {}}, "required": ["kind"]},
+            schema
+        ]}}});
+        reply = json!({"measurement": reply});
+    }
+    let deep = repair(schema, reply).await;
+    assert_names(&deep, "must be at most 100");
+    assert!(deep.len() < 700, "{deep}");
+
+    let name = format!("{}_value", "long".repeat(200));
+    let schema = json!({"type": "object", "properties": {&name: {"maximum": 100}}});
+    let long = repair(schema, json!({name: 101})).await;
+    assert_names(&long, "_value must be at most 100");
+    assert!(long.len() < 700, "{long}");
+}
+
+/// The model was sent a shape and may not have been sent a bound.
+#[tokio::test]
+async fn many_missing_properties_do_not_hide_a_broken_bound() {
+    let names: Vec<String> = (0..25).map(|i| format!("property{i:02}")).collect();
+    let schema = json!({
+        "type": "object",
+        "properties": {"title": {"type": "string", "maxLength": 5}},
+        "required": names
+    });
+    let either = json!({"type": "object", "properties": {
+        "either": {"anyOf": [schema, {"type": "null"}]}
+    }});
+
+    let alone = repair(schema, json!({"title": "Doctor"})).await;
+    let inside = repair(either, json!({"either": {"title": "Doctor"}})).await;
+
+    assert_names(&alone, "/title must be at most 5 characters long");
+    assert_names(&inside, "/either/title must be at most 5 characters long");
+}
+
+/// The Store refuses a property the Kind does not have, and a Kind cannot
+/// close itself.
+#[tokio::test]
+async fn a_reply_with_a_property_its_kind_does_not_have_is_repaired() {
+    let kind = json!({"type": "object", "properties": {"age": {"type": "integer"}}});
+    let repair_of_kind = repair(kind, json!({"age": 36, "nickname": "A"})).await;
+    let closed = "the reply must have only the properties its schema names";
+    assert_names(&repair_of_kind, closed);
+
+    let none = json!({"type": "object", "properties": {}, "required": []});
+    assert_names(&repair(none, json!({"nickname": "A"})).await, closed);
+
+    // Each schema of an `anyOf` takes its own properties and those beside it.
+    let either = json!({
+        "type": "object",
+        "properties": {"age": {"type": "integer"}},
+        "anyOf": [{"properties": {"b": {}}, "required": ["b"]}, {"properties": {"c": {}}}]
+    });
+    for reply in [r#"{"age":36,"b":1}"#, r#"{"age":36,"c":1}"#] {
+        let model = Scripted::new([Ok(reply)]);
+        let models = Models::new(model.clone(), model);
+        let request = ChatRequest::new("", "", either.clone());
+        let got: Value = models.call(Call::EdgeExtraction, request).await.unwrap();
+        assert_eq!(got.to_string(), reply);
+    }
+    let repair_of_either = repair(either, json!({"age": 36, "b": 1, "c": 1})).await;
+    assert_names(&repair_of_either, closed);
+}
+
+/// The Store refuses a property the Kind does not have. Inside a property's
+/// value, it accepts an object with a property its schema does not name, and
 /// one whose properties are named both beside an `anyOf` and inside it.
 #[tokio::test]
 async fn a_reply_may_have_other_properties_unless_its_schema_closes_the_object() {
-    let schema = json!({
+    let home = json!({
         "type": "object",
         "properties": {"a": {"type": "string"}},
         "anyOf": [
@@ -689,16 +890,28 @@ async fn a_reply_may_have_other_properties_unless_its_schema_closes_the_object()
             {"properties": {"c": {"type": "string"}}, "required": ["c"]}
         ]
     });
-    let reply = r#"{"a":"1","c":"2","d":"3"}"#;
+    let schema = json!({"type": "object", "properties": {"home": home}});
+    let reply = r#"{"home":{"a":"1","c":"2","d":"3"}}"#;
     let model = Scripted::new([Ok(reply)]);
     let models = Models::new(model.clone(), model);
 
     let got: Value = models
-        .call(Call::EdgeExtraction, ChatRequest::new("", "", schema))
+        .call(
+            Call::EdgeExtraction,
+            ChatRequest::new("", "", schema.clone()),
+        )
         .await
         .unwrap();
 
     assert_eq!(got.to_string(), reply);
+
+    let closed = "must have only the properties its schema names";
+    let top = repair(schema, json!({"home": {"a": "1", "c": "2"}, "d": "3"})).await;
+    assert_names(&top, &format!("the reply {closed}"));
+    let home = json!({"type": "object", "properties": {"a": {}}, "additionalProperties": false});
+    let schema = json!({"type": "object", "properties": {"home": home}});
+    let inside = repair(schema, json!({"home": {"a": "1", "d": "3"}})).await;
+    assert_names(&inside, &format!("/home {closed}"));
 }
 
 /// A long enum could otherwise be repeated for each element of a long reply.
@@ -731,5 +944,6 @@ async fn a_long_reply_with_many_violations_gets_a_short_repair() {
     assert!(violation.len() < 20_000, "{} bytes", violation.len());
     assert!(violation.starts_with("/names/0 fits none"), "{violation}");
     assert!(violation.ends_with("; and 1980 more"), "{violation}");
+    assert_names(&violation, "(/names/0 must be of type null)");
     assert!(model.sent()[1].messages[2].text.len() < 20_000);
 }

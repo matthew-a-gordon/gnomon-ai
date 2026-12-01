@@ -190,9 +190,11 @@ impl Models {
     ///
     /// The reply is checked against the schema, with the bounds an adapter
     /// did not send. When it breaks the schema, the model is asked once to
-    /// repair it, with the reply and its violations added to the messages. A
-    /// second such reply fails with [`ModelError::InvalidReply`]. `format` is
-    /// not checked here. The Store checks it on every write (ADR-0002).
+    /// repair it, with the reply and its violations added to the messages.
+    /// Limits on how many violations are given, and how long each is, keep
+    /// the repair short. A second such reply fails with
+    /// [`ModelError::InvalidReply`]. `format` is not checked here. The Store
+    /// checks it on every write (ADR-0002).
     ///
     /// A transient failure is retried within the [`AttemptBudget`]. Any
     /// other is returned at once.

@@ -110,8 +110,10 @@ mod tests {
     use super::Anthropic;
     use crate::config::{BaseUrl, ChatAdapter, ChatModelConfig};
     use crate::model::http::ChatApi;
-    use crate::model::http::testing::{header, kind_schema, request, schema_beside_any_of};
-    use crate::model::{Author, Message, ModelError};
+    use crate::model::http::testing::{
+        both_sides_of_an_any_of, code_schema, header, kind_schema, request, schema_beside_any_of,
+    };
+    use crate::model::{Author, Message, ModelError, schema};
 
     fn adapter(base_url: &str) -> Anthropic {
         let config = ChatModelConfig {
@@ -221,6 +223,28 @@ mod tests {
                     }
                 ]
             })
+        );
+    }
+
+    #[test]
+    fn a_reply_that_satisfies_both_sides_of_an_any_of_is_allowed_by_the_schema_sent() {
+        for (schema, reply) in both_sides_of_an_any_of() {
+            let sent = adapter("https://api.anthropic.com").request(&request(schema.clone()));
+
+            assert_eq!(schema::check(&schema, &reply), Ok(()));
+            let sent = &sent.body["output_config"]["format"]["schema"];
+            assert_eq!(schema::check(sent, &reply), Ok(()), "{sent}");
+        }
+    }
+
+    #[test]
+    fn a_property_named_on_both_sides_of_an_any_of_is_sent_with_both_its_schemas() {
+        let sent = adapter("https://api.anthropic.com").request(&request(code_schema()));
+
+        let item = &sent.body["output_config"]["format"]["schema"]["properties"]["item"];
+        assert_eq!(
+            item["anyOf"][0]["properties"]["code"],
+            json!({"type": "string"})
         );
     }
 

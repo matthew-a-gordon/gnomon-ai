@@ -67,10 +67,15 @@ pub struct ModelRequest {
     /// The JSON Schema the reply must have: the profile of ADR-0002, with
     /// `description` and `additionalProperties` allowed beside it.
     ///
-    /// Both vendors take only closed objects. So the reply's object can hold
-    /// no property that `properties` does not name: it is `{}` for a schema
-    /// with none, and cannot satisfy one that requires a property it does not
-    /// name.
+    /// Both vendors take only closed objects. So the schema they are sent
+    /// lets no object hold a property that its `properties` does not name: an
+    /// object whose schema has none is `{}`, and cannot satisfy one that
+    /// requires a property it does not name.
+    ///
+    /// [`Models`] closes only the top level of a reply, when its schema has
+    /// `properties`. From a [`ModelClient`] that does not close the rest, it
+    /// takes an object inside a property's value that has other properties,
+    /// unless its schema closes it.
     pub schema: Value,
 }
 

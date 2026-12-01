@@ -127,8 +127,10 @@ mod tests {
     use super::OpenAi;
     use crate::config::{BaseUrl, ChatAdapter, ChatModelConfig};
     use crate::model::http::ChatApi;
-    use crate::model::http::testing::{header, kind_schema, request, schema_beside_any_of};
-    use crate::model::{Author, Message, ModelError};
+    use crate::model::http::testing::{
+        both_sides_of_an_any_of, code_schema, header, kind_schema, request, schema_beside_any_of,
+    };
+    use crate::model::{Author, Message, ModelError, schema};
 
     fn adapter(key: Option<&str>) -> OpenAi {
         let config = ChatModelConfig {
@@ -299,6 +301,92 @@ mod tests {
         assert_eq!(reply, json!({"place": {"lat": 91}}).to_string());
     }
 
+    /// The two steps a reply to this adapter goes through: its nulls are left
+    /// out, and it is checked. Returns the reply and what the check says.
+    fn read(schema: &Value, content: &Value) -> (Value, Result<(), String>) {
+        let text = parse_as(schema.clone(), 200, &completion(content)).unwrap();
+        let reply = serde_json::from_str(&text).unwrap();
+        let checked = schema::check(schema, &reply);
+        (reply, checked)
+    }
+
+    /// `place` is one of two objects. Neither is closed, and the first has no
+    /// required property, so it takes any object, such as one written for the
+    /// second.
+    #[test]
+    fn a_reply_that_breaks_a_bound_is_repaired_though_an_open_schema_takes_it() {
+        let city = json!({"type": "object", "properties": {"city": {"type": "string"}}});
+        let point = json!({
+            "type": "object",
+            "properties": {
+                "lat": {"type": "number", "maximum": 90},
+                "lon": {"type": "number", "maximum": 180},
+                "note": {"type": "string"}
+            },
+            "required": ["lat", "lon"]
+        });
+        let mut lat = point.clone();
+        lat["properties"].as_object_mut().unwrap().remove("lon");
+        lat["required"] = json!(["lat"]);
+        let one = json!({"lat": 91, "note": null});
+        let two = json!({"lat": 91, "lon": 181, "note": null});
+        for (schemas, place) in [
+            ([&city, &lat], &one),
+            ([&lat, &city], &one),
+            ([&city, &point], &two),
+            ([&point, &city], &two),
+        ] {
+            let any_of = json!({"anyOf": schemas});
+            for place_schema in [any_of.clone(), json!({"type": "array", "items": any_of})] {
+                let is_array = place_schema.get("items").is_some();
+                let schema = json!({"type": "object", "properties": {"place": place_schema}});
+                let content = if is_array {
+                    json!([place])
+                } else {
+                    place.clone()
+                };
+
+                let (reply, checked) = read(&schema, &json!({"place": content}));
+
+                assert!(!reply.to_string().contains("note"), "{reply}");
+                let violations = checked.expect_err("the reply was taken");
+                assert!(
+                    violations.contains("/lat must be at most 90"),
+                    "{violations}"
+                );
+                let has_lon = violations.contains("/lon must be at most 180");
+                assert_eq!(has_lon, place.get("lon").is_some(), "{violations}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_repair_does_not_ask_for_a_property_left_out_as_null() {
+        let point = json!({
+            "type": "object",
+            "properties": {
+                "lat": {"type": "number", "maximum": 90},
+                "note": {"type": "string"}
+            },
+            "required": ["lat"]
+        });
+        for other in ["null", "string"] {
+            let schema = json!({"type": "object", "properties": {"place": {
+                "anyOf": [{"type": other}, point]
+            }}});
+            // The second also breaks a type, as at an endpoint that does not
+            // hold the model to the schema.
+            for lat in [json!(91), json!("north")] {
+                let (reply, checked) = read(&schema, &json!({"place": {"lat": lat, "note": null}}));
+
+                assert_eq!(reply, json!({"place": {"lat": lat}}));
+                let violations = checked.unwrap_err();
+                assert!(violations.contains("/place/lat"), "{violations}");
+                assert!(!violations.contains("note"), "{violations}");
+            }
+        }
+    }
+
     #[test]
     fn a_null_is_left_out_though_an_earlier_any_of_schema_takes_any_object() {
         let schema = json!({"anyOf": [
@@ -315,14 +403,20 @@ mod tests {
 
     #[test]
     fn the_keywords_beside_an_any_of_are_sent_inside_it_and_its_nulls_are_left_out() {
-        let sent = adapter(None).request(&request(schema_beside_any_of()));
+        let schema = json!({
+            "type": "object",
+            "properties": {"place": schema_beside_any_of()},
+            "required": ["place"]
+        });
+        let sent = adapter(None).request(&request(schema.clone()));
 
-        let schema = &sent.body["response_format"]["json_schema"]["schema"];
-        let mut keywords: Vec<_> = schema.as_object().unwrap().keys().collect();
+        let sent = &sent.body["response_format"]["json_schema"]["schema"];
+        let place = &sent["properties"]["place"];
+        let mut keywords: Vec<_> = place.as_object().unwrap().keys().collect();
         keywords.sort();
         assert_eq!(keywords, ["anyOf", "description"]);
         assert_eq!(
-            schema["anyOf"][1],
+            place["anyOf"][1],
             json!({
                 "type": "object",
                 "properties": {"a": {"type": "string"}, "note": {"type": "string"}},
@@ -330,9 +424,57 @@ mod tests {
                 "additionalProperties": false
             })
         );
-        let body = completion(&json!({"a": "x", "b": 1, "note": null}));
-        let reply = parse_as(schema_beside_any_of(), 200, &body).unwrap();
-        assert_eq!(reply, json!({"a": "x", "b": 1}).to_string());
+        let body = completion(&json!({"place": {"a": "x", "b": 1, "note": null}}));
+        let reply = parse_as(schema, 200, &body).unwrap();
+        assert_eq!(reply, json!({"place": {"a": "x", "b": 1}}).to_string());
+    }
+
+    /// OpenAI refuses an `anyOf` as the root, so that schema is sent inside an
+    /// object, and its reply is taken out of that.
+    #[test]
+    fn an_any_of_at_the_root_is_sent_as_a_property_of_an_object() {
+        let schema = schema_beside_any_of();
+        let sent = adapter(None).request(&request(schema.clone()));
+
+        let sent = &sent.body["response_format"]["json_schema"]["schema"];
+        assert_eq!(sent["type"], "object");
+        assert_eq!(sent.get("anyOf"), None);
+        assert_eq!(sent["required"], json!(["reply"]));
+        assert_eq!(sent["additionalProperties"], false);
+        let schemas = sent["properties"]["reply"]["anyOf"].as_array().unwrap();
+        assert_eq!(schemas.len(), 2);
+
+        let asked = json!({"a": "x", "b": 1});
+        let written = json!({"a": "x", "b": 1, "note": null});
+        assert_eq!(
+            read(&schema, &json!({"reply": written})),
+            (asked.clone(), Ok(()))
+        );
+        // An endpoint that does not hold the model to the schema.
+        assert_eq!(read(&schema, &written), (asked, Ok(())));
+        assert_eq!(read(&schema, &json!(1)).0, json!(1));
+    }
+
+    #[test]
+    fn a_reply_that_satisfies_both_sides_of_an_any_of_is_allowed_by_the_schema_sent() {
+        for (schema, reply) in both_sides_of_an_any_of() {
+            let sent = adapter(None).request(&request(schema.clone()));
+
+            assert_eq!(schema::check(&schema, &reply), Ok(()));
+            let sent = &sent.body["response_format"]["json_schema"]["schema"];
+            assert_eq!(schema::check(sent, &reply), Ok(()), "{sent}");
+        }
+    }
+
+    #[test]
+    fn a_property_named_on_both_sides_of_an_any_of_is_sent_with_both_its_schemas() {
+        let sent = adapter(None).request(&request(code_schema()));
+
+        let item = &sent.body["response_format"]["json_schema"]["schema"]["properties"]["item"];
+        assert_eq!(
+            item["anyOf"][0]["properties"]["code"],
+            json!({"type": "string", "maxLength": 3})
+        );
     }
 
     /// A Tenant registers Kinds, and the Store takes about 32 levels. Copied
