@@ -1,8 +1,10 @@
 //! Seam 1 for the deployment configuration (#27): a TOML file or a dict, with
 //! `GNOMON_` environment variables laid over it. Nothing here needs a
-//! database or a network, and each test passes its own variables.
+//! database or a network. Each test passes its own variables, except the one
+//! that reads a process's, which starts a process to set them in.
 
 use std::collections::BTreeMap;
+use std::process::Command;
 
 use gnomon::config::{ChatAdapter, Config};
 use gnomon::model::{Call, ModelRole, Models};
@@ -57,12 +59,8 @@ fn error_of(dict: Value, variables: Vec<(String, String)>) -> String {
 
 #[test]
 fn a_toml_file_and_a_dict_give_the_same_configuration() {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), TOML).unwrap();
+    let config = Config::from_toml(TOML, []).unwrap();
 
-    let config = Config::from_file(file.path()).unwrap();
-
-    assert_eq!(config, Config::from_toml(TOML, []).unwrap());
     assert_eq!(config, Config::from_value(dict(), []).unwrap());
     let main = config.models.main.unwrap();
     assert_eq!(main.adapter, ChatAdapter::Anthropic);
@@ -79,6 +77,49 @@ fn a_toml_file_and_a_dict_give_the_same_configuration() {
     assert_eq!(Config::from_toml("", []).unwrap(), Config::default());
     let missing = Config::from_file("/no/such/gnomon.toml").unwrap_err();
     assert!(missing.to_string().contains("/no/such/gnomon.toml"));
+}
+
+/// Run by the next test in a process of its own, with the environment it
+/// reads. On its own it does nothing.
+#[test]
+fn child_reads_a_file() {
+    if let Some(file) = std::env::var_os("CHILD_CONFIG") {
+        let config = Config::from_file(file).unwrap();
+        println!("model: {}", config.models.main.unwrap().model);
+    }
+}
+
+#[test]
+fn a_file_is_read_with_the_processs_environment_over_it() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), TOML).unwrap();
+    let model_with = |variables: &[(&str, &str)]| {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GNOMON_") {
+                child.env_remove(name);
+            }
+        }
+        let output = child
+            .args(["--exact", "child_reads_a_file", "--nocapture"])
+            .env("CHILD_CONFIG", file.path())
+            .envs(variables.iter().copied())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{text}");
+        let (_, model) = text.split_once("model: ").expect("the child read it");
+        model.lines().next().unwrap().to_owned()
+    };
+
+    assert_eq!(model_with(&[]), "claude-opus-5-5");
+    assert_eq!(
+        model_with(&[
+            ("GNOMON_MODELS__MAIN__MODEL", "other"),
+            ("GNOMON_TEST_IMAGE", "supabase"),
+        ]),
+        "other"
+    );
 }
 
 #[test]

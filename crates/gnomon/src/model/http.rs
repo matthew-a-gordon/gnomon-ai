@@ -3,8 +3,8 @@
 use std::error::Error as _;
 use std::time::Duration;
 
-use reqwest::header::{CONTENT_TYPE, HeaderValue};
-use serde_json::Value;
+use reqwest::header::{CONTENT_TYPE, HeaderValue, InvalidHeaderValue};
+use serde_json::{Value, json};
 
 use super::{ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest};
 use crate::config::ConfigError;
@@ -26,12 +26,13 @@ pub(super) struct HttpRequest {
 pub(super) trait ChatApi: Send + Sync {
     fn request(&self, request: &ModelRequest) -> HttpRequest;
 
-    /// Reads the response to `request`.
+    /// Reads the response to `request`. `body` is null when it is not JSON,
+    /// as a proxy's error page is not.
     fn parse(
         &self,
         request: &ModelRequest,
         status: u16,
-        body: &[u8],
+        body: &Value,
     ) -> Result<ModelReply, ModelError>;
 }
 
@@ -81,9 +82,25 @@ impl<A: ChatApi> ModelClient for HttpModelClient<A> {
             let response = post.send().await.map_err(network)?;
             let status = response.status().as_u16();
             let body = response.bytes().await.map_err(network)?;
+            let body = serde_json::from_slice(&body).unwrap_or_default();
             self.api.parse(request, status, &body)
         })
     }
+}
+
+/// A header value that holds a key. Its `Debug` does not show it.
+pub(super) fn secret(value: &str) -> Result<HeaderValue, InvalidHeaderValue> {
+    let mut value = HeaderValue::from_str(value)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+/// The request's messages, in the shape both APIs take.
+pub(super) fn messages(request: &ModelRequest) -> impl Iterator<Item = Value> {
+    request
+        .messages
+        .iter()
+        .map(|message| json!({"role": message.author, "content": message.text}))
 }
 
 /// A failed exchange, with each cause in turn, such as a refused certificate.
@@ -161,6 +178,24 @@ pub(super) mod testing {
                 ]}
             },
             "required": ["name"]
+        })
+    }
+
+    /// A schema the Store accepts, with keywords beside its `anyOf`, which
+    /// Anthropic's structured output refuses.
+    pub fn schema_beside_any_of() -> Value {
+        json!({
+            "type": "object",
+            "description": "A place.",
+            "properties": {"a": {"type": "string"}, "note": {"type": "string"}},
+            "required": ["a"],
+            "anyOf": [
+                {
+                    "properties": {"a": {"type": "string", "enum": ["x"]}, "b": {"type": "integer"}},
+                    "required": ["b"]
+                },
+                {"required": ["note"]}
+            ]
         })
     }
 
@@ -293,10 +328,8 @@ mod tests {
             model: "claude-opus-5-5".into(),
             api_key_env: None,
         };
-        let mut key = super::testing::header("sk-secret");
-        key.set_sensitive(true);
         HttpModelClient {
-            api: Anthropic::new(&config, Some(key)),
+            api: Anthropic::new(&config, Some("sk-secret")).unwrap(),
             http,
         }
     }

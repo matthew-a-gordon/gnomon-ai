@@ -65,7 +65,7 @@ pub struct RecordedClient {
     directory: PathBuf,
     /// The model to record, or `None` to replay.
     live: Option<Arc<dyn ModelClient>>,
-    /// The keys this client has recorded. Its lock is held while the live
+    /// The hashes of the requests this client has recorded. Its lock is held while the live
     /// model replies, so recording sends one request at a time.
     recorded: Mutex<HashSet<String>>,
 }
@@ -119,18 +119,18 @@ impl ModelClient for RecordedClient {
     /// write one.
     fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
         Box::pin(async move {
-            let key = key(request);
-            let file = self.directory.join(format!("{key}.json"));
+            let hash = hash(request);
+            let file = self.directory.join(format!("{hash}.json"));
             let Some(live) = &self.live else {
                 return Ok(read(&file, request));
             };
             let mut recorded = self.recorded.lock().await;
-            if recorded.contains(&key) {
+            if recorded.contains(&hash) {
                 return Ok(read(&file, request));
             }
             let reply = live.complete(request).await?;
             write(&file, request, &reply);
-            recorded.insert(key);
+            recorded.insert(hash);
             Ok::<_, ModelError>(reply)
         })
     }
@@ -141,8 +141,9 @@ fn read(file: &Path, request: &ModelRequest) -> ModelReply {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => panic!(
             "there is no recording of this request to the {} role, whose file would be {}. Its \
-             role, its prompt or its schema is new or has changed. If that is intended, run the \
-             test with {RECORD_FLAG}=1 and the models' keys to record it, and review the change",
+             role, its prompt or its schema is new or has changed. If that is intended, \
+             record it: with a client from RecordedClient::open, run the test with \
+             {RECORD_FLAG}=1 and the models' keys, and review the change",
             request.role,
             file.display()
         ),
@@ -167,7 +168,7 @@ fn write(file: &Path, request: &ModelRequest, reply: &ModelReply) {
 
 /// The name of a request's recording: the SHA-256 of [`canonical`], in
 /// hexadecimal.
-fn key(request: &ModelRequest) -> String {
+fn hash(request: &ModelRequest) -> String {
     Sha256::digest(canonical(request).to_string())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -176,7 +177,7 @@ fn key(request: &ModelRequest) -> String {
 
 /// The request's role, prompt and schema, with every object's keys sorted.
 /// Another crate in the build can turn on serde_json's `preserve_order`, and
-/// a key must not change with it.
+/// a hash must not change with it.
 fn canonical(request: &ModelRequest) -> Value {
     sorted(serde_json::to_value(request).expect("a request serialises"))
 }

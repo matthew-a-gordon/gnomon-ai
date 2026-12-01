@@ -1,9 +1,9 @@
 //! The adapter for Anthropic's Messages API.
 
-use reqwest::header::HeaderValue;
+use reqwest::header::{HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
-use super::http::{ChatApi, HttpRequest, status_error};
+use super::http::{ChatApi, HttpRequest, messages, secret, status_error};
 use super::{ModelError, ModelReply, ModelRequest, schema};
 use crate::config::ChatModelConfig;
 
@@ -22,12 +22,15 @@ pub(super) struct Anthropic {
 }
 
 impl Anthropic {
-    pub fn new(config: &ChatModelConfig, key: Option<HeaderValue>) -> Anthropic {
-        Anthropic {
+    pub fn new(
+        config: &ChatModelConfig,
+        key: Option<&str>,
+    ) -> Result<Anthropic, InvalidHeaderValue> {
+        Ok(Anthropic {
             url: config.base_url.join("v1/messages"),
             model: config.model.clone(),
-            key,
-        }
+            key: key.map(secret).transpose()?,
+        })
     }
 }
 
@@ -35,11 +38,6 @@ impl ChatApi for Anthropic {
     fn request(&self, request: &ModelRequest) -> HttpRequest {
         let mut headers = vec![("anthropic-version", HeaderValue::from_static(VERSION))];
         headers.extend(self.key.clone().map(|key| ("x-api-key", key)));
-        let messages: Vec<Value> = request
-            .messages
-            .iter()
-            .map(|message| json!({"role": message.author, "content": message.text}))
-            .collect();
         HttpRequest {
             url: self.url.clone(),
             headers,
@@ -47,7 +45,7 @@ impl ChatApi for Anthropic {
                 "model": self.model,
                 "max_tokens": MAX_TOKENS,
                 "system": request.instructions,
-                "messages": messages,
+                "messages": messages(request).collect::<Vec<_>>(),
                 "output_config": {"format": {
                     "type": "json_schema",
                     "schema": schema::for_anthropic(&request.schema),
@@ -60,10 +58,8 @@ impl ChatApi for Anthropic {
         &self,
         _request: &ModelRequest,
         status: u16,
-        body: &[u8],
+        body: &Value,
     ) -> Result<ModelReply, ModelError> {
-        // A failure's body can be anything, such as a proxy's HTML page.
-        let body: Value = serde_json::from_slice(body).unwrap_or_default();
         if !(200..300).contains(&status) {
             return Err(status_error(status, [&body["error"]["type"]]));
         }
@@ -114,7 +110,7 @@ mod tests {
     use super::Anthropic;
     use crate::config::{BaseUrl, ChatAdapter, ChatModelConfig};
     use crate::model::http::ChatApi;
-    use crate::model::http::testing::{header, kind_schema, request};
+    use crate::model::http::testing::{header, kind_schema, request, schema_beside_any_of};
     use crate::model::{Author, Message, ModelError};
 
     fn adapter(base_url: &str) -> Anthropic {
@@ -124,12 +120,16 @@ mod tests {
             model: "claude-opus-5-5".into(),
             api_key_env: None,
         };
-        Anthropic::new(&config, Some(header("sk-secret")))
+        Anthropic::new(&config, Some("sk-secret")).unwrap()
     }
 
     fn parse(status: u16, body: &str) -> Result<String, ModelError> {
         adapter("https://api.anthropic.com")
-            .parse(&request(kind_schema()), status, body.as_bytes())
+            .parse(
+                &request(kind_schema()),
+                status,
+                &serde_json::from_str(body).unwrap_or_default(),
+            )
             .map(|reply| reply.text)
     }
 
@@ -151,6 +151,7 @@ mod tests {
                 ("x-api-key", header("sk-secret")),
             ]
         );
+        assert!(!format!("{:?}", sent.headers).contains("sk-secret"));
         assert_eq!(
             sent.body,
             json!({
@@ -189,6 +190,36 @@ mod tests {
                     "required": ["name"],
                     "additionalProperties": false
                 }}}
+            })
+        );
+    }
+
+    #[test]
+    fn the_keywords_beside_an_any_of_are_sent_inside_each_of_its_schemas() {
+        let sent = adapter("https://api.anthropic.com").request(&request(schema_beside_any_of()));
+
+        assert_eq!(
+            sent.body["output_config"]["format"]["schema"],
+            json!({
+                "description": "A place.",
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "a": {"type": "string", "enum": ["x"]},
+                            "b": {"type": "integer"},
+                            "note": {"type": "string"}
+                        },
+                        "required": ["b", "a"],
+                        "additionalProperties": false
+                    },
+                    {
+                        "type": "object",
+                        "properties": {"a": {"type": "string"}, "note": {"type": "string"}},
+                        "required": ["note", "a"],
+                        "additionalProperties": false
+                    }
+                ]
             })
         );
     }

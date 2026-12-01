@@ -40,7 +40,7 @@ impl fmt::Display for ModelRole {
 }
 
 /// Who wrote a [`Message`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Author {
     /// The Pipeline.
@@ -50,14 +50,14 @@ pub enum Author {
 }
 
 /// One turn of a [`ModelRequest`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Message {
     pub author: Author,
     pub text: String,
 }
 
 /// One request to a chat model.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModelRequest {
     pub role: ModelRole,
     /// The system prompt. It holds no Episode text.
@@ -66,6 +66,11 @@ pub struct ModelRequest {
     pub messages: Vec<Message>,
     /// The JSON Schema the reply must have: the profile of ADR-0002, with
     /// `description` and `additionalProperties` allowed beside it.
+    ///
+    /// Both vendors take only closed objects. So the reply's object can hold
+    /// no property that `properties` does not name: it is `{}` for a schema
+    /// with none, and cannot satisfy one that requires a property it does not
+    /// name.
     pub schema: Value,
 }
 
@@ -78,8 +83,10 @@ pub struct ModelReply {
 
 /// Why a call to a chat model failed.
 ///
-/// Apart from a refusal's reason, no error holds text the model or its vendor
-/// wrote. That text can repeat the Episode, or the key that was sent.
+/// An error leaves out what the model and its vendor wrote, because it can
+/// repeat the Episode or the key that was sent. The exceptions are a status's
+/// code, which is only ever an identifier, and a refusal's reason, which must
+/// not be logged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ModelError {
     /// The request did not reach the model, or its response did not come
@@ -106,8 +113,9 @@ pub enum ModelError {
     #[error("the model refused: {reason}")]
     Refused {
         /// The reason as the vendor gave it: a category, the model's own
-        /// words, or both. Those words can repeat the Episode, so they do not
-        /// go in a stage record (ADR-0011).
+        /// words, or both. Those words can repeat the Episode, so neither
+        /// they nor this error's `Display`, which holds them, go in a log or
+        /// a stage record (ADR-0011).
         reason: String,
     },
     /// The reply broke its schema, and so did its repair. The violation names

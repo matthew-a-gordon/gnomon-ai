@@ -1,10 +1,10 @@
 //! The adapter for OpenAI's Chat Completions API and the endpoints that have
 //! the same shape, OpenRouter among them.
 
-use reqwest::header::HeaderValue;
+use reqwest::header::{HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
-use super::http::{ChatApi, HttpRequest, status_error};
+use super::http::{ChatApi, HttpRequest, messages, secret, status_error};
 use super::{ModelError, ModelReply, ModelRequest, schema};
 use crate::config::ChatModelConfig;
 
@@ -17,24 +17,21 @@ pub(super) struct OpenAi {
 }
 
 impl OpenAi {
-    pub fn new(config: &ChatModelConfig, authorization: Option<HeaderValue>) -> OpenAi {
-        OpenAi {
+    pub fn new(config: &ChatModelConfig, key: Option<&str>) -> Result<OpenAi, InvalidHeaderValue> {
+        Ok(OpenAi {
             url: config.base_url.join("chat/completions"),
             model: config.model.clone(),
-            authorization,
-        }
+            authorization: key
+                .map(|key| secret(&format!("Bearer {key}")))
+                .transpose()?,
+        })
     }
 }
 
 impl ChatApi for OpenAi {
     fn request(&self, request: &ModelRequest) -> HttpRequest {
-        let mut messages = vec![json!({"role": "system", "content": request.instructions})];
-        messages.extend(
-            request
-                .messages
-                .iter()
-                .map(|message| json!({"role": message.author, "content": message.text})),
-        );
+        let mut turns = vec![json!({"role": "system", "content": request.instructions})];
+        turns.extend(messages(request));
         HttpRequest {
             url: self.url.clone(),
             headers: self
@@ -45,7 +42,7 @@ impl ChatApi for OpenAi {
                 .collect(),
             body: json!({
                 "model": self.model,
-                "messages": messages,
+                "messages": turns,
                 "response_format": {"type": "json_schema", "json_schema": {
                     "name": "reply",
                     "strict": true,
@@ -59,10 +56,8 @@ impl ChatApi for OpenAi {
         &self,
         request: &ModelRequest,
         status: u16,
-        body: &[u8],
+        body: &Value,
     ) -> Result<ModelReply, ModelError> {
-        // A failure's body can be anything, such as a proxy's HTML page.
-        let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let choice = &body["choices"][0];
         let is_success = (200..300).contains(&status);
         // OpenRouter sends status 200 before the model replies, so a later
@@ -132,7 +127,7 @@ mod tests {
     use super::OpenAi;
     use crate::config::{BaseUrl, ChatAdapter, ChatModelConfig};
     use crate::model::http::ChatApi;
-    use crate::model::http::testing::{header, kind_schema, request};
+    use crate::model::http::testing::{header, kind_schema, request, schema_beside_any_of};
     use crate::model::{Author, Message, ModelError};
 
     fn adapter(key: Option<&str>) -> OpenAi {
@@ -142,12 +137,16 @@ mod tests {
             model: "example/example-model".into(),
             api_key_env: None,
         };
-        OpenAi::new(&config, key.map(header))
+        OpenAi::new(&config, key).unwrap()
     }
 
     fn parse_as(schema: Value, status: u16, body: &str) -> Result<String, ModelError> {
         adapter(None)
-            .parse(&request(schema), status, body.as_bytes())
+            .parse(
+                &request(schema),
+                status,
+                &serde_json::from_str(body).unwrap_or_default(),
+            )
             .map(|reply| reply.text)
     }
 
@@ -163,13 +162,14 @@ mod tests {
             text: "{}".into(),
         });
 
-        let sent = adapter(Some("Bearer sk-secret")).request(&request);
+        let sent = adapter(Some("sk-secret")).request(&request);
 
         assert_eq!(sent.url, "https://openrouter.ai/api/v1/chat/completions");
         assert_eq!(
             sent.headers,
             [("authorization", header("Bearer sk-secret"))]
         );
+        assert!(!format!("{:?}", sent.headers).contains("sk-secret"));
         let or_null = |schema: Value| json!({"anyOf": [schema, {"type": "null"}]});
         assert_eq!(
             sent.body,
@@ -271,6 +271,68 @@ mod tests {
 
         let reply: Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(reply, json!({"end": null, "place": {"lat": 1.5}}));
+    }
+
+    /// A reply in `content`, as a completion.
+    fn completion(content: &Value) -> String {
+        let content = content.to_string();
+        json!({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}).to_string()
+    }
+
+    #[test]
+    fn a_null_is_left_out_of_an_any_of_schema_whose_bound_the_reply_breaks() {
+        let schema = json!({"type": "object", "properties": {"place": {"anyOf": [
+            {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+            {
+                "type": "object",
+                "properties": {
+                    "lat": {"type": "number", "maximum": 90},
+                    "note": {"type": "string"}
+                },
+                "required": ["lat"]
+            }
+        ]}}});
+        let body = completion(&json!({"place": {"lat": 91, "note": null}}));
+
+        let reply = parse_as(schema, 200, &body).unwrap();
+
+        assert_eq!(reply, json!({"place": {"lat": 91}}).to_string());
+    }
+
+    #[test]
+    fn a_null_is_left_out_though_an_earlier_any_of_schema_takes_any_object() {
+        let schema = json!({"anyOf": [
+            {"type": "object", "properties": {"city": {"type": "string"}}},
+            {"type": "object", "properties": {
+                "lat": {"type": "number"},
+                "note": {"type": "string"}
+            }}
+        ]});
+        let body = completion(&json!({"lat": 1, "note": null}));
+        let reply = parse_as(schema, 200, &body).unwrap();
+        assert_eq!(reply, json!({"lat": 1}).to_string());
+    }
+
+    #[test]
+    fn the_keywords_beside_an_any_of_are_sent_inside_it_and_its_nulls_are_left_out() {
+        let sent = adapter(None).request(&request(schema_beside_any_of()));
+
+        let schema = &sent.body["response_format"]["json_schema"]["schema"];
+        let mut keywords: Vec<_> = schema.as_object().unwrap().keys().collect();
+        keywords.sort();
+        assert_eq!(keywords, ["anyOf", "description"]);
+        assert_eq!(
+            schema["anyOf"][1],
+            json!({
+                "type": "object",
+                "properties": {"a": {"type": "string"}, "note": {"type": "string"}},
+                "required": ["a", "note"],
+                "additionalProperties": false
+            })
+        );
+        let body = completion(&json!({"a": "x", "b": 1, "note": null}));
+        let reply = parse_as(schema_beside_any_of(), 200, &body).unwrap();
+        assert_eq!(reply, json!({"a": "x", "b": 1}).to_string());
     }
 
     #[test]

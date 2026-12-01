@@ -5,9 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::header::HeaderValue;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::anthropic::Anthropic;
@@ -20,7 +19,7 @@ use crate::config::{ChatAdapter, ChatModelConfig, ConfigError, ModelsConfig};
 
 /// A call the Pipeline makes to a chat model. The configuration names each
 /// in snake case, such as `mention_extraction`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Call {
     MentionExtraction,
@@ -138,25 +137,28 @@ impl Models {
             let Some(config) = config else {
                 return Err(ConfigError::new(format_args!("models.{role} is missing")));
             };
-            let key = config
-                .api_key_env
-                .as_ref()
-                .map(|variable| {
-                    let key = key(variable.as_str()).unwrap_or_default();
-                    key_header(role, config.adapter, key.trim())
-                })
-                .transpose()?;
+            // It names the setting and not the variable, whose name could be
+            // a key put there by mistake.
+            let refused = |problem| {
+                ConfigError::new(format_args!(
+                    "the variable that models.{role}.api_key_env names {problem}"
+                ))
+            };
+            let key = match &config.api_key_env {
+                None => None,
+                Some(variable) => match key(variable.as_str()).as_deref().map(str::trim) {
+                    None | Some("") => return Err(refused("is not set")),
+                    Some(key) => Some(key.to_owned()),
+                },
+            };
             let http = http.clone();
-            Ok(match config.adapter {
-                ChatAdapter::Openai => Arc::new(HttpModelClient {
-                    api: OpenAi::new(config, key),
-                    http,
-                }) as Arc<dyn ModelClient>,
-                ChatAdapter::Anthropic => Arc::new(HttpModelClient {
-                    api: Anthropic::new(config, key),
-                    http,
-                }),
-            })
+            let client: Result<Arc<dyn ModelClient>, _> = match config.adapter {
+                ChatAdapter::Openai => OpenAi::new(config, key.as_deref())
+                    .map(|api| Arc::new(HttpModelClient { api, http }) as _),
+                ChatAdapter::Anthropic => Anthropic::new(config, key.as_deref())
+                    .map(|api| Arc::new(HttpModelClient { api, http }) as _),
+            };
+            client.map_err(|_| refused("holds a key with a character that a header cannot"))
         };
         let main = client(ModelRole::Main, &config.main)?;
         let small = client(ModelRole::Small, &config.small)?;
@@ -188,7 +190,7 @@ impl Models {
     ///
     /// The reply is checked against the schema, with the bounds an adapter
     /// did not send. When it breaks the schema, the model is asked once to
-    /// repair it, with the reply and the violation added to the messages. A
+    /// repair it, with the reply and every violation added to the messages. A
     /// second such reply fails with [`ModelError::InvalidReply`]. `format` is
     /// not checked here. The Store checks it on every write (ADR-0002).
     ///
@@ -250,32 +252,6 @@ impl ModelClient for Models {
     }
 }
 
-/// The header value that carries `key` to `adapter`'s API. It is marked
-/// sensitive, so its `Debug` does not show it. An error names the setting and
-/// not the variable, whose name could be a key put there by mistake.
-fn key_header(
-    role: ModelRole,
-    adapter: ChatAdapter,
-    key: &str,
-) -> Result<HeaderValue, ConfigError> {
-    let refused = |problem| {
-        ConfigError::new(format_args!(
-            "the variable that models.{role}.api_key_env names {problem}"
-        ))
-    };
-    if key.is_empty() {
-        return Err(refused("is not set"));
-    }
-    let value = match adapter {
-        ChatAdapter::Openai => HeaderValue::from_str(&format!("Bearer {key}")),
-        ChatAdapter::Anthropic => HeaderValue::from_str(key),
-    };
-    let mut value =
-        value.map_err(|_| refused("holds a key with a character that a header cannot"))?;
-    value.set_sensitive(true);
-    Ok(value)
-}
-
 /// What is left of an [`AttemptBudget`].
 struct Retries {
     left: u32,
@@ -318,8 +294,9 @@ impl Retries {
 fn read<T: DeserializeOwned>(reply: &str, schema: &Value) -> Result<T, String> {
     let value: Value = serde_json::from_str(reply)
         .map_err(|_| "the reply must be JSON and nothing else".to_owned())?;
-    if let Some(violation) = schema::violation(schema, &value) {
-        return Err(violation);
+    let violations = schema::violations(schema, &value);
+    if !violations.is_empty() {
+        return Err(violations.join("; "));
     }
     serde_json::from_value(value)
         .map_err(|_| "the reply does not fit the type the call returns".to_owned())

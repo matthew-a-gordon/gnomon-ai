@@ -172,10 +172,10 @@ impl TryFrom<String> for KeyVariable {
     }
 }
 
-/// Why a configuration was refused. It names a file, a key or a variable, and
-/// repeats no value.
+/// Why a configuration was refused, or the models it describes could not be
+/// set up. It repeats no value.
 #[derive(Debug, thiserror::Error)]
-#[error("invalid configuration: {0}")]
+#[error("configuration error: {0}")]
 pub struct ConfigError(String);
 
 impl ConfigError {

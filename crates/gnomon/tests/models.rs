@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gnomon::config::{Config, process_env};
 use gnomon::model::{
     AttemptBudget, Author, Call, ChatRequest, Message, ModelClient, ModelError, ModelFuture,
     ModelReply, ModelRequest, ModelRole, Models, RECORD_FLAG, RecordedClient,
@@ -107,7 +108,11 @@ fn mentions_request() -> ChatRequest {
 
 #[tokio::test]
 async fn a_call_to_the_main_role_returns_the_recorded_reply_as_its_type() {
-    let client = Arc::new(RecordedClient::replay(recordings()));
+    // To record it again, name the models in `GNOMON_MODELS__` variables.
+    let client = Arc::new(RecordedClient::open(recordings(), || {
+        let config = Config::from_value(json!({}), process_env().unwrap()).unwrap();
+        Arc::new(Models::from_config(&config.models, |name| std::env::var(name).ok()).unwrap())
+    }));
     let models = Models::new(client.clone(), client);
 
     let reply: Mentions = models
@@ -141,6 +146,7 @@ async fn a_missing_recording_fails_the_test_and_says_how_to_record_it() {
         "no recording",
         "main role",
         directory.path().to_str().unwrap(),
+        "RecordedClient::open",
         "GNOMON_TEST_RECORD=1",
     ] {
         assert!(message.contains(part), "{part:?} is not in: {message}");
@@ -560,7 +566,8 @@ async fn a_reply_is_checked_against_the_schema_it_was_asked_for() {
             json!({"anyOf": [{"type": "null"}, {"type": "string", "maxLength": 1}]}),
             json!("a"),
             json!("secret"),
-            "must satisfy one of its anyOf schemas",
+            "fits none of its anyOf schemas: (/a~1b/0 must be of type null) or \
+             (/a~1b/0 must be at most 1 characters long)",
         ),
         (
             json!({"type": "object", "properties": {"minimum": {"type": "string"}}, "required": ["minimum"]}),
@@ -569,7 +576,7 @@ async fn a_reply_is_checked_against_the_schema_it_was_asked_for() {
             "must have the property \"minimum\"",
         ),
         (
-            json!({"type": "object", "properties": {"a": {}}}),
+            json!({"type": "object", "properties": {"a": {}}, "additionalProperties": false}),
             json!({}),
             json!({"secret": 1}),
             "must have only the properties its schema names",
@@ -629,4 +636,67 @@ async fn a_reply_that_is_not_json_or_not_its_type_is_not_repeated_in_the_error()
         let violation = violation.to_owned();
         assert_eq!(failed, Err(ModelError::InvalidReply { violation }));
     }
+}
+
+/// The one repair must fix every violation, and the model may never have seen
+/// the bounds.
+#[tokio::test]
+async fn a_repair_is_told_every_violation() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "age": {"anyOf": [{"type": "integer", "maximum": 150}, {"type": "null"}]},
+            "names": {"type": "array", "maxItems": 1, "items": {"type": "string", "minLength": 2}}
+        },
+        "required": ["age", "kind"]
+    });
+    let model = Scripted::new([
+        Ok(r#"{"age": 151, "names": ["a", "b"]}"#),
+        Ok(r#"{"age": 36, "kind": "person"}"#),
+    ]);
+    let models = Models::new(model.clone(), model.clone());
+
+    let _: Value = models
+        .call(Call::EdgeExtraction, ChatRequest::new("", "", schema))
+        .await
+        .unwrap();
+
+    let repair = &model.sent()[1].messages[2].text;
+    for violation in [
+        "the reply must have the property \"kind\"",
+        "/age must be at most 150",
+        "/age must be of type null",
+        "/names must have at most 1 items",
+        "/names/0 must be at least 2 characters long",
+        "/names/1 must be at least 2 characters long",
+    ] {
+        assert!(
+            repair.contains(violation),
+            "{violation} is not in: {repair}"
+        );
+    }
+}
+
+/// The Store accepts an object with a property its schema does not name, and
+/// one whose properties are named both beside an `anyOf` and inside it.
+#[tokio::test]
+async fn a_reply_may_have_other_properties_unless_its_schema_closes_the_object() {
+    let schema = json!({
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "anyOf": [
+            {"properties": {"b": {"type": "string"}}, "required": ["b"]},
+            {"properties": {"c": {"type": "string"}}, "required": ["c"]}
+        ]
+    });
+    let reply = r#"{"a":"1","c":"2","d":"3"}"#;
+    let model = Scripted::new([Ok(reply)]);
+    let models = Models::new(model.clone(), model);
+
+    let got: Value = models
+        .call(Call::EdgeExtraction, ChatRequest::new("", "", schema))
+        .await
+        .unwrap();
+
+    assert_eq!(got.to_string(), reply);
 }
