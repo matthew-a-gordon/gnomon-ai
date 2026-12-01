@@ -1,0 +1,495 @@
+//! The HTTP client the chat adapters share.
+
+use std::error::Error as _;
+use std::time::Duration;
+
+use reqwest::header::{CONTENT_TYPE, HeaderValue, InvalidHeaderValue};
+use serde_json::{Value, json};
+
+use super::{ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest};
+use crate::config::ConfigError;
+
+/// How long opening a connection may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a request may take, from connecting to the end of the response.
+const TIMEOUT: Duration = Duration::from_secs(600);
+
+/// A request to a vendor, which is always a POST of JSON.
+pub(super) struct HttpRequest {
+    pub url: String,
+    pub headers: Vec<(&'static str, HeaderValue)>,
+    pub body: Value,
+}
+
+/// One vendor's chat API: how a request is written and a response is read.
+pub(super) trait ChatApi: Send + Sync {
+    fn request(&self, request: &ModelRequest) -> HttpRequest;
+
+    /// Reads the response to `request`. `body` is null when it is not JSON,
+    /// as a proxy's error page is not.
+    fn parse(
+        &self,
+        request: &ModelRequest,
+        status: u16,
+        body: &Value,
+    ) -> Result<ModelReply, ModelError>;
+}
+
+/// A [`ModelClient`] that calls a [`ChatApi`] over HTTP.
+pub(super) struct HttpModelClient<A> {
+    pub api: A,
+    pub http: reqwest::Client,
+}
+
+/// An HTTP client for the adapters. It opens no connection.
+pub(super) fn client() -> Result<reqwest::Client, ConfigError> {
+    client_builder()?
+        .build()
+        .map_err(|_| ConfigError::new("the HTTP client cannot be built"))
+}
+
+fn client_builder() -> Result<reqwest::ClientBuilder, ConfigError> {
+    // reqwest's own config would take the process's default provider, which
+    // can be another than aws-lc-rs (ADR-0021).
+    let tls = crate::connect::http_tls_config()
+        .map_err(|e| ConfigError::new(format_args!("TLS: {e}")))?;
+    Ok(reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        // reqwest removes `authorization` before it follows a redirect to
+        // another host, but not a header such as `x-api-key`.
+        .redirect(reqwest::redirect::Policy::none())
+        // Only the attempt budget sends a request again.
+        .retry(reqwest::retry::never())
+        // Closing idle connections would take a background task (ADR-0016).
+        .pool_idle_timeout(None)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(TIMEOUT))
+}
+
+impl<A: ChatApi> ModelClient for HttpModelClient<A> {
+    fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
+        Box::pin(async move {
+            let HttpRequest { url, headers, body } = self.api.request(request);
+            let mut post = self
+                .http
+                .post(url)
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.to_string());
+            for (name, value) in headers {
+                post = post.header(name, value);
+            }
+            let response = post.send().await.map_err(network)?;
+            let status = response.status().as_u16();
+            let body = response.bytes().await.map_err(network)?;
+            let body = serde_json::from_slice(&body).unwrap_or_default();
+            self.api.parse(request, status, &body)
+        })
+    }
+}
+
+/// A header value that holds a key. Its `Debug` does not show it.
+pub(super) fn secret(value: &str) -> Result<HeaderValue, InvalidHeaderValue> {
+    let mut value = HeaderValue::from_str(value)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+/// The request's messages, in the shape both APIs take.
+pub(super) fn messages(request: &ModelRequest) -> impl Iterator<Item = Value> {
+    request
+        .messages
+        .iter()
+        .map(|message| json!({"role": message.author, "content": message.text}))
+}
+
+/// A failed exchange, with each cause in turn, such as a refused certificate.
+/// The URL is left out.
+fn network(error: reqwest::Error) -> ModelError {
+    let error = error.without_url();
+    let mut reason = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        reason.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    ModelError::Network { reason }
+}
+
+/// The error for a vendor's `status`, with the first of `codes` that is an
+/// identifier as a stage record takes one
+/// ([`StageError::code`](crate::StageError::code)). Any other text could
+/// repeat what was sent.
+pub(super) fn status_error<'a>(
+    status: u16,
+    codes: impl IntoIterator<Item = &'a Value>,
+) -> ModelError {
+    let is_identifier = |code: &&str| {
+        code.len() <= 63
+            && code.starts_with(|c: char| c.is_ascii_lowercase())
+            && code
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.'))
+    };
+    ModelError::Status {
+        status,
+        code: codes
+            .into_iter()
+            .filter_map(Value::as_str)
+            .find(is_identifier)
+            .map(str::to_owned),
+    }
+}
+
+#[cfg(test)]
+pub(super) mod testing {
+    use reqwest::header::HeaderValue;
+    use serde_json::{Value, json};
+
+    use crate::model::{Author, Message, ModelRequest, ModelRole};
+
+    pub fn header(value: &str) -> HeaderValue {
+        HeaderValue::from_str(value).unwrap()
+    }
+
+    /// A Kind's schema with every bound of the profile, optional properties
+    /// at three levels, and a property with a keyword's name.
+    pub fn kind_schema() -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                "age": {"type": "integer", "minimum": 0, "exclusiveMaximum": 150},
+                "minimum": {"type": "number", "maximum": 5, "exclusiveMinimum": 0},
+                "homes": {"type": "array", "minItems": 2, "maxItems": 9, "items": {
+                    "type": "object",
+                    "properties": {
+                        "city": {"type": "string"},
+                        "until": {"type": "string", "format": "date"}
+                    },
+                    "required": ["city"]
+                }},
+                "ended": {"anyOf": [
+                    {"type": "boolean"},
+                    {
+                        "type": "object",
+                        "properties": {"why": {"type": "string", "enum": ["moved"]}}
+                    }
+                ]}
+            },
+            "required": ["name"]
+        })
+    }
+
+    /// A schema the Store accepts, with keywords beside its `anyOf`, which
+    /// Anthropic's structured output refuses.
+    pub fn schema_beside_any_of() -> Value {
+        json!({
+            "type": "object",
+            "description": "A place.",
+            "properties": {"a": {"type": "string"}, "note": {"type": "string"}},
+            "required": ["a"],
+            "anyOf": [
+                {
+                    "properties": {"a": {"type": "string", "enum": ["x"]}, "b": {"type": "integer"}},
+                    "required": ["b"]
+                },
+                {"required": ["note"]}
+            ]
+        })
+    }
+
+    pub fn request(schema: Value) -> ModelRequest {
+        ModelRequest {
+            role: ModelRole::Main,
+            instructions: "Describe the Node.".into(),
+            messages: vec![Message {
+                author: Author::User,
+                text: "Ada joined Acme.".into(),
+            }],
+            schema,
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+
+    use super::testing::{kind_schema, request};
+    use super::{HttpModelClient, client_builder};
+    use crate::config::{BaseUrl, ChatAdapter, ChatModelConfig, Config};
+    use crate::model::anthropic::Anthropic;
+    use crate::model::{
+        Call, ChatRequest, ModelClient, ModelError, ModelRequest, ModelRole, Models, RecordedClient,
+    };
+
+    /// A vendor on a Unix socket, which is no network. To each request it
+    /// writes one response and closes the connection.
+    struct Vendor {
+        directory: tempfile::TempDir,
+        seen: Arc<Mutex<Vec<String>>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Vendor {
+        fn start(response: String) -> Vendor {
+            let directory = tempfile::tempdir().unwrap();
+            let listener = UnixListener::bind(directory.path().join("vendor")).unwrap();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let task = tokio::spawn({
+                let seen = seen.clone();
+                async move {
+                    loop {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let mut sent = String::new();
+                        while !whole(&sent) {
+                            let mut buffer = [0; 4096];
+                            let read = stream.read(&mut buffer).await.unwrap();
+                            assert_ne!(read, 0, "the request was cut short: {sent}");
+                            sent.push_str(std::str::from_utf8(&buffer[..read]).unwrap());
+                        }
+                        seen.lock().unwrap().push(sent);
+                        stream.write_all(response.as_bytes()).await.unwrap();
+                    }
+                }
+            });
+            Vendor {
+                directory,
+                seen,
+                task,
+            }
+        }
+
+        /// The adapters' own HTTP client, connected to this vendor.
+        fn http(&self) -> reqwest::Client {
+            http(&self.directory.path().join("vendor"))
+        }
+
+        /// Each request the vendor was sent.
+        fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for Vendor {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    fn http(socket: &Path) -> reqwest::Client {
+        client_builder()
+            .unwrap()
+            .unix_socket(socket)
+            .build()
+            .unwrap()
+    }
+
+    /// A success whose JSON `body` is whole.
+    fn success(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// Sends one request to a vendor that answers `response`. Returns what
+    /// the client made of it, and each request the vendor was sent.
+    async fn exchange(response: String) -> (Result<String, ModelError>, Vec<String>) {
+        let vendor = Vendor::start(response);
+        let reply = client(vendor.http())
+            .complete(&request(kind_schema()))
+            .await;
+        (reply.map(|reply| reply.text), vendor.seen())
+    }
+
+    /// Whether `sent` holds the whole body its `content-length` gives.
+    fn whole(sent: &str) -> bool {
+        let Some((head, body)) = sent.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .expect("the request has a content-length");
+        body.len() >= length.parse().unwrap()
+    }
+
+    fn client(http: reqwest::Client) -> HttpModelClient<Anthropic> {
+        let config = ChatModelConfig {
+            adapter: ChatAdapter::Anthropic,
+            base_url: BaseUrl::try_from("http://vendor.example".to_owned()).unwrap(),
+            model: "claude-opus-5-5".into(),
+            api_key_env: None,
+        };
+        HttpModelClient {
+            api: Anthropic::new(&config, Some("sk-secret")).unwrap(),
+            http,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_is_posted_as_json_with_its_key_and_its_response_is_parsed() {
+        let body = r#"{"content":[{"type":"text","text":"{}"}],"stop_reason":"end_turn"}"#;
+        let (reply, seen) = exchange(success(body)).await;
+
+        assert_eq!(reply, Ok("{}".to_owned()));
+        assert_eq!(seen.len(), 1);
+        for line in [
+            "POST /v1/messages HTTP/1.1\r\n",
+            "\r\ncontent-type: application/json\r\n",
+            "\r\nx-api-key: sk-secret\r\n",
+        ] {
+            assert!(seen[0].contains(line), "{line:?} is not in: {}", seen[0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed_so_the_key_goes_nowhere_else() {
+        let (reply, seen) = exchange(
+            "HTTP/1.1 307 Temporary Redirect\r\nlocation: http://other.example/\r\n\
+             content-length: 0\r\nconnection: close\r\n\r\n"
+                .to_owned(),
+        )
+        .await;
+
+        let code = None;
+        assert_eq!(reply, Err(ModelError::Status { status: 307, code }));
+        assert_eq!(seen.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_fails_or_is_lost_is_a_network_error_that_names_no_url() {
+        let (lost, _) = exchange(
+            "HTTP/1.1 200 OK\r\ncontent-length: 99\r\nconnection: close\r\n\r\n{".to_owned(),
+        )
+        .await;
+        let directory = tempfile::tempdir().unwrap();
+        let unreachable = client(http(&directory.path().join("none")))
+            .complete(&request(kind_schema()))
+            .await
+            .map(|reply| reply.text);
+
+        for reply in [lost, unreachable] {
+            let Err(ModelError::Network { reason }) = &reply else {
+                panic!("not a network error: {reply:?}");
+            };
+            assert!(!reason.contains("vendor.example"), "{reason}");
+            assert!(!reason.contains("sk-secret"), "{reason}");
+        }
+    }
+
+    /// A main role on Anthropic's API and a small role on OpenAI's, each with
+    /// its own key, with the Sentence moved from the small role to the main.
+    fn models(vendor: &Vendor) -> Models {
+        let config = Config::from_value(
+            json!({"models": {
+                "main": {
+                    "adapter": "anthropic",
+                    "base_url": "http://main.example",
+                    "model": "main-model",
+                    "api_key_env": "MAIN_KEY"
+                },
+                "small": {
+                    "adapter": "openai",
+                    "base_url": "http://small.example/v1",
+                    "model": "small-model",
+                    "api_key_env": "SMALL_KEY"
+                },
+                "calls": {"sentence": "main"}
+            }}),
+            [],
+        )
+        .unwrap();
+        // The key files some hosts mount end with a newline.
+        let key = |name: &str| Some(format!("the-{name}\n"));
+        Models::with_http(&config.models, key, vendor.http()).unwrap()
+    }
+
+    /// A response that both APIs read as the reply `{}`.
+    fn either_api() -> String {
+        success(
+            &json!({
+                "content": [{"type": "text", "text": "{}"}],
+                "stop_reason": "end_turn",
+                "choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]
+            })
+            .to_string(),
+        )
+    }
+
+    const TO_MAIN: [&str; 4] = [
+        "POST /v1/messages HTTP/1.1\r\n",
+        "\r\nhost: main.example\r\n",
+        "\r\nx-api-key: the-MAIN_KEY\r\n",
+        "\"model\":\"main-model\"",
+    ];
+    const TO_SMALL: [&str; 4] = [
+        "POST /v1/chat/completions HTTP/1.1\r\n",
+        "\r\nhost: small.example\r\n",
+        "\r\nauthorization: Bearer the-SMALL_KEY\r\n",
+        "\"model\":\"small-model\"",
+    ];
+
+    #[track_caller]
+    fn assert_holds(sent: &str, parts: [&str; 4]) {
+        for part in parts {
+            assert!(sent.contains(part), "{part:?} is not in: {sent}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_configured_call_reaches_its_role_with_that_roles_adapter_model_and_key() {
+        let vendor = Vendor::start(either_api());
+        let models = models(&vendor);
+
+        for call in [Call::MentionExtraction, Call::NodeSummary, Call::Sentence] {
+            let request = ChatRequest::new("", "", json!({"type": "object"}));
+            let _: Value = models.call(call, request).await.unwrap();
+        }
+
+        let seen = vendor.seen();
+        assert_eq!(seen.len(), 3);
+        assert_holds(&seen[0], TO_MAIN);
+        assert_holds(&seen[1], TO_SMALL);
+        // The configuration moved this call.
+        assert_holds(&seen[2], TO_MAIN);
+    }
+
+    #[tokio::test]
+    async fn the_configured_models_can_be_recorded_for_both_roles_with_no_key_stored() {
+        let vendor = Vendor::start(either_api());
+        let directory = tempfile::tempdir().unwrap();
+        let recorder = RecordedClient::record(directory.path(), Arc::new(models(&vendor)));
+        let requests = [ModelRole::Main, ModelRole::Small].map(|role| ModelRequest {
+            role,
+            ..request(kind_schema())
+        });
+
+        for request in &requests {
+            recorder.complete(request).await.unwrap();
+        }
+
+        let seen = vendor.seen();
+        assert_eq!(seen.len(), 2);
+        assert_holds(&seen[0], TO_MAIN);
+        assert_holds(&seen[1], TO_SMALL);
+        let replay = RecordedClient::replay(directory.path());
+        for request in &requests {
+            assert_eq!(replay.complete(request).await.unwrap().text, "{}");
+        }
+        let mut files = 0;
+        for file in std::fs::read_dir(directory.path()).unwrap() {
+            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!text.contains("_KEY"), "{text}");
+            files += 1;
+        }
+        assert_eq!(files, 2);
+    }
+}

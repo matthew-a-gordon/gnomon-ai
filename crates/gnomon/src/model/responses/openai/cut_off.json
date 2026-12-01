@@ -1,0 +1,14 @@
+{
+  "id": "chatcmpl-CutOff",
+  "object": "chat.completion",
+  "created": 1764600000,
+  "model": "example-model",
+  "choices": [
+    {
+      "index": 0,
+      "message": {"role": "assistant", "content": "{\"name\":\"Ad", "refusal": null},
+      "finish_reason": "length"
+    }
+  ],
+  "usage": {"prompt_tokens": 412, "completion_tokens": 4096, "total_tokens": 4508}
+}

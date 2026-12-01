@@ -1,0 +1,304 @@
+//! The deployment configuration.
+//!
+//! A deployment has one [`Config`]. The server reads it from a TOML file with
+//! [`Config::from_file`]. A binding passes a dict or an object, as JSON, to
+//! [`Config::from_value`]. A key that [`Config`] does not have fails either,
+//! so a misspelt one is found at start.
+//!
+//! ```toml
+//! [models.main]
+//! adapter = "openai"
+//! base_url = "https://openrouter.ai/api/v1"
+//! model = "vendor/model"
+//! api_key_env = "OPENROUTER_API_KEY"
+//!
+//! [models.small]
+//! adapter = "anthropic"
+//! base_url = "https://api.anthropic.com"
+//! model = "claude-haiku-5-5"
+//! api_key_env = "ANTHROPIC_API_KEY"
+//!
+//! [models.calls]
+//! sentence = "main"
+//! ```
+//!
+//! # The environment overlay
+//!
+//! An environment variable whose name starts with `GNOMON_` replaces the
+//! value at the path its name gives. The rest of the name is the path in
+//! capitals, with `__` between its keys: `GNOMON_MODELS__MAIN__MODEL` is
+//! `models.main.model`. A variable that names no key fails, as a key in the
+//! file does. Names that start with `GNOMON_TEST_` are the test suite's, and
+//! the overlay leaves them alone. Give a variable that holds a model's key a
+//! name that does not start with `GNOMON_`, or the overlay reads it as a
+//! setting.
+//!
+//! A value that is JSON is read as JSON, such as `5`, `true` or
+//! `{"sentence": "main"}`. Any other is a string. Put double quotes around a
+//! string that would be read as something else: `"5"`.
+//!
+//! # Keys
+//!
+//! The configuration holds the name of the variable a key is in, and never
+//! the key. No [`ConfigError`] repeats a value, because a value can be a key
+//! put in the wrong place.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use crate::model::{Call, ModelRole};
+
+/// The prefix of a variable that the overlay reads.
+const PREFIX: &str = "GNOMON_";
+
+/// The prefix of the test suite's own variables.
+const TEST_PREFIX: &str = "GNOMON_TEST_";
+
+/// The configuration of one deployment.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub models: ModelsConfig,
+}
+
+/// The chat models, and the calls that do not use their default role.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelsConfig {
+    /// [`ModelRole::Main`], or `None` when gnomon calls no model.
+    pub main: Option<ChatModelConfig>,
+    /// [`ModelRole::Small`], or `None` when gnomon calls no model.
+    pub small: Option<ChatModelConfig>,
+    /// The role each call named here uses, in place of its
+    /// [`default_role`](Call::default_role).
+    pub calls: BTreeMap<Call, ModelRole>,
+}
+
+/// The model of one chat role, and where it is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatModelConfig {
+    pub adapter: ChatAdapter,
+    pub base_url: BaseUrl,
+    /// The model's name, as the endpoint knows it.
+    pub model: String,
+    /// The environment variable that holds the key, or `None` for an
+    /// endpoint that needs none, such as a local server.
+    #[serde(default)]
+    pub api_key_env: Option<KeyVariable>,
+}
+
+/// The API a chat endpoint has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatAdapter {
+    /// OpenAI's Chat Completions, which OpenRouter and most local servers
+    /// also have. It posts to `<base_url>/chat/completions`, so the base URL
+    /// ends in the version, such as `https://openrouter.ai/api/v1`.
+    Openai,
+    /// Anthropic's Messages. It posts to `<base_url>/v1/messages`, so the
+    /// base URL has no version, such as `https://api.anthropic.com`.
+    Anthropic,
+}
+
+/// An `http` or `https` URL that a path can be added to. It has no user name,
+/// password, query or fragment, so no key can be in one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct BaseUrl(String);
+
+impl BaseUrl {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The URL of `path`, which has no leading slash.
+    pub(crate) fn join(&self, path: &str) -> String {
+        format!("{}/{path}", self.0.trim_end_matches('/'))
+    }
+}
+
+impl TryFrom<String> for BaseUrl {
+    type Error = &'static str;
+
+    fn try_from(url: String) -> Result<BaseUrl, &'static str> {
+        let parsed = reqwest::Url::parse(&url).map_err(|_| "it must be a URL")?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("it must be an http or https URL");
+        }
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err("it must have no user name, password, query or fragment");
+        }
+        Ok(BaseUrl(url))
+    }
+}
+
+/// The name of an environment variable that holds a key. It has only
+/// capitals, digits and underscores, and does not start with a digit, which
+/// refuses most keys put there by mistake.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct KeyVariable(String);
+
+impl KeyVariable {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for KeyVariable {
+    type Error = &'static str;
+
+    fn try_from(name: String) -> Result<KeyVariable, &'static str> {
+        let allowed = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+        if name.is_empty()
+            || name.starts_with(|c: char| c.is_ascii_digit())
+            || !name.chars().all(allowed)
+        {
+            return Err(
+                "it must be the name of an environment variable, in capitals, digits and \
+                 underscores, and not the key",
+            );
+        }
+        Ok(KeyVariable(name))
+    }
+}
+
+/// Why a configuration was refused, or the models it describes could not be
+/// set up. It repeats no value.
+#[derive(Debug, thiserror::Error)]
+#[error("configuration error: {0}")]
+pub struct ConfigError(String);
+
+impl ConfigError {
+    pub(crate) fn new(message: impl fmt::Display) -> ConfigError {
+        ConfigError(message.to_string())
+    }
+}
+
+impl Config {
+    /// Reads a TOML file, and lays this process's environment over it.
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
+        let path = path.as_ref();
+        let toml = std::fs::read_to_string(path).map_err(|e| {
+            ConfigError::new(format_args!("{} cannot be read: {e}", path.display()))
+        })?;
+        Config::from_toml(&toml, process_env()?)
+    }
+
+    /// Reads TOML, and lays `env`, pairs of a variable's name and value, over
+    /// it.
+    pub fn from_toml(
+        toml: &str,
+        env: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<Config, ConfigError> {
+        let value = toml::from_str(toml).map_err(|e| {
+            // The error's `Display` quotes the line it is on, so this gives
+            // the line's number and leaves out the text.
+            let line = e.span().map_or(1, |span| {
+                1 + toml.as_bytes()[..span.start.min(toml.len())]
+                    .iter()
+                    .filter(|byte| **byte == b'\n')
+                    .count()
+            });
+            ConfigError::new(format_args!("line {line} is not valid TOML"))
+        })?;
+        Config::from_value(value, env)
+    }
+
+    /// Reads a dict or an object, as JSON, and lays `env`, pairs of a
+    /// variable's name and value, over it. [`process_env`] gives this
+    /// process's.
+    pub fn from_value(
+        mut value: Value,
+        env: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<Config, ConfigError> {
+        // In order of name, so a variable that sets a whole table comes
+        // before one that sets a key inside it.
+        let env: BTreeMap<String, String> = env.into_iter().collect();
+        for (name, text) in env {
+            if let Some(path) = overlay_path(&name) {
+                set(&mut value, &name, path, &text)?;
+            }
+        }
+        serde_path_to_error::deserialize(value).map_err(|e| {
+            ConfigError::new(format_args!(
+                "{}: {}",
+                e.path(),
+                without_value(&e.inner().to_string())
+            ))
+        })
+    }
+}
+
+/// This process's environment variables that the overlay reads. It fails when
+/// one of their values is not Unicode.
+pub fn process_env() -> Result<Vec<(String, String)>, ConfigError> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value)))
+        .filter(|(name, _)| overlay_path(name).is_some())
+        .map(|(name, value)| match value.into_string() {
+            Ok(value) => Ok((name, value)),
+            Err(_) => Err(ConfigError::new(format_args!("{name} is not Unicode"))),
+        })
+        .collect()
+}
+
+/// The path part of a variable's name, or `None` when the overlay leaves the
+/// variable alone.
+fn overlay_path(name: &str) -> Option<&str> {
+    if name.starts_with(TEST_PREFIX) {
+        return None;
+    }
+    name.strip_prefix(PREFIX)
+}
+
+/// Sets the value at `path` in `value` to what the variable `name` holds.
+fn set(value: &mut Value, name: &str, path: &str, text: &str) -> Result<(), ConfigError> {
+    let mut place = value;
+    for key in path.split("__") {
+        if key.is_empty() {
+            return Err(ConfigError::new(format_args!(
+                "{name} names no key: a key is missing after {PREFIX} or __"
+            )));
+        }
+        let Value::Object(table) = place else {
+            return Err(ConfigError::new(format_args!(
+                "{name} names a key inside a value that is not a table"
+            )));
+        };
+        place = table
+            .entry(key.to_ascii_lowercase())
+            .or_insert_with(|| Value::Object(Map::new()));
+    }
+    *place = serde_json::from_str(text).unwrap_or_else(|_| Value::from(text));
+    Ok(())
+}
+
+/// serde's message without the value it quotes: what it expected, and nothing
+/// of what it found. An unknown key's message quotes only the key's name.
+fn without_value(message: &str) -> String {
+    let quotes_value = [
+        "invalid type",
+        "invalid value",
+        "invalid length",
+        "unknown variant",
+    ]
+    .iter()
+    .any(|start| message.starts_with(start));
+    if !quotes_value {
+        return message.to_owned();
+    }
+    match message.rsplit_once(", expected ") {
+        Some((_, expected)) => format!("expected {expected}"),
+        None => "the value is not valid".to_owned(),
+    }
+}

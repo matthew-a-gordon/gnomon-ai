@@ -1,0 +1,12 @@
+{
+  "error": {
+    "code": 403,
+    "message": "The input was flagged.",
+    "metadata": {
+      "reasons": ["violence", "harassment"],
+      "flagged_input": "Ada joined Acme.",
+      "provider_name": "Example",
+      "model_slug": "example/example-model"
+    }
+  }
+}

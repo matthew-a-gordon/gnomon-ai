@@ -1,0 +1,313 @@
+//! Seam 1 for the deployment configuration (#27): a TOML file or a dict, with
+//! `GNOMON_` environment variables laid over it. Nothing here needs a
+//! database or a network. Each test passes its own variables, except the one
+//! that reads a process's, which starts a process to set them in.
+
+use std::collections::BTreeMap;
+use std::process::Command;
+
+use gnomon::config::{ChatAdapter, Config};
+use gnomon::model::{Call, ModelRole, Models};
+use serde_json::{Value, json};
+
+const TOML: &str = r#"
+    [models.main]
+    adapter = "anthropic"
+    base_url = "https://api.anthropic.com"
+    model = "claude-opus-5-5"
+    api_key_env = "MAIN_KEY"
+
+    [models.small]
+    adapter = "openai"
+    base_url = "http://localhost:8000/v1/"
+    model = "local"
+
+    [models.calls]
+    sentence = "main"
+"#;
+
+/// [`TOML`] as a binding passes it.
+fn dict() -> Value {
+    json!({
+        "models": {
+            "main": {
+                "adapter": "anthropic",
+                "base_url": "https://api.anthropic.com",
+                "model": "claude-opus-5-5",
+                "api_key_env": "MAIN_KEY"
+            },
+            "small": {
+                "adapter": "openai",
+                "base_url": "http://localhost:8000/v1/",
+                "model": "local"
+            },
+            "calls": {"sentence": "main"}
+        }
+    })
+}
+
+fn env<const N: usize>(variables: [(&str, &str); N]) -> Vec<(String, String)> {
+    variables
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .to_vec()
+}
+
+fn error_of(dict: Value, variables: Vec<(String, String)>) -> String {
+    let error = Config::from_value(dict, variables).unwrap_err();
+    format!("{error}\n{error:?}")
+}
+
+#[test]
+fn a_toml_file_and_a_dict_give_the_same_configuration() {
+    let config = Config::from_toml(TOML, []).unwrap();
+
+    assert_eq!(config, Config::from_value(dict(), []).unwrap());
+    let main = config.models.main.unwrap();
+    assert_eq!(main.adapter, ChatAdapter::Anthropic);
+    assert_eq!(main.base_url.as_str(), "https://api.anthropic.com");
+    assert_eq!(main.model, "claude-opus-5-5");
+    assert_eq!(main.api_key_env.unwrap().as_str(), "MAIN_KEY");
+    let small = config.models.small.unwrap();
+    assert_eq!(small.adapter, ChatAdapter::Openai);
+    assert_eq!(small.api_key_env, None);
+    let calls = BTreeMap::from([(Call::Sentence, ModelRole::Main)]);
+    assert_eq!(config.models.calls, calls);
+
+    // A deployment that calls no model configures none.
+    assert_eq!(Config::from_toml("", []).unwrap(), Config::default());
+    let missing = Config::from_file("/no/such/gnomon.toml").unwrap_err();
+    assert!(missing.to_string().contains("/no/such/gnomon.toml"));
+}
+
+/// Run by the next test in a process of its own, with the environment it
+/// reads. On its own it does nothing.
+#[test]
+fn child_reads_a_file() {
+    if let Some(file) = std::env::var_os("CHILD_CONFIG") {
+        let config = Config::from_file(file).unwrap();
+        println!("model: {}", config.models.main.unwrap().model);
+    }
+}
+
+#[test]
+fn a_file_is_read_with_the_processs_environment_over_it() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), TOML).unwrap();
+    let model_with = |variables: &[(&str, &str)]| {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GNOMON_") {
+                child.env_remove(name);
+            }
+        }
+        let output = child
+            .args(["--exact", "child_reads_a_file", "--nocapture"])
+            .env("CHILD_CONFIG", file.path())
+            .envs(variables.iter().copied())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{text}");
+        let (_, model) = text.split_once("model: ").expect("the child read it");
+        model.lines().next().unwrap().to_owned()
+    };
+
+    assert_eq!(model_with(&[]), "claude-opus-5-5");
+    assert_eq!(
+        model_with(&[
+            ("GNOMON_MODELS__MAIN__MODEL", "other"),
+            ("GNOMON_TEST_IMAGE", "supabase"),
+        ]),
+        "other"
+    );
+}
+
+#[test]
+fn an_unknown_key_fails_at_every_level_and_the_error_says_where() {
+    for (pointer, key, at) in [
+        ("", "modles", "modles"),
+        ("/models", "medium", "models.medium"),
+        ("/models/main", "api_key", "models.main.api_key"),
+        ("/models/calls", "sentences", "models.calls"),
+    ] {
+        let mut dict = dict();
+        let table = dict.pointer_mut(pointer).unwrap();
+        table[key] = json!("main");
+
+        let error = error_of(dict, env([]));
+
+        assert!(error.contains(at), "{at} is not in: {error}");
+    }
+    let toml = format!("{TOML}\n[models.medium]\n");
+    let error = Config::from_toml(&toml, []).unwrap_err().to_string();
+    assert!(error.contains("medium"), "{error}");
+}
+
+#[test]
+fn a_gnomon_variable_replaces_the_value_at_its_path() {
+    let config = Config::from_toml(
+        TOML,
+        env([
+            ("GNOMON_MODELS__MAIN__MODEL", "claude-fable-5-2"),
+            ("GNOMON_MODELS__MAIN__BASE_URL", "https://proxy.example/a"),
+            ("GNOMON_MODELS__CALLS__EDGE_EXTRACTION", "small"),
+            // JSON is read as JSON, and the quotes keep this a string.
+            ("GNOMON_MODELS__SMALL__MODEL", "\"70\""),
+        ]),
+    )
+    .unwrap();
+
+    let main = config.models.main.unwrap();
+    assert_eq!(main.model, "claude-fable-5-2");
+    assert_eq!(main.base_url.as_str(), "https://proxy.example/a");
+    assert_eq!(main.adapter, ChatAdapter::Anthropic);
+    assert_eq!(config.models.small.unwrap().model, "70");
+    let calls = BTreeMap::from([
+        (Call::EdgeExtraction, ModelRole::Small),
+        (Call::Sentence, ModelRole::Main),
+    ]);
+    assert_eq!(config.models.calls, calls);
+
+    // A variable can set a whole table, and a longer name a key inside it,
+    // in whatever order the environment lists them.
+    let small = r#"{"adapter": "openai", "base_url": "http://localhost", "model": "a"}"#;
+    let config = Config::from_value(
+        json!({}),
+        env([
+            ("GNOMON_MODELS__SMALL__MODEL", "b"),
+            ("GNOMON_MODELS__SMALL", small),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(config.models.small.unwrap().model, "b");
+}
+
+#[test]
+fn a_gnomon_variable_that_names_no_key_fails_and_other_variables_are_left_alone() {
+    // `GNOMON_POOL__MAX` is `pool.max`, a key that #62 adds.
+    let error = error_of(dict(), env([("GNOMON_POOL__MAX", "5")]));
+    assert!(error.contains("unknown field `pool`"), "{error}");
+
+    for name in [
+        "GNOMON_",
+        "GNOMON_MODELS__",
+        "GNOMON_MODELS____MAIN",
+        "GNOMON_MODELS__MAIN__MODEL__NAME",
+    ] {
+        let error = error_of(dict(), env([(name, "a")]));
+        assert!(error.contains(name), "{name} is not in: {error}");
+    }
+
+    let ignored = env([
+        ("PATH", "/bin"),
+        ("gnomon_pool__max", "5"),
+        // The test suite's own settings.
+        ("GNOMON_TEST_IMAGE", "supabase"),
+        ("GNOMON_TEST_RECORD", "1"),
+    ]);
+    let config = Config::from_value(dict(), ignored).unwrap();
+    assert_eq!(config, Config::from_value(dict(), []).unwrap());
+}
+
+/// An operator can put the key itself where a setting belongs. The error is
+/// logged at start, so it must not repeat the key.
+#[test]
+fn no_configuration_error_repeats_a_value() {
+    const KEY: &str = "sk-Secret-0123";
+    for (pointer, value) in [
+        ("/models/main/api_key_env", json!(KEY)),
+        ("/models/main/api_key_env", json!("sk_Secret_0123")),
+        (
+            "/models/main/base_url",
+            json!(format!("https://me:{KEY}@example.com")),
+        ),
+        (
+            "/models/main/base_url",
+            json!(format!("https://{KEY}@example.com")),
+        ),
+        (
+            "/models/main/base_url",
+            json!(format!("https://example.com/v1?key={KEY}")),
+        ),
+        (
+            "/models/main/base_url",
+            json!(format!("https://example.com/v1#{KEY}")),
+        ),
+        ("/models/main/base_url", json!(KEY)),
+        ("/models/main/base_url", json!(format!("ftp://{KEY}"))),
+        ("/models/main/adapter", json!(KEY)),
+        ("/models/main", json!(KEY)),
+        ("/models/main", json!(format!("{KEY}, expected nothing"))),
+        ("/models/calls", json!(KEY)),
+        ("/models/calls/sentence", json!(KEY)),
+    ] {
+        let mut dict = dict();
+        *dict.pointer_mut(pointer).unwrap() = value;
+        let error = error_of(dict, env([]));
+        assert!(!error.contains("ecret"), "{error}");
+        let path = match pointer {
+            // serde reports no path below a map whose keys are an enum.
+            "/models/calls/sentence" => "models.calls".to_owned(),
+            _ => pointer[1..].replace('/', "."),
+        };
+        assert!(error.contains(&path), "{path} is not in: {error}");
+    }
+    for variable in [
+        "GNOMON_MODELS__MAIN",
+        "GNOMON_MODELS__MAIN__API_KEY",
+        "GNOMON_MODELS__MAIN__API_KEY_ENV",
+        "GNOMON_MODELS__MAIN__MODEL__KEY",
+        "GNOMON_API_KEY",
+    ] {
+        let error = error_of(dict(), env([(variable, KEY)]));
+        assert!(!error.contains("ecret"), "{error}");
+    }
+    for line in [
+        format!("api_key = \"{KEY}\""),
+        format!("api_key = {KEY}"),
+        format!("api_key = \"{KEY}"),
+        format!("api_key {KEY}"),
+        format!("model = \"{KEY}\"\nmodel = \"{KEY}\""),
+        format!("model = \"\\{KEY}\""),
+        format!("model = '{KEY}' '{KEY}'"),
+    ] {
+        let error = Config::from_toml(&format!("[models.main]\n{line}\n"), []).unwrap_err();
+        let error = format!("{error}\n{error:?}");
+        assert!(!error.contains("ecret"), "{line} gives: {error}");
+    }
+}
+
+#[test]
+fn each_role_reads_its_key_from_the_variable_it_names() {
+    let config = Config::from_toml(TOML, []).unwrap().models;
+    let failure = |config, key: Option<&str>| {
+        let key = key.map(str::to_owned);
+        Models::from_config(config, |_| key.clone())
+            .err()
+            .map(|e| e.to_string())
+    };
+
+    // The small role names no variable, so only the main role's is read.
+    let asked = std::cell::RefCell::new(Vec::new());
+    let models = Models::from_config(&config, |name| {
+        asked.borrow_mut().push(name.to_owned());
+        Some("sk-Secret\n".to_owned())
+    });
+    assert!(models.is_ok());
+    assert_eq!(asked.into_inner(), ["MAIN_KEY"]);
+
+    for key in [None, Some(""), Some(" \n")] {
+        let error = failure(&config, key).unwrap();
+        assert!(error.contains("models.main.api_key_env"), "{error}");
+        assert!(error.contains("not set"), "{error}");
+        assert!(!error.contains("MAIN_KEY"), "{error}");
+    }
+    let error = failure(&config, Some("sk-Secret\nline")).unwrap();
+    assert!(error.contains("models.main.api_key_env"), "{error}");
+    assert!(!error.contains("Secret"), "{error}");
+
+    let mut no_small = config.clone();
+    no_small.small = None;
+    let error = failure(&no_small, Some("sk-Secret")).unwrap();
+    assert!(error.contains("models.small"), "{error}");
+}

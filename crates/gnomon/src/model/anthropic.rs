@@ -1,0 +1,283 @@
+//! The adapter for Anthropic's Messages API.
+
+use reqwest::header::{HeaderValue, InvalidHeaderValue};
+use serde_json::{Value, json};
+
+use super::http::{ChatApi, HttpRequest, messages, secret, status_error};
+use super::{ModelError, ModelReply, ModelRequest, schema};
+use crate::config::ChatModelConfig;
+
+/// The version of the API that the request and response here are.
+const VERSION: &str = "2026-10-21";
+
+/// The most tokens a reply may have, which the API requires. It is a limit a
+/// response can reach without streaming.
+const MAX_TOKENS: u32 = 16_000;
+
+/// Anthropic's Messages API.
+pub(super) struct Anthropic {
+    url: String,
+    model: String,
+    key: Option<HeaderValue>,
+}
+
+impl Anthropic {
+    pub fn new(
+        config: &ChatModelConfig,
+        key: Option<&str>,
+    ) -> Result<Anthropic, InvalidHeaderValue> {
+        Ok(Anthropic {
+            url: config.base_url.join("v1/messages"),
+            model: config.model.clone(),
+            key: key.map(secret).transpose()?,
+        })
+    }
+}
+
+impl ChatApi for Anthropic {
+    fn request(&self, request: &ModelRequest) -> HttpRequest {
+        let mut headers = vec![("anthropic-version", HeaderValue::from_static(VERSION))];
+        headers.extend(self.key.clone().map(|key| ("x-api-key", key)));
+        HttpRequest {
+            url: self.url.clone(),
+            headers,
+            body: json!({
+                "model": self.model,
+                "max_tokens": MAX_TOKENS,
+                "system": request.instructions,
+                "messages": messages(request).collect::<Vec<_>>(),
+                "output_config": {"format": {
+                    "type": "json_schema",
+                    "schema": schema::for_anthropic(&request.schema),
+                }},
+            }),
+        }
+    }
+
+    fn parse(
+        &self,
+        _request: &ModelRequest,
+        status: u16,
+        body: &Value,
+    ) -> Result<ModelReply, ModelError> {
+        if !(200..300).contains(&status) {
+            return Err(status_error(status, [&body["error"]["type"]]));
+        }
+        match body["stop_reason"].as_str() {
+            Some("end_turn" | "stop_sequence") => {}
+            Some("max_tokens") => return Err(ModelError::CutOff),
+            Some("refusal") => {
+                let details = &body["stop_details"];
+                let parts: Vec<&str> = [&details["category"], &details["explanation"]]
+                    .into_iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let reason = if parts.is_empty() {
+                    "the vendor gave no reason".to_owned()
+                } else {
+                    parts.join(": ")
+                };
+                return Err(ModelError::Refused { reason });
+            }
+            Some("model_context_window_exceeded") => {
+                return Err(ModelError::UnexpectedResponse(
+                    "the reply filled the model's context window",
+                ));
+            }
+            _ => {
+                return Err(ModelError::UnexpectedResponse(
+                    "its stop_reason is not one a reply ends with",
+                ));
+            }
+        }
+        let Some(blocks) = body["content"].as_array() else {
+            return Err(ModelError::UnexpectedResponse("it has no content"));
+        };
+        // A block of thinking can come before the text.
+        let text = blocks
+            .iter()
+            .filter(|block| block["type"] == "text")
+            .filter_map(|block| block["text"].as_str())
+            .collect();
+        Ok(ModelReply { text })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::Anthropic;
+    use crate::config::{BaseUrl, ChatAdapter, ChatModelConfig};
+    use crate::model::http::ChatApi;
+    use crate::model::http::testing::{header, kind_schema, request, schema_beside_any_of};
+    use crate::model::{Author, Message, ModelError};
+
+    fn adapter(base_url: &str) -> Anthropic {
+        let config = ChatModelConfig {
+            adapter: ChatAdapter::Anthropic,
+            base_url: BaseUrl::try_from(base_url.to_owned()).unwrap(),
+            model: "claude-opus-5-5".into(),
+            api_key_env: None,
+        };
+        Anthropic::new(&config, Some("sk-secret")).unwrap()
+    }
+
+    fn parse(status: u16, body: &str) -> Result<String, ModelError> {
+        adapter("https://api.anthropic.com")
+            .parse(
+                &request(kind_schema()),
+                status,
+                &serde_json::from_str(body).unwrap_or_default(),
+            )
+            .map(|reply| reply.text)
+    }
+
+    #[test]
+    fn the_request_has_the_schema_without_its_bounds_as_structured_output() {
+        let mut request = request(kind_schema());
+        request.messages.push(Message {
+            author: Author::Assistant,
+            text: "{}".into(),
+        });
+
+        let sent = adapter("https://api.anthropic.com/").request(&request);
+
+        assert_eq!(sent.url, "https://api.anthropic.com/v1/messages");
+        assert_eq!(
+            sent.headers,
+            [
+                ("anthropic-version", header("2026-10-21")),
+                ("x-api-key", header("sk-secret")),
+            ]
+        );
+        assert!(!format!("{:?}", sent.headers).contains("sk-secret"));
+        assert_eq!(
+            sent.body,
+            json!({
+                "model": "claude-opus-5-5",
+                "max_tokens": 16000,
+                "system": "Describe the Node.",
+                "messages": [
+                    {"role": "user", "content": "Ada joined Acme."},
+                    {"role": "assistant", "content": "{}"}
+                ],
+                "output_config": {"format": {"type": "json_schema", "schema": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "age": {"type": "integer"},
+                        // A property may have a keyword's name.
+                        "minimum": {"type": "number"},
+                        "homes": {"type": "array", "items": {
+                            "type": "object",
+                            "properties": {
+                                "city": {"type": "string"},
+                                "until": {"type": "string", "format": "date"}
+                            },
+                            "required": ["city"],
+                            "additionalProperties": false
+                        }},
+                        "ended": {"anyOf": [
+                            {"type": "boolean"},
+                            {
+                                "type": "object",
+                                "properties": {"why": {"type": "string", "enum": ["moved"]}},
+                                "additionalProperties": false
+                            }
+                        ]}
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }}}
+            })
+        );
+    }
+
+    #[test]
+    fn the_keywords_beside_an_any_of_are_sent_inside_each_of_its_schemas() {
+        let sent = adapter("https://api.anthropic.com").request(&request(schema_beside_any_of()));
+
+        assert_eq!(
+            sent.body["output_config"]["format"]["schema"],
+            json!({
+                "description": "A place.",
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "a": {"type": "string", "enum": ["x"]},
+                            "b": {"type": "integer"},
+                            "note": {"type": "string"}
+                        },
+                        "required": ["b", "a"],
+                        "additionalProperties": false
+                    },
+                    {
+                        "type": "object",
+                        "properties": {"a": {"type": "string"}, "note": {"type": "string"}},
+                        "required": ["note", "a"],
+                        "additionalProperties": false
+                    }
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn an_endpoint_with_no_key_is_sent_none() {
+        let mut adapter = adapter("http://localhost:8000");
+        adapter.key = None;
+        let sent = adapter.request(&request(kind_schema()));
+        assert!(sent.headers.iter().all(|(name, _)| *name != "x-api-key"));
+    }
+
+    #[test]
+    fn a_message_is_the_text_of_its_text_blocks() {
+        let reply = parse(200, include_str!("responses/anthropic/message.json"));
+        assert_eq!(reply.unwrap(), r#"{"name": "Ada", "age": 36}"#);
+    }
+
+    #[test]
+    fn a_message_that_reached_max_tokens_was_cut_off() {
+        let reply = parse(200, include_str!("responses/anthropic/cut_off.json"));
+        assert_eq!(reply, Err(ModelError::CutOff));
+    }
+
+    #[test]
+    fn a_refusal_gives_its_category_and_explanation() {
+        let reply = parse(200, include_str!("responses/anthropic/refusal.json"));
+        let reason = "cyber: The request was declined.".to_owned();
+        assert_eq!(reply, Err(ModelError::Refused { reason }));
+
+        let bare = json!({"content": [], "stop_reason": "refusal", "stop_details": null});
+        let reason = "the vendor gave no reason".to_owned();
+        assert_eq!(
+            parse(200, &bare.to_string()),
+            Err(ModelError::Refused { reason })
+        );
+    }
+
+    #[test]
+    fn an_error_gives_its_status_and_type_and_not_its_message() {
+        let reply = parse(529, include_str!("responses/anthropic/overloaded.json"));
+        let code = Some("overloaded_error".to_owned());
+        assert_eq!(reply, Err(ModelError::Status { status: 529, code }));
+    }
+
+    #[test]
+    fn a_success_that_is_no_whole_message_is_unexpected() {
+        for body in [
+            json!("<html>"),
+            json!({"content": [], "stop_reason": "model_context_window_exceeded"}),
+            json!({"content": [], "stop_reason": "tool_use"}),
+            json!({"stop_reason": "end_turn"}),
+        ] {
+            let reply = parse(200, &body.to_string());
+            assert!(
+                matches!(reply, Err(ModelError::UnexpectedResponse(_))),
+                "{body}: {reply:?}"
+            );
+        }
+    }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "chatcmpl-Refusal",
+  "object": "chat.completion",
+  "created": 1764600000,
+  "model": "example-model",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "refusal": "I'm sorry, I can't assist with that request."
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {"prompt_tokens": 412, "completion_tokens": 12, "total_tokens": 424}
+}
