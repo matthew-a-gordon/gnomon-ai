@@ -1144,12 +1144,12 @@ create function gnomon.state_bound_of(
     end if;
 
     -- The Contributions that gave the Version this bound, and which of their
-    -- bounds it is. Those whose bound on the same side is there gave it.
-    -- Where none is, the Version starts or ends there because a Contribution
-    -- ends or begins there, and the merge took the bound's precision from
-    -- it (#94): a Version that an End of validity ends ends where the End of
-    -- validity's Contributions begin. The statement then states that bound
-    -- of those Contributions, so the Version and its neighbour move together.
+    -- bounds it is. For an end, these are the Contributions that end there.
+    -- Where none ends there, the Version ends because Contributions begin
+    -- there, such as an End of validity's, and the merge took the bound's
+    -- precision from them (#94). The statement then states their start, so
+    -- the Version's end and its neighbour's start move together. A start
+    -- works the same way round.
     v_stated_side := case
       when exists (
         select from gnomon.contribution c

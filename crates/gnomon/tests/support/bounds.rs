@@ -60,23 +60,28 @@ pub fn expected(writes: &[DayBounds], got: ValidTime, d: f64) -> (ValidTime, boo
             Some(u32::try_from((t - day(0.0)).as_hours() / 24).unwrap())
         }
     };
-    // Whether the writes that start (or end) on day `x` state it as a day.
-    // The finest precision wins, so it is a day only when every one does.
-    let side = |x: u32, starts: bool| {
+    // Whether the writes that start (or end) on day `x` state it as a day,
+    // or `None` when none does. The finest precision wins, so it is a day
+    // only when every one does.
+    let all_days_at = |x: u32, starts: bool| {
         let at_x: Vec<bool> = writes
             .iter()
             .filter(|w| if starts { w.from } else { w.to } == Some(x))
             .map(|w| if starts { w.from_day } else { w.to_day })
             .collect();
-        (!at_x.is_empty()).then(|| at_x.iter().all(|&as_day| as_day))
+        (!at_x.is_empty()).then(|| at_x.iter().all(|&d| d))
     };
-    let as_day = |b: Bound, starts: bool| {
-        day_of(b).is_some_and(|x| side(x, starts).or_else(|| side(x, !starts)) == Some(true))
+    // Whether a Version's bound `b` reads as a day: from the writes on its
+    // own side, else from those meeting it from the other side.
+    let reads_as_day = |b: Bound, starts: bool| {
+        day_of(b).is_some_and(|x| {
+            all_days_at(x, starts).or_else(|| all_days_at(x, !starts)) == Some(true)
+        })
     };
-    let from_day = as_day(got.from, true);
+    let from_day = reads_as_day(got.from, true);
     let valid_time = ValidTime {
         from: bound(day_of(got.from), from_day),
-        to: bound(day_of(got.to), as_day(got.to, false)),
+        to: bound(day_of(got.to), reads_as_day(got.to, false)),
     };
     let uncertain = from_day && day_of(got.from).is_some_and(|x| d < f64::from(x + 1));
     (valid_time, uncertain)

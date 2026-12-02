@@ -29,7 +29,7 @@ fn values(v: Value) -> Map<String, Value> {
 }
 
 struct World {
-    _db: TestDb,
+    db: TestDb,
     store: Store,
     tenant: TenantId,
 }
@@ -41,7 +41,7 @@ impl World {
             .await
             .unwrap();
         World {
-            _db: db,
+            db,
             store,
             tenant: support::tenant(),
         }
@@ -775,7 +775,7 @@ async fn the_end_an_end_of_validity_gave_an_edge_can_be_refined_within_its_perio
 #[tokio::test]
 async fn erasing_an_unrelated_episode_keeps_the_precisions_of_cuts_and_ends() {
     let w = World::new().await;
-    w._db.grant_erasure("gnomon_worker").await;
+    w.db.grant_erasure("gnomon_worker").await;
     let (node, _) = w.node("Acme", ValidTime::since(at(2020, 1, 1, 0))).await;
     // An unrelated Episode takes part in the history before the cut and the
     // end, so its Erasure replays both.
