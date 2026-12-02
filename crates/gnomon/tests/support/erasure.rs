@@ -45,7 +45,17 @@ impl World {
     /// worker may register Kinds and erase Episodes, Nodes, Edges and
     /// Scopes.
     pub async fn new() -> World {
+        Self::with_default_isolation(None).await
+    }
+
+    /// As [`World::new`], on a database whose default isolation level is
+    /// `level` when given. It is set before any session opens, so every
+    /// session takes it, a pooler's server connections among them.
+    pub async fn with_default_isolation(level: Option<&str>) -> World {
         let db = TestDb::migrated().await;
+        if let Some(level) = level {
+            db.set_default_isolation(level).await;
+        }
         db.grant_kind_registration("gnomon_worker").await;
         db.grant_erasure("gnomon_worker").await;
         let store = Store::connect(&db.login_url(), &super::connect_options())

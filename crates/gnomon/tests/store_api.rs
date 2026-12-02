@@ -552,7 +552,11 @@ fn transactions(sent: &[Sent]) -> Vec<Vec<String>> {
             Sent::Other(_) => continue,
         };
         let upper = sql.to_ascii_uppercase();
-        if upper == "BEGIN" || upper.starts_with("BEGIN;") || upper == "START TRANSACTION" {
+        if upper == "BEGIN"
+            || upper.starts_with("BEGIN;")
+            || upper.starts_with("BEGIN ")
+            || upper == "START TRANSACTION"
+        {
             assert!(current.is_none(), "BEGIN inside an open transaction");
             current = Some(vec![sql]);
         } else if upper == "COMMIT" || upper == "ROLLBACK" {
@@ -616,7 +620,10 @@ async fn every_call_sends_only_unnamed_statements_inside_one_transaction_that_se
     // on the one connection the calls took in turn.
     assert_eq!(log.connections(), 1);
     assert_eq!(txs.len(), 6, "{txs:#?}");
-    assert_eq!(txs[0][0], "begin; set local role authenticated");
+    assert_eq!(
+        txs[0][0],
+        "begin isolation level read committed; set local role authenticated"
+    );
     let expected_roles = [
         "authenticated",
         "authenticated",
@@ -625,8 +632,13 @@ async fn every_call_sends_only_unnamed_statements_inside_one_transaction_that_se
         "gnomon_worker",
     ];
     for (tx, role) in txs[1..].iter().zip(expected_roles) {
-        // BEGIN and the role go in one simple query, one round trip.
-        assert_eq!(tx[0], format!("begin; set local role {role}"), "{tx:#?}");
+        // BEGIN with its isolation level and the role go in one simple
+        // query, one round trip (ADR-0026).
+        assert_eq!(
+            tx[0],
+            format!("begin isolation level read committed; set local role {role}"),
+            "{tx:#?}"
+        );
         assert_eq!(
             tx[1],
             "with claims as materialized (select set_config('request.jwt.claims', $1, true)) \
@@ -717,7 +729,10 @@ async fn a_batch_as_of_read_of_many_nodes_and_a_traversal_are_each_one_call_what
         "gnomon.read_nodes(",
         "gnomon.traverse(",
     ]) {
-        assert_eq!(call[0], "begin; set local role gnomon_worker", "{call:#?}");
+        assert_eq!(
+            call[0], "begin isolation level read committed; set local role gnomon_worker",
+            "{call:#?}"
+        );
         assert_eq!(
             call.len(),
             3,

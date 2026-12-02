@@ -1,8 +1,8 @@
 -- gnomon 0001: the schema. The floor checks, the extensions, the caller
 -- roles and the definer role, the gnomon schema and its types, the
--- schema_version ledger, UUID v7, the tenancy mode, the reference Tenant and
--- Scope functions, and every table with its indexes and its Tenant and
--- Scope policies.
+-- schema_version ledger, UUID v7, the isolation level check, the tenancy
+-- mode, the reference Tenant and Scope functions, and every table with its
+-- indexes and its Tenant and Scope policies.
 --
 -- The six files define every object once. A consumer copies them into its
 -- own migration chain, unchanged but for the embedding dimension (see
@@ -258,6 +258,34 @@ create function gnomon.uuid_v7() returns uuid
       ),
       'hex'
     )::uuid
+  $$;
+
+-- Refuses a transaction above READ COMMITTED (ADR-0026, #132). Every
+-- function a caller can execute that writes or erases calls it before
+-- anything else, so it fails at REPEATABLE READ or SERIALIZABLE having
+-- changed nothing, whoever opened the transaction. The Store's locks are
+-- taken and then followed by reads that must see what the transaction that
+-- held the lock committed. A higher level reads with the snapshot of the
+-- transaction's first statement and misses it. READ UNCOMMITTED is let
+-- through, because PostgreSQL runs it as READ COMMITTED. The SQLSTATE is
+-- GNI01, not 40001 or 40P01: running the same transaction again at the same
+-- level fails again, so the Store must not retry it as a conflict. Reads do
+-- not call it and run at any level. It is not one of the functions a
+-- deployment replaces.
+create function gnomon.require_read_committed() returns void
+  language plpgsql stable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    v_level text := pg_catalog.current_setting('transaction_isolation');
+  begin
+    if v_level not in ('read committed', 'read uncommitted') then
+      raise exception using errcode = 'GNI01',
+        message = pg_catalog.format(
+          'gnomon writes and Erasures run at READ COMMITTED, and this transaction is at %s',
+          pg_catalog.upper(v_level)),
+        hint = 'Begin the transaction with "begin isolation level read committed".';
+    end if;
+  end
   $$;
 
 -- The deployment's tenancy: one row. Like the schema_version ledger it has

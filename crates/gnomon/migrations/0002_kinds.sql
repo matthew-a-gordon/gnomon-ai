@@ -506,6 +506,7 @@ create function gnomon.register_kind(
     rules jsonb;
     k text;
   begin
+    perform gnomon.require_read_committed();
     if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
       raise exception using errcode = 'insufficient_privilege',
         message = 'Kind registration may register a Kind only in the caller''s own Tenant';
@@ -785,6 +786,7 @@ create function gnomon.set_merge_rule(p_tenant_id uuid, p_kind text, p_rule text
     v_blocker text;
     v_own text;
   begin
+    perform gnomon.require_read_committed();
     if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
       raise exception using errcode = 'insufficient_privilege',
         message = 'setting a merge rule may set it only in the caller''s own Tenant';

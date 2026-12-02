@@ -95,6 +95,14 @@ pub const TENANT_MISMATCH: &str = "GNT02";
 /// claim took the record after its lease expired.
 pub const STAGE_CLAIM_LOST: &str = "GNS01";
 
+/// The SQLSTATE every function a caller can execute that writes or erases
+/// raises, before it changes anything, in a transaction at REPEATABLE READ
+/// or SERIALIZABLE.
+/// The Store opens every transaction at READ COMMITTED, so only a caller of
+/// raw SQL meets it. It is not a conflict: running the same transaction
+/// again at the same level fails again (ADR-0026).
+pub const READ_COMMITTED_REQUIRED: &str = "GNI01";
+
 /// The foreign keys from a search text and a name to the full vector they
 /// use. One fails when another transaction deleted the vector a write took,
 /// or took the one a write deletes, and committed first. The call run again

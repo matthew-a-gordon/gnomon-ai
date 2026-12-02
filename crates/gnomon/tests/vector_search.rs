@@ -1447,13 +1447,30 @@ enum Removal {
 
 #[tokio::test]
 async fn overlapping_transactions_that_drop_the_last_two_uses_of_a_vector_delete_it() {
+    drop_the_last_two_uses_of_a_vector_in_overlapping_transactions(None).await;
+}
+
+#[tokio::test]
+async fn under_a_higher_default_isolation_overlapping_transactions_still_delete_the_vector() {
+    // The second look at a full vector needs READ COMMITTED, and the Store
+    // opens every transaction there whatever the default (ADR-0026, #132).
+    for level in ["repeatable read", "serializable"] {
+        drop_the_last_two_uses_of_a_vector_in_overlapping_transactions(Some(level)).await;
+    }
+}
+
+/// Under the database's default isolation level, or `default_isolation`
+/// when given.
+async fn drop_the_last_two_uses_of_a_vector_in_overlapping_transactions(
+    default_isolation: Option<&str>,
+) {
     // Two Edge Versions, each of an Episode of its own, have one Sentence, so
     // they share its full vector. Two transactions overlap, and each drops
     // one of the two uses, by a Sentence that replaces it or by an Erasure.
     // Neither sees what the other dropped until it commits, so one must wait
     // for the other and then delete the vector. It comes from an erased value
     // in every case but the first.
-    let w = World::new().await;
+    let w = World::with_default_isolation(default_isolation).await;
     let mut rng = Rng::new(90);
     let mut left = vec![];
     let removals = [
@@ -1496,7 +1513,7 @@ async fn overlapping_transactions_that_drop_the_last_two_uses_of_a_vector_delete
     }
     assert!(
         left.iter().all(|(_, _, vectors)| *vectors == 0),
-        "full vectors left after two overlapping transactions: {left:?}"
+        "full vectors left after two overlapping transactions under {default_isolation:?}: {left:?}"
     );
     assert_no_unused_full_vector(&w.db.admin().await).await;
 }

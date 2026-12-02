@@ -125,7 +125,7 @@
 -- call that stores an embedding. The call gives its bits to a row a race left
 -- without them, and waits for a name row the Erasure deleted. The Erasure
 -- waits to delete the full vector. PostgreSQL rolls one of the two back in
--- full, and the Store runs a single call again (#131).
+-- full, and the paragraph on conflicts below says who runs it again (#131).
 -- 0004 says which cases were run and which were only read.
 --
 -- Every write to a Node or Edge takes that Node's or Edge's lock, and
@@ -140,7 +140,17 @@
 -- a Node while an Erasure decides whether to erase it. Reads never wait.
 -- A transaction that writes several Nodes takes their locks in the order it
 -- writes them, so it can still deadlock with an Erasure. Postgres detects the
--- deadlock and fails one of them, and the Store retries it.
+-- deadlock and rolls one of them back in full.
+--
+-- Conflicts and the isolation level (ADR-0026, #132). A deadlock (40P01) or
+-- a serialization failure (40001) rolls a transaction back, and whoever
+-- opened it runs it again. For a single Store call the Store does, up to 8
+-- times. The holder of a Store `Transaction` gets `Error::Conflict` and runs
+-- its whole transaction again. So does a caller of raw SQL, on the Postgres
+-- error. The locks above are followed by reads that must see what the
+-- transaction that held each lock committed. So every Erasure calls
+-- `gnomon.require_read_committed()` first. At REPEATABLE READ or
+-- SERIALIZABLE it fails with GNI01 and changes nothing.
 --
 -- Each advisory lock is an entry in the server's shared lock table, which
 -- holds `max_locks_per_transaction * (max_connections +
@@ -172,8 +182,8 @@
 --
 -- An Erasure runs in a transaction of its own. It refuses to erase when its
 -- transaction already wrote to a Node or Edge the Episode touched. It fails
--- with a serialization failure, which the caller retries, when a transaction
--- that started later wrote one first.
+-- with a serialization failure when a transaction that started later wrote
+-- one first. The paragraph on conflicts above says who runs it again.
 --
 -- Erasure reaches the tables beyond the graph's own in three places, and
 -- only there:
@@ -245,10 +255,11 @@
 -- Each lock step re-reads what it erases, since a write that held a lock
 -- first may have added an Edge or a Node, and locks what is new until nothing
 -- is. An Episode recorded in the Scope after step 1 fails the Erasure with a
--- serialization failure, which the caller retries, because its lock would
--- come after the Nodes' locks. Each advisory lock is an entry in the shared
--- lock table, as Erase Episode's locks are: an Erasure that needs more
--- than the table has free fails with SQLSTATE 53200 and erases nothing.
+-- serialization failure, because its lock would come after the Nodes'
+-- locks. The paragraph on conflicts above says who runs it again. Each
+-- advisory lock is an entry in the shared lock table, as Erase Episode's
+-- locks are: an Erasure that needs more than the table has free fails with
+-- SQLSTATE 53200 and erases nothing.
 --
 -- An Erasure tells the caller only of what it can see. Its result names the
 -- Nodes and Edges it erased in the caller's Scopes, and not those of other
@@ -610,6 +621,7 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     v_row_locked boolean := false;
     v_id uuid;
   begin
+    perform gnomon.require_read_committed();
     if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
       raise exception using errcode = 'insufficient_privilege',
         message = 'Erasure may erase only in the caller''s own Tenant';
@@ -1053,6 +1065,7 @@ create function gnomon.erase_node(p_tenant_id uuid, p_node_id uuid)
   declare
     v_scope text;
   begin
+    perform gnomon.require_read_committed();
     perform gnomon.erasure_check_tenant(p_tenant_id);
     select n.scope into v_scope
       from gnomon.node n
@@ -1080,6 +1093,7 @@ create function gnomon.erase_edge(p_tenant_id uuid, p_edge_id uuid)
   declare
     v_scope text;
   begin
+    perform gnomon.require_read_committed();
     perform gnomon.erasure_check_tenant(p_tenant_id);
     -- The eraser's policies show every Scope of the Tenant, so a hidden Edge
     -- is refused here as an absent one is.
@@ -1107,6 +1121,7 @@ create function gnomon.erase_scope(p_tenant_id uuid, p_scope text)
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   begin
+    perform gnomon.require_read_committed();
     perform gnomon.erasure_check_tenant(p_tenant_id);
     if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
       raise exception using errcode = 'GNW01',
