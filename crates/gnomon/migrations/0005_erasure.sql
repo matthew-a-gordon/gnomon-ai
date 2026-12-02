@@ -125,7 +125,7 @@
 -- call that stores an embedding. The call gives its bits to a row a race left
 -- without them, and waits for a name row the Erasure deleted. The Erasure
 -- waits to delete the full vector. PostgreSQL rolls one of the two back in
--- full, and it is run again as the paragraph on conflicts below says (#131).
+-- full, and the paragraph on conflicts below says who runs it again (#131).
 -- 0004 says which cases were run and which were only read.
 --
 -- Every write to a Node or Edge takes that Node's or Edge's lock, and
@@ -142,15 +142,15 @@
 -- writes them, so it can still deadlock with an Erasure. Postgres detects the
 -- deadlock and rolls one of them back in full.
 --
--- Conflicts and isolation (ADR-0026, #132). Whoever opened the transaction
--- that a deadlock (40P01) or a serialization failure (40001) rolled back runs
--- it again. For a single Store call the Store does, up to 8 times. The holder
--- of a Store `Transaction` gets `Error::Conflict`, and a caller of raw SQL
--- gets the Postgres error, and each runs its whole transaction again itself.
--- The locks above are followed by reads that must see what the transaction
--- that held each lock committed, so every Erasure runs at READ COMMITTED: it
--- calls `gnomon.require_read_committed()` first, and at REPEATABLE READ or
--- SERIALIZABLE it fails with GNI01 having changed nothing.
+-- Conflicts and the isolation level (ADR-0026, #132). A deadlock (40P01) or
+-- a serialization failure (40001) rolls a transaction back, and whoever
+-- opened it runs it again. For a single Store call the Store does, up to 8
+-- times. The holder of a Store `Transaction` gets `Error::Conflict` and runs
+-- its whole transaction again. So does a caller of raw SQL, on the Postgres
+-- error. The locks above are followed by reads that must see what the
+-- transaction that held each lock committed. So every Erasure calls
+-- `gnomon.require_read_committed()` first. At REPEATABLE READ or
+-- SERIALIZABLE it fails with GNI01 and changes nothing.
 --
 -- Each advisory lock is an entry in the server's shared lock table, which
 -- holds `max_locks_per_transaction * (max_connections +
@@ -182,9 +182,8 @@
 --
 -- An Erasure runs in a transaction of its own. It refuses to erase when its
 -- transaction already wrote to a Node or Edge the Episode touched. It fails
--- with a serialization failure, which is run again as the paragraph on
--- conflicts above says, when a transaction that started later wrote one
--- first.
+-- with a serialization failure when a transaction that started later wrote
+-- one first. The paragraph on conflicts above says who runs it again.
 --
 -- Erasure reaches the tables beyond the graph's own in three places, and
 -- only there:
@@ -256,10 +255,11 @@
 -- Each lock step re-reads what it erases, since a write that held a lock
 -- first may have added an Edge or a Node, and locks what is new until nothing
 -- is. An Episode recorded in the Scope after step 1 fails the Erasure with a
--- serialization failure, which is run again as the paragraph on conflicts
--- above says, because its lock would come after the Nodes' locks. Each advisory lock is an entry in the shared
--- lock table, as Erase Episode's locks are: an Erasure that needs more
--- than the table has free fails with SQLSTATE 53200 and erases nothing.
+-- serialization failure, because its lock would come after the Nodes'
+-- locks. The paragraph on conflicts above says who runs it again. Each
+-- advisory lock is an entry in the shared lock table, as Erase Episode's
+-- locks are: an Erasure that needs more than the table has free fails with
+-- SQLSTATE 53200 and erases nothing.
 --
 -- An Erasure tells the caller only of what it can see. Its result names the
 -- Nodes and Edges it erased in the caller's Scopes, and not those of other

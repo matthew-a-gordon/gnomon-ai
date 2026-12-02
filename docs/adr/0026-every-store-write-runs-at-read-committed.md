@@ -8,11 +8,11 @@ The Store opens every transaction, a single call's and a caller's `Transaction` 
 
 ## The SQLSTATE
 
-`GNI01` is in gnomon's own class, beside `GNK01`, `GNW01`, `GNT01` and `GNS01`, and `gnomon::READ_COMMITTED_REQUIRED` names it. It is not 40001 or 40P01, which the Store treats as a conflict and runs again, and which a caller's own retry loop is likely to treat as transient. A transaction run again at the same level fails again, so a retry only repeats the failure. It is not a standard class 25 or 0A code either, because PostgreSQL raises those for other causes and a caller could not tell them apart. The Store never meets it, since it opens every transaction at READ COMMITTED, and it would reach a Store caller as `Error::Database`.
+`GNI01` is in gnomon's own class, beside `GNK01`, `GNW01`, `GNT01` and `GNS01`, and `gnomon::READ_COMMITTED_REQUIRED` names it. It is not 40001 or 40P01, which the Store treats as a conflict and runs again, and which a caller's own retry loop is likely to treat as transient. A transaction run again at the same level fails again, so a retry only repeats the failure. It is not a standard class 25 or 0A code either, because PostgreSQL raises those for other causes and a caller could not tell them apart. The Store opens every transaction at READ COMMITTED, so its callers never meet this SQLSTATE. If one did, it would arrive as `Error::Database`.
 
 ## Who runs a transaction again after a conflict
 
-PostgreSQL ends a serialization failure (40001) or a deadlock (40P01) by rolling one transaction back in full. Who runs it again depends on who opened it:
+PostgreSQL ends a serialization failure (40001) or a deadlock (40P01) by rolling one transaction back in full. The Store treats these as a conflict, and so it treats the failure of a foreign key to a full vector that another transaction deleted (ADR-0010). Who runs the transaction again depends on who opened it:
 
 - A single Store call: the Store, up to 8 times (`CONFLICT_RETRIES`), and then it returns `Error::Conflict`.
 - A caller-held `Transaction`: the caller. Its call returns `Error::Conflict`, and the caller runs the whole transaction again.

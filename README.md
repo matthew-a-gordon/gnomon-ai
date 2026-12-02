@@ -236,11 +236,11 @@ tx.commit().await?;
 
 Nothing in it is saved until `commit` succeeds. Dropping it saves nothing, and `commit` fails once a call in it has failed. It holds one pooled connection until it ends, so make model calls before you start it.
 
-### Isolation and raw SQL
+### The isolation level and raw SQL
 
 Every Store call and every `Transaction` opens at READ COMMITTED, whatever `default_transaction_isolation` the server, the database, the role or the connection sets (ADR-0026). Raw SQL that calls a gnomon write function or an Erasure must open its transaction at READ COMMITTED too, with `begin isolation level read committed`, or at READ UNCOMMITTED, which PostgreSQL runs as READ COMMITTED. At REPEATABLE READ or SERIALIZABLE the function fails with SQLSTATE `GNI01` (`gnomon::READ_COMMITTED_REQUIRED`) and changes nothing, and the same transaction fails again however often it runs. The read functions run at any level.
 
-A serialization failure (40001) or a deadlock (40P01) rolls the whole transaction back. The Store runs a single call again, up to 8 times, before it returns `Error::Conflict`. A `Transaction` returns `Error::Conflict` at once, and raw SQL gets the Postgres error. Either way, run the whole transaction again.
+A serialization failure (40001) or a deadlock (40P01) rolls the whole transaction back. So does a write whose stored embedding another transaction deleted meanwhile, which fails a foreign key (23503). The Store runs a single call again, up to 8 times, before it returns `Error::Conflict`. A `Transaction` returns `Error::Conflict` at once, and raw SQL gets the Postgres error. Either way, run the whole transaction again.
 
 ## Development
 

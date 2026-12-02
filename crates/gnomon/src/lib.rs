@@ -95,8 +95,9 @@ pub const TENANT_MISMATCH: &str = "GNT02";
 /// claim took the record after its lease expired.
 pub const STAGE_CLAIM_LOST: &str = "GNS01";
 
-/// The SQLSTATE every function that writes or erases raises, before it
-/// changes anything, in a transaction at REPEATABLE READ or SERIALIZABLE.
+/// The SQLSTATE every function a caller can execute that writes or erases
+/// raises, before it changes anything, in a transaction at REPEATABLE READ
+/// or SERIALIZABLE.
 /// The Store opens every transaction at READ COMMITTED, so only a caller of
 /// raw SQL meets it. It is not a conflict: running the same transaction
 /// again at the same level fails again (ADR-0026).

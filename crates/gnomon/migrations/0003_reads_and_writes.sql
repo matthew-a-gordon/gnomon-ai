@@ -19,15 +19,15 @@
 -- definer roles may execute. The read functions stay invokers and run as
 -- the caller.
 --
--- Isolation (ADR-0026, #132). Each write takes its locks and then reads what
--- the transaction that held them committed, which needs READ COMMITTED. So
--- every write function calls `gnomon.require_read_committed()` (see 0001)
--- before anything else, and at REPEATABLE READ or SERIALIZABLE fails with
--- GNI01 having changed nothing. The Store opens every transaction at READ
--- COMMITTED. The read functions run at any level. A serialization failure or
--- a deadlock rolls the whole transaction back: the Store runs a single call
--- again, up to 8 times, and the holder of a Store `Transaction` or a caller
--- of raw SQL runs its whole transaction again itself.
+-- The isolation level (ADR-0026, #132). A write that takes a lock then reads
+-- what the transaction that held the lock committed, which needs READ
+-- COMMITTED. So every write function calls `gnomon.require_read_committed()`
+-- (see 0001) before anything else. At REPEATABLE READ or SERIALIZABLE it
+-- fails with GNI01 and changes nothing. The Store opens every transaction at
+-- READ COMMITTED, and the read functions run at any level. A serialization
+-- failure or a deadlock rolls the whole transaction back. The Store runs a
+-- single call again, up to 8 times. The holder of a Store `Transaction`, and
+-- a caller of raw SQL, runs its whole transaction again itself.
 --
 -- Episodes. An Episode is an immutable source of its own, not a Node
 -- (ADR-0003). It records who recorded it, `gnomon.user_id()` at its

@@ -113,59 +113,60 @@ use support::erasure::{SCOPE, World, gnomon_tables, rows_of};
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, IsolationLevel};
 
+/// The gnomon functions that `filter`, a condition on `pg_proc p`, selects,
+/// each with its arguments as name and type, in order.
+async fn functions_where(admin: &Client, filter: &str) -> Vec<(String, Vec<String>)> {
+    admin
+        .query_typed(
+            &format!(
+                "select p.oid::regprocedure::text,
+                        array(select format('%s %s', coalesce(p.proargnames[i], ''),
+                                            pg_catalog.format_type(t, null))
+                              from unnest(p.proargtypes) with ordinality a(t, i) order by i)
+                 from pg_proc p
+                 where p.pronamespace = 'gnomon'::regnamespace and ({filter})
+                 order by 1"
+            ),
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
 /// The functions a caller can execute that write or erase, from the
 /// catalog: every gnomon definer function but the search index trigger,
 /// which no role executes. A new write function must be a definer
 /// (`sql_boundary.rs`), so it joins this list as it is created, and the
 /// refusal test fails until it refuses the higher levels too.
 async fn writing_functions(admin: &Client) -> Vec<(String, Vec<String>)> {
-    admin
-        .query_typed(
-            "select p.oid::regprocedure::text,
-                    array(select format('%s %s', coalesce(p.proargnames[i], ''),
-                                        pg_catalog.format_type(t, null))
-                          from unnest(p.proargtypes) with ordinality a(t, i) order by i)
-             from pg_proc p
-             where p.pronamespace = 'gnomon'::regnamespace and p.prosecdef
-               and p.prorettype <> 'pg_catalog.trigger'::regtype
-             order by 1",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect()
+    functions_where(
+        admin,
+        "p.prosecdef and p.prorettype <> 'pg_catalog.trigger'::regtype",
+    )
+    .await
 }
 
 /// The functions a caller role executes that run as the invoker: the reads
 /// and the helpers they call, from the catalog.
 async fn caller_read_functions(admin: &Client) -> Vec<(String, Vec<String>)> {
-    admin
-        .query_typed(
-            "select p.oid::regprocedure::text,
-                    array(select format('%s %s', coalesce(p.proargnames[i], ''),
-                                        pg_catalog.format_type(t, null))
-                          from unnest(p.proargtypes) with ordinality a(t, i) order by i)
-             from pg_proc p
-             where p.pronamespace = 'gnomon'::regnamespace and not p.prosecdef
-               and (has_function_privilege('authenticated', p.oid, 'EXECUTE')
-                    or has_function_privilege('gnomon_worker', p.oid, 'EXECUTE'))
-             order by 1",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect()
+    functions_where(
+        admin,
+        "not p.prosecdef
+         and (has_function_privilege('authenticated', p.oid, 'EXECUTE')
+              or has_function_privilege('gnomon_worker', p.oid, 'EXECUTE'))",
+    )
+    .await
 }
 
 /// A call of `function` with a value for each argument, given as its name
-/// and type, that names the World's Tenant and Scope where it can. The values are not a meaningful
-/// write: a function that refuses the level refuses before it reads them,
-/// and one that does not either writes or fails on them, and both fail the
-/// test. A new argument type fails the test until it has a value here.
+/// and type, that names the World's Tenant and Scope where it can. The
+/// values need not make a meaningful write. A function that refuses the
+/// level refuses before it reads them. One that does not either writes or
+/// fails on them, and either way the refusal test fails. A new argument type
+/// fails the test until it has a value here.
 fn call_of(w: &World, function: &str, args: &[String]) -> String {
     let name = &function[..function.find('(').unwrap()];
     let args: Vec<String> = args
@@ -193,8 +194,8 @@ fn call_of(w: &World, function: &str, args: &[String]) -> String {
     format!("select {name}({})", args.join(", "))
 }
 
-/// Runs `sql` in its own transaction at `level` as the World's worker,
-/// rolls it back, and returns its SQLSTATE if it failed.
+/// Runs `sql` in its own transaction at `level` as the World's worker, rolls
+/// the transaction back, and returns what `sql` returned.
 async fn run_at(
     w: &World,
     client: &mut Client,
@@ -311,6 +312,9 @@ async fn every_writing_function_and_erasure_refuses_a_higher_level_before_it_cha
         }
     }
     assert!(wrong.is_empty(), "not refused: {wrong:#?}");
+    // Each call's transaction was rolled back, so this catches only what a
+    // rollback leaves: a sequence a call advanced, or a write outside the
+    // transaction. The SQLSTATE above shows that the check came first.
     assert_eq!(
         everything(&admin).await,
         before,

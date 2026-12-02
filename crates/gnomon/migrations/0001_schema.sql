@@ -1,8 +1,8 @@
 -- gnomon 0001: the schema. The floor checks, the extensions, the caller
 -- roles and the definer role, the gnomon schema and its types, the
--- schema_version ledger, UUID v7, the isolation check, the tenancy mode, the
--- reference Tenant and Scope functions, and every table with its indexes
--- and its Tenant and Scope policies.
+-- schema_version ledger, UUID v7, the isolation level check, the tenancy
+-- mode, the reference Tenant and Scope functions, and every table with its
+-- indexes and its Tenant and Scope policies.
 --
 -- The six files define every object once. A consumer copies them into its
 -- own migration chain, unchanged but for the embedding dimension (see

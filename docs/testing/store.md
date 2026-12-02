@@ -6,8 +6,9 @@
   refuses a database with no gnomon schema, a newer or half-applied chain and an embedding dimension
   pgvector cannot store. A failed check is not remembered: once the ledger is put right, the next
   call passes it. Two tests record the wire through a proxy: every call sends only unnamed
-  statements, inside one transaction that opens with `begin isolation level read committed; set
-  local role ...` in one simple query and sets its claims locally, and a batch As-of read of fifty Nodes sends exactly what a read of
+  statements, inside one transaction that opens with
+  `begin isolation level read committed; set local role ...` in one simple query and sets its
+  claims locally, and a batch As-of read of fifty Nodes sends exactly what a read of
   one Node sends, it and a traversal each one Store function call in one transaction.
 - `crates/gnomon/tests/times.rs` is seam 1 for the times of the public API (ADR-0001). A time with
   digits below the microsecond is stored truncated toward 2000-01-01. A write and a read are each

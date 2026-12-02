@@ -101,10 +101,10 @@ takes the advisory lock of each of its Episodes, in order of ID. Then it takes t
 Node and Edge it erases and of both endpoints of each such Edge, in order of their IDs, an Edge of a
 Scope the caller cannot see among them. Last, for a Scope, it takes its Episodes' rows FOR UPDATE.
 An Episode recorded in the Scope while the Erasure waits for a lock fails it with a serialization
-failure. Whoever opened the transaction runs it again: the Store for a single call, up to 8 times,
-and the holder of a `Transaction`, which gets `Error::Conflict`, or a caller of raw SQL, on the
-Postgres error, runs the whole transaction again itself (ADR-0026). The same holds for the deadlocks
-below.
+failure. Whoever opened the transaction runs it again. For a single call the Store does, up to 8
+times. The holder of a `Transaction` gets `Error::Conflict` and runs the whole transaction again
+itself, and so does a caller of raw SQL, on the Postgres error (ADR-0026). The same holds for the
+deadlocks below.
 
 Last, an Erasure takes the advisory lock (`gnomon.embedding_lock_key`) of each full vector that its
 deleted texts used and another row still appears to use, once for all its texts, in order of Scope

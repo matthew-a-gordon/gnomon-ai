@@ -509,7 +509,8 @@ impl TestDb {
     /// Makes `level` the default isolation of every new session on this
     /// database, as a deployment's `default_transaction_isolation` would,
     /// and checks that a new session gets it. Sessions already open keep
-    /// theirs, so a Store connected before keeps its pooled connections'.
+    /// theirs, and so does a pooler's server connection opened before, so
+    /// call it before anything connects to the database.
     pub async fn set_default_isolation(&self, level: &str) {
         self.admin()
             .await
