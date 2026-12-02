@@ -23,4 +23,6 @@
   its Retraction and not after, and an Episode that states a value for 2020 alone is a mention at a
   valid-at in 2020 and not in 2025. Erasing a Node removes the search texts, token rows and full
   vectors of its Community and of its Summary in a Scope the caller cannot see, and the counts still
-  match the token rows.
+  match the token rows. At the largest `Timestamp` Search finds the open Version, the Summary and the
+  Community (#135). The smallest `Timestamp` is out of the range of `timestamptz`, so Postgres
+  refuses it with 22008.

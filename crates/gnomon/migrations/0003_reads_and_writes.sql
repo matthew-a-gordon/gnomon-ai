@@ -3113,7 +3113,10 @@ create function gnomon.write_community(
 -- The Summaries of a Node As-of `p_valid_at` and `p_known_at`, one in each
 -- of the caller's Scopes that has one, with their Citations. A null
 -- `p_known_at` reads the current Summaries. A Summary is found only at a
--- valid-at instant on or after the one it was written for (ADR-0015).
+-- valid-at instant on or after the one it was written for (ADR-0015). It
+-- refuses a valid-at of `infinity` or `-infinity`, as Search does (#135,
+-- ADR-0010). No `Timestamp` holds either. It is PL/pgSQL so that it can
+-- raise: its `SET` clause already kept the SQL function from being inlined.
 create function gnomon.read_summaries(
   p_tenant_id uuid,
   p_node_id uuid,
@@ -3131,30 +3134,39 @@ create function gnomon.read_summaries(
     cited_properties text[],
     cited_places text[]
   )
-  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
-    select s.id, s.scope, s.node_id, s.content, s.as_of_valid, s.recorded_from,
-           nullif(s.recorded_to, 'infinity'),
-           coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
-    from gnomon.summary s
-    cross join lateral (
-      select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
-             pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
-             pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
-      from gnomon.summary_citation x
-      where x.tenant_id = s.tenant_id and x.scope = s.scope and x.summary_id = s.id
-    ) c
-    where s.tenant_id = p_tenant_id and s.node_id = p_node_id
-      and s.as_of_valid <= p_valid_at
-      and case
-            when p_known_at is null then s.recorded_to = 'infinity'
-            else s.recorded_from <= p_known_at and s.recorded_to > p_known_at
-          end
-    order by s.scope
+  begin
+    if not pg_catalog.isfinite(p_valid_at) then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a read of Summaries needs a finite valid-at instant, not %s',
+                                    p_valid_at);
+    end if;
+    return query
+      select s.id, s.scope, s.node_id, s.content, s.as_of_valid, s.recorded_from,
+             nullif(s.recorded_to, 'infinity'),
+             coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
+      from gnomon.summary s
+      cross join lateral (
+        select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
+               pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
+               pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
+        from gnomon.summary_citation x
+        where x.tenant_id = s.tenant_id and x.scope = s.scope and x.summary_id = s.id
+      ) c
+      where s.tenant_id = p_tenant_id and s.node_id = p_node_id
+        and s.as_of_valid <= p_valid_at
+        and case
+              when p_known_at is null then s.recorded_to = 'infinity'
+              else s.recorded_from <= p_known_at and s.recorded_to > p_known_at
+            end
+      order by s.scope;
+  end
   $$;
 
 -- The Communities that hold a Node As-of `p_valid_at` and `p_known_at`, with
--- their Nodes and Citations, as `gnomon.read_summaries` reads Summaries.
+-- their Nodes and Citations, as `gnomon.read_summaries` reads Summaries, and
+-- with the same refusal of an infinite valid-at.
 create function gnomon.read_communities(
   p_tenant_id uuid,
   p_node_id uuid,
@@ -3172,31 +3184,39 @@ create function gnomon.read_communities(
     cited_properties text[],
     cited_places text[]
   )
-  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
-    select k.id, k.scope,
-           array(select m.node_id from gnomon.community_member m
-                 where m.tenant_id = k.tenant_id and m.scope = k.scope and m.community_id = k.id
-                 order by m.node_id),
-           k.content, k.as_of_valid, k.recorded_from, nullif(k.recorded_to, 'infinity'),
-           coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
-    from gnomon.community_member h
-    join gnomon.community k
-      on k.tenant_id = h.tenant_id and k.scope = h.scope and k.id = h.community_id
-    cross join lateral (
-      select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
-             pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
-             pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
-      from gnomon.community_citation x
-      where x.tenant_id = k.tenant_id and x.scope = k.scope and x.community_id = k.id
-    ) c
-    where h.tenant_id = p_tenant_id and h.node_id = p_node_id
-      and k.as_of_valid <= p_valid_at
-      and case
-            when p_known_at is null then k.recorded_to = 'infinity'
-            else k.recorded_from <= p_known_at and k.recorded_to > p_known_at
-          end
-    order by k.scope, k.id
+  begin
+    if not pg_catalog.isfinite(p_valid_at) then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a read of Communities needs a finite valid-at instant, not %s',
+                                    p_valid_at);
+    end if;
+    return query
+      select k.id, k.scope,
+             array(select m.node_id from gnomon.community_member m
+                   where m.tenant_id = k.tenant_id and m.scope = k.scope and m.community_id = k.id
+                   order by m.node_id),
+             k.content, k.as_of_valid, k.recorded_from, nullif(k.recorded_to, 'infinity'),
+             coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
+      from gnomon.community_member h
+      join gnomon.community k
+        on k.tenant_id = h.tenant_id and k.scope = h.scope and k.id = h.community_id
+      cross join lateral (
+        select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
+               pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
+               pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
+        from gnomon.community_citation x
+        where x.tenant_id = k.tenant_id and x.scope = k.scope and x.community_id = k.id
+      ) c
+      where h.tenant_id = p_tenant_id and h.node_id = p_node_id
+        and k.as_of_valid <= p_valid_at
+        and case
+              when p_known_at is null then k.recorded_to = 'infinity'
+              else k.recorded_from <= p_known_at and k.recorded_to > p_known_at
+            end
+      order by k.scope, k.id;
+  end
   $$;
 
 insert into gnomon.schema_version (version, name) values (3, '0003_reads_and_writes');

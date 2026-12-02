@@ -467,7 +467,12 @@
 -- that leaves them on. A branch weighted 0 adds no candidate.
 --
 -- What is visible at the As-of instants `(v, k)`, where a null `k` reads the
--- current belief:
+-- current belief. `v` is a finite instant. Search refuses a null valid-at.
+-- It refuses `infinity` and `-infinity` with 22023, and so do
+-- `gnomon.read_summaries` and `gnomon.read_communities` (#135). No
+-- `Timestamp` holds either, so only raw SQL can send them. At `infinity` the
+-- rule for a Summary or a Community below would not hold, because its search
+-- text's Valid time ends there.
 --
 --   A Version       its Valid time contains `v` and its Recorded time `k`.
 --   A Summary or    its Recorded time contains `k` and `v >= as_of_valid`
@@ -1140,6 +1145,10 @@ create function gnomon.search_full_text(
       raise exception using errcode = 'invalid_parameter_value',
         message = 'a Search needs a valid-at instant';
     end if;
+    if not pg_catalog.isfinite(p_valid_at) then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a Search needs a finite valid-at instant, not %s', p_valid_at);
+    end if;
     return query
       with query as materialized (
         select distinct w.lexeme as token
@@ -1378,6 +1387,10 @@ create function gnomon.search_vector(
     if p_valid_at is null then
       raise exception using errcode = 'invalid_parameter_value',
         message = 'a Search needs a valid-at instant';
+    end if;
+    if not pg_catalog.isfinite(p_valid_at) then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a Search needs a finite valid-at instant, not %s', p_valid_at);
     end if;
     if p_query is null then
       return;
@@ -2089,6 +2102,10 @@ create function gnomon.search(
     if p_valid_at is null then
       raise exception using errcode = 'invalid_parameter_value',
         message = 'a Search needs a valid-at instant';
+    end if;
+    if not pg_catalog.isfinite(p_valid_at) then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a Search needs a finite valid-at instant, not %s', p_valid_at);
     end if;
     if v_depth not in (1, 2) then
       raise exception using errcode = 'invalid_parameter_value',

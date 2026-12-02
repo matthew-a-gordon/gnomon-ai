@@ -5983,7 +5983,7 @@ async fn a_caller_sees_and_writes_no_summary_or_community_of_another_tenant_or_s
             }
             let read: i64 = tx
                 .query_typed(
-                    "select count(*) from gnomon.read_summaries($1, $2, 'infinity', null)",
+                    "select count(*) from gnomon.read_summaries($1, $2, '2025-01-01', null)",
                     &[(&w.t1, Type::UUID), (&d.g.n.n1, Type::UUID)],
                 )
                 .await
@@ -6582,6 +6582,91 @@ async fn a_caller_searches_only_its_own_tenants_and_scopes_versions_summaries_an
                 kinds.dedup();
                 assert_eq!(kinds, ["community", "summary", "version"], "{role}");
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn search_and_the_summary_and_community_reads_refuse_a_valid_at_of_infinity_or_minus_infinity()
+ {
+    // Only raw SQL can send these instants: no `Timestamp` holds them (#135,
+    // ADR-0010). Each function refuses both with 22023 and says which it
+    // got. At the largest finite `timestamptz` each still finds what it finds
+    // at any other instant after `as_of_valid`: Search the Summary and the
+    // Community of the caller's Scope, and each read its own one.
+    let dw = derived_world().await;
+    let w = &dw.w;
+    let (vector, node) = (sql_vector(), dw.support_node);
+    let calls = |t: &str| {
+        [
+            (
+                format!(
+                    "select kind from gnomon.search($1, 'zebra', {vector}, {t}, null, null, null,
+                                                    null, null, null, null, null, 50)"
+                ),
+                "a Search",
+                &["community", "summary"][..],
+            ),
+            (
+                format!("select kind from gnomon.search_full_text($1, 'zebra', {t}, null, 50)"),
+                "a Search",
+                &["community", "summary"][..],
+            ),
+            (
+                format!("select kind from gnomon.search_vector($1, {vector}, {t}, null, 50)"),
+                "a Search",
+                &["community", "summary"][..],
+            ),
+            (
+                format!("select 'summary' from gnomon.read_summaries($1, '{node}', {t}, null)"),
+                "a read of Summaries",
+                &["summary"][..],
+            ),
+            (
+                format!("select 'community' from gnomon.read_communities($1, '{node}', {t}, null)"),
+                "a read of Communities",
+                &["community"][..],
+            ),
+        ]
+    };
+    for role in [USER, WORKER] {
+        let mut client = w.db.login().await;
+        for instant in ["infinity", "-infinity"] {
+            for (sql, what, _) in calls(&format!("'{instant}'::timestamptz")) {
+                let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
+                let e = tx
+                    .query_typed(&sql, &[(&w.t1, Type::UUID)])
+                    .await
+                    .expect_err(&format!("{role}: {sql} was allowed"));
+                let db = e
+                    .as_db_error()
+                    .unwrap_or_else(|| panic!("{role}: {sql}: {e:?}"));
+                assert_eq!(
+                    db.code(),
+                    &SqlState::INVALID_PARAMETER_VALUE,
+                    "{role}: {sql}"
+                );
+                assert_eq!(
+                    db.message(),
+                    format!("{what} needs a finite valid-at instant, not {instant}"),
+                    "{role}: {sql}"
+                );
+            }
+        }
+        // The largest finite `timestamptz` is after every `as_of_valid`, and
+        // before the end of every open Valid time.
+        for (sql, _, expected) in calls("'294276-12-31 23:59:59.999999+00'::timestamptz") {
+            let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
+            let mut kinds: Vec<String> = tx
+                .query_typed(&sql, &[(&w.t1, Type::UUID)])
+                .await
+                .unwrap_or_else(|e| panic!("{role}: {sql}: {e:?}"))
+                .iter()
+                .map(|r| r.get(0))
+                .collect();
+            kinds.retain(|k| k != "version");
+            kinds.sort();
+            assert_eq!(kinds, expected, "{role}: {sql}");
         }
     }
 }
