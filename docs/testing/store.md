@@ -6,8 +6,8 @@
   refuses a database with no gnomon schema, a newer or half-applied chain and an embedding dimension
   pgvector cannot store. A failed check is not remembered: once the ledger is put right, the next
   call passes it. Two tests record the wire through a proxy: every call sends only unnamed
-  statements, inside one transaction that opens with `begin; set local role ...` in one simple query
-  and sets its claims locally, and a batch As-of read of fifty Nodes sends exactly what a read of
+  statements, inside one transaction that opens with `begin isolation level read committed; set
+  local role ...` in one simple query and sets its claims locally, and a batch As-of read of fifty Nodes sends exactly what a read of
   one Node sends, it and a traversal each one Store function call in one transaction.
 - `crates/gnomon/tests/times.rs` is seam 1 for the times of the public API (ADR-0001). A time with
   digits below the microsecond is stored truncated toward 2000-01-01. A write and a read are each
@@ -43,6 +43,16 @@
   on to 24: as a single call, while a transaction starts, and inside a transaction, which then
   cannot commit. Each is followed by another caller's call on the same pool of one connection. On
   every connection the proxy saw, each transaction ends before the next begins.
+- `crates/gnomon/tests/read_committed.rs` covers ADR-0026 (#132). With the test database's
+  `default_transaction_isolation` set to `repeatable read`, and again to `serializable`, single
+  calls and a `Transaction` write and commit, and the recorded wire shows every transaction opening
+  at READ COMMITTED. Raw SQL calls each function a caller can execute that writes or erases, listed
+  from the catalog as every definer function but the search index trigger, at REPEATABLE READ and
+  at SERIALIZABLE. Each fails with `GNI01`, and every row of every gnomon table and every gnomon
+  sequence is unchanged. At READ UNCOMMITTED and READ COMMITTED none fails with `GNI01`. Every
+  function the caller roles execute as the invoker succeeds at both higher levels. The calls pass a
+  value of each argument's type, so a new write function is called with no test code of its own,
+  and a new argument type fails the test until it has a value.
 - `crates/gnomon/tests/concurrency.rs` runs 24 Stores at once, as users and workers. They are on 12
   Tenants, two callers to a Tenant, each with its own Scope. Six raw login-role connections run
   beside them as bystanders. Each caller checks that it reads its own Episodes and not its sibling's

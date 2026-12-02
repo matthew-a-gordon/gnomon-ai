@@ -19,6 +19,16 @@
 -- definer roles may execute. The read functions stay invokers and run as
 -- the caller.
 --
+-- Isolation (ADR-0026, #132). Each write takes its locks and then reads what
+-- the transaction that held them committed, which needs READ COMMITTED. So
+-- every write function calls `gnomon.require_read_committed()` (see 0001)
+-- before anything else, and at REPEATABLE READ or SERIALIZABLE fails with
+-- GNI01 having changed nothing. The Store opens every transaction at READ
+-- COMMITTED. The read functions run at any level. A serialization failure or
+-- a deadlock rolls the whole transaction back: the Store runs a single call
+-- again, up to 8 times, and the holder of a Store `Transaction` or a caller
+-- of raw SQL runs its whole transaction again itself.
+--
 -- Episodes. An Episode is an immutable source of its own, not a Node
 -- (ADR-0003). It records who recorded it, `gnomon.user_id()` at its
 -- insert, in `recorded_by`, and so does the row that marks it retracted. No
@@ -376,6 +386,7 @@ create function gnomon.record_episode(
   declare
     v_id uuid;
   begin
+    perform gnomon.require_read_committed();
     perform gnomon.refuse_read_only_scope(p_scope);
     insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
       values (p_tenant_id, p_scope, gnomon.uuid_v7(), p_content, p_reference_time, p_authority)
@@ -637,6 +648,7 @@ create function gnomon.create_node(p_tenant_id uuid, p_scope text, p_kind text)
   declare
     v_id uuid;
   begin
+    perform gnomon.require_read_committed();
     perform gnomon.refuse_read_only_scope(p_scope);
     insert into gnomon.node (tenant_id, scope, kind) values (p_tenant_id, p_scope, p_kind)
       returning id into v_id;
@@ -1044,6 +1056,7 @@ create function gnomon.create_edge(
   declare
     v_id uuid;
   begin
+    perform gnomon.require_read_committed();
     perform gnomon.refuse_read_only_scope(p_scope);
     insert into gnomon.edge (tenant_id, scope, kind, source_id, target_id)
     values (p_tenant_id, p_scope, p_kind, p_source_id, p_target_id)
@@ -1188,6 +1201,7 @@ create function gnomon.state_bound(
 ) returns table (change text, recorded_at timestamptz, versions uuid[])
   language sql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
+    select gnomon.require_read_committed();
     select s.change, s.recorded_at, s.versions
     from gnomon.state_bound_of(
       p_tenant_id, p_node_id, false, p_episode_id, p_version_id, p_side, p_bound_at, p_precision) s
@@ -1205,6 +1219,7 @@ create function gnomon.state_edge_bound(
 ) returns table (change text, recorded_at timestamptz, versions uuid[])
   language sql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
+    select gnomon.require_read_committed();
     select s.change, s.recorded_at, s.versions
     from gnomon.state_bound_of(
       p_tenant_id, p_edge_id, true, p_episode_id, p_version_id, p_side, p_bound_at, p_precision) s
@@ -1633,6 +1648,7 @@ create function gnomon.write_edge(
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language sql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
+    select gnomon.require_read_committed();
     select w.status, w.recorded_at, w.versions
     from gnomon.write_patch(
       p_tenant_id, p_edge_id, true, p_episode_id, p_valid_from, p_valid_from_precision,
@@ -1653,6 +1669,7 @@ create function gnomon.write_node(
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language sql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
+    select gnomon.require_read_committed();
     select w.status, w.recorded_at, w.versions
     from gnomon.write_patch(
       p_tenant_id, p_node_id, false, p_episode_id, p_valid_from, p_valid_from_precision,
@@ -1674,6 +1691,7 @@ create function gnomon.correct_node(
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language sql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
+    select gnomon.require_read_committed();
     select w.status, w.recorded_at, w.versions
     from gnomon.write_patch_as(
       p_tenant_id, p_node_id, false, p_episode_id, p_valid_from, p_valid_from_precision,
@@ -1694,6 +1712,7 @@ create function gnomon.correct_edge(
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language sql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
+    select gnomon.require_read_committed();
     select w.status, w.recorded_at, w.versions
     from gnomon.write_patch_as(
       p_tenant_id, p_edge_id, true, p_episode_id, p_valid_from, p_valid_from_precision,
@@ -1931,6 +1950,7 @@ create function gnomon.retract_version(
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language sql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
+    select gnomon.require_read_committed();
     select w.status, w.recorded_at, w.versions
     from gnomon.write_ending(
       p_tenant_id, p_id, p_is_edge, p_episode_id, 'retraction', p_version_id, null, null) w
@@ -1946,6 +1966,7 @@ create function gnomon.end_validity(
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language sql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
+    select gnomon.require_read_committed();
     select w.status, w.recorded_at, w.versions
     from gnomon.write_ending(
       p_tenant_id, p_id, p_is_edge, p_episode_id, 'end_of_validity', null, p_at, p_precision) w
@@ -1969,6 +1990,7 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
     v record;
     v_done uuid[] := '{}';
   begin
+    perform gnomon.require_read_committed();
     if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
       raise exception using errcode = 'insufficient_privilege',
         message = 'Retract Episode may act only in the caller''s own Tenant';
@@ -2566,6 +2588,7 @@ create function gnomon.stage_pending(p_tenant_id uuid, p_episode_id uuid, p_stag
   declare
     v_scope text;
   begin
+    perform gnomon.require_read_committed();
     select e.scope into v_scope
       from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.id = p_episode_id;
@@ -2590,6 +2613,7 @@ create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease 
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   begin
+    perform gnomon.require_read_committed();
     if p_lease is null or p_lease < interval '0' then
       raise exception using errcode = 'GNW01', message = 'a lease is zero or longer';
     end if;
@@ -2641,6 +2665,7 @@ create function gnomon.finish_stage(
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   begin
+    perform gnomon.require_read_committed();
     if p_status is null or p_status not in ('succeeded', 'retry', 'failed') then
       raise exception using errcode = 'GNW01',
         message = 'a claimed stage finishes as succeeded, retry or failed';
@@ -2689,6 +2714,7 @@ create function gnomon.add_stage_usage(
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   begin
+    perform gnomon.require_read_committed();
     perform gnomon.refuse_read_only_scope(e.scope)
       from gnomon.episode e where e.tenant_id = p_tenant_id and e.id = p_episode_id;
     insert into gnomon.stage_usage as u
@@ -2929,6 +2955,7 @@ create function gnomon.write_summary(
     v_old record;
     v_id uuid;
   begin
+    perform gnomon.require_read_committed();
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
     perform from gnomon.lock_for_write(p_tenant_id, p_node_id, false);
     select s.id, s.recorded_from, s.written_in into v_old
@@ -2988,6 +3015,7 @@ create function gnomon.write_community(
     v_old record;
     v_id uuid;
   begin
+    perform gnomon.require_read_committed();
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
     if pg_catalog.cardinality(v_members) = 0
        or pg_catalog.array_position(v_members, null) is not null then

@@ -101,7 +101,10 @@ takes the advisory lock of each of its Episodes, in order of ID. Then it takes t
 Node and Edge it erases and of both endpoints of each such Edge, in order of their IDs, an Edge of a
 Scope the caller cannot see among them. Last, for a Scope, it takes its Episodes' rows FOR UPDATE.
 An Episode recorded in the Scope while the Erasure waits for a lock fails it with a serialization
-failure, and the Store retries it.
+failure. Whoever opened the transaction runs it again: the Store for a single call, up to 8 times,
+and the holder of a `Transaction`, which gets `Error::Conflict`, or a caller of raw SQL, on the
+Postgres error, runs the whole transaction again itself (ADR-0026). The same holds for the deadlocks
+below.
 
 Last, an Erasure takes the advisory lock (`gnomon.embedding_lock_key`) of each full vector that its
 deleted texts used and another row still appears to use, once for all its texts, in order of Scope
@@ -109,7 +112,9 @@ and hash. A full vector that only the erased texts used takes no lock. Every one
 taken before any full vector is deleted. Storing a Sentence takes the lock of its Edge, and
 replacing one takes the full vector's lock by the same rule. So replacing a Sentence on an Edge an
 Erasure does not touch can wait until the Erasure commits. The check after the lock needs READ
-COMMITTED, which no test covers at another level (#132).
+COMMITTED. The Store opens every transaction there whatever the default, and every Erasure refuses
+REPEATABLE READ and SERIALIZABLE with `GNI01` (ADR-0026, #132). `read_committed.rs` covers the
+refusal, and `vector_search.rs` runs the overlapping deletions under each higher default.
 
 Two transactions can deadlock on the full vectors themselves, because a row that takes one waits for
 a transaction that has deleted it. Two Erase Episodes did, with a third transaction to pause them,

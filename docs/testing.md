@@ -12,7 +12,7 @@ only on demand: see [The performance suite](testing/performance.md).
 | [Running the database suites](testing/running.md) | Docker, the commands, the test container and the shared harness. |
 | [Lane 3: the Supabase CLI stack](testing/lane-3.md) | The script, its ports and what the lane covers. |
 | [Applying the migration files](testing/migrations.md) | `alembic.rs`, `supabase_cli.rs` and `install.rs`. |
-| [The Store API and its connections](testing/store.md) | `store_api.rs`, `times.rs`, `connect.rs`, `pool.rs` and `concurrency.rs`. |
+| [The Store API and its connections](testing/store.md) | `store_api.rs`, `times.rs`, `connect.rs`, `pool.rs`, `read_committed.rs` and `concurrency.rs`. |
 | [Kinds, Nodes, Edges and statements](testing/graph.md) | `kinds.rs`, `nodes.rs`, `precision.rs`, `ranked_merge.rs`, `edges.rs`, `reserved_edge_kinds.rs`, `statements.rs`, `retract_episode.rs` and `node_oracle.rs`. |
 | [Erasure](testing/erasure.md) | `erase_episode.rs`, `erase_graph.rs`, `erase_oracle.rs`, Erasure's locks and `max_locks_per_transaction`. |
 | [Stage records, derived text and the gap listing](testing/stages-and-derived-text.md) | `stages.rs`, `summaries.rs`, `sentences.rs` and `gaps.rs`. |

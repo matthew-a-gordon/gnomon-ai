@@ -186,6 +186,8 @@ grant execute on function gnomon.embedding_dimension()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer;
 grant execute on function gnomon.uuid_v7()
   to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.require_read_committed()
+  to gnomon_writer, gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.tenant_id()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.allowed_scopes()

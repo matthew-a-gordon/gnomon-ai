@@ -275,11 +275,12 @@
 -- second waits for the first, sees its delete, and deletes the full vector. A
 -- full vector that no other row uses takes no lock. A check at commit takes
 -- none either: the rows a key deletes are ones the transaction wrote itself,
--- and no other transaction saw them. The second look needs READ COMMITTED,
--- PostgreSQL's default. By reading, and not by a test, a transaction at
--- REPEATABLE READ would look with its old snapshot and could leave the full
--- vector, which may come from an erased value. The Store sets no isolation
--- level (#132).
+-- and no other transaction saw them. The second look needs READ COMMITTED.
+-- By reading, and not by a test, a transaction at REPEATABLE READ would look
+-- with its old snapshot and could leave the full vector, which may come from
+-- an erased value. The Store opens every transaction at READ COMMITTED, and
+-- every write function and Erasure refuses a higher level with GNI01 (see
+-- `gnomon.require_read_committed` in 0001, ADR-0026, #132).
 --
 -- The locks come after the Node locks of ADR-0007. A call takes all of its
 -- own before it deletes any full vector, in order of Scope and hash. So two
@@ -1305,8 +1306,10 @@ create function gnomon.store_embedding(
   language plpgsql volatile security definer set search_path from current
   as $fn$
   declare
-    v_vector vector := gnomon.embedding_vector(p_embedding);
+    v_vector vector;
   begin
+    perform gnomon.require_read_committed();
+    v_vector := gnomon.embedding_vector(p_embedding);
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
     if not exists (select from gnomon.search_text t
                    where t.tenant_id = p_tenant_id and t.scope = p_scope
@@ -2238,6 +2241,7 @@ create function gnomon.store_sentence(
     v_scope text;
     v_edge uuid;
   begin
+    perform gnomon.require_read_committed();
     if p_sentence is null or p_sentence !~ '[^[:space:]]' then
       raise exception using errcode = 'invalid_parameter_value',
         message = 'a Sentence holds at least one word';
