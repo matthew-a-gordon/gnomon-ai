@@ -6,10 +6,13 @@
 
 mod support;
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use support::server::Server;
+use support::server::{Server, WRAPPER};
 
 const IMAGE: &str = "pgvector/pgvector:pg17";
 const WAIT: Duration = Duration::from_secs(120);
@@ -192,8 +195,9 @@ async fn a_server_the_harness_accepted_does_not_idle_out_before_the_first_test_c
         .await
         .expect("a working server");
     first.hold(Duration::from_millis(2500)).await.unwrap(); // the watcher has now seen a client
-    // The container sits with no client for most of its idle time.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // The container sits with no client for half of its idle time. Much
+    // longer, and a slow claim reaches it after the watcher has stopped it.
+    tokio::time::sleep(Duration::from_secs(2)).await;
     let second = case.server().await.expect("the same server, still up");
     // Without the lease the clock would pass four seconds here.
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -202,4 +206,53 @@ async fn a_server_the_harness_accepted_does_not_idle_out_before_the_first_test_c
         .await
         .expect("the accepted server is still up");
     assert_eq!(first.admin_host_port(), second.admin_host_port());
+}
+
+/// Runs the watcher itself, without Docker. Its `sleep` returns at once and is
+/// counted, and the third one leaves a lease. `psql` reports a client once and
+/// none after that. The stub server outlives the watcher's decision to stop it.
+#[test]
+fn a_lease_gives_the_server_a_whole_idle_period() {
+    let dir =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("watcher-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    for (name, body) in [
+        ("docker-entrypoint.sh", "exec /bin/sleep 2"),
+        (
+            "sleep",
+            r#"echo >> "$DIR/sleeps"; [ "$(wc -l < "$DIR/sleeps")" -ne 3 ] || touch "$GNOMON_LEASE""#,
+        ),
+        (
+            "psql",
+            r#"if [ -e "$DIR/seen" ]; then echo 0; else touch "$DIR/seen"; echo 1; fi"#,
+        ),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let status = Command::new("bash")
+        .args(["-c", WRAPPER])
+        .env(
+            "PATH",
+            format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("DIR", &dir)
+        .env("GNOMON_ADMIN", "postgres")
+        .env("GNOMON_IDLE_SECONDS", "4")
+        .env("GNOMON_LEASE", dir.join("lease"))
+        .status()
+        .expect("run the watcher");
+    assert!(status.success());
+    let sleeps = fs::read_to_string(dir.join("sleeps"))
+        .unwrap()
+        .lines()
+        .count();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        sleeps - 3,
+        4,
+        "one-second sleeps from the lease to the stop"
+    );
 }

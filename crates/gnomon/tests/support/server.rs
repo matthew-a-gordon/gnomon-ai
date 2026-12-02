@@ -56,8 +56,9 @@ const PASSWORD: &str = "gnomon-test";
 
 /// The file a process creates in the container with `docker exec` to say it is
 /// about to use the server. The watcher deletes it and starts its idle count
-/// again, so a server the harness has accepted gets a whole idle period, and
-/// the harness cannot accept it in the last second of the old one.
+/// again from its next one-second sleep, so a server the harness has accepted
+/// gets a whole idle period. The watcher misses a lease made while it runs the
+/// query that ends the old period.
 const LEASE: &str = "/tmp/gnomon-lease";
 
 /// How long a run waits for the container, from a lookup to a server that
@@ -68,7 +69,7 @@ const CLAIM_SECONDS: u64 = 240;
 /// clients and stops Postgres when none has been connected for a while.
 /// Before the first client it waits ten minutes, or the idle time if that is
 /// longer. A lease (see [`LEASE`]) restarts the count.
-const WRAPPER: &str = r#"
+pub const WRAPPER: &str = r#"
 set -u
 docker-entrypoint.sh "$@" &
 pg=$!
@@ -77,7 +78,7 @@ idle=0
 seen=0
 while kill -0 "$pg" 2>/dev/null; do
   sleep 1
-  if [ -e "$GNOMON_LEASE" ]; then rm -f "$GNOMON_LEASE"; idle=0; fi
+  if [ -e "$GNOMON_LEASE" ]; then rm -f "$GNOMON_LEASE"; idle=0; continue; fi
   n=$(psql -X -h /var/run/postgresql -U "$GNOMON_ADMIN" -d postgres -tAc \
     "select count(*) from pg_stat_activity where backend_type = 'client backend' and pid <> pg_backend_pid()" \
     2>/dev/null) || continue
