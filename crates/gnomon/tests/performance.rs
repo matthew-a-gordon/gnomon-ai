@@ -4,15 +4,16 @@
 //! write limits of ADR-0007 (#84), on a small Store and on a large one. It
 //! also times Search and Resolution on the same shape with realistic word
 //! frequencies, and writes of long texts (#85). ADR-0020 gives it no
-//! `criterion`: it asserts budgets and does not compare runs.
+//! `criterion`: it asserts budgets within one run, and `scripts/perf-compare.py`
+//! compares the records of two runs (#139).
 //!
 //! Cargo builds it only with `--features performance`, so a plain
 //! `cargo test` or `cargo nextest run` never runs it. See `docs/testing/performance.md`
 //! for the command, `scripts/perf.sh` for the runs on both images and in a
 //! container capped at 4 GiB.
 //!
-//! Each case writes its environment, the machine load around it and its
-//! numbers to `target/tmp/performance/` and prints a summary. A Search case
+//! Each case writes its environment, the machine load sampled while it ran and
+//! its numbers to `target/tmp/performance/` and prints a summary. A Search case
 //! also saves the query plans of one call of each class, taken after the last
 //! timed call (#124). A run on a busy machine says so. The cases take a lock,
 //! so they never overlap even when the test runner runs tests in parallel.
@@ -1074,4 +1075,79 @@ async fn each_patch_write_meets_its_limit_and_costs_at_most_half_as_much_again_o
         }
     }
     assert!(failures.is_empty(), "{}{rerun}", failures.join("; "));
+}
+
+// ---- load sampling (#139) ----
+
+/// A load reading with the given one-minute load and I/O pressure.
+fn reading(load1: f64, io_some_avg10: f64) -> perf::Load {
+    perf::Load {
+        loadavg: format!("{load1} 0 0 1/1 1"),
+        load1,
+        io_pressure: Some(format!(
+            "some avg10={io_some_avg10} avg60=0 avg300=0 total=0"
+        )),
+        io_some_avg10: Some(io_some_avg10),
+    }
+}
+
+/// Runs a sampler over scripted readings: the first and the last read are
+/// quiet, and `middle` are what the sampling thread reads in between. Waits
+/// until the thread has read them all before the last read.
+fn sample_over(middle: &[perf::Load]) -> perf::Sample {
+    use std::sync::{Arc, Mutex};
+    let mut script: Vec<perf::Load> = vec![reading(0.1, 0.0)];
+    script.extend(middle.iter().cloned());
+    // A quiet sentinel the thread repeats once it has read all of `middle`.
+    script.push(reading(0.1, 0.0));
+    script.reverse();
+    let script = Arc::new(Mutex::new(script));
+    let reads = Arc::clone(&script);
+    let sampler = perf::Sampler::start(Duration::from_millis(5), move || {
+        let mut left = reads.lock().unwrap();
+        if left.len() > 1 {
+            left.pop().unwrap()
+        } else {
+            left[0].clone()
+        }
+    });
+    let started = Instant::now();
+    while script.lock().unwrap().len() > 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the sampler stopped reading"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    sampler.finish(reading(0.1, 0.0))
+}
+
+#[test]
+fn a_load_peak_between_the_first_and_last_read_flags_the_record() {
+    let high = perf::cpus() as f64; // twice the flag's threshold
+    let sample = sample_over(&[reading(high, 0.0)]);
+    assert_eq!(sample.peak_load1, high);
+    assert!(
+        sample.load_flag,
+        "a peak of {high} between two quiet reads must flag load"
+    );
+    assert!(!sample.io_flag);
+    assert_eq!(sample.interval, Duration::from_millis(5));
+}
+
+#[test]
+fn an_io_pressure_peak_between_the_first_and_last_read_sets_only_the_io_flag() {
+    let sample = sample_over(&[reading(0.1, 55.0)]);
+    assert_eq!(sample.peak_io_some_avg10, 55.0);
+    assert!(sample.io_flag);
+    assert!(
+        !sample.load_flag,
+        "a run flagged for I/O only is not flagged for load"
+    );
+}
+
+#[test]
+fn quiet_reads_flag_nothing() {
+    let sample = sample_over(&[reading(0.2, 1.0), reading(0.3, 2.0)]);
+    assert!(!sample.load_flag && !sample.io_flag);
 }

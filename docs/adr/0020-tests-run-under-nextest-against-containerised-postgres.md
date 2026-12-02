@@ -48,7 +48,7 @@ Only the performance suite asserts a time budget, and CI does not run it, becaus
 - One container per test process. nextest runs each test in its own process, so this would start a container for every test. Instead the first process starts the container, later processes find it by name and reuse it, and a file lock in Cargo's target directory keeps two processes from starting it, or building a template, at once.
 - Removing the container from the test process. testcontainers-rs has no reaper container, and a container held in a static is never dropped, so a test process cannot remove it reliably. A watcher inside the container stops Postgres once no client has been connected for about 30 seconds, and Docker then removes the container. This works whether the run passed, failed or was killed.
 - Applying the migrations in every test. Correct, but slower than copying a template, and it repeats the cluster-wide role setup that two chains must not race on.
-- `criterion` for the performance suite. The performance suite asserts budgets rather than comparing runs, so it is a separate on-demand test target with no benchmark framework.
+- `criterion` for the performance suite. The performance suite asserts each budget within one run and writes a JSON record of it, and `scripts/perf-compare.py` compares the records of a before run and an after run. That needs no benchmark framework, so the suite is a separate on-demand test target.
 
 ## Consequences
 
