@@ -913,8 +913,7 @@ async fn mentions_count_the_citations_of_the_versions_valid_at_the_valid_at_inst
 }
 
 #[tokio::test]
-async fn a_search_at_the_largest_timestamp_finds_the_open_version_summary_and_community_and_the_smallest_is_out_of_range()
- {
+async fn a_search_at_the_largest_timestamp_finds_the_open_version_summary_and_community() {
     // Raw SQL can send a valid-at of `infinity`, which Search refuses (#135,
     // sql_boundary.rs). No `Timestamp` holds it: the largest one is a finite
     // instant, so Search behaves there as at any other.
@@ -953,9 +952,20 @@ async fn a_search_at_the_largest_timestamp_finds_the_open_version_summary_and_co
     ];
     expected.sort_by_key(|h| format!("{h:?}"));
     assert_eq!(hits, expected, "at {}", Timestamp::MAX);
+}
 
+#[tokio::test]
+async fn a_search_at_the_smallest_timestamp_is_refused_by_postgres_before_search_runs() {
     // The smallest `Timestamp`, in 10000 BC, is before the first instant a
-    // `timestamptz` holds, so Postgres refuses the parameter before Search
-    // runs.
-    assert_eq!(sqlstate(at_valid(Timestamp::MIN).await), "22008");
+    // `timestamptz` holds, so Postgres refuses the parameter with 22008.
+    let w = World::new().await;
+    let r = w
+        .caller()
+        .search(
+            w.tenant,
+            &SearchRequest::text("gadgets", AsOf::current(Timestamp::MIN)),
+            10,
+        )
+        .await;
+    assert_eq!(sqlstate(r), "22008");
 }

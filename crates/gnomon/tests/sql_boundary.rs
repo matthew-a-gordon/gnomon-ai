@@ -6591,8 +6591,9 @@ async fn search_and_the_summary_and_community_reads_refuse_a_valid_at_of_infinit
  {
     // Only raw SQL can send these instants: no `Timestamp` holds them (#135,
     // ADR-0010). Each function refuses both with 22023 and says which it
-    // got. At the largest finite `timestamptz` each still finds the Summary
-    // and the Community of the caller's Scope.
+    // got. At the largest finite `timestamptz` each still finds what it finds
+    // at any other instant after `as_of_valid`: Search the Summary and the
+    // Community of the caller's Scope, and each read its own one.
     let dw = derived_world().await;
     let w = &dw.w;
     let (vector, node) = (sql_vector(), dw.support_node);
@@ -6604,29 +6605,34 @@ async fn search_and_the_summary_and_community_reads_refuse_a_valid_at_of_infinit
                                                     null, null, null, null, null, 50)"
                 ),
                 "a Search",
+                &["community", "summary"][..],
             ),
             (
                 format!("select kind from gnomon.search_full_text($1, 'zebra', {t}, null, 50)"),
                 "a Search",
+                &["community", "summary"][..],
             ),
             (
                 format!("select kind from gnomon.search_vector($1, {vector}, {t}, null, 50)"),
                 "a Search",
+                &["community", "summary"][..],
             ),
             (
                 format!("select 'summary' from gnomon.read_summaries($1, '{node}', {t}, null)"),
                 "a read of Summaries",
+                &["summary"][..],
             ),
             (
                 format!("select 'community' from gnomon.read_communities($1, '{node}', {t}, null)"),
                 "a read of Communities",
+                &["community"][..],
             ),
         ]
     };
     for role in [USER, WORKER] {
         let mut client = w.db.login().await;
         for instant in ["infinity", "-infinity"] {
-            for (sql, what) in calls(&format!("'{instant}'::timestamptz")) {
+            for (sql, what, _) in calls(&format!("'{instant}'::timestamptz")) {
                 let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
                 let e = tx
                     .query_typed(&sql, &[(&w.t1, Type::UUID)])
@@ -6649,7 +6655,7 @@ async fn search_and_the_summary_and_community_reads_refuse_a_valid_at_of_infinit
         }
         // The largest finite `timestamptz` is after every `as_of_valid`, and
         // before the end of every open Valid time.
-        for (sql, _) in calls("'294276-12-31 23:59:59.999999+00'::timestamptz") {
+        for (sql, _, expected) in calls("'294276-12-31 23:59:59.999999+00'::timestamptz") {
             let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
             let mut kinds: Vec<String> = tx
                 .query_typed(&sql, &[(&w.t1, Type::UUID)])
@@ -6660,11 +6666,6 @@ async fn search_and_the_summary_and_community_reads_refuse_a_valid_at_of_infinit
                 .collect();
             kinds.retain(|k| k != "version");
             kinds.sort();
-            let expected = match () {
-                _ if sql.contains("read_summaries") => vec!["summary"],
-                _ if sql.contains("read_communities") => vec!["community"],
-                _ => vec!["community", "summary"],
-            };
             assert_eq!(kinds, expected, "{role}: {sql}");
         }
     }

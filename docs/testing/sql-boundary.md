@@ -116,8 +116,8 @@
   Summaries and Communities through `gnomon.search`, and nothing when the call names another Tenant.
   `gnomon.search`, `search_full_text`, `search_vector`, `read_summaries` and `read_communities`
   refuse a valid-at of `infinity` or `-infinity` with 22023 and a message naming the value, for a
-  user and a worker, and at the largest finite `timestamptz` each finds the Summary or Community of
-  the caller's Scope (#135).
+  user and a worker (#135). At the largest finite `timestamptz` each finds the Summary or Community
+  of the caller's Scope.
   No caller writes a Summary's search text, token row or vector, as its own statement or from a
   trigger of its own on a temporary table, or attaches the search index trigger to a table of its
   own. `gnomon.search_texts`, which gives a source's text and which callers run for the gap listing,

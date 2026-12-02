@@ -3055,9 +3055,10 @@ create function gnomon.write_community(
 -- The Summaries of a Node As-of `p_valid_at` and `p_known_at`, one in each
 -- of the caller's Scopes that has one, with their Citations. A null
 -- `p_known_at` reads the current Summaries. A Summary is found only at a
--- valid-at instant on or after the one it was written for (ADR-0015). A
--- valid-at of `infinity` or `-infinity` is refused, as Search refuses it
--- (#135, ADR-0010): no `Timestamp` holds either.
+-- valid-at instant on or after the one it was written for (ADR-0015). It
+-- refuses a valid-at of `infinity` or `-infinity`, as Search does (#135,
+-- ADR-0010). No `Timestamp` holds either. It is PL/pgSQL so that it can
+-- raise: its `SET` clause already kept the SQL function from being inlined.
 create function gnomon.read_summaries(
   p_tenant_id uuid,
   p_node_id uuid,

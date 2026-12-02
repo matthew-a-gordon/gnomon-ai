@@ -466,12 +466,12 @@
 -- that leaves them on. A branch weighted 0 adds no candidate.
 --
 -- What is visible at the As-of instants `(v, k)`, where a null `k` reads the
--- current belief. `v` is a finite instant. Search refuses a null valid-at,
--- and refuses `infinity` and `-infinity` with 22023 (#135), as
--- `gnomon.read_summaries` and `gnomon.read_communities` do. No `Timestamp`
--- holds either, so only raw SQL can send them. At `infinity` the rule for a
--- Summary or a Community below would not hold, because its search text's
--- Valid time ends there.
+-- current belief. `v` is a finite instant. Search refuses a null valid-at.
+-- It refuses `infinity` and `-infinity` with 22023, and so do
+-- `gnomon.read_summaries` and `gnomon.read_communities` (#135). No
+-- `Timestamp` holds either, so only raw SQL can send them. At `infinity` the
+-- rule for a Summary or a Community below would not hold, because its search
+-- text's Valid time ends there.
 --
 --   A Version       its Valid time contains `v` and its Recorded time `k`.
 --   A Summary or    its Recorded time contains `k` and `v >= as_of_valid`
