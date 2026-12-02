@@ -31,7 +31,8 @@ idle time again. This does not cover every case: the watcher can miss a lease ma
 query that ends the old idle period, and then stops the container. The harness claims again only if
 the container dies while it waits for the server to answer, so a container that stops after that
 fails the tests that use it. The wait for a stopping container, or for a new one to answer, ends
-after 240 seconds, and the error names the container and its state. A container of that name that the harness did not make (it lacks the `gnomon.test-db` label of the prefix) is never
+after 240 seconds, and the error names the container and its state. A container of that
+name that the harness did not make (it lacks the `gnomon.test-db` label of the prefix) is never
 removed: the run fails and tells you. The file lock lives in the target directory and container names
 are host-wide, so two worktrees with one prefix do not share the lock: give each its own prefix.
 
