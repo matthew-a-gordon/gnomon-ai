@@ -331,7 +331,8 @@ pub struct EndOfValidity {
     pub episode: EpisodeId,
     /// When what the Version stated stopped being true, which must be [`Bound::At`] or
     /// [`Bound::Period`]. A period is stored as its start, and the ended
-    /// Version's end then reads as an instant.
+    /// Version's end reads as that period, at its precision (ADR-0008). A
+    /// read inside the period does not return the ended Version.
     pub at: Bound,
 }
 

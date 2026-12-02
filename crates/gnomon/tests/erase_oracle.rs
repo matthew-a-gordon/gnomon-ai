@@ -12,7 +12,10 @@
 //! Episode that wrote it, both its endpoints and their Scopes do. After each
 //! Erasure the oracle is compared with As-of reads of every Node at every
 //! known-at instant the sequence produced and at points across the
-//! Valid-time axis, and with which Edges exist. The no-residue check of
+//! Valid-time axis, and with which Edges exist. Each write states each bound
+//! as an instant or as its day, and the oracle also gives the precision of
+//! each returned Version's bounds, and so its `uncertain` marker, from the
+//! Contributions that remain (`support/bounds.rs`, #94). The no-residue check of
 //! `support/erasure.rs` then reads every table past RLS: no row names an
 //! Episode, Node, Edge or Version the Erasure removed, and the token and name
 //! rows of each Version it recomputed are those its text as it stands gives.
@@ -23,14 +26,14 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, EdgeId, EpisodeId, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NodeId, Patch,
+    AsOf, EdgeId, EpisodeId, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NodeId, Patch,
     ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, Store, TenantId, ValidTime,
 };
-use jiff::{SignedDuration, Timestamp};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use serde_json::{Map, Value, json};
 use support::TestDb;
+use support::bounds::{self, DayBounds, day as at};
 use support::erasure::{Residue, assert_no_residue, assert_search_counts_match_the_token_rows};
 use tokio_postgres::types::Type;
 use uuid::Uuid;
@@ -70,12 +73,6 @@ const EDGES: [EdgeAt; 3] = [
     },
 ];
 
-/// Day `d` of the Valid-time axis, which may be fractional.
-fn at(d: f64) -> Timestamp {
-    "2024-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
-        + SignedDuration::from_mins((d * 1440.0) as i64)
-}
-
 /// What the oracle needs of one Episode: its Scope, its Reference time in
 /// whole days and its Authority.
 #[derive(Debug, Clone, Copy)]
@@ -94,14 +91,17 @@ fn traits(scope: usize, reference_day: u32, authority: i32) -> EpisodeTraits {
 }
 
 /// One write: the Node it writes and the Episode it cites, both by index, a
-/// Valid time in whole days (`None` for an unknown bound), and a value or a
-/// null for each property it states.
+/// Valid time in whole days (`None` for an unknown bound), whether each bound
+/// is stated as its day rather than as an instant, and a value or a null for
+/// each property it states.
 #[derive(Debug, Clone)]
 struct Write {
     node: usize,
     episode: usize,
     from: Option<u32>,
     to: Option<u32>,
+    from_day: bool,
+    to_day: bool,
     name: Option<Option<&'static str>>,
     aliases: Option<Option<&'static str>>,
 }
@@ -120,6 +120,15 @@ impl Write {
 
     fn covers(&self, d: f64) -> bool {
         self.from.is_none_or(|f| f64::from(f) <= d) && self.to.is_none_or(|t| d < f64::from(t))
+    }
+
+    fn bounds(&self) -> DayBounds {
+        DayBounds {
+            from: self.from,
+            from_day: self.from_day,
+            to: self.to,
+            to_day: self.to_day,
+        }
     }
 }
 
@@ -214,12 +223,13 @@ fn case() -> impl Strategy<Value = Case> {
                 0..2usize,
                 proptest::option::weighted(0.8, 1..25u32),
                 proptest::option::weighted(0.8, 1..8u32),
+                any::<(bool, bool)>(),
                 value(&["a", "b", "c"]),
                 value(&["x", "y"]),
             )
                 .prop_filter_map(
                     "a write states something",
-                    move |(node, slot, from, len, name, aliases)| {
+                    move |(node, slot, from, len, (from_day, to_day), name, aliases)| {
                         if name.is_none() && aliases.is_none() {
                             return None;
                         }
@@ -233,6 +243,8 @@ fn case() -> impl Strategy<Value = Case> {
                             episode: e,
                             from,
                             to: len.map(|l| from.unwrap_or(1) + l),
+                            from_day,
+                            to_day,
                             name,
                             aliases,
                         })
@@ -309,6 +321,17 @@ fn oracle(
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// The bounds of the writes to Node `node` in the first `txs` transactions
+/// whose Episode remains.
+fn remaining(case: &Case, node: usize, txs: usize, erased: &Erased) -> Vec<DayBounds> {
+    case.sequence[..txs]
+        .iter()
+        .flatten()
+        .filter(|w| w.node == node && !erased.is_episode_erased(case, w.episode))
+        .map(Write::bounds)
+        .collect()
 }
 
 /// A database with the ranked Kind registered, and a Store whose worker may
@@ -395,6 +418,8 @@ async fn erasing_an_episode_keeps_the_search_text_of_a_current_version_it_never_
                 episode: 2,
                 from: Some(10),
                 to: None,
+                from_day: false,
+                to_day: false,
                 name: Some(Some("a")),
                 aliases: None,
             }],
@@ -403,6 +428,8 @@ async fn erasing_an_episode_keeps_the_search_text_of_a_current_version_it_never_
                 episode: 3,
                 from: None,
                 to: Some(2),
+                from_day: false,
+                to_day: false,
                 name: None,
                 aliases: Some(None),
             }],
@@ -431,6 +458,8 @@ async fn an_erasure_that_adds_texts_and_removes_words_commits() {
         episode,
         from,
         to,
+        from_day: false,
+        to_day: false,
         name,
         aliases: Some(Some(aliases)),
     };
@@ -653,15 +682,9 @@ async fn check(
         let batch: Vec<_> = tx
             .iter()
             .map(|w| {
-                let valid = ValidTime {
-                    from: w
-                        .from
-                        .map_or(Bound::Unknown, |d| Bound::At(at(f64::from(d)))),
-                    to: w.to.map_or(Bound::Unknown, |d| Bound::At(at(f64::from(d)))),
-                };
                 (
                     nodes[w.node],
-                    Patch::new(episodes[w.episode], valid, w.values()),
+                    Patch::new(episodes[w.episode], w.bounds().valid_time(), w.values()),
                 )
             })
             .collect();
@@ -766,6 +789,18 @@ async fn check(
                             "{erased:?}, Node {n}, after transaction {txs}, at day {d}: \
                              read {got:?}, oracle {expected:?}"
                         ));
+                    }
+                    if let Some(v) = &version {
+                        let (valid_time, uncertain) =
+                            bounds::expected(&remaining(case, n, txs, &erased), v.valid_time, d);
+                        if (v.valid_time, v.uncertain) != (valid_time, uncertain) {
+                            wrong.push(format!(
+                                "{erased:?}, Node {n}, after transaction {txs}, at day {d}: \
+                                 read {:?} uncertain {}, oracle {valid_time:?} uncertain \
+                                 {uncertain}",
+                                v.valid_time, v.uncertain
+                            ));
+                        }
                     }
                     if let (Some(p), Some(v)) = (&previous[n], &version)
                         && p.values == v.values
