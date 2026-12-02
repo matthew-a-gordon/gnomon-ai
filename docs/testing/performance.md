@@ -4,7 +4,7 @@ The test container and its variables are described in [Running the database suit
 
 `crates/gnomon/tests/performance.rs` is on demand and apart from
 [the correctness suite](../testing.md) (ticket #21, ADR-0020: no `criterion`, an on-demand suite
-that asserts budgets). Cargo builds it only with the `performance` feature, so a plain `cargo test`
+that asserts budgets within one run; `scripts/perf-compare.py` compares two runs). Cargo builds it only with the `performance` feature, so a plain `cargo test`
 or `cargo nextest run` of the workspace never builds or runs it.
 
 ```sh
@@ -132,13 +132,25 @@ Three variables for the harness exist for this suite:
 - `GNOMON_TEST_POSTGRES_ARGS` appends arguments to the server's command line.
 
 Each case writes a JSON record to `target/tmp/performance/` and prints a summary. The record holds
-the date, the image, the Postgres and pgvector versions, the CPU count, the host's memory, the
-container's memory cap (and `docker inspect`'s view of it), the server settings, the one-minute load
-average and the I/O pressure from `/proc/pressure/io` before and after, and the numbers. When the
-load average was at or above half the CPU count, or tasks waited on I/O a tenth of the time or more,
-the output says `THIS RUN WAS LOADED`. Both are read only before and after the timed part, so that
-line can miss a peak of either in the middle (ADR-0010 has examples). A budget that fails on a
-loaded machine is rerun when the machine is quieter. The budgets stay as they are.
+the date, the commit (with `-dirty` when the tree had changes), the data set's name and its content
+(`dataset_content`, the name without the hash of the migrations), the image, the Postgres and
+pgvector versions, the CPU count, the host's memory, the container's memory cap (and `docker
+inspect`'s view of it), the server settings, the one-minute load average and the I/O pressure
+before and after, the load sampling, and the numbers.
+
+A sampler thread reads the one-minute load and the `some avg10` I/O pressure every second from the
+start of the record to its end (#139). It is one thread for each record, so a case with several
+timed parts, such as the patch case, has one pair of peaks. The record's `machine_load.sampling`
+holds the interval, the number of reads, the peak load and the peak I/O pressure.
+`machine_load.load_flag` is set when the peak load reached half the CPU count, and
+`machine_load.io_flag` when the peak I/O pressure reached 10 (tasks waited on I/O a tenth of the
+time). `loaded` is set when either is. The output says `THIS RUN WAS LOADED` for the load flag and
+`THIS RUN HAD I/O PRESSURE` for the I/O flag, and a run flagged only for I/O pressure still counts.
+Two things make a flag say less than it seems: some
+timed parts load Nodes or write Episodes through the Store, so a peak can come from the suite
+itself, and the one-minute load lags, so the build of a data set just before a timed part can carry
+into it. A budget that fails on a loaded machine is rerun when the machine is quieter. The budgets
+stay as they are.
 
 The record of a Search case also holds, under `plans`, the query plans of one call of each class
 (#124): the fused Search by a number word and by the word `text`, or each of the four query classes
@@ -152,6 +164,36 @@ served calls. A case writes its record after its last timed call and takes the p
 the plans count toward no number, load reading or wall time, and a failure to take one leaves the
 numbers on disk. A statement's `duration_ms` includes the cost of measuring each plan node, so it
 compares with no timed number. Parameters are cut to 64 bytes. Both images ship `auto_explain`.
+
+## Comparing two runs
+
+`scripts/perf-compare.py BEFORE AFTER` compares the records of a before run and an after run, each a
+record file or a directory of them (`python3 scripts/test_perf_compare.py` runs its tests on fixture
+records). Records pair on the case, the image and the memory cap, and only when `dataset_content`
+matches. An edit to a migration renames a data set, and the seeded generator makes the same content
+under the new name, so the pair is made on the content. The script lists every timing in both runs
+(each object with `p50_ms` and `p95_ms`, so n, p50, p95, p99 and max) and applies the rules of
+*Timing runs* in `docs/agents/orchestration.md`. A finding is one of:
+
+- `budget`: a fused Search p95 at or over an asserted budget (ADR-0010);
+- `patch_limit`: a patch p50 over its limit, or the large Store over the size ratio (ADR-0007);
+- `p95_regression`: a Search or Resolution p95 up by 20% or more (the cases of the patch writes and
+  the long-text writes are not judged so);
+- `load`: a run of the pair flagged for load. A run flagged only for I/O pressure raises no finding
+  of its own, is named in the report and counts.
+
+With `--before-ref REF`, any finding runs one paired rerun: for each affected case and image,
+`scripts/perf.sh` at `REF` (a temporary checkout) and then at this checkout, back to back, on data
+built from the same seed. Pause other heavy work on the host first, and do not start during the
+Monday disk trim. If a finding of the first comparison comes back, the script says `ASK THE HUMAN`
+and exits 2. If none does, it exits 3. With no `--before-ref` it exits 1 on a finding and 0 on none.
+The rerun's records go to `--out`.
+
+A before run recorded without peak sampling (made before #139) has only a load reading before and
+after. The script judges its flags from those two reads, marks the run `not sampled` in the report,
+and does not rerun on that alone: the rerun costs an hour or more, and repeating the two reads would
+not find a peak they missed. The after run is always sampled, so a peak in it shows. A before run
+made at a ref that predates #139 stays unsampled, so a pair rerun at such a ref has the same limit.
 
 Lane 3 (the Supabase CLI stack) is not needed: the `supabase/postgres` image is the server under
 test, and the budgets do not depend on PostgREST or the CLI's roles. The cases take a lock, so they

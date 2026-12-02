@@ -95,14 +95,113 @@ pub fn cpus() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
-/// Whether the machine was busy: a one-minute load average of half the CPUs
-/// or more, before or after, or tasks waiting on I/O a tenth of the time.
-pub fn loaded(before: &Load, after: &Load) -> bool {
-    let half = cpus() as f64 / 2.0;
-    before.load1 >= half
-        || after.load1 >= half
-        || before.io_some_avg10.unwrap_or(0.0) >= 10.0
-        || after.io_some_avg10.unwrap_or(0.0) >= 10.0
+/// The one-minute load at which a run is flagged for load: half the CPUs.
+pub fn load_flag_threshold() -> f64 {
+    cpus() as f64 / 2.0
+}
+
+/// The `some avg10` I/O pressure, in percent, at which a run is flagged for
+/// I/O: tasks waited on I/O a tenth of the time.
+pub const IO_FLAG_THRESHOLD: f64 = 10.0;
+
+/// How often a record's sampler reads the load. The one-minute load average
+/// changes every five seconds and `avg10` every two, so one second sees each
+/// change.
+pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// What a sampler saw between its first read and its last (#139): the peaks
+/// of the one-minute load and of the I/O pressure, and the two flags set from
+/// them. The old reading, before and after only, missed a peak in the middle:
+/// a log taken during #86 reached loads of 33.3 and 27.1 in runs that flagged
+/// nothing for load.
+///
+/// A peak can come from the suite itself, because some timed parts load Nodes
+/// or write Episodes through the Store. The one-minute load also lags, so the
+/// build of a data set just before a timed part can carry into it. The flag
+/// says the machine was busy, not who made it so.
+#[derive(Debug, Clone)]
+pub struct Sample {
+    pub interval: Duration,
+    /// Reads taken, the first and the last included.
+    pub reads: usize,
+    pub peak_load1: f64,
+    pub peak_io_some_avg10: f64,
+    /// The peak one-minute load reached half the CPUs.
+    pub load_flag: bool,
+    /// The peak I/O pressure reached [`IO_FLAG_THRESHOLD`].
+    pub io_flag: bool,
+}
+
+impl Sample {
+    fn new(interval: Duration) -> Sample {
+        Sample {
+            interval,
+            reads: 0,
+            peak_load1: 0.0,
+            peak_io_some_avg10: 0.0,
+            load_flag: false,
+            io_flag: false,
+        }
+    }
+
+    fn observe(&mut self, load: &Load) {
+        self.reads += 1;
+        self.peak_load1 = self.peak_load1.max(load.load1);
+        self.peak_io_some_avg10 = self
+            .peak_io_some_avg10
+            .max(load.io_some_avg10.unwrap_or(0.0));
+        self.load_flag = self.peak_load1 >= load_flag_threshold();
+        self.io_flag = self.peak_io_some_avg10 >= IO_FLAG_THRESHOLD;
+    }
+
+    /// Whether either flag is set.
+    pub fn loaded(&self) -> bool {
+        self.load_flag || self.io_flag
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "interval_seconds": self.interval.as_secs_f64(),
+            "reads": self.reads,
+            "peak_load1": self.peak_load1,
+            "peak_io_some_avg10": self.peak_io_some_avg10,
+            "load_flag": self.load_flag,
+            "io_flag": self.io_flag,
+        })
+    }
+}
+
+/// Reads the load every `interval` on a thread of its own while a timed part
+/// runs. [`Sampler::finish`] stops it, takes the last read and returns the
+/// peaks over all reads.
+pub struct Sampler {
+    stop: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<Sample>,
+}
+
+impl Sampler {
+    /// Takes the first read now and the next ones every `interval`.
+    pub fn start(interval: Duration, mut read: impl FnMut() -> Load + Send + 'static) -> Sampler {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let mut sample = Sample::new(interval);
+        sample.observe(&read());
+        let thread = std::thread::spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(interval)
+            {
+                sample.observe(&read());
+            }
+            sample
+        });
+        Sampler { stop, thread }
+    }
+
+    pub fn finish(self, last: Load) -> Sample {
+        let _ = self.stop.send(());
+        let mut sample = self.thread.join().expect("the sampler thread panicked");
+        sample.observe(&last);
+        sample
+    }
 }
 
 /// One case's record: its environment, the machine load around it and its
@@ -113,6 +212,7 @@ pub struct Record {
     db: String,
     environment: Value,
     before: Load,
+    sampler: Sampler,
     started: std::time::Instant,
 }
 
@@ -121,13 +221,16 @@ pub struct Written {
     db: String,
     record: Value,
     pub path: PathBuf,
-    /// Whether the machine was loaded.
+    /// Whether either flag was set.
     pub loaded: bool,
+    pub load_flag: bool,
+    pub io_flag: bool,
 }
 
 impl Record {
     pub async fn start(case: &str, db: &str) -> Record {
         let before = Load::now();
+        let sampler = Sampler::start(SAMPLE_INTERVAL, Load::now);
         let server = Server::get().await;
         let admin = server.admin(db).await;
         let setting = |name: &'static str| {
@@ -202,12 +305,16 @@ impl Record {
             "container_inspect": inspected,
             "postgres_settings": settings,
             "embedding_dimension": DEFAULT_DIMENSION,
+            "commit": commit(),
+            "dataset": dataset_name_of(db),
+            "dataset_content": dataset_content_of(db, case),
         });
         Record {
             case: case.to_owned(),
             db: db.to_owned(),
             environment,
             before,
+            sampler,
             started: std::time::Instant::now(),
         }
     }
@@ -216,7 +323,8 @@ impl Record {
     /// summary. A case calls it after its last timed call.
     pub fn finish(self, results: Value) -> Written {
         let after = Load::now();
-        let was_loaded = loaded(&self.before, &after);
+        let sample = self.sampler.finish(after.clone());
+        let was_loaded = sample.loaded();
         let record = json!({
             "case": self.case,
             "environment": self.environment,
@@ -224,6 +332,9 @@ impl Record {
                 "before": self.before.to_json(),
                 "after": after.to_json(),
                 "loaded": was_loaded,
+                "load_flag": sample.load_flag,
+                "io_flag": sample.io_flag,
+                "sampling": sample.to_json(),
             },
             "wall_seconds": self.started.elapsed().as_secs_f64(),
             "results": results,
@@ -261,12 +372,28 @@ impl Record {
                 .unwrap_or("n/a")
                 .replace('\n', " / ")
         );
-        if was_loaded {
+        println!(
+            "load sampled every {:.0}s, {} reads: peak load {:.1}, peak io pressure {:.1}",
+            sample.interval.as_secs_f64(),
+            sample.reads,
+            sample.peak_load1,
+            sample.peak_io_some_avg10
+        );
+        if sample.load_flag {
             println!(
-                "THIS RUN WAS LOADED: the one-minute load average or the I/O pressure was high \
-                 on a machine with {} CPUs, so its numbers may be worse than an idle machine's. \
-                 Rerun when the load is lower before judging a failed budget.",
-                cpus()
+                "THIS RUN WAS LOADED: the one-minute load average peaked at {:.1} on a machine \
+                 with {} CPUs (the flag starts at {:.1}), so its numbers may be worse than an \
+                 idle machine's. Rerun when the load is lower before judging a failed budget.",
+                sample.peak_load1,
+                cpus(),
+                load_flag_threshold()
+            );
+        }
+        if sample.io_flag {
+            println!(
+                "THIS RUN HAD I/O PRESSURE: it peaked at {:.1} (the flag starts at {}). The run \
+                 still counts.",
+                sample.peak_io_some_avg10, IO_FLAG_THRESHOLD
             );
         }
         println!("results: {}", serde_json::to_string(&results).unwrap());
@@ -276,6 +403,8 @@ impl Record {
             record,
             path,
             loaded: was_loaded,
+            load_flag: sample.load_flag,
+            io_flag: sample.io_flag,
         }
     }
 }
@@ -303,6 +432,48 @@ impl Written {
             None => self.record["plans"] = json!([entry]),
         }
         write_record(&self.path, &self.record);
+    }
+}
+
+/// The commit the suite ran at, with `-dirty` when the tree has changes, so
+/// `scripts/perf-compare.py` can tell which side of a pair a record belongs to.
+fn commit() -> String {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    let Some(head) = git(&["rev-parse", "HEAD"]) else {
+        return "unknown".into();
+    };
+    match git(&["status", "--porcelain", "--untracked-files=no"]) {
+        Some(changes) if !changes.is_empty() => format!("{head}-dirty"),
+        _ => head,
+    }
+}
+
+/// The database of a data set built by [`Dataset::get`], or `None` for a case
+/// that builds its Stores itself.
+fn dataset_name_of(db: &str) -> Option<String> {
+    db.starts_with("gnomon_perf_").then(|| db.to_owned())
+}
+
+/// What a record's data holds, apart from the hash of the migrations in the
+/// data set's name: an edit to a migration file, even to a comment, renames the
+/// data set, and the seeded generator makes the same content under the new
+/// name. A pair is made on this and not on the name. A case that builds its
+/// Stores itself is seeded and named by the case.
+fn dataset_content_of(db: &str, case: &str) -> String {
+    match dataset_name_of(db) {
+        Some(name) => match name.rsplit_once('_') {
+            Some((content, hash)) if hash.len() == 16 => content.to_owned(),
+            _ => name,
+        },
+        None => case.to_owned(),
     }
 }
 
