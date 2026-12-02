@@ -206,7 +206,7 @@ async fn a_connection_found_dead_when_its_transaction_starts_is_replaced_once_an
     // found the connection dead and went no further on it.
     assert_eq!(
         dead.last().map(String::as_str),
-        Some("begin; set local role authenticated"),
+        Some("begin isolation level read committed; set local role authenticated"),
         "{dead:#?}"
     );
     assert_eq!(dead.len(), 3 + 4 + 1, "{dead:#?}");
@@ -214,7 +214,10 @@ async fn a_connection_found_dead_when_its_transaction_starts_is_replaced_once_an
     // test the connection, and no second schema check.
     let replacement = queries(&connections[1]);
     assert_eq!(replacement.len(), 4, "{replacement:#?}");
-    assert_eq!(replacement[0], "begin; set local role authenticated");
+    assert_eq!(
+        replacement[0],
+        "begin isolation level read committed; set local role authenticated"
+    );
     assert!(replacement[2].contains("gnomon.read_episode("));
     assert_eq!(replacement[3], "commit");
 }

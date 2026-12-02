@@ -507,6 +507,30 @@ impl TestDb {
         gnomon::TenantId(row[0].get(0))
     }
 
+    /// Makes `level` the default isolation of every new session on this
+    /// database, as a deployment's `default_transaction_isolation` would,
+    /// and checks that a new session gets it. Sessions already open keep
+    /// theirs, and so does a pooler's server connection opened before, so
+    /// call it before anything connects to the database.
+    pub async fn set_default_isolation(&self, level: &str) {
+        self.admin()
+            .await
+            .batch_execute(&format!(
+                "alter database {} set default_transaction_isolation = '{level}'",
+                quote_ident(&self.name)
+            ))
+            .await
+            .expect("set the default isolation");
+        let level_now: String = self
+            .login()
+            .await
+            .query_one("show transaction_isolation", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(level_now, level, "the default isolation did not apply");
+    }
+
     /// What an operator does once to make the deployment multi-tenant.
     pub async fn switch_to_multi_tenant(&self) {
         self.operator()

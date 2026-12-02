@@ -5,14 +5,19 @@
 //! transaction is
 //!
 //! ```sql
-//! begin; set local role <authenticated | gnomon_worker>;   -- one round trip
+//! begin isolation level read committed;                    -- one round trip
+//!   set local role <authenticated | gnomon_worker>;
 //! <set request.jwt.claims locally, then gnomon.call_tenant(<the Tenant or null>)>;
 //! <the calls>;
 //! commit;
 //! ```
 //!
 //! so a pooled server connection never carries one caller's role or claims
-//! into another caller's call. Every statement is sent unnamed through
+//! into another caller's call. The level is named whatever the server's,
+//! database's, role's or connection's default, because the Store's locks
+//! and the second look at a full vector need each statement to see what
+//! transactions committed before it started, and the write functions refuse
+//! a higher level (ADR-0026). Every statement is sent unnamed through
 //! `query_typed`, which works on every transaction-mode pooler at its
 //! default settings (ADR-0001).
 
@@ -73,12 +78,14 @@ impl Conn {
         self.open
     }
 
-    /// Opens a transaction as `role`, sending `begin` and `set local role`
-    /// in one round trip.
+    /// Opens a transaction at READ COMMITTED as `role`, sending `begin` with
+    /// the level and `set local role` in one round trip (ADR-0026).
     pub(crate) async fn begin(&mut self, role: &str) -> Result<(), Error> {
         self.open = true;
         self.client()
-            .batch_execute(&format!("begin; set local role {role}"))
+            .batch_execute(&format!(
+                "begin isolation level read committed; set local role {role}"
+            ))
             .await?;
         Ok(())
     }

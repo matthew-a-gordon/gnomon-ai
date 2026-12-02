@@ -22,7 +22,9 @@ The full-text plan tests are described in [Full-text Search](full-text-search.md
   Erasures. A vector goes at commit when a transaction drops its other uses, by a Sentence or an
   Erasure, and then replaces the text of its own that kept it, a Summary or an Alias. Two
   overlapping transactions that each drop one of its last two uses delete it. The test runs every
-  pair of a replaced Sentence, an Erase Edge and an Erase Episode, and another test runs two Erase
+  pair of a replaced Sentence, an Erase Edge and an Erase Episode, under the database's default and
+  again with `default_transaction_isolation` set to each higher level, since the Store opens every
+  transaction at READ COMMITTED whatever the default (ADR-0026). Another test runs two Erase
   Nodes whose Edges are in a Scope the caller cannot see. An Erase Episode and an Erase Node that
   each want a vector the other uses do not deadlock: the Erase Node fails with a serialization
   failure, and erases the Node when it runs again. A write that takes a vector another transaction
