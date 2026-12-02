@@ -911,3 +911,51 @@ async fn mentions_count_the_citations_of_the_versions_valid_at_the_valid_at_inst
     assert_eq!(mentions(at(2020, 6, 1)).await, 2);
     assert_eq!(mentions(now()).await, 1);
 }
+
+#[tokio::test]
+async fn a_search_at_the_largest_timestamp_finds_the_open_version_summary_and_community_and_the_smallest_is_out_of_range()
+ {
+    // Raw SQL can send a valid-at of `infinity`, which Search refuses (#135,
+    // sql_boundary.rs). No `Timestamp` holds it: the largest one is a finite
+    // instant, so Search behaves there as at any other.
+    let w = World::new().await;
+    let (acme, e) = named(&w, "Acme gadgets").await;
+    let acme_version = version_of(&w, acme).await;
+    let s = summary(&w, acme, "Acme sells gadgets.", &[e]).await;
+    let c = community(&w, &[acme], "The gadgets circle.", &[e]).await;
+    let at_valid = |t: Timestamp| {
+        let w = &w;
+        async move {
+            w.caller()
+                .search(
+                    w.tenant,
+                    &SearchRequest::text("gadgets", AsOf::current(t)),
+                    10,
+                )
+                .await
+        }
+    };
+
+    let mut hits: Vec<SearchHit> = at_valid(Timestamp::MAX)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.hit)
+        .collect();
+    hits.sort_by_key(|h| format!("{h:?}"));
+    let mut expected = vec![
+        node_hit(acme_version.id, acme),
+        SearchHit::Summary {
+            summary: s,
+            node: acme,
+        },
+        SearchHit::Community(c),
+    ];
+    expected.sort_by_key(|h| format!("{h:?}"));
+    assert_eq!(hits, expected, "at {}", Timestamp::MAX);
+
+    // The smallest `Timestamp`, in 10000 BC, is before the first instant a
+    // `timestamptz` holds, so Postgres refuses the parameter before Search
+    // runs.
+    assert_eq!(sqlstate(at_valid(Timestamp::MIN).await), "22008");
+}
