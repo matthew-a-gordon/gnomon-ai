@@ -10,7 +10,12 @@
   start of its period in UTC, an unknown start reading as open, the `uncertain` marker inside and
   outside an imprecise bound's period, a Refinement within the earlier period, a bound outside it
   recorded as a Correction, the earlier Version staying readable As-of before the statement, and a
-  later write keeping a refined bound.
+  later write keeping a refined bound. It also covers a bound taking the precision of what ends or
+  begins there (#94): an End of validity at `year`, `month` and `day` of a Node and of an Edge, a
+  later value cutting the earlier Version at its precision, a value written inside a Version cutting
+  both neighbours at its own precisions and marking a read inside the new start period `uncertain`,
+  `state_bound` refining such an end or start as a Refinement, and an Erasure of an unrelated
+  Episode keeping those precisions.
 - `crates/gnomon/tests/ranked_merge.rs` is seam 1 for ranked merge and Authority (ADR-0007): a
   higher-Authority Contribution beating a later lower one where Valid times overlap and each period
   keeping its own winner where they do not, equal Authority falling back to Reference time then
@@ -69,5 +74,7 @@
   operator.
 - `crates/gnomon/tests/node_oracle.rs` is the oracle test (ADR-0020). An oracle picks each
   property's winner straight from the Contributions, and `proptest` compares it with As-of reads
-  after random sequences of writes, some batched in one transaction. A failing sequence shrinks to a
-  short one.
+  after random sequences of writes, some batched in one transaction. Each write states each bound as
+  an instant or as its day, and `support/bounds.rs` gives the precision each returned Version's
+  bounds must have and its `uncertain` marker, from the Contributions alone. A failing sequence
+  shrinks to a short one.

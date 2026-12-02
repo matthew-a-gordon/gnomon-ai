@@ -3,38 +3,38 @@
 //! Reference time, then the latest Recorded time, then the later write. It
 //! is compared with As-of reads at every known-at instant the sequence
 //! produced and at points across the Valid-time axis, after random
-//! sequences of writes, some batched in one transaction. The expected
-//! number of disagreements is zero, and proptest shrinks a failing sequence
-//! to a short one.
+//! sequences of writes, some batched in one transaction. Each write states
+//! each bound as an instant or as its day, and the oracle also gives the
+//! precision of each returned Version's bounds, and so its `uncertain`
+//! marker, from the Contributions alone (`support/bounds.rs`, #94). The
+//! expected number of disagreements is zero, and proptest shrinks a failing
+//! sequence to a short one.
 
 mod support;
 
 use gnomon::{
-    AsOf, Bound, EpisodeId, NewEpisode, NewNode, NodeId, Patch, ROOT_NODE_KIND, Scope, Store,
-    TenantId, ValidTime,
+    AsOf, EpisodeId, NewEpisode, NewNode, NodeId, Patch, ROOT_NODE_KIND, Scope, Store, TenantId,
 };
-use jiff::{SignedDuration, Timestamp};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use serde_json::{Map, Value, json};
 use support::TestDb;
+use support::bounds::{self, DayBounds, day as at};
 
 const SCOPE: &str = "support";
 
-/// Day `d` of the Valid-time axis, which may be fractional.
-fn at(d: f64) -> Timestamp {
-    "2024-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
-        + SignedDuration::from_mins((d * 1440.0) as i64)
-}
-
 /// One write: an Episode's Reference time, a Valid time in whole days
-/// (`None` for an unknown bound), and a value or a null for each property it
-/// states.
+/// (`None` for an unknown bound), each bound's precision, and a value or a
+/// null for each property it states.
 #[derive(Debug, Clone)]
 struct Write {
     reference_day: u32,
     from: Option<u32>,
     to: Option<u32>,
+    /// Whether each bound is stated as its day rather than as an instant.
+    /// Bounds fall at midnight UTC, so a day starts at the same instant.
+    from_day: bool,
+    to_day: bool,
     name: Option<Option<&'static str>>,
     aliases: Option<Option<&'static str>>,
 }
@@ -54,6 +54,15 @@ impl Write {
     fn covers(&self, d: f64) -> bool {
         self.from.is_none_or(|f| f64::from(f) <= d) && self.to.is_none_or(|t| d < f64::from(t))
     }
+
+    fn bounds(&self) -> DayBounds {
+        DayBounds {
+            from: self.from,
+            from_day: self.from_day,
+            to: self.to,
+            to_day: self.to_day,
+        }
+    }
 }
 
 fn write() -> impl Strategy<Value = Write> {
@@ -68,12 +77,13 @@ fn write() -> impl Strategy<Value = Write> {
         1..4u32,
         proptest::option::weighted(0.8, 1..25u32),
         proptest::option::weighted(0.8, 1..8u32),
+        any::<(bool, bool)>(),
         value(&["a", "b", "c"]),
         value(&["x", "y"]),
     )
         .prop_filter_map(
             "a write states something",
-            |(r, from, len, name, aliases)| {
+            |(r, from, len, (from_day, to_day), name, aliases)| {
                 if name.is_none() && aliases.is_none() {
                     return None;
                 }
@@ -82,6 +92,8 @@ fn write() -> impl Strategy<Value = Write> {
                     reference_day: r,
                     from,
                     to,
+                    from_day,
+                    to_day,
                     name,
                     aliases,
                 })
@@ -168,13 +180,7 @@ async fn check(store: &Store, tenant: TenantId, sequence: &[Vec<Write>]) -> (Vec
                 })
                 .await
                 .unwrap();
-            let valid = ValidTime {
-                from: w
-                    .from
-                    .map_or(Bound::Unknown, |d| Bound::At(at(f64::from(d)))),
-                to: w.to.map_or(Bound::Unknown, |d| Bound::At(at(f64::from(d)))),
-            };
-            patches.push(Patch::new(ep, valid, w.values()));
+            patches.push(Patch::new(ep, w.bounds().valid_time(), w.values()));
         }
         let outcomes = match node {
             None => {
@@ -235,6 +241,21 @@ async fn check(store: &Store, tenant: TenantId, sequence: &[Vec<Write>]) -> (Vec
                 wrong.push(format!(
                     "after transaction {k}, at day {d}: read {read:?}, oracle {expected:?}"
                 ));
+            }
+            if let Some(v) = &version {
+                let writes: Vec<DayBounds> = store_txs[..=k]
+                    .iter()
+                    .flatten()
+                    .map(Write::bounds)
+                    .collect();
+                let (valid_time, uncertain) = bounds::expected(&writes, v.valid_time, d);
+                if (v.valid_time, v.uncertain) != (valid_time, uncertain) {
+                    wrong.push(format!(
+                        "after transaction {k}, at day {d}: read {:?} uncertain {}, \
+                         oracle {valid_time:?} uncertain {uncertain}",
+                        v.valid_time, v.uncertain
+                    ));
+                }
             }
             // Bounds fall on whole days and the points on half days, so two
             // neighbouring points with equal values lie in one Version
