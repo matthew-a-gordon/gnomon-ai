@@ -60,9 +60,10 @@ jobs:
           version: ${{ steps.supabase-cli.outputs.version }}
 
       # The harness would pull this inside the first tests that need it, and
-      # that time would count against those tests' limits.
+      # that time would count against those tests' limits. A refused pull is
+      # retried, then the same image comes from a second registry.
       - name: Pull the test database image
-        run: docker pull "$TEST_IMAGE_REF"
+        run: scripts/pull-test-image.sh
 
       - run: cargo nextest run --workspace
         env:
@@ -72,6 +73,8 @@ jobs:
       GNOMON_TEST_IMAGE: pgvector
       # The image tests/support/server.rs names for GNOMON_TEST_IMAGE.
       TEST_IMAGE_REF: pgvector/pgvector:pg17
+      # The same image by digest, on a second registry.
+      TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
 
   test-supabase:
     runs-on: ubuntu-24.04
@@ -80,6 +83,7 @@ jobs:
     env:
       GNOMON_TEST_IMAGE: supabase
       TEST_IMAGE_REF: public.ecr.aws/supabase/postgres:17.12.0.000
+      TEST_IMAGE_MIRROR_REF: ghcr.io/supabase/postgres@sha256:8630950b489ecc70563300180287a98c192a4a48f5ae00b4febdaeea1abe85de
 
   lint:
     runs-on: ubuntu-24.04
