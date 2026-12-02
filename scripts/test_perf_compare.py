@@ -82,6 +82,12 @@ class Rules(unittest.TestCase):
         _, findings, _ = run([record("patch_write", patch())], [record("patch_write", patch(small_p50=2.5))])
         self.assertIn("patch_limit", kinds(findings))
 
+    def test_the_size_ratio_is_listed_as_a_figure(self):
+        rows, _, _ = run([record("patch_write", patch())], [record("patch_write", patch(ratio=1.3))])
+        text = pc.report(rows, [], [])
+        self.assertIn("bounded, 10.p50_ratio", text)
+        self.assertIn("ratio", text.split("p50_ratio")[1].splitlines()[1])
+
     def test_a_missed_size_ratio_is_reported(self):
         _, findings, _ = run([record("patch_write", patch())], [record("patch_write", patch(ratio=1.6))])
         self.assertEqual([f[4] for f in findings if f[0] == "patch_limit"], ["bounded, 10.ratio"])
@@ -148,15 +154,15 @@ class Coverage(unittest.TestCase):
         cases = [("fused_search_200k", fused(200)), ("word_frequencies_50k", words(100)), ("patch_write", patch()),
                  ("long_text_writes", {"create": stats(1, 2), "patch": stats(1, 2),
                                        "transaction_of_25_creates": stats(1, 2)})]
-        expected = {"fused_search_200k": 5, "word_frequencies_50k": 3, "patch_write": 2, "long_text_writes": 3}
+        expected = {"fused_search_200k": 5, "word_frequencies_50k": 3, "patch_write": 3, "long_text_writes": 3}
         for case, results in cases:
             rows, _, _ = run([record(case, results)], [record(case, results)])
             self.assertEqual(len(rows), expected[case], case)
             text = pc.report(rows, [], [])
             for row in rows:
                 self.assertIn(row["series"], text)
-            for figure in pc.FIGURES:
-                self.assertEqual(text.count(f"    {figure:7} "), expected[case], (case, figure))
+            for figure in pc.FIGURES[:-1]:
+                self.assertEqual(text.count(f"    {figure:7} "), expected[case] - (case == "patch_write"), (case, figure))
 
 
 class PairedRerun(unittest.TestCase):

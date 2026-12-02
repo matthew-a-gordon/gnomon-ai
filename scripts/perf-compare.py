@@ -23,10 +23,10 @@ affected case and image, on data built from the same seed. If the same result co
 script says to ask the human.
 
 A before run recorded without peak sampling (it predates #139) has only a load reading before
-and after. The script judges its flags from those two reads, marks the run "not sampled" in the
-report, and does not rerun on that alone: the rerun costs an hour or more, and a peak the old
-reads missed would not be seen again by repeating them. The after run is always sampled, so a
-peak in it shows. The choice is recorded in docs/testing/performance.md.
+and after. The script judges its flags from those two reads and marks the run "not sampled" in the
+report. The missing sampling alone raises no finding and starts no rerun: the rerun costs an hour
+or more, and repeating the two reads would not find a peak they missed. A load the two reads did
+show is a `load` finding like any other. The after run is always sampled, so a peak in it shows. The choice is recorded in docs/testing/performance.md.
 
 Exit status: 0 nothing to report, 1 a finding and no rerun asked for, 2 the same result came
 back after the rerun (ask the human), 3 the rerun did not repeat the result, 4 the rerun wrote no record.
@@ -51,7 +51,7 @@ STAGES = {
     "word_frequencies_200k": "words200k",
     "long_text_writes": "writes",
 }
-FIGURES = ("n", "p50_ms", "p95_ms", "p99_ms", "max_ms")
+FIGURES = ("n", "p50_ms", "p95_ms", "p99_ms", "max_ms", "ratio")
 
 
 def key_of(record):
@@ -79,6 +79,8 @@ def series(results, path=()):
     """Every timing in `results`: {path: stats}. A list item is named by its class or case."""
     out = {}
     if isinstance(results, dict):
+        if isinstance(results.get("p50_ratio"), (int, float)):  # the large Store over the small, per patch case
+            out[".".join(path + ("p50_ratio",))] = {"ratio": results["p50_ratio"]}
         if "p50_ms" in results and "p95_ms" in results:
             out[".".join(path)] = results
         else:
@@ -161,10 +163,12 @@ def compare(before, after):
         if not (bc and ac):
             notes.append(f"{case} on {image} (cap {cap}): a run predates the dataset_content field; paired on "
                          "case, image and cap, and its data is not checked")
+        notes.append(f"{case} on {image} (cap {cap}): before at {b['environment'].get('commit', 'an unrecorded commit')}, "
+                     f"after at {a['environment'].get('commit', 'an unrecorded commit')}")
         bs, as_ = series(b["results"]), series(a["results"])
         for name in sorted(set(bs) | set(as_)):
             rows.append({"key": k, "series": name, "before": bs.get(name), "after": as_.get(name)})
-            if (case not in NO_REGRESSION_CASES and name in bs and name in as_
+            if (case not in NO_REGRESSION_CASES and name in bs and name in as_ and "p95_ms" in bs[name]
                     and bs[name]["p95_ms"] > 0
                     and as_[name]["p95_ms"] >= bs[name]["p95_ms"] * (1 + REGRESSION)):
                 up = as_[name]["p95_ms"] / bs[name]["p95_ms"] - 1
@@ -194,6 +198,8 @@ def report(rows, findings, notes):
         case, image, cap = r["key"]
         lines.append(f"{case} | {image} | cap {cap} | {r['series']}")
         for f in FIGURES:
+            if f not in (r["before"] or {}) and f not in (r["after"] or {}):
+                continue
             b, a = fmt(r["before"], f), fmt(r["after"], f)
             delta = ""
             if r["before"] and r["after"] and r["before"][f]:
@@ -246,6 +252,9 @@ def run_stage(checkout, stage, image, target_dir):
 def paired_rerun(findings, run, collect):
     """The one paired rerun: for each affected stage the run before the change and then the run
     after it, back to back. `run(side, stage, image)` runs one, `collect(side)` returns its records."""
+    unmapped = sorted({f[1] for f in findings} - set(STAGES))
+    if unmapped:
+        print(f"no stage of scripts/perf.sh is known for {', '.join(unmapped)}: not rerun")
     for stage, image in stages_for(findings):
         run("before", stage, image)
         run("after", stage, image)

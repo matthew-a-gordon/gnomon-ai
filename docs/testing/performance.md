@@ -139,12 +139,14 @@ inspect`'s view of it), the server settings, the one-minute load average and the
 before and after, the load sampling, and the numbers.
 
 A sampler thread reads the one-minute load and the `some avg10` I/O pressure every second from the
-start of the record to its end (#139). The record's `machine_load.sampling` holds the interval, the
-number of reads, the peak load and the peak I/O pressure. `machine_load.load_flag` is set when the
-peak load reached half the CPU count, and `machine_load.io_flag` when the peak I/O pressure reached
-10 (tasks waited on I/O a tenth of the time). `loaded` is set when either is. The output says `THIS
-RUN WAS LOADED` for the load flag and `THIS RUN HAD I/O PRESSURE` for the I/O flag, and a run
-flagged only for I/O pressure still counts. Two things make a flag say less than it seems: some
+start of the record to its end (#139). It is one thread for each record, so a case with several
+timed parts, such as the patch case, has one pair of peaks. The record's `machine_load.sampling`
+holds the interval, the number of reads, the peak load and the peak I/O pressure.
+`machine_load.load_flag` is set when the peak load reached half the CPU count, and
+`machine_load.io_flag` when the peak I/O pressure reached 10 (tasks waited on I/O a tenth of the
+time). `loaded` is set when either is. The output says `THIS RUN WAS LOADED` for the load flag and
+`THIS RUN HAD I/O PRESSURE` for the I/O flag, and a run flagged only for I/O pressure still counts.
+Two things make a flag say less than it seems: some
 timed parts load Nodes or write Episodes through the Store, so a peak can come from the suite
 itself, and the one-minute load lags, so the build of a data set just before a timed part can carry
 into it. A budget that fails on a loaded machine is rerun when the machine is quieter. The budgets

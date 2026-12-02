@@ -159,7 +159,7 @@ async fn fused_search_case(case: &str, visible_target: usize, budget_ms: f64) {
         let request = SearchRequest::text(text, current).with_embedding(&q);
         take_search_plans(&mut written, &data, class, &request).await;
     }
-    let loaded = written.loaded;
+    let loaded = written.load_flag;
     println!(
         "{case}: fused Search over {} visible rows: p50 {:.1} ms, p95 {:.1} ms, p99 {:.1} ms \
          (budget {budget_ms} ms at p95){}",
@@ -460,7 +460,7 @@ async fn word_frequency_case(
             })
             .await;
     }
-    let loaded = written.loaded;
+    let loaded = written.load_flag;
     assert!(
         failures.is_empty(),
         "{}{}",
@@ -1035,7 +1035,7 @@ async fn each_patch_write_meets_its_limit_and_costs_at_most_half_as_much_again_o
         "warm_up_nodes_discarded": WARM_UP_NODES,
         "rewrites_discarded": REWRITE_WARM_UP,
     }));
-    let rerun = if written.loaded {
+    let rerun = if written.load_flag {
         " (the machine was loaded: rerun when it is quieter)"
     } else {
         ""
