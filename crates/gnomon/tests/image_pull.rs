@@ -28,7 +28,9 @@ struct Run {
 }
 
 fn run(case: &str, fail: &[&str], mirror: Option<&str>) -> Run {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("image-pull-{case}"));
+    // One directory per process: the same case can run in two at once.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("image-pull-{case}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let stub = dir.join("docker");
@@ -40,6 +42,8 @@ fn run(case: &str, fail: &[&str], mirror: Option<&str>) -> Run {
     let mut cmd = Command::new("bash");
     cmd.arg(script)
         .env("PATH", path)
+        // Set below only when the case has one. CI sets it for the whole job.
+        .env_remove("TEST_IMAGE_MIRROR_REF")
         .env("STUB_LOG", &log)
         .env("STUB_FAIL", fail.join(" "))
         .env("TEST_IMAGE_REF", PRIMARY)
@@ -54,6 +58,7 @@ fn run(case: &str, fail: &[&str], mirror: Option<&str>) -> Run {
         .lines()
         .map(str::to_owned)
         .collect();
+    let _ = fs::remove_dir_all(&dir);
     Run { output, calls }
 }
 
@@ -109,6 +114,23 @@ fn without_a_mirror_a_refused_pull_still_fails_after_its_retries() {
     let run = run("no-mirror", &[PRIMARY], None);
     assert!(!run.output.status.success());
     assert_eq!(run.calls.len(), 3, "calls: {:?}", run.calls);
+}
+
+/// Both test jobs set a mirror for the whole job, so `cargo nextest` inherits
+/// it. This runs the test above again, in a process that has one.
+#[test]
+fn a_mirror_in_the_callers_environment_does_not_reach_the_script() {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "without_a_mirror_a_refused_pull_still_fails_after_its_retries",
+        ])
+        .env("TEST_IMAGE_MIRROR_REF", MIRROR)
+        .output()
+        .expect("run this test binary");
+    let shown = text(&child.stdout);
+    assert!(child.status.success(), "{shown}");
+    assert!(shown.contains("1 passed"), "no test ran: {shown}");
 }
 
 #[test]
