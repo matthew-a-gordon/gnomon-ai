@@ -1090,6 +1090,7 @@ create function gnomon.state_bound_of(
     v_earlier_at timestamptz;
     v_earlier_precision gnomon.time_precision;
     v_contributions bigint[];
+    v_stated_side text;
     step record;
   begin
     if p_episode_id is null then
@@ -1142,18 +1143,28 @@ create function gnomon.state_bound_of(
           case p_side when 'from' then v.valid_to else v_at end);
     end if;
 
-    -- The Contributions that gave the Version this bound.
+    -- The Contributions that gave the Version this bound, and which of their
+    -- bounds it is. Those whose bound on the same side is there gave it.
+    -- Where none is, the Version starts or ends there because a Contribution
+    -- ends or begins there, and the merge took the bound's precision from
+    -- it (#94): a Version that an End of validity ends ends where the End of
+    -- validity's Contributions begin. The statement then states that bound
+    -- of those Contributions, so the Version and its neighbour move together.
+    v_stated_side := case
+      when exists (
+        select from gnomon.contribution c
+        cross join lateral gnomon.contribution_bound(c.tenant_id, c.id, p_side) b
+        where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
+          and b.bound_at = v_earlier_at
+      ) then p_side
+      when p_side = 'from' then 'to'
+      else 'from'
+    end;
     select coalesce(array_agg(c.id order by c.id), '{}') into v_contributions
       from gnomon.contribution c
-      cross join lateral gnomon.contribution_bound(c.tenant_id, c.id, p_side) b
-      cross join lateral gnomon.contribution_bound(
-        c.tenant_id, c.id, case p_side when 'from' then 'to' else 'from' end) o
+      cross join lateral gnomon.contribution_bound(c.tenant_id, c.id, v_stated_side) b
       where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
         and b.bound_at = v_earlier_at
-        and case p_side
-              when 'from' then o.bound_at > v.valid_from
-              else o.bound_at < v.valid_to
-            end
         and not (b.bound_at = v_at and b.bound_precision = v_precision);
     if cardinality(v_contributions) = 0 then
       raise exception using errcode = 'GNW01',
@@ -1166,11 +1177,21 @@ create function gnomon.state_bound_of(
     )
     select p_tenant_id, v_scope,
            case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
-           p_episode_id, c, p_side, v_at, v_precision, v_reference_time, v_recorded_at
+           p_episode_id, c, v_stated_side, v_at, v_precision, v_reference_time, v_recorded_at
     from unnest(v_contributions) c;
 
+    -- The recompute covers the stated Contributions whole. The merge leaves
+    -- out a Contribution that only touches its window, so a window that
+    -- ended where the stated Contributions now begin would miss them, and
+    -- with them the precision of the Version's new end.
     select * into step from gnomon.recompute_versions(
-      p_tenant_id, p_id, p_is_edge, least(v.valid_from, v_at), greatest(v.valid_to, v_at));
+      p_tenant_id, p_id, p_is_edge,
+      (select least(v.valid_from, v_at, min(f.bound_at))
+         from unnest(v_contributions) x(id)
+         cross join lateral gnomon.contribution_bound(p_tenant_id, x.id, 'from') f),
+      (select greatest(v.valid_to, v_at, max(u.bound_at))
+         from unnest(v_contributions) x(id)
+         cross join lateral gnomon.contribution_bound(p_tenant_id, x.id, 'to') u));
     versions := step.opened;
     return next;
   end
@@ -2289,13 +2310,22 @@ create function gnomon.merge_versions(
         and (c.statement_id is null or c.statement_id <> all (ignored_statements))
     ), instants as materialized (
       -- The bounds of the Contributions and of the window, sorted, each with
-      -- the precision a Version takes that starts or ends there: the finest
-      -- a Contribution starting or ending there states, else the open
-      -- Version's that does, else instant or unknown. An open Version's
-      -- bounds give a precision and no instant.
+      -- the precision a Version takes that starts or ends there (ADR-0008,
+      -- #94). A Version that starts there takes the finest precision a
+      -- Contribution starting there states. Where none starts there, the
+      -- Version starts because something ended, and it takes the finest a
+      -- Contribution ending there states. A Version that ends there takes
+      -- the same, the other way round: the Contributions that end there,
+      -- else those that begin there. So two Contributions that meet each
+      -- keep their own side's precision, and a Version that an End of
+      -- validity or a later value cuts takes the precision of the cut. Where
+      -- no Contribution in the window starts or ends there, which happens
+      -- only at the window's edges, the open Version's precision holds, else
+      -- instant or unknown. An open Version's bounds give a precision and no
+      -- instant.
       select array_agg(p.at order by p.at) as at,
-             array_agg(coalesce(p.fp, p.version_fp, p.plain) order by p.at) as fp,
-             array_agg(coalesce(p.tp, p.version_tp, p.plain) order by p.at) as tp
+             array_agg(coalesce(p.fp, p.tp, p.version_fp, p.plain) order by p.at) as fp,
+             array_agg(coalesce(p.tp, p.fp, p.version_tp, p.plain) order by p.at) as tp
       from (
         select b.at, max(b.fp) as fp, max(b.tp) as tp,
                max(b.version_fp) as version_fp, max(b.version_tp) as version_tp,

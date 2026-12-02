@@ -76,7 +76,10 @@
   Kind ranks or does not. Three Edges join the Nodes, two of them across the Scopes. Then every
   Episode is erased in turn, with up to three Erasures of a Node, an Edge or a Scope among them.
   After each Erasure an oracle that picks each property's winner from the remaining Contributions is
-  compared with batch As-of reads of every Node at every known-at instant and with current reads.
+  compared with batch As-of reads of every Node at every known-at instant and with current reads. Each
+  write states each bound as an instant or as its day, and the reads' bound precisions and
+  `uncertain` markers are compared with those `support/bounds.rs` gives from the remaining
+  Contributions.
   Which Edges exist is compared too, and the no-residue check of `erase_episode.rs` reads every
   table for the Episodes, Nodes, Edges and Versions the Erasure removed and the token and name rows
   of the Versions it recomputed. The stored BM25 counts must equal the counts the token rows give. A

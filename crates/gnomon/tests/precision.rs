@@ -7,8 +7,9 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, BoundChange, BoundSide, BoundStatement, EpisodeId, NewEpisode, NewNode, NodeId,
-    NodeVersion, Patch, Precision, ROOT_NODE_KIND, Scope, Store, TenantId, ValidTime,
+    AsOf, Bound, BoundChange, BoundSide, BoundStatement, EdgeId, EdgeVersion, EndOfValidity,
+    EpisodeId, NewEdge, NewEpisode, NewNode, NodeId, NodeVersion, Patch, Precision, ROOT_EDGE_KIND,
+    ROOT_NODE_KIND, Scope, Store, TenantId, ValidTime,
 };
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value, json};
@@ -106,6 +107,54 @@ impl World {
                     bound,
                 },
             )
+            .await
+            .unwrap()
+    }
+}
+
+impl World {
+    /// Ends what the Node's current Version states at `at`, citing a new
+    /// Episode.
+    async fn end(&self, node: NodeId, at: Bound) -> gnomon::WriteOutcome {
+        let episode = self.episode(self::at(2024, 8, 1, 0)).await;
+        self.caller()
+            .end_node_validity(self.tenant, node, &EndOfValidity { episode, at })
+            .await
+            .unwrap()
+    }
+
+    /// An Edge of the root Kind between two new Nodes, holding over
+    /// `valid_time`.
+    async fn edge(&self, valid_time: ValidTime) -> (EdgeId, gnomon::WriteOutcome) {
+        let (source, _) = self.node("Acme", ValidTime::UNKNOWN).await;
+        let (target, _) = self.node("Globex", ValidTime::UNKNOWN).await;
+        let episode = self.episode(at(2024, 1, 1, 0)).await;
+        self.caller()
+            .create_edge(
+                &NewEdge {
+                    tenant: Some(self.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: ROOT_EDGE_KIND.to_owned(),
+                    source,
+                    target,
+                },
+                &Patch::new(episode, valid_time, Map::new()),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn end_edge(&self, edge: EdgeId, at: Bound) -> gnomon::WriteOutcome {
+        let episode = self.episode(self::at(2024, 8, 1, 0)).await;
+        self.caller()
+            .end_edge_validity(self.tenant, edge, &EndOfValidity { episode, at })
+            .await
+            .unwrap()
+    }
+
+    async fn read_edge(&self, edge: EdgeId, as_of: AsOf) -> Option<EdgeVersion> {
+        self.caller()
+            .read_edge(self.tenant, edge, as_of)
             .await
             .unwrap()
     }
@@ -473,4 +522,318 @@ async fn a_statement_that_would_empty_the_valid_time_is_refused() {
         gnomon::Error::InvalidWrite(m) => assert!(m.contains("is empty"), "{m}"),
         other => panic!("expected a refused write, got {other:?}"),
     }
+}
+
+// A Version's bound takes the precision of what ends or begins there (#94).
+
+#[tokio::test]
+async fn an_end_of_validity_gives_the_ended_version_an_end_at_its_precision() {
+    for (precision, stated, start) in [
+        (Precision::Year, at(2024, 7, 9, 0), at(2024, 1, 1, 0)),
+        (Precision::Month, at(2024, 3, 9, 0), at(2024, 3, 1, 0)),
+        (Precision::Day, at(2024, 3, 9, 15), at(2024, 3, 9, 0)),
+    ] {
+        let w = World::new().await;
+        let (node, _) = w.node("Acme", ValidTime::since(at(2020, 1, 1, 0))).await;
+        w.end(node, period(precision, stated)).await;
+        let ended = w
+            .read(node, AsOf::current(at(2023, 6, 1, 0)))
+            .await
+            .unwrap();
+        assert_eq!(
+            ended.valid_time.to,
+            period(precision, start),
+            "{precision:?}"
+        );
+        assert_eq!(w.read(node, AsOf::current(start)).await, None);
+    }
+}
+
+#[tokio::test]
+async fn an_end_of_validity_of_an_edge_gives_the_ended_version_an_end_at_its_precision() {
+    for (precision, stated, start) in [
+        (Precision::Year, at(2024, 7, 9, 0), at(2024, 1, 1, 0)),
+        (Precision::Month, at(2024, 3, 9, 0), at(2024, 3, 1, 0)),
+        (Precision::Day, at(2024, 3, 9, 15), at(2024, 3, 9, 0)),
+    ] {
+        let w = World::new().await;
+        let (edge, _) = w.edge(ValidTime::since(at(2020, 1, 1, 0))).await;
+        w.end_edge(edge, period(precision, stated)).await;
+        let ended = w
+            .read_edge(edge, AsOf::current(at(2023, 6, 1, 0)))
+            .await
+            .unwrap();
+        assert_eq!(
+            ended.valid_time.to,
+            period(precision, start),
+            "{precision:?}"
+        );
+        assert_eq!(w.read_edge(edge, AsOf::current(start)).await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_later_value_from_a_period_ends_the_earlier_version_at_that_precision() {
+    let w = World::new().await;
+    let (node, _) = w.node("Acme", ValidTime::since(at(2020, 1, 1, 0))).await;
+    let ep = w.episode(at(2024, 7, 1, 0)).await;
+    w.caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(
+                ep,
+                ValidTime::since_bound(period(Precision::Month, at(2024, 3, 9, 0))),
+                values(json!({ "name": "Acme Corp" })),
+            ),
+        )
+        .await
+        .unwrap();
+    let earlier = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(
+        earlier.valid_time.to,
+        period(Precision::Month, at(2024, 3, 1, 0))
+    );
+}
+
+#[tokio::test]
+async fn a_value_written_inside_a_version_cuts_both_neighbours_at_its_own_precisions() {
+    let w = World::new().await;
+    let (node, _) = w.node("Acme", ValidTime::since(at(2020, 1, 1, 0))).await;
+    let ep = w.episode(at(2024, 7, 1, 0)).await;
+    w.caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(
+                ep,
+                ValidTime {
+                    from: period(Precision::Year, at(2022, 1, 1, 0)),
+                    to: period(Precision::Month, at(2023, 5, 1, 0)),
+                },
+                values(json!({ "name": "Acme Corp" })),
+            ),
+        )
+        .await
+        .unwrap();
+    let before = w
+        .read(node, AsOf::current(at(2021, 6, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(
+        before.valid_time.to,
+        period(Precision::Year, at(2022, 1, 1, 0))
+    );
+    let after = w
+        .read(node, AsOf::current(at(2023, 5, 9, 0)))
+        .await
+        .unwrap();
+    assert_eq!(after.values["name"], "Acme");
+    assert_eq!(
+        after.valid_time.from,
+        period(Precision::Month, at(2023, 5, 1, 0))
+    );
+    // A read inside the start period that now keeps its precision is
+    // uncertain, and one past it is not.
+    assert!(after.uncertain);
+    assert!(
+        !w.read(node, AsOf::current(at(2023, 6, 1, 0)))
+            .await
+            .unwrap()
+            .uncertain
+    );
+}
+
+#[tokio::test]
+async fn the_end_an_end_of_validity_gave_can_be_refined_within_its_period() {
+    let w = World::new().await;
+    let (node, _) = w.node("Acme", ValidTime::since(at(2020, 1, 1, 0))).await;
+    w.end(node, period(Precision::Month, at(2024, 3, 1, 0)))
+        .await;
+    let ended = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    let outcome = w
+        .state(
+            node,
+            ended.id,
+            BoundSide::End,
+            period(Precision::Day, at(2024, 3, 15, 0)),
+        )
+        .await;
+    assert_eq!(outcome.change, BoundChange::Refinement);
+    let refined = w
+        .read(node, AsOf::current(at(2024, 3, 14, 12)))
+        .await
+        .unwrap();
+    assert_eq!(refined.values["name"], "Acme");
+    assert_eq!(
+        refined.valid_time.to,
+        period(Precision::Day, at(2024, 3, 15, 0))
+    );
+    assert_eq!(w.read(node, AsOf::current(at(2024, 3, 15, 0))).await, None);
+}
+
+#[tokio::test]
+async fn a_start_a_cut_gave_can_be_refined_within_its_period() {
+    let w = World::new().await;
+    let (node, _) = w.node("Acme", ValidTime::since(at(2020, 1, 1, 0))).await;
+    let ep = w.episode(at(2024, 7, 1, 0)).await;
+    w.caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(
+                ep,
+                ValidTime {
+                    from: period(Precision::Year, at(2022, 1, 1, 0)),
+                    to: period(Precision::Month, at(2023, 5, 1, 0)),
+                },
+                values(json!({ "name": "Acme Corp" })),
+            ),
+        )
+        .await
+        .unwrap();
+    let after = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    let outcome = w
+        .state(
+            node,
+            after.id,
+            BoundSide::Start,
+            period(Precision::Day, at(2023, 5, 20, 0)),
+        )
+        .await;
+    assert_eq!(outcome.change, BoundChange::Refinement);
+    let inside = w
+        .read(node, AsOf::current(at(2023, 5, 19, 12)))
+        .await
+        .unwrap();
+    assert_eq!(inside.values["name"], "Acme Corp");
+    assert_eq!(
+        inside.valid_time.to,
+        period(Precision::Day, at(2023, 5, 20, 0))
+    );
+    let refined = w
+        .read(node, AsOf::current(at(2023, 5, 20, 12)))
+        .await
+        .unwrap();
+    assert_eq!(refined.values["name"], "Acme");
+    assert_eq!(
+        refined.valid_time.from,
+        period(Precision::Day, at(2023, 5, 20, 0))
+    );
+    assert!(refined.uncertain);
+}
+
+#[tokio::test]
+async fn the_end_an_end_of_validity_gave_an_edge_can_be_refined_within_its_period() {
+    let w = World::new().await;
+    let (edge, _) = w.edge(ValidTime::since(at(2020, 1, 1, 0))).await;
+    w.end_edge(edge, period(Precision::Year, at(2024, 1, 1, 0)))
+        .await;
+    let ended = w
+        .read_edge(edge, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    let episode = w.episode(at(2024, 9, 1, 0)).await;
+    let outcome = w
+        .caller()
+        .state_edge_bound(
+            w.tenant,
+            edge,
+            &BoundStatement {
+                episode,
+                version: ended.id,
+                side: BoundSide::End,
+                bound: period(Precision::Month, at(2024, 4, 1, 0)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.change, BoundChange::Refinement);
+    let refined = w
+        .read_edge(edge, AsOf::current(at(2024, 3, 15, 0)))
+        .await
+        .unwrap();
+    assert_eq!(
+        refined.valid_time.to,
+        period(Precision::Month, at(2024, 4, 1, 0))
+    );
+    assert_eq!(
+        w.read_edge(edge, AsOf::current(at(2024, 4, 1, 0))).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn erasing_an_unrelated_episode_keeps_the_precisions_of_cuts_and_ends() {
+    let w = World::new().await;
+    w._db.grant_erasure("gnomon_worker").await;
+    let (node, _) = w.node("Acme", ValidTime::since(at(2020, 1, 1, 0))).await;
+    // An unrelated Episode takes part in the history before the cut and the
+    // end, so its Erasure replays both.
+    let unrelated = w.episode(at(2024, 2, 1, 0)).await;
+    w.caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(
+                unrelated,
+                ValidTime::since(at(2021, 1, 1, 0)),
+                values(json!({ "aliases": ["ACME"] })),
+            ),
+        )
+        .await
+        .unwrap();
+    let ep = w.episode(at(2024, 7, 1, 0)).await;
+    w.caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(
+                ep,
+                ValidTime {
+                    from: period(Precision::Year, at(2022, 1, 1, 0)),
+                    to: period(Precision::Month, at(2023, 5, 1, 0)),
+                },
+                values(json!({ "name": "Acme Corp" })),
+            ),
+        )
+        .await
+        .unwrap();
+    w.end(node, period(Precision::Month, at(2024, 3, 1, 0)))
+        .await;
+
+    w.caller().erase_episode(w.tenant, unrelated).await.unwrap();
+
+    let before = w
+        .read(node, AsOf::current(at(2021, 6, 1, 0)))
+        .await
+        .unwrap();
+    assert!(!before.values.contains_key("aliases"));
+    assert_eq!(
+        before.valid_time.to,
+        period(Precision::Year, at(2022, 1, 1, 0))
+    );
+    let after = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(after.values["name"], "Acme");
+    assert_eq!(
+        after.valid_time.from,
+        period(Precision::Month, at(2023, 5, 1, 0))
+    );
+    assert_eq!(
+        after.valid_time.to,
+        period(Precision::Month, at(2024, 3, 1, 0))
+    );
+    assert_eq!(w.read(node, AsOf::current(at(2024, 3, 1, 0))).await, None);
 }
