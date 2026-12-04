@@ -1460,6 +1460,31 @@ create unique index gap_failure_text on gnomon.gap_failure (tenant_id, scope, te
 
 alter table gnomon.gap_failure enable row level security;
 
+-- A request to run `maintain` on a Scope (#43). The stage table cannot hold
+-- one, because a stage record belongs to an Episode and an Erasure deletes
+-- it with the Episode. One row names a Scope, and holds no Episode, text or
+-- model output. An Erasure asks for a run in the same transaction
+-- (a trigger on the rows it deletes, in 0005), and a deployment's schedule asks for the
+-- first (`gnomon.schedule_maintain`). A worker claims the row with a lease as
+-- it claims a stage record, and a finish sets the next due time. A request
+-- made after a claim has a larger `request_seq` than the claim's
+-- `claimed_seq`, so the finish leaves the row due.
+create table gnomon.maintain_request (
+  tenant_id uuid not null,
+  scope text not null,
+  due_at timestamptz not null default pg_catalog.now(),
+  lease_until timestamptz,
+  request_seq bigint not null default 1,
+  claimed_seq bigint not null default 0,
+  attempts integer not null default 0 check (attempts >= 0),
+  last_error_code text
+    constraint maintain_request_error_code_shape check (last_error_code ~ '^[a-z][a-z0-9_.]{0,62}$'),
+  last_run_at timestamptz,
+  primary key (tenant_id, scope)
+);
+
+alter table gnomon.maintain_request enable row level security;
+
 -- The Tenant and Scope policies of the graph tables (ADR-0005, ADR-0009).
 --
 --   <table>_tenant_scope   callers, and `gnomon_writer` on the tables it
@@ -1546,7 +1571,8 @@ begin
       ('community_member',     true,  true,  null, null, true,  null),
       ('community_citation',   true,  true,  null, null, true,  null),
       ('node_name',            true,  false, 'true', 'true', false, 'all'),
-      ('gap_failure',          true,  true,  'true', 'true', false, null)
+      ('gap_failure',          true,  true,  'true', 'true', false, null),
+      ('maintain_request',     true,  true,  'true', 'true', false, null)
     ) x(name, reads, inserts, update_using, update_check, deletes, definer)
   loop
     execute format(

@@ -32,15 +32,15 @@ use tokio_postgres::types::{ToSql, Type};
 use crate::timestamptz::Timestamptz;
 use crate::{
     AsOf, Bound, BoundChange, BoundOutcome, BoundSide, BoundStatement, BranchRank, Citation,
-    Community, CommunityId, DerivedCitation, Direction, EdgeId, EdgeVersion, EndOfValidity,
-    Episode, EpisodeErasure, EpisodeId, EpisodeRetracted, EpisodeRetraction, Error,
+    Community, CommunityId, DerivedCitation, Direction, DueCount, EdgeId, EdgeVersion,
+    EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetracted, EpisodeRetraction, Error,
     FullTextNameMatch, Gap, GapCursor, GapFailure, GapKey, GapPage, GraphErasure, Kind, KindOf,
-    LastingCommunityId, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode,
-    NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, Precision, ResolutionCandidate,
-    Retraction, Scope, ScopeEdge, SearchHit, SearchRequest, SearchResult, SignalRank, StageError,
-    StageOutcome, StageRecord, StageStatus, StageUsage, StageWrite, StatementKind, Step, Summary,
-    SummaryId, TenantId, Traversal, ValidTime, VectorNameMatch, VersionId, Versioned, WriteOutcome,
-    WriteStatus,
+    LastingCommunityId, MaintainClaim, MaintainOutcome, Mention, MergeRule, NewCommunity, NewEdge,
+    NewEpisode, NewKind, NewNode, NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, Precision,
+    ResolutionCandidate, Retraction, Scope, ScopeEdge, SearchHit, SearchRequest, SearchResult,
+    SignalRank, StageError, StageOutcome, StageRecord, StageStatus, StageUsage, StageWrite,
+    StatementKind, Step, Summary, SummaryId, TenantId, Traversal, ValidTime, VectorNameMatch,
+    VersionId, Versioned, WriteOutcome, WriteStatus,
 };
 
 /// The statement that sets a call's claims and checks its Tenant. The
@@ -1492,6 +1492,96 @@ impl Transaction {
             })
             .collect::<Result<_, _>>()?;
         self.done(call, records)
+    }
+}
+
+/// The `maintain` queue (#43).
+impl Transaction {
+    /// As [`Caller::schedule_maintain`](crate::Caller::schedule_maintain),
+    /// in this transaction.
+    pub async fn schedule_maintain(&mut self, every: Duration) -> Result<(), Error> {
+        let call = self.call();
+        self.query(
+            "select gnomon.schedule_maintain($1, $2 * interval '1 second')",
+            &[
+                (&self.tenant.0, Type::UUID),
+                (&every.as_secs_f64(), Type::FLOAT8),
+            ],
+        )
+        .await?;
+        self.done(call, ())
+    }
+
+    /// As [`Caller::claim_maintain`](crate::Caller::claim_maintain), in this
+    /// transaction. The claim holds the row lock until the transaction ends,
+    /// and its lease counts from the claim.
+    pub async fn claim_maintain(
+        &mut self,
+        lease: Duration,
+    ) -> Result<Option<MaintainClaim>, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select scope, attempts from gnomon.claim_maintain($1, $2 * interval '1 second')",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&lease.as_secs_f64(), Type::FLOAT8),
+                ],
+            )
+            .await?;
+        let claim = rows.first().map(|row| MaintainClaim {
+            scope: Scope::new(row.get::<_, String>(0)),
+            attempt: row.get(1),
+        });
+        self.done(call, claim)
+    }
+
+    /// As [`Caller::finish_maintain`](crate::Caller::finish_maintain), in
+    /// this transaction.
+    pub async fn finish_maintain(
+        &mut self,
+        claim: &MaintainClaim,
+        outcome: &MaintainOutcome,
+    ) -> Result<(), Error> {
+        let call = self.call();
+        let (code, retry, next): (Option<&str>, Option<f64>, Option<f64>) = match outcome {
+            MaintainOutcome::Succeeded { next } => (None, None, next.map(|d| d.as_secs_f64())),
+            MaintainOutcome::Failed {
+                error_code,
+                retry_after,
+            } => (Some(error_code), Some(retry_after.as_secs_f64()), None),
+        };
+        self.query(
+            "select gnomon.finish_maintain($1, $2, $3, $4, $5 * interval '1 second',
+                                           $6 * interval '1 second')",
+            &[
+                (&self.tenant.0, Type::UUID),
+                (&claim.scope.as_str(), Type::TEXT),
+                (&claim.attempt, Type::INT4),
+                (&code, Type::TEXT),
+                (&retry, Type::FLOAT8),
+                (&next, Type::FLOAT8),
+            ],
+        )
+        .await?;
+        self.done(call, ())
+    }
+
+    /// As [`Caller::count_due`](crate::Caller::count_due), in this
+    /// transaction.
+    pub async fn count_due(&mut self) -> Result<DueCount, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select stages, maintains from gnomon.count_due($1)",
+                &[(&self.tenant.0, Type::UUID)],
+            )
+            .await?;
+        let count = DueCount {
+            stages: u64::try_from(rows[0].get::<_, i64>(0)).unwrap_or(0),
+            maintains: u64::try_from(rows[0].get::<_, i64>(1)).unwrap_or(0),
+        };
+        self.done(call, count)
     }
 }
 

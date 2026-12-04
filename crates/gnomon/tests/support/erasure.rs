@@ -948,6 +948,9 @@ pub async fn every_row_tables(admin: &Client) -> Vec<String> {
         .filter(|t| {
             t != "schema_version"
                 && t != "tenancy"
+                // A request to run `maintain` names a Scope and no Episode,
+                // and every Erasure asks for one (#43).
+                && t != "maintain_request"
                 && t != FULL_VECTORS
                 && !BM25_COUNT_TABLES.contains(&t.as_str())
         })
