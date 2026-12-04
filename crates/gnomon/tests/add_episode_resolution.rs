@@ -65,7 +65,11 @@ impl ModelClient for Script {
             self.judgement.lock().unwrap().clone()
         } else {
             // Every Node the Episode names is owned by the first account.
-            json!({ "edges": [{ "source": 0, "target": 1, "kind": "owns" }] })
+            json!({ "edges": [{
+                "source": 0, "target": 1, "kind": "owns",
+                "valid_from": { "value": "", "precision": "unknown" },
+                "valid_to": { "value": "", "precision": "unknown" }
+            }] })
         }
         .to_string();
         Box::pin(async move { Ok(ModelReply { text }) })

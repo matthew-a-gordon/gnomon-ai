@@ -10,11 +10,15 @@
 //! The Pipeline writes only through a [`Caller`], as any other caller would,
 //! so row-level security applies to it.
 //!
+//! Valid time: the model states each Edge bound as a string and a precision,
+//! and [`valid_time`] checks and converts it (ADR-0008, #29).
+//!
 //! Stages so far: `graph`, which extracts mentions, resolves each to an
 //! existing Node or a new one, extracts Edges and writes them.
 
 mod graph;
 mod resolve;
+pub mod valid_time;
 
 pub use resolve::ResolutionSettings;
 

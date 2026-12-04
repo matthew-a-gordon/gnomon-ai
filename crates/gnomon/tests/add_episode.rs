@@ -81,7 +81,11 @@ fn canned(request: &ModelRequest) -> ModelReply {
             { "name": "Jo's account", "kind": "account" }
         ] })
     } else {
-        json!({ "edges": [{ "source": 1, "target": 0, "kind": "owns" }] })
+        json!({ "edges": [{
+            "source": 1, "target": 0, "kind": "owns",
+            "valid_from": { "value": "", "precision": "unknown" },
+            "valid_to": { "value": "", "precision": "unknown" }
+        }] })
     };
     ModelReply {
         text: text.to_string(),
