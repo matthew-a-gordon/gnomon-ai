@@ -39,6 +39,22 @@ pub const JSON_OBJECT: PyStaticExpr = type_hint_subscript!(
     type_hint_identifier!("typing", "Any")
 );
 
+/// `collections.abc.Callable[[<arguments>], collections.abc.Awaitable[typing.Any]]`:
+/// an async function of the arguments. What it returns is JSON the role's
+/// adapter checks.
+macro_rules! callable {
+    ($arguments:expr) => {
+        type_hint_subscript!(
+            type_hint_identifier!("collections.abc", "Callable"),
+            PyStaticExpr::List { elts: $arguments },
+            type_hint_subscript!(
+                type_hint_identifier!("collections.abc", "Awaitable"),
+                type_hint_identifier!("typing", "Any")
+            )
+        )
+    };
+}
+
 macro_rules! arguments {
     ($($(#[$meta:meta])* $name:ident = $hint:expr;)*) => {$(
         $(#[$meta])*
@@ -87,6 +103,18 @@ arguments! {
         text!("incoming"),
         text!("both")
     );
+    /// A model function (#59): it gets the request and returns the reply.
+    ModelFunction = callable!(&[JSON_OBJECT]);
+    /// An embedder function: it gets the texts and their kind.
+    EmbedderFunction = callable!(&[
+        type_hint_subscript!(builtin!("list"), builtin!("str")),
+        builtin!("str")
+    ]);
+    /// A reranker function: it gets the query and the documents.
+    RerankerFunction = callable!(&[
+        builtin!("str"),
+        type_hint_subscript!(builtin!("list"), builtin!("str"))
+    ]);
     /// A configuration file's path, or its settings.
     ConfigSource = PyStaticExpr::BinOp {
         left: &builtin!("str"),

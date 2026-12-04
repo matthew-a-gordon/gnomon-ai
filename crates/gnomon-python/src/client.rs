@@ -1,10 +1,16 @@
 //! `Client`, which holds the Store and the Pipeline, and `Caller`, which runs
 //! calls as one user or as the worker of one Scope.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gnomon::api::{self, ApiError};
+use gnomon::callback::{
+    CallbackEmbedder, CallbackModel, CallbackReranker, DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH,
+};
 use gnomon::config::{Config, process_env};
+use gnomon::model::Models;
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{Scope, Store, TenantId};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
@@ -14,10 +20,11 @@ use pyo3::types::PyDict;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde_json::{Map, Value, json};
 
+use crate::callbacks::PyCallback;
 use crate::errors::to_py_err;
 use crate::hints::{
-    Awaitable, ConfigSource, ContextFormat, Count, Direction, Flag, JSON_OBJECT, JsonObject,
-    NumberMap, Numbers, Text, TextMap, Texts, TlsMode,
+    Awaitable, ConfigSource, ContextFormat, Count, Direction, EmbedderFunction, Flag, JSON_OBJECT,
+    JsonObject, ModelFunction, NumberMap, Numbers, RerankerFunction, Text, TextMap, Texts, TlsMode,
 };
 
 /// The variable that holds the connection string when `database_url` is not
@@ -30,11 +37,14 @@ const DATABASE_URL_VAR: &str = "GNOMON_DATABASE_URL";
 struct Inner {
     store: Store,
     pipeline: Pipeline,
+    /// Whether a role is a Python function, whose coroutines a sync call
+    /// needs an event loop for.
+    callbacks: bool,
 }
 
 /// A response body as a plain Python value: the JSON it is, parsed by
 /// `json.loads`.
-struct Json(Value);
+pub(crate) struct Json(pub(crate) Value);
 
 impl<'py> IntoPyObject<'py> for Json {
     type Target = PyAny;
@@ -50,7 +60,7 @@ impl<'py> IntoPyObject<'py> for Json {
 
 /// A Python value as JSON, through `json.dumps`, so a `dict` of plain values
 /// is all a request needs.
-fn to_json(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+pub(crate) fn to_json(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     let text: String = value
         .py()
         .import("json")?
@@ -99,13 +109,52 @@ impl Client {
     /// The pool's settings are the configuration's `pool` section, and it
     /// keeps at most 2 connections unless `pool.max` says otherwise
     /// (ADR-0016).
+    ///
+    /// `model`, `embedder` and `reranker` replace a role with an async
+    /// function, in place of the configuration's `models` entry (#59):
+    ///
+    /// - `model(request)` gets `{"role", "instructions", "messages":
+    ///   [{"author", "text"}], "schema"}` and returns the reply's JSON text,
+    ///   or `{"text": ..., "usage": ...}`. It serves both chat roles.
+    /// - `embedder(texts, kind)` gets a list of texts and `"document"` or
+    ///   `"query"`, and returns one vector for each text. It gets at most
+    ///   `embedder_max_batch` texts at once (default 64).
+    /// - `reranker(query, documents)` returns `[{"index", "score"}]`.
+    ///
+    /// Raise `ModelRefused` for a refusal, which is not retried. An error
+    /// with an HTTP status in `status_code` or `status` is retried after 429
+    /// or 5xx only; any other error is retried as a network error. Each call
+    /// is cut off after `callback_deadline` seconds (default 120).
     #[new]
-    #[pyo3(signature = (config = None, *, database_url = None, tls = TlsMode::Verify))]
+    #[pyo3(signature = (
+        config = None, *, database_url = None, tls = TlsMode::Verify, model = None,
+        embedder = None, reranker = None, embedder_max_batch = None, callback_deadline = None
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         config: Option<ConfigSource<'_>>,
         database_url: Option<String>,
         tls: TlsMode,
+        model: Option<ModelFunction<'_>>,
+        embedder: Option<EmbedderFunction<'_>>,
+        reranker: Option<RerankerFunction<'_>>,
+        embedder_max_batch: Option<usize>,
+        callback_deadline: Option<f64>,
     ) -> PyResult<Client> {
+        let deadline = match callback_deadline {
+            None => DEFAULT_DEADLINE,
+            Some(seconds) => Duration::try_from_secs_f64(seconds)
+                .ok()
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| {
+                    PyValueError::new_err("callback_deadline must be a positive number of seconds")
+                })?,
+        };
+        let max_batch = match embedder_max_batch {
+            None => DEFAULT_EMBED_BATCH,
+            Some(n) => NonZeroUsize::new(n)
+                .ok_or_else(|| PyValueError::new_err("embedder_max_batch must be at least 1"))?,
+        };
         let config = settings(config.as_ref().map(|c| &c.0))?;
         let url = database_url
             .or_else(|| std::env::var(DATABASE_URL_VAR).ok())
@@ -116,12 +165,27 @@ impl Client {
             })?;
         let key = |name: &str| std::env::var(name).ok();
         let bad = |e: gnomon::config::ConfigError| PyValueError::new_err(e.to_string());
-        let models = gnomon::model::Models::from_config(&config.models, key).map_err(bad)?;
+        let callbacks = model.is_some() || embedder.is_some() || reranker.is_some();
+        let models = match model {
+            Some(model) => {
+                let client = Arc::new(CallbackModel::new(PyCallback::of(&model.0)?, deadline));
+                Models::new(client.clone(), client).with_call_roles(config.models.calls.clone())
+            }
+            None => Models::from_config(&config.models, key).map_err(bad)?,
+        };
         let mut pipeline = Pipeline::new(models, Ontology::default()).with_config(&config.pipeline);
-        if let Some(embedder) = &config.models.embedder {
+        if let Some(embedder) = embedder {
+            let callback = PyCallback::of(&embedder.0)?;
+            pipeline = pipeline.with_embedder(Arc::new(CallbackEmbedder::new(
+                callback, deadline, max_batch,
+            )));
+        } else if let Some(embedder) = &config.models.embedder {
             pipeline = pipeline.with_embedder(gnomon::embed::embedder(embedder, key).map_err(bad)?);
         }
-        if let Some(reranker) = &config.models.reranker {
+        if let Some(reranker) = reranker {
+            let callback = PyCallback::of(&reranker.0)?;
+            pipeline = pipeline.with_reranker(Arc::new(CallbackReranker::new(callback, deadline)));
+        } else if let Some(reranker) = &config.models.reranker {
             pipeline =
                 pipeline.with_reranker(gnomon::rerank::reranker(reranker, key).map_err(bad)?);
         }
@@ -131,7 +195,11 @@ impl Client {
             .block_on(Store::connect(&url, &options))
             .map_err(|e| to_py_err(&ApiError::Store(e)))?;
         Ok(Client {
-            inner: Arc::new(Inner { store, pipeline }),
+            inner: Arc::new(Inner {
+                store,
+                pipeline,
+                callbacks,
+            }),
         })
     }
 
@@ -234,7 +302,9 @@ fn start<'py>(
 /// Runs one operation to its end on the binding's runtime, with the GIL
 /// released, for a plain script. It refuses to run in a thread that has a
 /// running event loop, because it would block the loop: use the async form
-/// there.
+/// there. When a role is a Python function, the call runs on an event loop
+/// of its own, made for it and closed after it, where the function's
+/// coroutines run.
 fn finish(
     py: Python<'_>,
     caller: &Caller,
@@ -251,6 +321,11 @@ fn finish(
         ));
     }
     let call = execute(caller.inner.clone(), caller.who.clone(), operation, request);
+    if caller.inner.callbacks {
+        return pyo3_async_runtimes::tokio::run(py, async move {
+            call.await.map(Json).map_err(|e| to_py_err(&e))
+        });
+    }
     let runtime = get_runtime();
     py.detach(|| runtime.block_on(call))
         .map(Json)

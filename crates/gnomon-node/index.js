@@ -136,6 +136,51 @@ for (const [method, operation] of Object.entries(OPERATIONS)) {
   })
 }
 
+// Throw it in a model function to say the model refused. The Pipeline does not
+// retry a refusal, as it does not retry a vendor's.
+class ModelRefused extends Error {
+  constructor(reason = '') {
+    super(reason)
+    this.name = 'ModelRefused'
+    this.reason = String(reason)
+  }
+}
+
+// What a role's function threw, by the rules both bindings share (#59): a
+// refusal, an error with an HTTP status (as the OpenAI and Anthropic SDKs'
+// errors carry), or any other error by its class's name. Its message is left
+// out, because it could repeat what was sent.
+function raised(error) {
+  if (error instanceof ModelRefused) return { refused: error.reason }
+  for (const key of ['status', 'statusCode']) {
+    const status = error?.[key]
+    if (Number.isInteger(status) && status >= 100 && status < 600) return { status }
+  }
+  return { name: error?.constructor?.name ?? typeof error }
+}
+
+// The consumer's function as the native addon calls it: with the arguments
+// as one array, settling with { ok } or { error } and never rejecting. A typed
+// array, such as a Float32Array vector, becomes a plain array.
+function role(fn, name) {
+  if (fn == null) return undefined
+  if (typeof fn !== 'function') throw new TypeError(`${name} must be a function`)
+  return async (args) => {
+    let value
+    try {
+      value = await fn(...args)
+    } catch (e) {
+      return { error: raised(e) }
+    }
+    try {
+      const text = JSON.stringify(value, (_, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v))
+      return { ok: text === undefined ? null : JSON.parse(text) }
+    } catch {
+      return { error: { notJson: true } }
+    }
+  }
+}
+
 // One client per process, made at module scope. Creating it reads the
 // configuration and opens no connection.
 //
@@ -145,10 +190,37 @@ for (const [method, operation] of Object.entries(OPERATIONS)) {
 // ("verify", "unverified" or "plaintext"). The pool comes from the
 // configuration's [pool] section: at most 2 connections unless pool.max says
 // otherwise.
+//
+// `options.model`, `options.embedder` and `options.reranker` replace a role
+// with your own async function, in place of the configuration's `models`
+// entry (#59):
+//
+// - model(request) gets { role, instructions, messages: [{ author, text }],
+//   schema } and returns the reply's JSON text, or { text, usage }. It serves
+//   both chat roles.
+// - embedder(texts, kind) gets texts and 'document' or 'query', and returns
+//   one vector for each text, at most `embedderMaxBatch` (default 64) a call.
+// - reranker(query, documents) returns [{ index, score }].
+//
+// Throw ModelRefused for a refusal, which is not retried. An error with an
+// HTTP `status` or `statusCode` is retried after 429 or 5xx only; any other
+// error is retried as a network error. Each call is cut off after
+// `callbackDeadlineMs` (default 120000). A Promise cannot be cancelled, so a
+// call keeps running when its Promise is dropped, and so does a function it
+// is waiting on: the deadline is what bounds them.
 class Client {
   constructor(config = null, options = {}) {
+    const nativeOptions = {
+      databaseUrl: options.databaseUrl,
+      tls: options.tls,
+      model: role(options.model, 'model'),
+      embedder: role(options.embedder, 'embedder'),
+      reranker: role(options.reranker, 'reranker'),
+      embedderMaxBatch: options.embedderMaxBatch,
+      callbackDeadlineMs: options.callbackDeadlineMs,
+    }
     try {
-      this._inner = new native.Client(config, options)
+      this._inner = new native.Client(config, nativeOptions)
     } catch (e) {
       rethrow(e)
     }
@@ -179,6 +251,7 @@ module.exports = {
   Client,
   Caller,
   GnomonError,
+  ModelRefused,
   OPERATIONS,
   errorCodes: native.errorCodes,
   operations: native.operations,

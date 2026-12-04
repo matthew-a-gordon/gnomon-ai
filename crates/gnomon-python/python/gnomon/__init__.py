@@ -25,6 +25,11 @@ Each call has an async form and a sync form with the suffix `_sync`. Both take
 the fields of the HTTP route's request body as keyword arguments, return its
 response body as a dict, and raise a `GnomonError` subclass that carries the
 stable `code`. `OPERATIONS` lists every call.
+
+`Client(model=..., embedder=..., reranker=...)` replaces a role with your own
+async function. Raise `ModelRefused` in a model function for a refusal.
+Cancelling an awaited call stops the Rust work, but not a function it is
+waiting on, so each function call is cut off at `callback_deadline`.
 """
 
 from . import _gnomon
@@ -44,6 +49,7 @@ from ._gnomon import (
     InvalidRequestError,
     InvalidWriteError,
     KindConflictError,
+    ModelRefused,
     RateLimitedError,
     RolledBackError,
     SchemaVersionError,
@@ -90,6 +96,7 @@ __all__ = [
     "InvalidRequestError",
     "InvalidWriteError",
     "KindConflictError",
+    "ModelRefused",
     "RateLimitedError",
     "RolledBackError",
     "SCHEMA_VERSIONS",

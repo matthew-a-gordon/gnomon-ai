@@ -11,6 +11,7 @@
 //! The binding owns one process-global tokio runtime, built on first use. It
 //! starts no timer, worker or keepalive: everything happens inside a call.
 
+mod callbacks;
 mod client;
 mod errors;
 mod hints;
@@ -21,6 +22,8 @@ use pyo3::prelude::*;
 mod _gnomon {
     use pyo3::prelude::*;
 
+    #[pymodule_export]
+    use super::callbacks::ModelRefused;
     #[pymodule_export]
     use super::client::{Caller, Client};
 

@@ -1,9 +1,9 @@
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from os import PathLike
-from typing import Any, Final, Literal, final
+from typing import Any, Final, Literal, SupportsFloat, SupportsIndex, final
 from typing_extensions import disjoint_base
 
-__all__ = ["BackgroundOtherScopeError", "BackgroundUnreadableError", "Caller", "Client", "ConflictError", "DatabaseError", "EpisodeIdReusedError", "ForbiddenError", "GnomonError", "InvalidConnectionError", "InvalidEmbeddingDimensionError", "InvalidKindError", "InvalidRequestError", "InvalidWriteError", "KindConflictError", "RateLimitedError", "RolledBackError", "SchemaVersionError", "StageClaimLostError", "TenantMismatchError", "TenantRequiredError", "TooMuchBackgroundError", "UnauthenticatedError", "UnavailableError", "error_codes", "exception_classes", "operations", "schema_versions", "version"]
+__all__ = ["BackgroundOtherScopeError", "BackgroundUnreadableError", "Caller", "Client", "ConflictError", "DatabaseError", "EpisodeIdReusedError", "ForbiddenError", "GnomonError", "InvalidConnectionError", "InvalidEmbeddingDimensionError", "InvalidKindError", "InvalidRequestError", "InvalidWriteError", "KindConflictError", "ModelRefused", "RateLimitedError", "RolledBackError", "SchemaVersionError", "StageClaimLostError", "TenantMismatchError", "TenantRequiredError", "TooMuchBackgroundError", "UnauthenticatedError", "UnavailableError", "error_codes", "exception_classes", "operations", "schema_versions", "version"]
 
 class BackgroundOtherScopeError(GnomonError):
     """
@@ -199,7 +199,7 @@ class Client:
     One client per process, made at module scope. Creating it reads the
     configuration and opens no connection and starts no task.
     """
-    def __new__(cls, /, config: str | PathLike[str] | dict[str, Any] | None = None, *, database_url: str | None = None, tls: Literal["verify", "unverified", "plaintext"] = ...) -> Client:
+    def __new__(cls, /, config: str | PathLike[str] | dict[str, Any] | None = None, *, database_url: str | None = None, tls: Literal["verify", "unverified", "plaintext"] = ..., model: Callable[[dict[str, Any]], Awaitable[Any]] | None = None, embedder: Callable[[list[str], str], Awaitable[Any]] | None = None, reranker: Callable[[str, list[str]], Awaitable[Any]] | None = None, embedder_max_batch: SupportsIndex | None = None, callback_deadline: SupportsFloat | SupportsIndex | None = None) -> Client:
         """
         `config` is the path of a TOML file, a dict, or `None` for the
         environment alone; `GNOMON_*` variables are laid over a file or dict.
@@ -207,6 +207,22 @@ class Client:
         The pool's settings are the configuration's `pool` section, and it
         keeps at most 2 connections unless `pool.max` says otherwise
         (ADR-0016).
+
+        `model`, `embedder` and `reranker` replace a role with an async
+        function, in place of the configuration's `models` entry (#59):
+
+        - `model(request)` gets `{"role", "instructions", "messages":
+          [{"author", "text"}], "schema"}` and returns the reply's JSON text,
+          or `{"text": ..., "usage": ...}`. It serves both chat roles.
+        - `embedder(texts, kind)` gets a list of texts and `"document"` or
+          `"query"`, and returns one vector for each text. It gets at most
+          `embedder_max_batch` texts at once (default 64).
+        - `reranker(query, documents)` returns `[{"index", "score"}]`.
+
+        Raise `ModelRefused` for a refusal, which is not retried. An error
+        with an HTTP status in `status_code` or `status` is retried after 429
+        or 5xx only; any other error is retried as a network error. Each call
+        is cut off after `callback_deadline` seconds (default 120).
         """
     def as_user(self, /, claims: dict[str, Any]) -> Caller:
         """
@@ -313,6 +329,17 @@ class KindConflictError(GnomonError):
     """
     code: Final[str]
     def __new__(cls, /, message: str = ...) -> KindConflictError: ...
+
+@disjoint_base
+class ModelRefused(Exception):
+    """
+    Raise it in a model function to say the model refused. The Pipeline does
+    not retry a refusal, as it does not retry a vendor's.
+    """
+    def __new__(cls, /, reason: str = ...) -> ModelRefused: ...
+    def __str__(self, /) -> str: ...
+    @property
+    def reason(self, /) -> str: ...
 
 class RateLimitedError(GnomonError):
     """
