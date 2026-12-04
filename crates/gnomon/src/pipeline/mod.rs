@@ -1,0 +1,423 @@
+//! The gnomon Pipeline: the part of the core that turns Episodes into
+//! Versions with model calls (ADR-0001, ADR-0011, #23).
+//!
+//! [`Pipeline::add_episode`] stores an Episode and runs its stages. Each
+//! stage is claimed with a lease on its stage record, runs its model calls
+//! with no transaction and no connection held, then commits its output with
+//! its stage record in one Store transaction. A retry with the same Episode
+//! ID resumes at the first unfinished stage and repeats no committed work.
+//!
+//! The Pipeline writes only through a [`Caller`], as any other caller would,
+//! so row-level security applies to it.
+//!
+//! Stages so far: `graph`, which extracts mentions and Edges and writes
+//! them. Every mention becomes a new Node, because Resolution comes later.
+
+mod graph;
+
+use std::time::Duration;
+
+use jiff::Timestamp;
+
+use crate::config::PipelineConfig;
+use crate::model::Models;
+use crate::{
+    Caller, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError, StageOutcome,
+    StageRecord, StageStatus, StageWrite, TenantId, WriteStatus,
+};
+
+/// The name of the stage that extracts and writes the graph.
+pub const GRAPH_STAGE: &str = "graph";
+
+/// The stages of `add_episode`, in the order they run.
+const STAGES: [&str; 1] = [GRAPH_STAGE];
+
+/// What the Pipeline tells a model about one Kind.
+///
+/// The Store keeps no description of a Kind, so the Pipeline takes it here
+/// (see [`Ontology`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindBrief {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+impl KindBrief {
+    pub fn new(name: impl Into<String>, description: impl Into<String>) -> KindBrief {
+        KindBrief {
+            name: name.into(),
+            description: Some(description.into()),
+        }
+    }
+
+    /// A Kind with no description.
+    pub fn named(name: impl Into<String>) -> KindBrief {
+        KindBrief {
+            name: name.into(),
+            description: None,
+        }
+    }
+}
+
+/// The Kinds the Pipeline extracts, and what to tell a model about each.
+///
+/// Each name must be a Kind the Tenant registered. The Pipeline reads the
+/// Kind from the Store for the Node Kinds an Edge Kind may join. An empty
+/// list stands for the root Kind, [`ROOT_NODE_KIND`](crate::ROOT_NODE_KIND)
+/// or [`ROOT_EDGE_KIND`](crate::ROOT_EDGE_KIND).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ontology {
+    pub node_kinds: Vec<KindBrief>,
+    pub edge_kinds: Vec<KindBrief>,
+}
+
+/// How long a stage may take, and how the Pipeline waits and retries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// The longest a stage may run. A stage that runs longer fails.
+    pub stage_deadline: Duration,
+    /// How much longer than the deadline a stage's lease lasts.
+    pub lease_margin: Duration,
+    /// How often a call that waits for another call's stage looks again.
+    pub poll_interval: Duration,
+    /// The attempts a stage gets before its record stays failed.
+    pub max_attempts: i32,
+    /// How often a stage's Store transaction runs again after a conflict.
+    pub conflict_reruns: u32,
+    /// The wait before the first rerun. Each later wait is twice the one
+    /// before.
+    pub conflict_backoff: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            stage_deadline: Duration::from_secs(300),
+            lease_margin: Duration::from_secs(60),
+            poll_interval: Duration::from_millis(500),
+            max_attempts: 5,
+            conflict_reruns: 3,
+            conflict_backoff: Duration::from_millis(100),
+        }
+    }
+}
+
+impl Timing {
+    fn lease(&self) -> Duration {
+        self.stage_deadline + self.lease_margin
+    }
+}
+
+/// The Pipeline of one deployment.
+pub struct Pipeline {
+    models: Models,
+    ontology: Ontology,
+    instructions: Option<String>,
+    timing: Timing,
+}
+
+/// One Episode to add.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddEpisode {
+    /// `None` names no Tenant: the default Tenant in single-tenant mode.
+    pub tenant: Option<TenantId>,
+    pub scope: Scope,
+    /// The Episode's ID. `None` generates one, which the result returns.
+    pub id: Option<EpisodeId>,
+    pub content: String,
+    pub reference_time: Timestamp,
+    pub authority: Option<i32>,
+    /// `false` stores the Episode and returns its ID without running the
+    /// stages.
+    pub wait: bool,
+}
+
+impl AddEpisode {
+    /// A call that waits for its stages, with no ID, Tenant or Authority.
+    pub fn new(scope: Scope, content: impl Into<String>, reference_time: Timestamp) -> Self {
+        AddEpisode {
+            tenant: None,
+            scope,
+            id: None,
+            content: content.into(),
+            reference_time,
+            authority: None,
+            wait: true,
+        }
+    }
+}
+
+/// What the graph stage wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GraphWrite {
+    pub nodes: Vec<(NodeId, WriteStatus)>,
+    pub edges: Vec<(EdgeId, WriteStatus)>,
+}
+
+/// How one stage stands after the call.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StageReport {
+    /// This call ran the stage and committed what it lists.
+    Written(GraphWrite),
+    /// An earlier call committed the stage, so this call wrote nothing.
+    Unchanged,
+    /// The stage failed, with the error its record holds.
+    Failed(StageError),
+    /// The stage has not finished: the call did not wait, or another call
+    /// holds it.
+    Pending,
+}
+
+/// One stage's name and report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageResult {
+    pub stage: String,
+    pub report: StageReport,
+}
+
+/// The result of [`Pipeline::add_episode`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AddEpisodeResult {
+    pub episode: EpisodeId,
+    /// One entry for each stage, in order.
+    pub stages: Vec<StageResult>,
+}
+
+impl AddEpisodeResult {
+    /// Whether every stage is committed.
+    pub fn is_complete(&self) -> bool {
+        self.stages
+            .iter()
+            .all(|s| matches!(s.report, StageReport::Written(_) | StageReport::Unchanged))
+    }
+}
+
+/// Why `add_episode` failed as a whole. A stage that fails is reported in
+/// the result instead.
+#[derive(Debug, thiserror::Error)]
+pub enum PipelineError {
+    #[error(transparent)]
+    Store(#[from] Error),
+    /// The Episode ID exists with other content, Scope, Reference time or
+    /// Authority. An Episode is immutable.
+    #[error("Episode {0} exists with different content, Scope, Reference time or Authority")]
+    EpisodeMismatch(EpisodeId),
+}
+
+impl Pipeline {
+    pub fn new(models: Models, ontology: Ontology) -> Pipeline {
+        Pipeline {
+            models,
+            ontology,
+            instructions: None,
+            timing: Timing::default(),
+        }
+    }
+
+    /// Appends the deployment's `instructions` to each stage's prompt.
+    pub fn with_config(mut self, config: &PipelineConfig) -> Pipeline {
+        self.instructions = config.instructions.clone();
+        self
+    }
+
+    pub fn with_timing(mut self, timing: Timing) -> Pipeline {
+        self.timing = timing;
+        self
+    }
+
+    /// Stores the Episode and runs its stages as `caller`.
+    ///
+    /// A call with an ID that exists resumes at the first unfinished stage.
+    /// A second call that runs while another holds a stage waits for it, then
+    /// continues from the stage records. A stage that fails is recorded on
+    /// its claim, so a retry need not wait for the lease, and is reported in
+    /// the result.
+    pub async fn add_episode(
+        &self,
+        caller: &Caller<'_>,
+        request: AddEpisode,
+    ) -> Result<AddEpisodeResult, PipelineError> {
+        let (episode, tenant) = store_episode(caller, &request).await?;
+        let mut wrote = None;
+        if request.wait {
+            wrote = self.run_stages(caller, tenant, episode).await?;
+        }
+        let records = caller.stage_records(tenant, episode).await?;
+        let stages = STAGES
+            .iter()
+            .map(|stage| StageResult {
+                stage: (*stage).to_owned(),
+                report: report(records.iter().find(|r| r.stage == *stage), &mut wrote),
+            })
+            .collect();
+        Ok(AddEpisodeResult { episode, stages })
+    }
+
+    /// Runs due stages of the Episode until each is committed, failed, or
+    /// held by another call that has finished with it.
+    async fn run_stages(
+        &self,
+        caller: &Caller<'_>,
+        tenant: TenantId,
+        episode: EpisodeId,
+    ) -> Result<Option<GraphWrite>, PipelineError> {
+        let mut wrote = None;
+        loop {
+            let claim = caller
+                .claim_stage(tenant, Some(episode), self.timing.lease())
+                .await?;
+            let Some(claim) = claim else {
+                let records = caller.stage_records(tenant, episode).await?;
+                if records.iter().any(|r| r.status == StageStatus::Running) {
+                    // Another call holds a stage. Wait for it to commit, or
+                    // for its lease to end.
+                    tokio::time::sleep(self.timing.poll_interval).await;
+                    continue;
+                }
+                return Ok(wrote);
+            };
+            let run = tokio::time::timeout(
+                self.timing.stage_deadline,
+                self.run_stage(caller, tenant, episode, &claim),
+            )
+            .await;
+            let failure = match run {
+                Ok(Ok(write)) => {
+                    wrote = Some(write);
+                    continue;
+                }
+                Ok(Err(graph::Failure::ClaimLost)) => continue,
+                Ok(Err(failure)) => failure,
+                Err(_) => graph::Failure::Deadline,
+            };
+            let (error, permanent) = failure.record();
+            let outcome = if permanent || claim.attempts >= self.timing.max_attempts {
+                StageOutcome::Failed { error }
+            } else {
+                StageOutcome::Retry {
+                    error,
+                    after: Duration::ZERO,
+                }
+            };
+            match caller
+                .write_stages(tenant, &[StageWrite::finish(&claim, outcome, vec![])])
+                .await
+            {
+                Ok(()) => return Ok(wrote),
+                // Another call took the stage after our lease ended.
+                Err(Error::StageClaimLost(_)) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    async fn run_stage(
+        &self,
+        caller: &Caller<'_>,
+        tenant: TenantId,
+        episode: EpisodeId,
+        claim: &StageRecord,
+    ) -> Result<GraphWrite, graph::Failure> {
+        match claim.stage.as_str() {
+            GRAPH_STAGE => {
+                graph::run(
+                    graph::Context {
+                        models: &self.models,
+                        ontology: &self.ontology,
+                        instructions: self.instructions.as_deref(),
+                        timing: &self.timing,
+                    },
+                    caller,
+                    tenant,
+                    episode,
+                    claim,
+                )
+                .await
+            }
+            other => unreachable!("no stage is named {other}"),
+        }
+    }
+}
+
+fn report(record: Option<&StageRecord>, wrote: &mut Option<GraphWrite>) -> StageReport {
+    let Some(record) = record else {
+        return StageReport::Pending;
+    };
+    match record.status {
+        StageStatus::Succeeded => match wrote.take() {
+            Some(write) => StageReport::Written(write),
+            None => StageReport::Unchanged,
+        },
+        StageStatus::Failed | StageStatus::Retry => match &record.last_error {
+            Some(error) => StageReport::Failed(error.clone()),
+            None => StageReport::Pending,
+        },
+        StageStatus::Pending | StageStatus::Running => StageReport::Pending,
+    }
+}
+
+/// Stores the Episode, or finds it again under its ID, and writes the
+/// pending record of the first stage, in one transaction.
+async fn store_episode(
+    caller: &Caller<'_>,
+    request: &AddEpisode,
+) -> Result<(EpisodeId, TenantId), PipelineError> {
+    let new = NewEpisode {
+        tenant: request.tenant,
+        scope: request.scope.clone(),
+        content: request.content.clone(),
+        reference_time: request.reference_time,
+        authority: request.authority,
+    };
+    for _ in 0..3 {
+        let mut tx = caller.transaction(request.tenant).await?;
+        let tenant = tx.tenant();
+        let id = match request.id {
+            None => tx.record_episode(&new).await?,
+            Some(id) => match tx.read_episode(id).await? {
+                Some(existing) if same(&existing, &new) => id,
+                Some(_) => return Err(PipelineError::EpisodeMismatch(id)),
+                None => match tx.record_episode_with_id(id, &new).await {
+                    Ok(id) => id,
+                    // A concurrent call recorded it first. Read it again.
+                    Err(e) if is_unique_violation(&e) => {
+                        let _ = tx.rollback().await;
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                },
+            },
+        };
+        tx.write_stages(&[StageWrite::pending(id, GRAPH_STAGE)])
+            .await?;
+        tx.commit().await?;
+        return Ok((id, tenant));
+    }
+    // The ID is taken, and the caller cannot read the Episode that holds it:
+    // it is in another Scope. Say what is said of an Episode the caller can
+    // read with other content, so the caller learns nothing of that Scope.
+    Err(PipelineError::EpisodeMismatch(
+        request.id.expect("only a chosen ID collides"),
+    ))
+}
+
+fn is_unique_violation(e: &Error) -> bool {
+    e.sqlstate() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
+}
+
+/// Whether a stored Episode is the one `new` describes. The Store keeps a
+/// time to the microsecond, truncated toward 2000-01-01 UTC.
+fn same(existing: &Episode, new: &NewEpisode) -> bool {
+    existing.scope == new.scope
+        && existing.content == new.content
+        && existing.authority == new.authority
+        && existing.reference_time == stored(new.reference_time)
+}
+
+fn stored(t: Timestamp) -> Timestamp {
+    const POSTGRES_EPOCH_MICROS: i128 = 946_684_800_000_000;
+    let since = t.as_nanosecond() - POSTGRES_EPOCH_MICROS * 1_000;
+    let micros = since / 1_000 + POSTGRES_EPOCH_MICROS;
+    Timestamp::from_microsecond(i64::try_from(micros).expect("a Timestamp is in range"))
+        .expect("a Timestamp is in range")
+}

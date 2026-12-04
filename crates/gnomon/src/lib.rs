@@ -31,6 +31,7 @@ mod kind;
 pub mod migrations;
 pub mod model;
 mod node;
+pub mod pipeline;
 pub mod rerank;
 mod resolution;
 mod search;

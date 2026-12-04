@@ -305,6 +305,31 @@ impl Transaction {
         self.done(call, EpisodeId(rows[0].get(0)))
     }
 
+    /// As [`Caller::record_episode_with_id`](crate::Caller::record_episode_with_id),
+    /// in this transaction.
+    pub async fn record_episode_with_id(
+        &mut self,
+        id: EpisodeId,
+        episode: &NewEpisode,
+    ) -> Result<EpisodeId, Error> {
+        let call = self.call();
+        self.in_tenant(episode.tenant)?;
+        let rows = self
+            .query(
+                "select gnomon.record_episode_with_id($1, $2, $3, $4, $5, $6)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&episode.scope.as_str(), Type::TEXT),
+                    (&id.0, Type::UUID),
+                    (&episode.content, Type::TEXT),
+                    (&Timestamptz(episode.reference_time), Type::TIMESTAMPTZ),
+                    (&episode.authority, Type::INT4),
+                ],
+            )
+            .await?;
+        self.done(call, EpisodeId(rows[0].get(0)))
+    }
+
     /// As [`Caller::read_episode`](crate::Caller::read_episode), in this
     /// transaction.
     pub async fn read_episode(&mut self, id: EpisodeId) -> Result<Option<Episode>, Error> {
