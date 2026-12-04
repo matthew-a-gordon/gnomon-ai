@@ -35,7 +35,7 @@ use gnomon::config::{
     Config, DATABASE_URL_VARIABLE, MCP_TOKEN_VARIABLE, WORKER_SIGNING_KEY_VARIABLE, process_env,
 };
 use gnomon::{Scope, TenantId};
-use gnomon_server::{App, Components, StartError, serve, serve_stdio};
+use gnomon_server::{App, Components, StartError, serve, serve_stdio, telemetry};
 
 #[derive(Parser)]
 #[command(
@@ -118,29 +118,15 @@ fn main() -> ExitCode {
     // which nothing has done this early.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _ = jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER.install_default();
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
 
     let cli = Cli::parse();
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(e) => {
-            eprintln!("gnomon: the runtime cannot start: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
     let result: Result<(), Box<dyn Error>> = match cli.command {
-        Command::Serve(args) => runtime.block_on(run_serve(args)).map_err(Into::into),
-        Command::Mcp(args) => runtime.block_on(run_mcp(args)).map_err(Into::into),
-        Command::Token(TokenCommand::MintWorker(args)) => mint_worker(args),
+        Command::Serve(args) => serve_command(args),
+        Command::Mcp(args) => mcp_command(args),
+        Command::Token(TokenCommand::MintWorker(args)) => match telemetry::init(None) {
+            Ok(_) => mint_worker(args),
+            Err(e) => Err(e.into()),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -204,25 +190,52 @@ fn worker_issuer<'a>(
     }
 }
 
-/// The configuration in `file`, or in the environment alone, and the state
-/// it describes.
-async fn load(file: Option<&Path>) -> Result<(Config, Arc<App>), StartError> {
-    let config = load_config(file)?;
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("the runtime cannot start: {e}"))
+}
+
+/// Reads the configuration, sets up logs and traces, and serves until
+/// SIGTERM. The traces left are exported after the runtime has stopped.
+fn serve_command(args: ServeArgs) -> Result<(), Box<dyn Error>> {
+    let config = load_config(args.config.as_deref())?;
+    let telemetry = telemetry::init(config.server.otlp.as_ref())?;
+    let runtime = runtime()?;
+    let served = runtime.block_on(run_serve(args, config));
+    drop(runtime);
+    telemetry.shutdown();
+    Ok(served?)
+}
+
+/// `gnomon mcp`, with the log on standard error and no export.
+fn mcp_command(args: McpArgs) -> Result<(), Box<dyn Error>> {
+    let config = load_config(args.config.as_deref())?;
+    telemetry::init(None)?;
+    Ok(runtime()?.block_on(run_mcp(config))?)
+}
+
+/// The state `config` describes.
+async fn load(config: &Config) -> Result<Arc<App>, StartError> {
     let url = std::env::var(DATABASE_URL_VARIABLE).map_err(|_| StartError::NoDatabase)?;
-    let app = Arc::new(App::from_config(&config, &url, |name| std::env::var(name).ok()).await?);
-    Ok((config, app))
+    Ok(Arc::new(
+        App::from_config(config, &url, |name| std::env::var(name).ok()).await?,
+    ))
 }
 
 /// `gnomon mcp`: the token comes from the environment, as the MCP
 /// specification has a stdio server take its credentials.
-async fn run_mcp(args: McpArgs) -> Result<(), StartError> {
+async fn run_mcp(config: Config) -> Result<(), StartError> {
     let token = std::env::var(MCP_TOKEN_VARIABLE).map_err(|_| StartError::NoToken)?;
-    let (_, app) = load(args.config.as_deref()).await?;
+    let app = load(&config).await?;
     serve_stdio(app, token).await
 }
 
-async fn run_serve(args: ServeArgs) -> Result<(), StartError> {
-    let (config, app) = load(args.config.as_deref()).await?;
+async fn run_serve(args: ServeArgs, config: Config) -> Result<(), StartError> {
+    let app = load(&config).await?;
+    // A database that cannot be reached, or answers with a schema this
+    // build does not accept, stops the start (#49, story 50).
     app.check().await?;
     let components = Components {
         api: !args.no_api,

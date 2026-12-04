@@ -394,6 +394,11 @@ pub enum ApiError {
     /// not carry (ADR-0018).
     #[error(transparent)]
     Auth(#[from] AuthError),
+    /// A bounded call, `maintain`, did not end within its deadline. What it
+    /// wrote before is kept, and calling again goes on from there. Its code
+    /// is `unavailable`.
+    #[error("the call did not end within its deadline of {0:?}; call again to go on")]
+    DeadlinePassed(std::time::Duration),
 }
 
 impl From<PipelineError> for ApiError {
@@ -423,6 +428,7 @@ impl ApiError {
             ApiError::InvalidRequest(_) => ErrorCode::InvalidRequest,
             ApiError::RateLimited { .. } => ErrorCode::RateLimited,
             ApiError::Auth(e) => e.code(),
+            ApiError::DeadlinePassed(_) => ErrorCode::Unavailable,
         }
     }
 }

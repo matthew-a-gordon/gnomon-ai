@@ -1606,6 +1606,15 @@
         "additionalProperties": false,
         "description": "Finds and repairs the gaps of one Scope (ADR-0025): missing Sentences,\nmissing embeddings, and missing or stale Node Summaries and Communities.",
         "properties": {
+          "deadline_ms": {
+            "description": "How long the run may take, in milliseconds. Left out, it is 25000; at\nmost 120000. A run still going then ends with `unavailable`. What it\nrepaired before is kept, and the next run repairs the rest.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "scope": {
             "description": "The Scope to repair. The caller must see and write it.",
             "type": "string"

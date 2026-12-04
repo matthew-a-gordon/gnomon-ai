@@ -2,13 +2,16 @@
 //! verifier.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gnomon::Store;
 use gnomon::api::ApiError;
 use gnomon::auth::{Verified, Verifier};
-use gnomon::config::{Config, ConfigError, McpConfig, WorkerConfig};
+use gnomon::config::{Config, ConfigError, McpConfig, ServerConfig, WorkerConfig};
 use gnomon::pipeline::{Ontology, Pipeline};
 
+use crate::cap::CallCap;
+use crate::health::{DatabaseState, Readiness};
 use crate::limits::{Identity, RateLimiter, Unlimited, Verdict};
 
 /// The server's state, built once at start.
@@ -18,6 +21,10 @@ pub struct App {
     pub(crate) verifier: Verifier,
     pub(crate) worker: WorkerConfig,
     pub(crate) mcp: McpConfig,
+    /// How long the drain after SIGTERM lasts.
+    pub(crate) grace: Duration,
+    /// The largest request body the server reads.
+    pub(crate) max_body_bytes: usize,
     limiter: Arc<dyn RateLimiter>,
 }
 
@@ -59,7 +66,45 @@ impl App {
             verifier,
             worker: WorkerConfig::default(),
             mcp: McpConfig::default(),
+            grace: Duration::from_secs(ServerConfig::DEFAULT_SHUTDOWN_GRACE_SECONDS),
+            max_body_bytes: ServerConfig::DEFAULT_MAX_BODY_BYTES,
             limiter: Arc::new(Unlimited),
+        }
+    }
+
+    /// Sets how long, after the shutdown signal, the server waits for
+    /// requests in flight and the running stage before it abandons them.
+    pub fn with_shutdown_grace(mut self, grace: Duration) -> App {
+        self.grace = grace;
+        self
+    }
+
+    /// Sets the largest request body the server reads, on the HTTP API and
+    /// on MCP.
+    pub fn with_max_body_bytes(mut self, bytes: usize) -> App {
+        self.max_body_bytes = bytes;
+        self
+    }
+
+    /// Whether the server can take traffic: the database answers with a
+    /// schema version this build accepts, and every JWKS issuer has loaded
+    /// its keys at least once. An issuer whose keys never loaded is asked
+    /// for them again here, within its refresh cooldown.
+    pub async fn readiness(&self) -> Readiness {
+        if !self.verifier.is_loaded() {
+            self.verifier.warm().await;
+        }
+        // The check `gnomon serve` runs at start, bounded so a probe answers.
+        let database = match tokio::time::timeout(READY_CHECK_TIMEOUT, self.check()).await {
+            Ok(Ok(())) => DatabaseState::Ok,
+            Ok(Err(StartError::Check(
+                gnomon::Error::SchemaVersion { .. } | gnomon::Error::InvalidEmbeddingDimension(_),
+            ))) => DatabaseState::SchemaVersion,
+            Ok(Err(_)) | Err(_) => DatabaseState::Unavailable,
+        };
+        Readiness {
+            database,
+            keys_loaded: self.verifier.is_loaded(),
         }
     }
 
@@ -117,25 +162,34 @@ impl App {
             .tls(config.server.database_tls.tls());
         let store = Store::connect(database_url, &options).await?;
         let verifier = Verifier::with_env(&config.issuers, env)?;
+        let server = &config.server;
         Ok(App::new(store, pipeline(config, env)?, verifier)
-            .with_worker(config.server.worker.clone())
-            .with_mcp(config.mcp.clone()))
+            .with_worker(server.worker.clone())
+            .with_mcp(config.mcp.clone())
+            .with_shutdown_grace(Duration::from_secs(server.shutdown_grace_seconds))
+            .with_max_body_bytes(server.max_body_bytes.get()))
     }
 }
 
+/// How long a readiness probe waits for the database.
+const READY_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The Pipeline `config` describes: its models, and the embedder and
-/// reranker when they are configured.
+/// reranker when they are configured. Every call to one of them shares one
+/// cap of `server.max_model_calls` (#49, story 47).
 fn pipeline(
     config: &Config,
     env: impl Fn(&str) -> Option<String> + Copy,
 ) -> Result<Pipeline, ConfigError> {
-    let models = gnomon::model::Models::from_config(&config.models, env)?;
+    let cap = CallCap::new(config.server.max_model_calls.get());
+    let models = gnomon::model::Models::from_config(&config.models, env)?
+        .map_clients(|client| cap.model(client));
     let mut pipeline = Pipeline::new(models, Ontology::default()).with_config(&config.pipeline);
     if let Some(embedder) = &config.models.embedder {
-        pipeline = pipeline.with_embedder(gnomon::embed::embedder(embedder, env)?);
+        pipeline = pipeline.with_embedder(cap.embedder(gnomon::embed::embedder(embedder, env)?));
     }
     if let Some(reranker) = &config.models.reranker {
-        pipeline = pipeline.with_reranker(gnomon::rerank::reranker(reranker, env)?);
+        pipeline = pipeline.with_reranker(cap.reranker(gnomon::rerank::reranker(reranker, env)?));
     }
     Ok(pipeline)
 }
