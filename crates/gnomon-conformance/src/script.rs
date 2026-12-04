@@ -9,15 +9,19 @@
 //! nothing, so such an Episode writes no Node.
 //!
 //! Each Edge Version gets the Sentence [`SENTENCE`], which names no Node, so
-//! a Search for a Node's name finds the Node alone. Every other step gets
-//! the empty answer: no property value and no Resolution judgement. A
-//! contradiction check labels every pair `unrelated`. A runner in another language answers its fake chat endpoint
-//! with the same rules.
+//! a Search for a Node's name finds the Node alone. Every Node Summary and
+//! Community Summary is [`SUMMARY`], which names no Node either. Every other
+//! step gets the empty answer: no property value and no Resolution
+//! judgement. A contradiction check labels every pair `unrelated`. A runner
+//! in another language answers its fake chat endpoint with the same rules.
 
 use serde_json::{Value, json};
 
 /// The Sentence of every Edge Version.
 pub const SENTENCE: &str = "The two are joined.";
+
+/// The text of every Node Summary and Community Summary.
+pub const SUMMARY: &str = "Known from the Episodes.";
 
 /// The reply to one model request, from the request's JSON Schema and the
 /// text of its user turn.
@@ -53,6 +57,8 @@ pub fn scripted_reply(schema: &Value, prompt: &str) -> Value {
             .map(|index| json!({ "index": index, "sentence": SENTENCE }))
             .collect();
         json!({ "sentences": sentences })
+    } else if has("summary") {
+        json!({ "summary": SUMMARY })
     } else if has("labels") {
         let pairs = json_after(prompt, "The pairs:\n")
             .and_then(|p| p.as_array().map(Vec::len))
@@ -163,6 +169,14 @@ mod tests {
                 { "index": 0, "sentence": SENTENCE },
                 { "index": 1, "sentence": SENTENCE }
             ] })
+        );
+    }
+
+    #[test]
+    fn every_summary_is_the_one_summary() {
+        assert_eq!(
+            scripted_reply(&schema("summary", None), "x"),
+            json!({ "summary": SUMMARY })
         );
     }
 

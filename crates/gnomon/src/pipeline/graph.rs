@@ -110,6 +110,12 @@ impl Failure {
     }
 }
 
+/// The error a stage would record for `error`: its code and status, and no
+/// text the model wrote. `maintain`'s report on the surfaces shows it.
+pub(crate) fn model_stage_error(error: &ModelError) -> StageError {
+    Failure::Model(error.clone()).record().0
+}
+
 impl From<EmbedError> for Failure {
     fn from(e: EmbedError) -> Self {
         Failure::Embed(e)

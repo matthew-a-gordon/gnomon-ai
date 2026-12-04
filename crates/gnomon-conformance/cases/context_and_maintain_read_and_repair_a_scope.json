@@ -1,0 +1,90 @@
+{
+  "name": "context returns the rows beside their text, and maintain writes the missing Summaries once",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ann] called [Bob].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "episode": "/episode_id" }
+    },
+    {
+      "operation": "context",
+      "input": { "tenant": "${tenant}", "query": "Ann", "format": "json_compact" },
+      "expect": {
+        "ok": {
+          "rows": [
+            { "type": "node", "kind": "node", "name": "Ann", "properties": { "name": "Ann" }, "uncertain": false },
+            { "type": "node", "kind": "node", "name": "Bob" },
+            {
+              "type": "edge",
+              "kind": "edge",
+              "source_name": "Ann",
+              "target_name": "Bob",
+              "sentence": "The two are joined."
+            }
+          ],
+          "embedded": false,
+          "reranked": false
+        }
+      },
+      "save": { "ann": "/rows/0/node", "bob": "/rows/1/node" }
+    },
+    {
+      "operation": "context",
+      "input": { "tenant": "${tenant}", "query": "Ann", "limit": 1, "include_citations": true },
+      "expect": {
+        "ok": {
+          "rows": [
+            { "type": "node", "node": "${ann}", "citations": [{ "episode": "${episode}" }] }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "context",
+      "input": { "tenant": "${tenant}", "query": "Ann", "valid_at": "not a time" },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "maintain",
+      "input": { "tenant": "${tenant}", "scope": "support" },
+      "expect": {
+        "ok": {
+          "sentences": [],
+          "embeddings": [],
+          "summaries": [
+            { "node": "${ann}", "outcome": "written" },
+            { "node": "${bob}", "outcome": "written" }
+          ],
+          "failed_permanently": [],
+          "failures": []
+        }
+      }
+    },
+    {
+      "operation": "maintain",
+      "input": { "tenant": "${tenant}", "scope": "support" },
+      "expect": {
+        "ok": {
+          "sentences": [],
+          "summaries": [
+            { "node": "${ann}", "outcome": "fresh" },
+            { "node": "${bob}", "outcome": "fresh" }
+          ],
+          "usage": []
+        }
+      }
+    },
+    {
+      "operation": "maintain",
+      "input": { "tenant": "${tenant}", "scope": "support", "valid_at": "yesterday" },
+      "expect": { "error": "invalid_request" }
+    }
+  ]
+}

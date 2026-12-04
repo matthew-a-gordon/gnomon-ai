@@ -19,6 +19,9 @@
 //! 5. The call runs as `Store::as_user` with the verified claims, under
 //!    row-level security.
 //!
+//! `GET /v1/openapi.json` serves the OpenAPI 3.1 document of these routes
+//! ([`openapi`]), without a token.
+//!
 //! Every error is an RFC 9457 problem details body ([`problem`]) whose
 //! `code` is the stable [`gnomon::api::ErrorCode`] the bindings put on their
 //! exceptions.
@@ -44,6 +47,7 @@ mod app;
 mod http;
 mod limits;
 mod mcp;
+pub mod openapi;
 pub mod problem;
 mod serve;
 

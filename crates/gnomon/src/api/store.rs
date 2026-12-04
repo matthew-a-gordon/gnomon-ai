@@ -518,6 +518,7 @@ pub enum HitView {
 
 /// Where a branch ranked a result: its own measure and its place, from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BranchRankView_{T}")]
 pub struct BranchRankView<T> {
     pub value: T,
     pub rank: i64,
