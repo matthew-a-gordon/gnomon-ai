@@ -591,3 +591,86 @@ async fn a_store_that_refuses_the_usage_counts_still_gets_the_embeddings_and_the
         .unwrap();
     assert!(records.iter().all(|r| r.usage.is_empty()), "{records:?}");
 }
+
+/// An embedder that, on its first call, erases the company Node whose name it
+/// was asked to embed, as an Erasure running at the same time would.
+struct ErasesWhileEmbedding {
+    world: Arc<World>,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl Embedder for ErasesWhileEmbedding {
+    fn max_batch(&self) -> usize {
+        100
+    }
+
+    fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
+        Box::pin(async move {
+            if kind == InputKind::Document
+                && !self.done.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let id: uuid::Uuid = self
+                    .world
+                    .db
+                    .admin()
+                    .await
+                    .query_one("select id from gnomon.node where kind = 'company'", &[])
+                    .await
+                    .unwrap()
+                    .get(0);
+                self.world.erase_node(gnomon::NodeId(id)).await;
+            }
+            Ok(Embedded {
+                vectors: texts.iter().map(|t| vector_of(t)).collect(),
+                usage: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_text_erased_after_the_listing_fails_the_stage_as_stale_and_a_retry_lists_again() {
+    let w = Arc::new(World::new().await);
+    let embedder = Arc::new(ErasesWhileEmbedding {
+        world: w.clone(),
+        done: std::sync::atomic::AtomicBool::new(false),
+    });
+    let pipeline = Pipeline::new(models(), ontology())
+        .with_timing(fast())
+        .with_embedder(embedder)
+        .with_embed_budget(no_wait());
+
+    let first = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    // The Store refused a vector for a text that is gone. Nothing was stored,
+    // and the stage is due again.
+    let StageReport::Failed(error) = embeddings(&first) else {
+        panic!("{first:?}")
+    };
+    assert_eq!(error.code, "embedding.stale");
+    let records = w
+        .caller()
+        .stage_records(w.tenant, first.episode)
+        .await
+        .unwrap();
+    let record = records.iter().find(|r| r.stage == "embeddings").unwrap();
+    assert_eq!(record.status, StageStatus::Retry);
+    let vectors: i64 =
+        w.db.admin()
+            .await
+            .query_one("select count(*) from gnomon.embedding", &[])
+            .await
+            .unwrap()
+            .get(0);
+    assert_eq!(vectors, 0);
+
+    // The retry lists what is left and embeds it.
+    let mut again = request(&w);
+    again.id = Some(first.episode);
+    let second = pipeline.add_episode(&w.caller(), again).await.unwrap();
+    assert!(second.is_complete(), "{second:?}");
+    assert_eq!(missing(&w).await, Vec::<String>::new());
+}
