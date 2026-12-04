@@ -54,3 +54,17 @@ form, on a fresh database. It also runs the binding's pytest suite. Both tests n
 they are ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds the wheel with
 `uvx maturin`, installs it with pytest in a throwaway environment, and runs them with
 `GNOMON_TEST_PYTHON` set to that interpreter. It takes the usual `GNOMON_TEST_CONTAINER_PREFIX`.
+
+## The HTTP runner
+
+`crates/gnomon-server/tests/http.rs` is the HTTP runner (#54). For each case it starts the server in
+the test process on a port of its own, with a fresh database, a Pipeline whose model extracts
+nothing and the test issuer's keys. Each step is a real `POST /v1/<operation>` with the step's token
+as a bearer token. A `200` body is compared as the result, and an error must be
+`application/problem+json` whose `code` is compared. It replays `cases/` and `cases/tokens/`, and
+the token cases run without Docker. The tests include gnomon's database harness and test issuer
+with `#[path]`, from `crates/gnomon/tests/support` and `crates/gnomon/tests/issuer`.
+
+`crates/gnomon-server/tests/serve.rs` starts the `gnomon` binary itself with a configuration file
+and `GNOMON_DATABASE_URL`, and checks that it answers as the verified caller, that the component
+flags turn the HTTP API off and that SIGTERM stops it.

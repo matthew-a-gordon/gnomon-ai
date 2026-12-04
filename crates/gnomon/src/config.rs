@@ -44,6 +44,12 @@
 //! audiences = ["authenticated"]
 //! mcp_audience = "https://gnomon.example/mcp"
 //! algorithms = ["ES256"]
+//!
+//! [server]
+//! listen = "0.0.0.0:8080"
+//!
+//! [server.worker]
+//! scopes = ["support"]
 //! ```
 //!
 //! Each `[[issuers]]` entry is a source of tokens the server accepts. Its
@@ -59,7 +65,7 @@
 //! file does. Names that start with `GNOMON_TEST_` are the test suite's, and
 //! the overlay leaves them alone. Give a variable that holds a model's key a
 //! name that does not start with `GNOMON_`, or the overlay reads it as a
-//! setting.
+//! setting. The overlay also leaves [`DATABASE_URL_VARIABLE`] alone.
 //!
 //! A value that is JSON is read as JSON, such as `5`, `true` or
 //! `{"sentence": "main"}`. Any other is a string. Put double quotes around a
@@ -87,6 +93,11 @@ const PREFIX: &str = "GNOMON_";
 /// The prefix of the test suite's own variables.
 const TEST_PREFIX: &str = "GNOMON_TEST_";
 
+/// The variable that holds the database's connection string for the server
+/// and the bindings. The string holds a password, so it is never a setting,
+/// and the overlay leaves this variable alone.
+pub const DATABASE_URL_VARIABLE: &str = "GNOMON_DATABASE_URL";
+
 /// The configuration of one deployment.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -96,6 +107,69 @@ pub struct Config {
     /// The issuers whose tokens the server accepts (ADR-0018). With none,
     /// the server accepts no token.
     pub issuers: Vec<IssuerConfig>,
+    /// The settings only `gnomon serve` reads. A binding ignores them.
+    pub server: ServerConfig,
+}
+
+/// The settings of `gnomon serve` (ADR-0017).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerConfig {
+    /// The address and port the server listens on. The default,
+    /// `127.0.0.1:8080`, takes no connection from another host, so a server
+    /// started by mistake is not reachable. A container sets `0.0.0.0:8080`.
+    pub listen: std::net::SocketAddr,
+    /// How the server's connections to the database use TLS.
+    pub database_tls: DatabaseTls,
+    /// What the queue worker claims, when `gnomon serve` runs it.
+    pub worker: WorkerConfig,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        ServerConfig {
+            listen: std::net::SocketAddr::from(([127, 0, 0, 1], 8080)),
+            database_tls: DatabaseTls::default(),
+            worker: WorkerConfig::default(),
+        }
+    }
+}
+
+/// How a connection to the database uses TLS.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatabaseTls {
+    /// TLS, with the server's certificate checked against the platform's
+    /// roots.
+    #[default]
+    Verify,
+    /// TLS without a certificate check.
+    Unverified,
+    /// No TLS, for a database on the same host or a private network.
+    Plaintext,
+}
+
+impl DatabaseTls {
+    /// The [`Tls`](crate::Tls) setting this names.
+    pub fn tls(self) -> crate::Tls {
+        match self {
+            DatabaseTls::Verify => crate::Tls::platform_roots(),
+            DatabaseTls::Unverified => crate::Tls::unverified(),
+            DatabaseTls::Plaintext => crate::Tls::plaintext(),
+        }
+    }
+}
+
+/// What the server's queue worker claims. It runs one polling loop for each
+/// Scope, as `as_worker(tenant, scope)` (ADR-0011). With no Scopes it claims
+/// nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkerConfig {
+    /// The Tenant to work in. Left out, it is the default Tenant of a
+    /// single-tenant deployment.
+    pub tenant: Option<uuid::Uuid>,
+    pub scopes: Vec<String>,
 }
 
 /// The Pipeline's settings.
@@ -434,7 +508,7 @@ pub fn process_env() -> Result<Vec<(String, String)>, ConfigError> {
 /// The path part of a variable's name, or `None` when the overlay leaves the
 /// variable alone.
 fn overlay_path(name: &str) -> Option<&str> {
-    if name.starts_with(TEST_PREFIX) {
+    if name.starts_with(TEST_PREFIX) || name == DATABASE_URL_VARIABLE {
         return None;
     }
     name.strip_prefix(PREFIX)

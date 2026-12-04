@@ -1,0 +1,38 @@
+//! The gnomon server: `gnomon serve` runs the HTTP API, MCP and the queue
+//! worker in one process (ADR-0017).
+//!
+//! # The HTTP API
+//!
+//! Each operation is one route, `POST /v1/<operation>`, named after the
+//! method the bindings expose ([`OPERATIONS`]). The body is the operation's
+//! request type from [`gnomon::api`] as JSON, and a `200` answer's body is
+//! its response type. A request goes through these steps, in this order:
+//!
+//! 1. The bearer token in `Authorization` is verified for the API's
+//!    audiences ([`gnomon::auth::Verifier`]).
+//! 2. A Tenant the body names is checked against the token's
+//!    ([`gnomon::auth::Verified::check_tenant`]). A body that names none
+//!    passes, and the Store resolves the Tenant (ADR-0005).
+//! 3. The body is read as the request type.
+//! 4. The call runs as `Store::as_user` with the verified claims, under
+//!    row-level security.
+//!
+//! Every error is an RFC 9457 problem details body ([`problem`]) whose
+//! `code` is the stable [`gnomon::api::ErrorCode`] the bindings put on their
+//! exceptions.
+//!
+//! # The components
+//!
+//! [`Components`] says which parts run, so an API-only replica and a
+//! worker-only replica share one configuration document. The worker runs
+//! [`Pipeline::work`](gnomon::pipeline::Pipeline::work) for each Scope of
+//! `server.worker` in the configuration.
+
+mod app;
+mod http;
+pub mod problem;
+mod serve;
+
+pub use app::{App, StartError};
+pub use http::{OPERATIONS, Operation, router};
+pub use serve::{Components, serve};
