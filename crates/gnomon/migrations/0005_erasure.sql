@@ -1202,4 +1202,50 @@ create function gnomon.list_node_episodes(p_tenant_id uuid, p_node_id uuid)
     order by e.id
   $$;
 
+-- An Erasure may leave a gap for `maintain` (#43): a Summary, a Community or
+-- a Sentence that its rebuild now needs. The Erasure asks for a run when it
+-- commits, so the request's row lock is held for the commit alone and
+-- concurrent Erasures of a Scope do not wait for one another on it. A
+-- transaction asks once for each Tenant and Scope it deletes from. The
+-- request counts, so a run claimed before it finishes leaves the Scope due.
+create function gnomon.request_maintain_after_erasure() returns trigger
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    v_key constant text := old.tenant_id::text || '/' || old.scope;
+  begin
+    if pg_catalog.current_setting('gnomon.maintain_requested', true) is distinct from v_key then
+      -- An Erasure of a whole Scope leaves nothing to rebuild and no row of
+      -- the Scope.
+      if not exists (select from gnomon.episode e
+                     where e.tenant_id = old.tenant_id and e.scope = old.scope)
+         and not exists (select from gnomon.node n
+                         where n.tenant_id = old.tenant_id and n.scope = old.scope) then
+        delete from gnomon.maintain_request m
+          where m.tenant_id = old.tenant_id and m.scope = old.scope;
+        return null;
+      end if;
+      insert into gnomon.maintain_request as m (tenant_id, scope)
+        values (old.tenant_id, old.scope)
+        on conflict (tenant_id, scope) do update
+          set request_seq = m.request_seq + 1,
+              due_at = least(m.due_at, pg_catalog.now());
+      perform pg_catalog.set_config('gnomon.maintain_requested', v_key, true);
+    end if;
+    return null;
+  end
+  $$;
+
+create constraint trigger episode_request_maintain after delete on gnomon.episode
+  deferrable initially deferred
+  for each row execute function gnomon.request_maintain_after_erasure();
+
+create constraint trigger node_request_maintain after delete on gnomon.node
+  deferrable initially deferred
+  for each row execute function gnomon.request_maintain_after_erasure();
+
+create constraint trigger edge_request_maintain after delete on gnomon.edge
+  deferrable initially deferred
+  for each row execute function gnomon.request_maintain_after_erasure();
+
 insert into gnomon.schema_version (version, name) values (5, '0005_erasure');

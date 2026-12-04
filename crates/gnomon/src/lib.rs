@@ -10,7 +10,8 @@
 //! expects, which a consumer copies into its own migration chain.
 //!
 //! [`config`] is a deployment's configuration. [`model`] holds the
-//! Pipeline's chat model roles and their adapters. Its
+//! Pipeline's chat model roles and their adapters, [`embed`] its embedder
+//! and [`rerank`] its reranker. Its
 //! [`RecordedClient`](model::RecordedClient) replays stored replies in
 //! tests, and its documentation says how to record them.
 //!
@@ -25,17 +26,22 @@
 pub mod config;
 mod connect;
 mod edge;
+pub mod embed;
 mod gap;
 mod kind;
+mod leiden;
 pub mod migrations;
 pub mod model;
 mod node;
+pub mod pipeline;
+pub mod rerank;
 mod resolution;
 mod search;
 mod stage;
 mod store;
 mod summary;
 mod timestamptz;
+mod tokens;
 mod transaction;
 
 use std::fmt;
@@ -46,9 +52,10 @@ use uuid::Uuid;
 
 pub use connect::{ConnectOptions, DEFAULT_MAX_CONNECTIONS, DEFAULT_WAIT_TIMEOUT, Tls};
 pub use edge::{
-    Direction, EdgeId, EdgeVersion, EpisodeErasure, GraphErasure, NewEdge, Step, Traversal,
+    Direction, EdgeId, EdgeVersion, EpisodeErasure, GraphErasure, NewEdge, ScopeEdge, Step,
+    Traversal,
 };
-pub use gap::{Gap, GapCursor, GapPage};
+pub use gap::{Gap, GapCursor, GapFailure, GapKey, GapPage};
 pub use kind::{
     DIFFERENT_FROM_KIND, Kind, KindOf, MergeRule, NewKind, ROOT_EDGE_KIND, ROOT_NODE_KIND,
     SAME_AS_KIND,
@@ -62,10 +69,14 @@ pub use resolution::{FullTextNameMatch, Mention, ResolutionCandidate, VectorName
 pub use search::{
     BranchRank, SearchHit, SearchRequest, SearchResult, SearchWeights, SignalRank, Versioned,
 };
-pub use stage::{StageError, StageOutcome, StageRecord, StageStatus, StageUsage, StageWrite};
+pub use stage::{
+    DueCount, MaintainClaim, MaintainOutcome, StageError, StageOutcome, StageRecord, StageStatus,
+    StageUsage, StageWrite,
+};
 pub use store::{Caller, Store};
 pub use summary::{
-    Community, CommunityId, DerivedCitation, NewCommunity, NewSummary, Summary, SummaryId,
+    Community, CommunityId, DerivedCitation, LastingCommunityId, NewCommunity, NewSummary, Summary,
+    SummaryId,
 };
 pub use transaction::Transaction;
 
@@ -395,6 +406,20 @@ impl Error {
     /// Whether a concurrent transaction conflicted with this one.
     pub(crate) fn is_conflict(&self) -> bool {
         matches!(self, Error::Conflict(_))
+    }
+
+    /// Whether the Store refused the usage counts of a stage record: a check
+    /// of `gnomon.stage_usage` failed. The Pipeline then writes the record
+    /// without them. No other error says anything of the counts.
+    pub(crate) fn is_usage_rejection(&self) -> bool {
+        match self {
+            Error::Database(e) => e.as_db_error().is_some_and(|d| {
+                *d.code() == SqlState::CHECK_VIOLATION
+                    && d.schema() == Some("gnomon")
+                    && d.table() == Some("stage_usage")
+            }),
+            _ => false,
+        }
     }
 
     /// Whether the connection was lost under the call.

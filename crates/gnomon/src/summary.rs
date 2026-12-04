@@ -22,9 +22,16 @@ use crate::{EpisodeId, NodeId, Scope};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SummaryId(pub uuid::Uuid);
 
-/// The ID of a Community row, a UUID v7.
+/// The ID of a Community row, a UUID v7. Regenerating a Community adds a row
+/// with a new one. [`LastingCommunityId`] is the ID that stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CommunityId(pub uuid::Uuid);
+
+/// The ID that lasts across the rows of one Community (ADR-0022). A new
+/// Community's is the ID of its first row. A row that replaces another and
+/// passes the ID on keeps it. Only the Store assigns one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LastingCommunityId(pub uuid::Uuid);
 
 /// A Citation of a Summary or Community: an Episode of its Scope it was
 /// derived from, optionally naming a property and a place in the Episode.
@@ -82,6 +89,10 @@ pub struct NewCommunity {
     /// The current Communities of the Scope this one regenerates, which the
     /// write closes.
     pub replaces: Vec<CommunityId>,
+    /// The one of `replaces`, if any, whose lasting ID the new row keeps.
+    /// With `None` the Store gives the new row a lasting ID of its own. A
+    /// caller cannot choose one.
+    pub inherits: Option<CommunityId>,
     /// At least one Node, each in `scope`.
     pub members: Vec<NodeId>,
     /// The generated Summary of the group.
@@ -93,7 +104,10 @@ pub struct NewCommunity {
 /// A Community as the Store holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Community {
+    /// The ID of this row.
     pub id: CommunityId,
+    /// The ID that lasts across the rows of this Community.
+    pub lasting_id: LastingCommunityId,
     pub scope: Scope,
     /// In order of Node ID.
     pub members: Vec<NodeId>,

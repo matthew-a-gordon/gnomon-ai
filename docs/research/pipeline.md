@@ -344,10 +344,12 @@ Read on 2026-11-22 from the OpenRouter API reference pages for [embeddings](http
 - Documented error codes include 413 and 429. The page states no limit on the number of documents or their length. Those limits come from the upstream model (section 4).
 - The request and response shape matches Cohere v2 rerank (section 4). It differs from Voyage (`top_k`) and TEI (`texts`, bare array).
 
-### Not checked
+### Measured on 2026-12-03
 
-- Whether OpenRouter's rerank accepts Cohere's `max_tokens_per_doc` or any truncation field.
-- OpenRouter's structured-output behaviour for chat models, including whether it strips numeric and length bounds for Anthropic models. Prototype 3 used OpenRouter chat completions, but no run sent a schema with bounds.
+A live run against OpenRouter, with `anthropic/claude-haiku-5.5` for chat and `cohere/rerank-v3.5` for rerank. About ten requests, under one US cent in total.
+
+- Bounds in a schema sent to an Anthropic model: OpenRouter returned 200, not 400. The request used `response_format` of type `json_schema` with `strict: true` and a schema with `minLength`, `maxLength`, `minimum`, `maximum`, `minItems` and `maxItems`. A repeat with `provider.require_parameters: true` also returned 200. The model was asked for values that break every bound, and it returned them: a name of 11 characters against a `maxLength` of 5, an age of 500 against a `maximum` of 100, and 4 tags against a `maxItems` of 2. So OpenRouter does not enforce the bounds. Whether it strips them or Anthropic ignores them could not be told from outside. The same request was served by Azure in one run and by Anthropic in another, so the answer is for the route, not for one upstream. A reply from OpenRouter must be checked against the bounds, as gnomon already does.
+- A truncation field on rerank: OpenRouter returned 200 for `max_tokens_per_doc`, but the field has no effect. A document of about 600 tokens with the answer at its end scored 0.7512 with no field and 0.7512 with `max_tokens_per_doc` of 16, and an unknown field `not_a_field` was also accepted. OpenRouter ignores fields it does not know, so no field it ignores can cap a document. A caller must cut documents itself. The upstream provider changed between requests (Cohere, then Amazon Bedrock), and the response `model` is then `cohere.rerank-v3-5:0`.
 
 ## Where the sources are thin or conflict
 

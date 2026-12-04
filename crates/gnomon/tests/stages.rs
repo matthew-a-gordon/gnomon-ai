@@ -364,6 +364,7 @@ fn new_community(node: gnomon::NodeId, e: gnomon::EpisodeId) -> gnomon::NewCommu
     gnomon::NewCommunity {
         scope: Scope::new(support::erasure::SCOPE),
         replaces: vec![],
+        inherits: None,
         members: vec![node],
         content: "A community.".into(),
         as_of_valid: at(2024, 1, 1),

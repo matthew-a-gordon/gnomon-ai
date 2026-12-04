@@ -20,6 +20,23 @@
 //!
 //! [models.calls]
 //! sentence = "main"
+//!
+//! [models.reranker]
+//! adapter = "cohere"
+//! base_url = "https://openrouter.ai/api/v1"
+//! model = "cohere/rerank-v3.5"
+//! api_key_env = "OPENROUTER_API_KEY"
+//! max_documents = 100
+//! max_input_tokens = 4096
+//!
+//! [models.embedder]
+//! adapter = "openai"
+//! base_url = "https://openrouter.ai/api/v1"
+//! model = "openai/text-embedding-3-small"
+//! api_key_env = "OPENROUTER_API_KEY"
+//! dimensions = 1536
+//! max_batch = 256
+//! max_input_tokens = 8192
 //! ```
 //!
 //! # The environment overlay
@@ -63,6 +80,48 @@ const TEST_PREFIX: &str = "GNOMON_TEST_";
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub models: ModelsConfig,
+    pub pipeline: PipelineConfig,
+}
+
+/// The Pipeline's settings.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PipelineConfig {
+    /// One string appended to the prompt of each stage, to add rules without
+    /// replacing the Pipeline's prompts.
+    pub instructions: Option<String>,
+    /// The most earlier Episodes one `add_episode` call may pass as
+    /// background.
+    pub max_background_episodes: usize,
+    /// Whether the Pipeline may write a Retraction because the model labelled
+    /// a current Edge `retracted_by_source`. A deployment with sources it does
+    /// not trust sets it to false. It defaults to true.
+    pub allow_source_retractions: bool,
+    /// How many changes to a Node's Versions or Edges a refresh waits for
+    /// before it regenerates the Node's Summary. A Node with no Summary gets
+    /// one at once. It defaults to 1.
+    pub summary_min_changes: usize,
+    /// How many changes to a Community's members, to a member's Summary or to
+    /// a Sentence between members a refresh waits for before it regenerates
+    /// the Community's Summary. A new Community is written at once. It
+    /// defaults to 1.
+    pub community_min_changes: usize,
+    /// The most Nodes in a Community the default detector builds. It defaults
+    /// to 100.
+    pub community_size_cap: usize,
+}
+
+impl Default for PipelineConfig {
+    fn default() -> Self {
+        PipelineConfig {
+            instructions: None,
+            max_background_episodes: 5,
+            allow_source_retractions: true,
+            summary_min_changes: 1,
+            community_min_changes: 1,
+            community_size_cap: 100,
+        }
+    }
 }
 
 /// The chat models, and the calls that do not use their default role.
@@ -76,6 +135,109 @@ pub struct ModelsConfig {
     /// The role each call named here uses, in place of its
     /// [`default_role`](Call::default_role).
     pub calls: BTreeMap<Call, ModelRole>,
+    /// The reranker, or `None` when Search results are used in their fused
+    /// order.
+    pub reranker: Option<RerankerConfig>,
+    /// The embedder, or `None` when gnomon stores no embeddings.
+    pub embedder: Option<EmbedderConfig>,
+}
+
+/// The embedder, where it is reached and what one call to it may hold.
+///
+/// OpenRouter states no limits and the vendors' differ by model, so the
+/// configuration gives them.
+///
+/// A text is embedded as a document or as a query. A model that takes an
+/// input type needs `document_input_type` and `query_input_type`, the
+/// strings it knows: Cohere's are `search_document` and `search_query`,
+/// Voyage's `document` and `query`. A model that takes a text prefix, such as
+/// `gemini-embedding-2`, needs `document_prefix` and `query_prefix`. A value
+/// that is not set is not sent, so the endpoint gets no `input_type` at all
+/// from a configuration that sets none.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmbedderConfig {
+    pub adapter: EmbedAdapter,
+    /// The URL that `embeddings` is added to, such as
+    /// `https://api.openai.com/v1` or `https://openrouter.ai/api/v1`.
+    pub base_url: BaseUrl,
+    /// The model's name, as the endpoint knows it.
+    pub model: String,
+    /// The environment variable that holds the key, or `None` for an
+    /// endpoint that needs none.
+    #[serde(default)]
+    pub api_key_env: Option<KeyVariable>,
+    /// The length of the vectors to ask for, for a model that can give
+    /// several. It must be the Store's embedding dimension. `None` leaves it
+    /// to the model.
+    #[serde(default)]
+    pub dimensions: Option<std::num::NonZeroUsize>,
+    /// The most texts one call to the endpoint may hold.
+    pub max_batch: std::num::NonZeroUsize,
+    /// The most tokens one text may hold, with its prefix.
+    pub max_input_tokens: std::num::NonZeroUsize,
+    /// The `input_type` of a document, or `None` to send none.
+    #[serde(default)]
+    pub document_input_type: Option<String>,
+    /// The `input_type` of a query, or `None` to send none.
+    #[serde(default)]
+    pub query_input_type: Option<String>,
+    /// Text put before each document, or `None` to put none.
+    #[serde(default)]
+    pub document_prefix: Option<String>,
+    /// Text put before each query, or `None` to put none.
+    #[serde(default)]
+    pub query_prefix: Option<String>,
+}
+
+/// The API an embedder endpoint has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbedAdapter {
+    /// OpenAI's Embeddings, which OpenRouter and most local servers also
+    /// have. It posts to `<base_url>/embeddings`, so the base URL ends in the
+    /// version, such as `https://openrouter.ai/api/v1`.
+    Openai,
+}
+
+/// The reranker, where it is reached and what one call to it may hold.
+///
+/// OpenRouter states no limits and the vendors' differ by model, so the
+/// configuration gives them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RerankerConfig {
+    pub adapter: RerankAdapter,
+    /// The URL that `rerank` is added to, such as `https://api.cohere.com/v2`
+    /// or `https://openrouter.ai/api/v1`.
+    pub base_url: BaseUrl,
+    /// The model's name, as the endpoint knows it. A TEI server serves one
+    /// model and takes none. Every other adapter needs it.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The environment variable that holds the key, or `None` for an
+    /// endpoint that needs none.
+    #[serde(default)]
+    pub api_key_env: Option<KeyVariable>,
+    /// The most documents one call to the endpoint may hold.
+    pub max_documents: std::num::NonZeroUsize,
+    /// The most tokens the query and one document may hold together.
+    pub max_input_tokens: std::num::NonZeroUsize,
+}
+
+/// The API a reranker endpoint has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RerankAdapter {
+    /// Cohere's Rerank v2, which OpenRouter also has: set the base URL.
+    Cohere,
+    Voyage,
+    Jina,
+    /// Hugging Face's text-embeddings-inference.
+    Tei,
+    /// vLLM's `/rerank`, which conforms to Jina's API, so it is the Jina
+    /// adapter with another base URL.
+    Vllm,
 }
 
 /// The model of one chat role, and where it is reached.

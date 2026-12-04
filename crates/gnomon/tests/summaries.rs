@@ -39,6 +39,7 @@ fn community(
     NewCommunity {
         scope: Scope::new(scope),
         replaces: replaces.to_vec(),
+        inherits: None,
         members: members.to_vec(),
         content: content.into(),
         as_of_valid: at(2024, 6, 1),
@@ -301,7 +302,7 @@ async fn another_tenant_and_another_scope_read_no_summary_or_community() {
         )
         .await;
     write_summary(&w, &summary(SCOPE, a, "support's", &[f])).await;
-    write_community(
+    let support_community = write_community(
         &w,
         &community(SCOPE, &[a], "support's Community", &[f], &[]),
     )
@@ -325,8 +326,30 @@ async fn another_tenant_and_another_scope_read_no_summary_or_community() {
             .unwrap()
             .is_empty()
     );
+    // One Community by its ID is read only by a caller who sees its Scope.
+    let own = w
+        .seeing(&[SCOPE])
+        .read_community(w.tenant, support_community, as_of)
+        .await
+        .unwrap()
+        .expect("the Community is readable in its own Scope");
+    assert_eq!(own.members, vec![a]);
+    assert!(
+        billing
+            .read_community(w.tenant, support_community, as_of)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let other = support::tenant();
     let stranger = w.store.as_worker(other, Scope::new(SCOPE), None);
+    assert!(
+        stranger
+            .read_community(other, support_community, as_of)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         stranger
             .read_summaries(other, a, as_of)
@@ -555,8 +578,17 @@ async fn erase_episode_removes_every_summary_and_community_closed_or_open_that_c
         &community(SCOPE, &[a, c], "f's", &[f], &[closed_community]),
     )
     .await;
+    // A Node is in one current Community, so this one holds another Node.
+    let d = w
+        .node(
+            "company",
+            f,
+            gnomon::ValidTime::UNKNOWN,
+            json!({ "name": "Globex" }),
+        )
+        .await;
     let other_community =
-        write_community(&w, &community(SCOPE, &[c], "e and f", &[f, e], &[])).await;
+        write_community(&w, &community(SCOPE, &[d], "e and f", &[f, e], &[])).await;
     w.caller().retract_episode(w.tenant, e).await.unwrap();
 
     w.erase(e).await;
@@ -637,7 +669,16 @@ async fn erasing_a_node_removes_its_summaries_in_every_scope_even_one_the_caller
     let y_billing = write_summary(&w, &summary(BILLING, y, "y in billing", &[b])).await;
     let y_support = write_summary(&w, &summary(SCOPE, y, "y in support", &[f])).await;
     let xy = write_community(&w, &community(SCOPE, &[x, y], "x and y", &[f], &[])).await;
-    let just_y = write_community(&w, &community(SCOPE, &[y], "y", &[f], &[])).await;
+    // A Node is in one current Community, so this one holds another Node.
+    let z = w
+        .node(
+            "account",
+            f,
+            gnomon::ValidTime::UNKNOWN,
+            json!({ "plan": "basic" }),
+        )
+        .await;
+    let just_y = write_community(&w, &community(SCOPE, &[z], "z", &[f], &[])).await;
     let billing_community =
         write_community(&w, &community(BILLING, &[acme], "Acme", &[b], &[])).await;
 

@@ -294,6 +294,16 @@
 -- nothing is deleted and a read at an earlier known-at instant still finds
 -- the old row. A Node has at most one current Summary in each Scope. A new
 -- Community names the current Communities it replaces, which it closes.
+--
+-- A Community's ID lasts across its rows (ADR-0022). A row has its own ID and
+-- a lasting ID. A new Community's lasting ID is its row's ID. A write that
+-- replaces Communities names which of them, if any, passes its lasting ID on,
+-- and its new row takes that one's. The caller cannot choose a lasting ID.
+-- `gnomon.end_community` closes a current Community that no write replaces
+-- and records that it ended on purpose, which the gap listing reads. A Node is
+-- never in two current Communities: a constraint trigger checks it when the
+-- transaction commits, so one transaction can move Nodes between Communities
+-- in any order.
 -- Replacing a row the current transaction wrote deletes it instead, as for
 -- Versions (ADR-0015): closing a row at the instant it opened would leave it
 -- an empty Recorded time, so a second write in one transaction replaces the
@@ -390,6 +400,37 @@ create function gnomon.record_episode(
     perform gnomon.refuse_read_only_scope(p_scope);
     insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
       values (p_tenant_id, p_scope, gnomon.uuid_v7(), p_content, p_reference_time, p_authority)
+      returning id into v_id;
+    return v_id;
+  end
+  $$;
+
+-- Records an Episode under an ID the caller chose, so that a retry of a
+-- Pipeline call can find the Episode again. It fails with a unique violation
+-- when the Tenant has an Episode of that ID already. The caller reads the
+-- Episode and compares it before it records again. A caller that cannot see
+-- the Episode that holds the ID learns only that the ID is taken, which a
+-- chosen ID reveals whatever the error says.
+create function gnomon.record_episode_with_id(
+  p_tenant_id uuid,
+  p_scope text,
+  p_id uuid,
+  p_content text,
+  p_reference_time timestamptz,
+  p_authority integer
+) returns uuid
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    v_id uuid;
+  begin
+    perform gnomon.require_read_committed();
+    perform gnomon.refuse_read_only_scope(p_scope);
+    if p_id is null then
+      raise exception using errcode = 'GNW01', message = 'an Episode ID is required';
+    end if;
+    insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
+      values (p_tenant_id, p_scope, p_id, p_content, p_reference_time, p_authority)
       returning id into v_id;
     return v_id;
   end
@@ -1309,6 +1350,46 @@ create function gnomon.read_edge(
           end
   $$;
 
+-- Reads one Edge Version by its ID, open or closed, as `read_edge` returns
+-- it, for a stage that writes from the Version as the Store holds it. It has
+-- no valid-at instant, so `uncertain` is false. The visibility rule is
+-- `read_edge`'s: a Version of an Edge with an endpoint the caller cannot see
+-- reads as no Version.
+create function gnomon.read_edge_version(p_tenant_id uuid, p_version_id uuid)
+  returns table (
+    id uuid,
+    edge_id uuid,
+    scope text,
+    kind text,
+    source_id uuid,
+    target_id uuid,
+    props jsonb,
+    valid_from timestamptz,
+    valid_from_precision gnomon.time_precision,
+    valid_to timestamptz,
+    valid_to_precision gnomon.time_precision,
+    recorded_from timestamptz,
+    recorded_to timestamptz,
+    merge_rule gnomon.merge_rule,
+    uncertain boolean,
+    sentence text
+  )
+  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select v.id, v.edge_id, v.scope, e.kind, e.source_id, e.target_id, v.props,
+           v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
+           v.recorded_from, v.recorded_to, v.merge_rule,
+           false,
+           s.sentence
+    from gnomon.version v
+    join gnomon.edge e on e.tenant_id = v.tenant_id and e.id = v.edge_id
+    join gnomon.node src on src.tenant_id = e.tenant_id and src.id = e.source_id
+    join gnomon.node tgt on tgt.tenant_id = e.tenant_id and tgt.id = e.target_id
+    left join gnomon.sentence s
+      on s.tenant_id = v.tenant_id and s.scope = v.scope and s.version_id = v.id
+    where v.tenant_id = p_tenant_id and v.id = p_version_id
+  $$;
+
 -- Reads many Nodes As-of one valid-at and one known-at instant, in one
 -- call: for each Node in `p_node_ids` that the caller can see and that held
 -- a Version then, that Version, as `read_node` returns it. The rows come in
@@ -1558,7 +1639,13 @@ create function gnomon.write_patch_as(
         raise exception using errcode = 'GNW01',
           message = 'a write states its values as {property: value}';
       end if;
-      if exists (select from gnomon.edge_builtin_rules() b where v_values ? b.property) then
+      -- A Correction may state a JSON null for `holds`: the Edge never held
+      -- over the Valid time. No other write names it.
+      if exists (
+        select from gnomon.edge_builtin_rules() b
+        where v_values ? b.property
+          and not (coalesce(p_kind, '') = 'correction' and v_values -> b.property = 'null'::jsonb)
+      ) then
         raise exception using errcode = 'GNW01',
           message = '"holds" is built in: every write to an Edge states that the Edge holds over its Valid time';
       end if;
@@ -1621,7 +1708,8 @@ create function gnomon.write_patch_as(
     from (
       select e.key, e.value from jsonb_each(v_values) e
       union all
-      select b.property, 'true'::jsonb from gnomon.edge_builtin_rules() b where p_is_edge
+      select b.property, 'true'::jsonb from gnomon.edge_builtin_rules() b
+        where p_is_edge and not v_values ? b.property
     ) x
     order by x.key;
 
@@ -2812,6 +2900,135 @@ create function gnomon.read_stage_usage(p_tenant_id uuid, p_episode_id uuid)
     order by u.stage, u.model
   $$;
 
+-- The `maintain` queue (#43). A request names a Scope and no Episode, so it
+-- survives the Erasure that asks for it (0005 has the trigger that asks).
+-- `schedule_maintain` makes each writable Scope of the caller due at the end
+-- of `p_every` after its last run, or now for a Scope never run, and leaves
+-- an earlier due time alone.
+create function gnomon.schedule_maintain(p_tenant_id uuid, p_every interval)
+  returns void
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.require_read_committed();
+    if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
+      raise exception using errcode = 'insufficient_privilege',
+        message = 'a schedule may be set only in the caller''s own Tenant';
+    end if;
+    if p_every is null or p_every <= interval '0' then
+      raise exception using errcode = 'GNW01', message = 'a schedule is longer than zero';
+    end if;
+    insert into gnomon.maintain_request as m (tenant_id, scope)
+      select p_tenant_id, s from pg_catalog.unnest(gnomon.writable_scopes()) s
+      on conflict (tenant_id, scope) do update
+        set due_at = least(m.due_at, coalesce(m.last_run_at, pg_catalog.now()) + p_every)
+        where m.due_at > coalesce(m.last_run_at, pg_catalog.now()) + p_every;
+  end
+  $$;
+
+-- Claims the Scope that has been due longest among the caller's writable
+-- Scopes: due, and with no lease or an expired one. It sets a lease of
+-- `p_lease` from now, by the database's clock, counts the attempt and notes
+-- the request count the run answers. It returns the Scope and the attempt,
+-- or no row. Two concurrent claims never return the same Scope.
+create function gnomon.claim_maintain(p_tenant_id uuid, p_lease interval)
+  returns table (scope text, attempts integer)
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.require_read_committed();
+    if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
+      raise exception using errcode = 'insufficient_privilege',
+        message = 'a claim may claim only in the caller''s own Tenant';
+    end if;
+    if p_lease is null or p_lease < interval '0' then
+      raise exception using errcode = 'GNW01', message = 'a lease is zero or longer';
+    end if;
+    return query
+      update gnomon.maintain_request r
+        set lease_until = pg_catalog.now() + p_lease,
+            claimed_seq = r.request_seq,
+            attempts = r.attempts + 1
+        where (r.tenant_id, r.scope) = (
+          select d.tenant_id, d.scope
+          from gnomon.maintain_request d
+          where d.tenant_id = p_tenant_id
+            and d.scope = any(gnomon.writable_scopes())
+            and d.due_at <= pg_catalog.now()
+            and (d.lease_until is null or d.lease_until <= pg_catalog.now())
+          order by d.due_at, d.scope
+          limit 1
+          for update skip locked)
+        returning r.scope, r.attempts;
+  end
+  $$;
+
+-- Finishes a claimed run. `p_attempt` is the attempt its claim returned. A
+-- run that succeeded (`p_error_code` null) is next due `p_next` from now, or
+-- never when `p_next` is null, and at once when an Erasure asked for a run
+-- since the claim. A run that failed is due `p_retry_after` from now. A
+-- finish after another claim took the Scope fails with SQLSTATE GNS01.
+create function gnomon.finish_maintain(
+  p_tenant_id uuid,
+  p_scope text,
+  p_attempt integer,
+  p_error_code text,
+  p_retry_after interval,
+  p_next interval
+) returns void
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.require_read_committed();
+    perform gnomon.check_write_scope(p_tenant_id, p_scope);
+    if (p_error_code is null) = (p_retry_after is not null)
+       or p_retry_after < interval '0' or p_next <= interval '0' then
+      raise exception using errcode = 'GNW01',
+        message = 'a run that failed records an error code and a retry delay, and one that succeeded neither';
+    end if;
+    update gnomon.maintain_request r
+      set lease_until = null,
+          last_error_code = p_error_code,
+          attempts = case when p_error_code is null then 0 else r.attempts end,
+          last_run_at = case when p_error_code is null then pg_catalog.now()
+                             else r.last_run_at end,
+          due_at = case
+            when p_error_code is not null then pg_catalog.now() + p_retry_after
+            when r.request_seq <> r.claimed_seq then pg_catalog.now()
+            when p_next is null then 'infinity'
+            else pg_catalog.now() + p_next end
+      where r.tenant_id = p_tenant_id and r.scope = p_scope
+        and r.attempts = p_attempt and r.lease_until is not null;
+    if not found then
+      raise exception using errcode = 'GNS01',
+        message = pg_catalog.format('Scope %s is no longer claimed at attempt %s', p_scope, p_attempt);
+    end if;
+  end
+  $$;
+
+-- How many stage records and `maintain` requests are due in the caller's
+-- writable Scopes: the ones a claim would take.
+create function gnomon.count_due(p_tenant_id uuid)
+  returns table (stages bigint, maintains bigint)
+  language plpgsql stable security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.require_read_committed();
+    return query
+      select (select pg_catalog.count(*) from gnomon.stage_record d
+              where d.tenant_id = p_tenant_id
+                and d.scope = any(gnomon.writable_scopes())
+                and (d.status = 'pending'
+                     or (d.status = 'retry' and d.retry_at <= pg_catalog.now())
+                     or (d.status = 'running' and d.lease_until <= pg_catalog.now()))),
+             (select pg_catalog.count(*) from gnomon.maintain_request m
+              where m.tenant_id = p_tenant_id
+                and m.scope = any(gnomon.writable_scopes())
+                and m.due_at <= pg_catalog.now()
+                and (m.lease_until is null or m.lease_until <= pg_catalog.now()));
+  end
+  $$;
+
 -- A refused write raises SQLSTATE GNW01 with a message that says why, as on
 -- every other table.
 
@@ -2882,6 +3099,52 @@ create trigger community_member_check_insert before insert on gnomon.community_m
 create trigger community_citation_check_insert before insert on gnomon.community_citation
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.derived_check_insert('community', 'community_id');
+
+-- A Community's lasting ID is its own row's ID unless the write passed one
+-- on.
+create function gnomon.community_set_lasting_id() returns trigger
+  language plpgsql security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    new.lasting_id := coalesce(new.lasting_id, new.id);
+    return new;
+  end
+  $$;
+
+create trigger community_set_lasting_id before insert on gnomon.community
+  for each row execute function gnomon.community_set_lasting_id();
+
+-- A Node is in at most one current Community of its Scope (ADR-0022, ADR-0025).
+-- It is checked when the transaction commits, so the order of the writes in a
+-- transaction does not matter, and it sees the Communities other
+-- transactions committed. The write functions lock each Node they hold until
+-- the transaction ends, so two transactions that hold one Node run one after
+-- the other.
+create function gnomon.community_member_exclusive() returns trigger
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if exists (
+         select from gnomon.community c
+         where c.tenant_id = new.tenant_id and c.scope = new.scope
+           and c.id = new.community_id and c.recorded_to = 'infinity')
+       and exists (
+         select from gnomon.community_member m
+         join gnomon.community k
+           on k.tenant_id = m.tenant_id and k.scope = m.scope and k.id = m.community_id
+         where m.tenant_id = new.tenant_id and m.scope = new.scope and m.node_id = new.node_id
+           and m.community_id <> new.community_id and k.recorded_to = 'infinity') then
+      raise exception using errcode = 'GNW01',
+        message = pg_catalog.format(
+          'Node %s is in two current Communities of Scope %s', new.node_id, new.scope);
+    end if;
+    return null;
+  end
+  $$;
+
+create constraint trigger community_member_exclusive after insert on gnomon.community_member
+  deferrable initially deferred
+  for each row execute function gnomon.community_member_exclusive();
 
 -- The Citations a write names, checked: at least one, each of an Episode the
 -- caller sees in `p_scope`, with that Episode's Reference time and Recorded
@@ -3016,18 +3279,24 @@ create function gnomon.write_summary(
       select distinct p_tenant_id, p_scope, v_id, c.episode_id, c.property, c.place,
              c.episode_reference_time, c.episode_recorded_at
       from gnomon.derived_citations(p_tenant_id, p_scope, p_episodes, p_properties, p_places) c;
+    -- The gap is repaired, so a failure recorded for it ends (#39).
+    delete from gnomon.gap_failure f
+      where f.tenant_id = p_tenant_id and f.scope = p_scope and f.node_id = p_node_id;
     return v_id;
   end
   $$;
 
 -- Writes a Community of Nodes in a writable Scope of the caller's, with its
--- Summary, and returns its ID. Every Node is in that Scope (ADR-0014). The current
+-- Summary, and returns its row's ID. Every Node is in that Scope (ADR-0014). The current
 -- Communities `p_replaces` names, all of that Scope, are closed, or deleted
--- when the current transaction wrote them.
+-- when the current transaction wrote them. `p_inherits`, one of them or null,
+-- passes its lasting ID on to the new row. A null `p_inherits` gives the new
+-- row a lasting ID of its own (ADR-0022).
 create function gnomon.write_community(
   p_tenant_id uuid,
   p_scope text,
   p_replaces uuid[],
+  p_inherits uuid,
   p_members uuid[],
   p_content text,
   p_as_of_valid timestamptz,
@@ -3044,6 +3313,7 @@ create function gnomon.write_community(
     v_member_scope text;
     v_old record;
     v_id uuid;
+    v_lasting uuid;
   begin
     perform gnomon.require_read_committed();
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
@@ -3051,6 +3321,11 @@ create function gnomon.write_community(
        or pg_catalog.array_position(v_members, null) is not null then
       raise exception using errcode = 'GNW01',
         message = 'a Community holds at least one Node, and names each';
+    end if;
+    if p_inherits is not null and not (p_inherits = any(coalesce(p_replaces, '{}'))) then
+      raise exception using errcode = 'GNW01',
+        message = pg_catalog.format(
+          'Community %s passes its lasting ID on, so the write must replace it', p_inherits);
     end if;
     foreach v_member in array v_members loop
       select l.scope into v_member_scope
@@ -3063,7 +3338,7 @@ create function gnomon.write_community(
       end if;
     end loop;
     for v_old in
-      select r.id, c.recorded_from, c.recorded_to, c.written_in
+      select r.id, c.recorded_from, c.recorded_to, c.written_in, c.lasting_id
       from (select distinct x as id from pg_catalog.unnest(p_replaces) x where x is not null) r
       left join gnomon.community c
         on c.tenant_id = p_tenant_id and c.scope = p_scope and c.id = r.id
@@ -3074,6 +3349,9 @@ create function gnomon.write_community(
           message = pg_catalog.format(
             'Community %s is not a current Community of Scope %s the caller sees',
             v_old.id, p_scope);
+      end if;
+      if v_old.id = p_inherits then
+        v_lasting := v_old.lasting_id;
       end if;
       if v_old.written_in = pg_current_xact_id() then
         delete from gnomon.community_citation c
@@ -3095,8 +3373,8 @@ create function gnomon.write_community(
         end if;
       end if;
     end loop;
-    insert into gnomon.community (tenant_id, scope, content, as_of_valid)
-      values (p_tenant_id, p_scope, p_content, p_as_of_valid)
+    insert into gnomon.community (tenant_id, scope, lasting_id, content, as_of_valid)
+      values (p_tenant_id, p_scope, v_lasting, p_content, p_as_of_valid)
       returning id into v_id;
     insert into gnomon.community_member (tenant_id, scope, community_id, node_id)
       select p_tenant_id, p_scope, v_id, m from pg_catalog.unnest(v_members) m;
@@ -3107,6 +3385,63 @@ create function gnomon.write_community(
              c.episode_reference_time, c.episode_recorded_at
       from gnomon.derived_citations(p_tenant_id, p_scope, p_episodes, p_properties, p_places) c;
     return v_id;
+  end
+  $$;
+
+-- Ends a current Community of a writable Scope of the caller's with no row
+-- to replace it, and records that it ended on purpose (ADR-0022). The gap
+-- listing skips such a Community. A Community the current transaction wrote
+-- is deleted instead, as a write that replaces it would delete it. It takes
+-- the lock of each Node the Community holds, as a write does.
+create function gnomon.end_community(
+  p_tenant_id uuid,
+  p_scope text,
+  p_community_id uuid
+) returns void
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    t constant timestamptz := transaction_timestamp();
+    v_old record;
+    v_member uuid;
+  begin
+    perform gnomon.require_read_committed();
+    perform gnomon.check_write_scope(p_tenant_id, p_scope);
+    select c.recorded_from, c.recorded_to, c.written_in into v_old
+      from gnomon.community c
+      where c.tenant_id = p_tenant_id and c.scope = p_scope and c.id = p_community_id;
+    if not found or v_old.recorded_to <> 'infinity' then
+      raise exception using errcode = 'GNW01',
+        message = pg_catalog.format(
+          'Community %s is not a current Community of Scope %s the caller sees',
+          p_community_id, p_scope);
+    end if;
+    for v_member in
+      select m.node_id from gnomon.community_member m
+      where m.tenant_id = p_tenant_id and m.scope = p_scope and m.community_id = p_community_id
+      order by m.node_id
+    loop
+      perform from gnomon.lock_for_write(p_tenant_id, v_member, false);
+    end loop;
+    if v_old.written_in = pg_current_xact_id() then
+      delete from gnomon.community_citation c
+        where c.tenant_id = p_tenant_id and c.scope = p_scope and c.community_id = p_community_id;
+      delete from gnomon.community_member m
+        where m.tenant_id = p_tenant_id and m.scope = p_scope and m.community_id = p_community_id;
+      delete from gnomon.community c where c.tenant_id = p_tenant_id and c.id = p_community_id;
+    elsif v_old.recorded_from >= t then
+      raise exception using errcode = 'serialization_failure',
+        message = pg_catalog.format(
+          'a later transaction wrote Community %s first; retry the write', p_community_id);
+    else
+      update gnomon.community c set recorded_to = t, ended_on_purpose = true
+        where c.tenant_id = p_tenant_id and c.id = p_community_id and c.recorded_to = 'infinity';
+      if not found then
+        raise exception using errcode = 'serialization_failure',
+          message = pg_catalog.format(
+            'another transaction replaced Community %s first; retry the write', p_community_id);
+      end if;
+    end if;
   end
   $$;
 
@@ -3174,6 +3509,7 @@ create function gnomon.read_communities(
   p_known_at timestamptz
 ) returns table (
     id uuid,
+    lasting_id uuid,
     scope text,
     members uuid[],
     content text,
@@ -3193,7 +3529,7 @@ create function gnomon.read_communities(
                                     p_valid_at);
     end if;
     return query
-      select k.id, k.scope,
+      select k.id, k.lasting_id, k.scope,
              array(select m.node_id from gnomon.community_member m
                    where m.tenant_id = k.tenant_id and m.scope = k.scope and m.community_id = k.id
                    order by m.node_id),
@@ -3216,6 +3552,209 @@ create function gnomon.read_communities(
               else k.recorded_from <= p_known_at and k.recorded_to > p_known_at
             end
       order by k.scope, k.id;
+  end
+  $$;
+
+-- The current Communities of a Scope, with their Nodes and Citations, as
+-- `gnomon.read_communities` returns them, in order of ID. The Pipeline matches a
+-- new partition to them (ADR-0022). A Scope the caller cannot see has none.
+create function gnomon.read_scope_communities(
+  p_tenant_id uuid,
+  p_scope text
+) returns table (
+    id uuid,
+    lasting_id uuid,
+    scope text,
+    members uuid[],
+    content text,
+    as_of_valid timestamptz,
+    recorded_from timestamptz,
+    recorded_to timestamptz,
+    cited_episodes uuid[],
+    cited_properties text[],
+    cited_places text[]
+  )
+  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select k.id, k.lasting_id, k.scope,
+           array(select m.node_id from gnomon.community_member m
+                 where m.tenant_id = k.tenant_id and m.scope = k.scope and m.community_id = k.id
+                 order by m.node_id),
+           k.content, k.as_of_valid, k.recorded_from, nullif(k.recorded_to, 'infinity'),
+           coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
+    from gnomon.community k
+    cross join lateral (
+      select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
+             pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
+             pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
+      from gnomon.community_citation x
+      where x.tenant_id = k.tenant_id and x.scope = k.scope and x.community_id = k.id
+      offset 0
+    ) c
+    where k.tenant_id = p_tenant_id and k.scope = p_scope and k.recorded_to = 'infinity'
+    order by k.id
+  $$;
+
+-- The Summaries of the Nodes of a Scope in that Scope As-of `p_valid_at` and
+-- `p_known_at`, one call in place of a read for each Node, as
+-- `gnomon.read_summaries` returns them, in order of Node. It refuses an
+-- infinite valid-at as that does.
+create function gnomon.read_scope_summaries(
+  p_tenant_id uuid,
+  p_scope text,
+  p_valid_at timestamptz,
+  p_known_at timestamptz
+) returns table (
+    id uuid,
+    scope text,
+    node_id uuid,
+    content text,
+    as_of_valid timestamptz,
+    recorded_from timestamptz,
+    recorded_to timestamptz,
+    cited_episodes uuid[],
+    cited_properties text[],
+    cited_places text[]
+  )
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if not pg_catalog.isfinite(p_valid_at) then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a read of Summaries needs a finite valid-at instant, not %s',
+                                    p_valid_at);
+    end if;
+    return query
+      select s.id, s.scope, s.node_id, s.content, s.as_of_valid, s.recorded_from,
+             nullif(s.recorded_to, 'infinity'),
+             coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
+      from gnomon.summary s
+      cross join lateral (
+        select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
+               pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
+               pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
+        from gnomon.summary_citation x
+        where x.tenant_id = s.tenant_id and x.scope = s.scope and x.summary_id = s.id
+        offset 0
+      ) c
+      where s.tenant_id = p_tenant_id and s.scope = p_scope
+        and s.as_of_valid <= p_valid_at
+        and case
+              when p_known_at is null then s.recorded_to = 'infinity'
+              else s.recorded_from <= p_known_at and s.recorded_to > p_known_at
+            end
+      order by s.node_id;
+  end
+  $$;
+
+-- The Edge Versions of a Scope As-of `p_valid_at` and `p_known_at`: those of
+-- the Scope's Edges whose two Nodes are both in the Scope, that are current
+-- in Recorded time (or were at `p_known_at`) and hold at `p_valid_at`, with
+-- their Sentences. An Edge from a Node to itself is left out. The Pipeline
+-- builds the graph its Community detector reads from them (ADR-0022). It
+-- joins each Edge to its Versions and Sentences by a keyed lookup in a lateral
+-- subquery with `offset 0`, as CODING_STANDARDS.md asks. It refuses an
+-- infinite valid-at as `gnomon.read_summaries` does.
+create function gnomon.read_scope_edges(
+  p_tenant_id uuid,
+  p_scope text,
+  p_valid_at timestamptz,
+  p_known_at timestamptz
+) returns table (
+    version_id uuid,
+    edge_id uuid,
+    kind text,
+    source_id uuid,
+    target_id uuid,
+    recorded_from timestamptz,
+    sentence text
+  )
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if not pg_catalog.isfinite(p_valid_at) then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a read of Edges needs a finite valid-at instant, not %s',
+                                    p_valid_at);
+    end if;
+    return query
+      select v.id, e.id, e.kind, e.source_id, e.target_id, v.recorded_from, st.sentence
+      from gnomon.edge e
+      cross join lateral (
+        select x.id, x.recorded_from from gnomon.version x
+        where x.tenant_id = e.tenant_id and x.scope = e.scope and x.edge_id = e.id
+          and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
+          and case
+                when p_known_at is null then x.recorded_to = 'infinity'
+                else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
+              end
+        offset 0
+      ) v
+      left join lateral (
+        select s.sentence from gnomon.sentence s
+        where s.tenant_id = e.tenant_id and s.scope = e.scope and s.version_id = v.id
+        offset 0
+      ) st on true
+      where e.tenant_id = p_tenant_id and e.scope = p_scope and e.source_id <> e.target_id
+        and exists (select from gnomon.node n
+                    where n.tenant_id = e.tenant_id and n.id = e.source_id and n.scope = p_scope)
+        and exists (select from gnomon.node n
+                    where n.tenant_id = e.tenant_id and n.id = e.target_id and n.scope = p_scope)
+      order by e.id, v.id;
+  end
+  $$;
+
+-- One Community by ID, As-of `p_valid_at` and `p_known_at`, with the columns
+-- of `gnomon.read_communities`: no row when the caller cannot see it or it
+-- was not held then. It lets a caller read the Community a Search found.
+create function gnomon.read_community(
+  p_tenant_id uuid,
+  p_community_id uuid,
+  p_valid_at timestamptz,
+  p_known_at timestamptz
+) returns table (
+    id uuid,
+    lasting_id uuid,
+    scope text,
+    members uuid[],
+    content text,
+    as_of_valid timestamptz,
+    recorded_from timestamptz,
+    recorded_to timestamptz,
+    cited_episodes uuid[],
+    cited_properties text[],
+    cited_places text[]
+  )
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if not pg_catalog.isfinite(p_valid_at) then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a read of a Community needs a finite valid-at instant, not %s',
+                                    p_valid_at);
+    end if;
+    return query
+      select k.id, k.lasting_id, k.scope,
+             array(select m.node_id from gnomon.community_member m
+                   where m.tenant_id = k.tenant_id and m.scope = k.scope and m.community_id = k.id
+                   order by m.node_id),
+             k.content, k.as_of_valid, k.recorded_from, nullif(k.recorded_to, 'infinity'),
+             coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
+      from gnomon.community k
+      cross join lateral (
+        select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
+               pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
+               pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
+        from gnomon.community_citation x
+        where x.tenant_id = k.tenant_id and x.scope = k.scope and x.community_id = k.id
+        offset 0
+      ) c
+      where k.tenant_id = p_tenant_id and k.id = p_community_id
+        and k.as_of_valid <= p_valid_at
+        and case
+              when p_known_at is null then k.recorded_to = 'infinity'
+              else k.recorded_from <= p_known_at and k.recorded_to > p_known_at
+            end;
   end
   $$;
 

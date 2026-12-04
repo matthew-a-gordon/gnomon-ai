@@ -1,0 +1,271 @@
+[
+ {
+  "id": "vt-01",
+  "reference_time": "2024-09-10T12:00:00Z",
+  "text": "Priya Raman joined Northwind Traders in March 2024.",
+  "from": {
+   "at": "2024-03-01T00:00:00Z",
+   "precision": "month"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-02",
+  "reference_time": "2024-05-01T12:00:00Z",
+  "text": "Marcus Webb has worked at Brightwave since 2019.",
+  "from": {
+   "at": "2019-01-01T00:00:00Z",
+   "precision": "year"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-03",
+  "reference_time": "2023-11-02T12:00:00Z",
+  "text": "Elena Petrova started at Quillon Labs on 4 June 2023.",
+  "from": {
+   "at": "2023-06-04T00:00:00Z",
+   "precision": "day"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-04",
+  "reference_time": "2024-09-10T12:00:00Z",
+  "text": "Tom Alvarez joined Harbor Freight Logistics last March.",
+  "from": {
+   "at": "2024-03-01T00:00:00Z",
+   "precision": "month"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-05",
+  "reference_time": "2025-02-14T12:00:00Z",
+  "text": "Sofia Marin joined Delta Foundry last year.",
+  "from": {
+   "at": "2024-01-01T00:00:00Z",
+   "precision": "year"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-06",
+  "reference_time": "2024-07-19T15:00:00Z",
+  "text": "Kenji Mori joined Ostrava Software yesterday.",
+  "from": {
+   "at": "2024-07-18T00:00:00Z",
+   "precision": "day"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-07",
+  "reference_time": "2024-08-20T12:00:00Z",
+  "text": "Ayesha Khan joined Pinecrest Bank two weeks ago.",
+  "from": {
+   "at": "2024-08-06T00:00:00Z",
+   "precision": "day"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-08",
+  "reference_time": "2024-03-01T12:00:00Z",
+  "text": "Lars Nilsson works at Fjord Dynamics.",
+  "from": null,
+  "to": null
+ },
+ {
+  "id": "vt-09",
+  "reference_time": "2023-01-10T12:00:00Z",
+  "text": "Grace Okafor joined Bluepeak Energy in 2018 and left in November 2022.",
+  "from": {
+   "at": "2018-01-01T00:00:00Z",
+   "precision": "year"
+  },
+  "to": {
+   "at": "2022-11-01T00:00:00Z",
+   "precision": "month"
+  }
+ },
+ {
+  "id": "vt-10",
+  "reference_time": "2018-01-10T12:00:00Z",
+  "text": "Hugo Laurent joined Maison Verde in January 2015 and left in June 2017.",
+  "from": {
+   "at": "2015-01-01T00:00:00Z",
+   "precision": "month"
+  },
+  "to": {
+   "at": "2017-06-01T00:00:00Z",
+   "precision": "month"
+  }
+ },
+ {
+  "id": "vt-11",
+  "reference_time": "2024-02-02T12:00:00Z",
+  "text": "Nina Fischer has lived in Lisbon since 2021.",
+  "from": {
+   "at": "2021-01-01T00:00:00Z",
+   "precision": "year"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-12",
+  "reference_time": "2023-06-01T12:00:00Z",
+  "text": "Omar Haddad moved to Toronto on 1 September 2020 and moved away on 15 March 2023.",
+  "from": {
+   "at": "2020-09-01T00:00:00Z",
+   "precision": "day"
+  },
+  "to": {
+   "at": "2023-03-15T00:00:00Z",
+   "precision": "day"
+  }
+ },
+ {
+  "id": "vt-13",
+  "reference_time": "2025-03-01T12:00:00Z",
+  "text": "Chloe Martin moved to Denver in October last year.",
+  "from": {
+   "at": "2024-10-01T00:00:00Z",
+   "precision": "month"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-14",
+  "reference_time": "2024-05-10T12:00:00Z",
+  "text": "Ravi Patel started at Zenith Analytics at 9:30 on 2 May 2024.",
+  "from": {
+   "at": "2024-05-02T09:30:00Z",
+   "precision": "instant"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-15",
+  "reference_time": "2024-04-17T12:00:00Z",
+  "text": "Isla Murray joined Copperfield Press on the first Monday of this month.",
+  "from": {
+   "at": "2024-04-01T00:00:00Z",
+   "precision": "day"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-16",
+  "reference_time": "2024-06-10T12:00:00Z",
+  "text": "Diego Torres joined Salt Stone Hotels in 2021.",
+  "from": {
+   "at": "2021-01-01T00:00:00Z",
+   "precision": "year"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-17",
+  "reference_time": "2024-02-02T12:00:00Z",
+  "text": "Fatima Zahra left Orbit Telecom on 31 December 2023.",
+  "from": null,
+  "to": {
+   "at": "2023-12-31T00:00:00Z",
+   "precision": "day"
+  }
+ },
+ {
+  "id": "vt-18",
+  "reference_time": "2024-11-20T12:00:00Z",
+  "text": "Yuki Tanaka will start at Kaito Robotics next month.",
+  "from": {
+   "at": "2024-12-01T00:00:00Z",
+   "precision": "month"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-19",
+  "reference_time": "2024-09-18T12:00:00Z",
+  "text": "Ben Carter moved to Austin on the 3rd of last month.",
+  "from": {
+   "at": "2024-08-03T00:00:00Z",
+   "precision": "day"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-20",
+  "reference_time": "2023-06-01T12:00:00Z",
+  "text": "Anika Rao joined Lumen Health in 2016 and left in 2020.",
+  "from": {
+   "at": "2016-01-01T00:00:00Z",
+   "precision": "year"
+  },
+  "to": {
+   "at": "2020-01-01T00:00:00Z",
+   "precision": "year"
+  }
+ },
+ {
+  "id": "vt-21",
+  "reference_time": "2024-04-04T12:00:00Z",
+  "text": "Pavel Novak lives in Prague.",
+  "from": null,
+  "to": null
+ },
+ {
+  "id": "vt-22",
+  "reference_time": "2024-03-05T12:00:00Z",
+  "text": "Mia Johansson joined Aurora Studios on 2024-02-29.",
+  "from": {
+   "at": "2024-02-29T00:00:00Z",
+   "precision": "day"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-23",
+  "reference_time": "2015-02-01T12:00:00Z",
+  "text": "Samir Aziz joined Vertex Mining in January 2010 and left in December 2014.",
+  "from": {
+   "at": "2010-01-01T00:00:00Z",
+   "precision": "month"
+  },
+  "to": {
+   "at": "2014-12-01T00:00:00Z",
+   "precision": "month"
+  }
+ },
+ {
+  "id": "vt-24",
+  "reference_time": "2024-07-12T18:00:00Z",
+  "text": "Lucia Romano started at Terra Nova Farms at 8am on 12 July 2024.",
+  "from": {
+   "at": "2024-07-12T08:00:00Z",
+   "precision": "instant"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-25",
+  "reference_time": "2024-10-09T12:00:00Z",
+  "text": "Jonas Weber joined Kestrel Aerospace the day before yesterday.",
+  "from": {
+   "at": "2024-10-07T00:00:00Z",
+   "precision": "day"
+  },
+  "to": null
+ },
+ {
+  "id": "vt-26",
+  "reference_time": "2024-05-30T12:00:00Z",
+  "text": "Hana Kim joined Mirai Games at 9am JST on 1 April 2024.",
+  "from": {
+   "at": "2024-04-01T00:00:00Z",
+   "precision": "instant"
+  },
+  "to": null
+ }
+]

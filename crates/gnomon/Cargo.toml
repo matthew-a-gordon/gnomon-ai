@@ -13,18 +13,30 @@ publish = false
 # default, so a plain `cargo test` or `cargo nextest run` never builds or runs
 # it (ADR-0020, docs/testing.md).
 performance = []
+# Builds the on-demand prompt set, tests/prompt_set.rs. It calls live models and
+# needs a key, so it is off by default (#47, docs/testing/prompt-set.md).
+prompt-set = []
 
 [[test]]
 name = "performance"
 path = "tests/performance.rs"
 required-features = ["performance"]
 
+[[test]]
+name = "prompt_set"
+path = "tests/prompt_set.rs"
+required-features = ["prompt-set"]
+
 [dependencies]
 bytes = "1"
 deadpool-postgres = { version = "0.14", default-features = false, features = ["rt_tokio_1"] }
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 postgres-protocol = "0.6.12"
+# Pinned to 0.9 for the vendored Leiden code: its seeded StdRng must give the same
+# partition on every build (ADR-0022).
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+rustc-hash = "2"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
@@ -32,6 +44,7 @@ serde_json = "1"
 serde_path_to_error = "0.1"
 sha2 = "0.11"
 thiserror = "2"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tokio-postgres = { version = "0.7.18", features = ["with-uuid-1", "with-serde_json-1"] }

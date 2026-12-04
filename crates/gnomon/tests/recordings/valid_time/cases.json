@@ -1,0 +1,104 @@
+[
+  {
+    "name": "relative phrase",
+    "text": "Jo's account has owned Acme Ltd since last March.",
+    "reference_time": "2024-06-15T09:00:00Z",
+    "reply": {
+      "valid_from": { "value": "2024-03", "precision": "month" },
+      "valid_to": { "value": "", "precision": "unknown" }
+    },
+    "from": { "at": "2024-03-01T00:00:00Z", "precision": "month" },
+    "to": null
+  },
+  {
+    "name": "year",
+    "text": "Jo's account owned Acme Ltd until 2022.",
+    "reference_time": "2024-06-15T09:00:00Z",
+    "reply": {
+      "valid_from": { "value": "", "precision": "unknown" },
+      "valid_to": { "value": "2022", "precision": "year" }
+    },
+    "from": null,
+    "to": { "at": "2022-01-01T00:00:00Z", "precision": "year" }
+  },
+  {
+    "name": "day",
+    "text": "Jo's account owned Acme Ltd from 3 May 2023 to 9 May 2023.",
+    "reference_time": "2024-06-15T09:00:00Z",
+    "reply": {
+      "valid_from": { "value": "2023-05-03", "precision": "day" },
+      "valid_to": { "value": "2023-05-09", "precision": "day" }
+    },
+    "from": { "at": "2023-05-03T00:00:00Z", "precision": "day" },
+    "to": { "at": "2023-05-09T00:00:00Z", "precision": "day" }
+  },
+  {
+    "name": "instant with an offset",
+    "text": "At 09:30 on 2 April 2024 (UTC+2) Jo's account took Acme Ltd.",
+    "reference_time": "2024-06-15T09:00:00Z",
+    "reply": {
+      "valid_from": { "value": "2024-04-02T09:30:00+02:00", "precision": "instant" },
+      "valid_to": { "value": "", "precision": "unknown" }
+    },
+    "from": { "at": "2024-04-02T07:30:00Z", "precision": "instant" },
+    "to": null
+  },
+  {
+    "name": "instant with no timezone",
+    "text": "At 09:30 on 2 April 2024 Jo's account took Acme Ltd.",
+    "reference_time": "2024-06-15T09:00:00Z",
+    "reply": {
+      "valid_from": { "value": "2024-04-02T09:30:00", "precision": "instant" },
+      "valid_to": { "value": "", "precision": "unknown" }
+    },
+    "from": { "at": "2024-04-02T09:30:00Z", "precision": "instant" },
+    "to": null
+  },
+  {
+    "name": "no time stated",
+    "text": "Jo's account owns Acme Ltd.",
+    "reference_time": "2024-06-15T09:00:00Z",
+    "reply": {
+      "valid_from": { "value": "", "precision": "unknown" },
+      "valid_to": { "value": "", "precision": "unknown" }
+    },
+    "from": null,
+    "to": null
+  },
+  {
+    "name": "string finer than its precision",
+    "text": "Jo's account has owned Acme Ltd since March 2024.",
+    "reference_time": "2024-06-15T09:00:00Z",
+    "reply": {
+      "valid_from": { "value": "2024-03-17", "precision": "month" },
+      "valid_to": { "value": "", "precision": "unknown" }
+    },
+    "from": null,
+    "to": null,
+    "disagreements": 1
+  },
+  {
+    "name": "string coarser than its precision",
+    "text": "Jo's account owned Acme Ltd until 2022.",
+    "reference_time": "2024-06-15T09:00:00Z",
+    "reply": {
+      "valid_from": { "value": "", "precision": "unknown" },
+      "valid_to": { "value": "2022", "precision": "day" }
+    },
+    "from": null,
+    "to": null,
+    "disagreements": 1
+  },
+  {
+    "name": "not a date",
+    "text": "Jo's account has owned Acme Ltd for a while.",
+    "reference_time": "2024-06-15T09:00:00Z",
+    "reply": {
+      "valid_from": { "value": "a while ago", "precision": "year" },
+      "valid_to": { "value": "2024-13-45", "precision": "day" }
+    },
+    "from": null,
+    "to": null,
+    "disagreements": 2
+  }
+]

@@ -157,8 +157,8 @@ grant insert (tenant_id, scope, summary_id, episode_id, property, place, episode
 
 grant select on gnomon.community to authenticated, gnomon_worker, gnomon_definer;
 grant select, delete on gnomon.community to gnomon_writer, gnomon_eraser;
-grant insert (tenant_id, scope, content, as_of_valid) on gnomon.community to gnomon_writer;
-grant update (recorded_to) on gnomon.community to gnomon_writer;
+grant insert (tenant_id, scope, lasting_id, content, as_of_valid) on gnomon.community to gnomon_writer;
+grant update (recorded_to, ended_on_purpose) on gnomon.community to gnomon_writer;
 
 grant select on gnomon.community_member to authenticated, gnomon_worker;
 grant select, delete on gnomon.community_member to gnomon_writer, gnomon_eraser;
@@ -167,6 +167,20 @@ grant insert (tenant_id, scope, community_id, node_id) on gnomon.community_membe
 grant select on gnomon.community_citation to authenticated, gnomon_worker;
 grant select, delete on gnomon.community_citation to gnomon_writer, gnomon_eraser;
 grant insert (tenant_id, scope, community_id, episode_id, property, place, episode_reference_time, episode_recorded_at) on gnomon.community_citation to gnomon_writer;
+
+grant select on gnomon.gap_failure to authenticated, gnomon_worker, gnomon_writer;
+grant insert (tenant_id, scope, version_id, node_id, community_id, text_hash, error_code)
+  on gnomon.gap_failure to gnomon_writer;
+grant update (error_code, recorded_at) on gnomon.gap_failure to gnomon_writer;
+grant delete on gnomon.gap_failure to gnomon_writer;
+grant select, delete on gnomon.gap_failure to gnomon_eraser;
+
+grant select on gnomon.maintain_request to authenticated, gnomon_worker;
+grant select on gnomon.maintain_request to gnomon_writer;
+grant insert (tenant_id, scope, due_at) on gnomon.maintain_request to gnomon_writer;
+grant update (due_at, lease_until, claimed_seq, attempts, last_error_code, last_run_at)
+  on gnomon.maintain_request to gnomon_writer;
+grant select, insert, update, delete on gnomon.maintain_request to gnomon_eraser;
 
 grant select on gnomon.node_name to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.node_name to gnomon_definer;
@@ -234,6 +248,8 @@ grant execute on function gnomon.running_as_eraser()
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.record_episode(uuid, text, text, timestamptz, integer)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.record_episode_with_id(uuid, text, uuid, text, timestamptz, integer)
+  to authenticated, gnomon_worker;
 grant execute on function gnomon.read_episode(uuid, uuid)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.check_node_value(uuid, text, text, jsonb)
@@ -273,6 +289,8 @@ grant execute on function gnomon.state_edge_bound(uuid, uuid, uuid, uuid, text, 
 grant execute on function gnomon.uncertain_at(timestamptz, timestamptz, gnomon.time_precision)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_edge(uuid, uuid, timestamptz, timestamptz)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.read_edge_version(uuid, uuid)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_nodes(uuid, uuid[], timestamptz, timestamptz)
   to authenticated, gnomon_worker;
@@ -322,11 +340,21 @@ grant execute on function gnomon.check_write_scope(uuid, text)
   to gnomon_writer;
 grant execute on function gnomon.write_summary(uuid, text, uuid, text, timestamptz, uuid[], text[], text[])
   to authenticated, gnomon_worker;
-grant execute on function gnomon.write_community(uuid, text, uuid[], uuid[], text, timestamptz, uuid[], text[], text[])
+grant execute on function gnomon.write_community(uuid, text, uuid[], uuid, uuid[], text, timestamptz, uuid[], text[], text[])
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.end_community(uuid, text, uuid)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.read_scope_communities(uuid, text)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.read_scope_summaries(uuid, text, timestamptz, timestamptz)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.read_scope_edges(uuid, text, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_summaries(uuid, uuid, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_communities(uuid, uuid, timestamptz, timestamptz)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.read_community(uuid, uuid, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.kind_search(uuid, text)
   to authenticated, gnomon_worker, gnomon_definer;
@@ -376,6 +404,21 @@ grant execute on function gnomon.store_sentence(uuid, uuid, text)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.list_gaps(uuid, text, text, uuid, text, integer)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.list_episode_gaps(uuid, text, uuid, integer)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.record_gap_failure(uuid, text, text, uuid, text, text)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.reset_gap_failures(uuid, text, text, uuid, text)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.read_gap_failures(uuid, text)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.schedule_maintain(uuid, interval)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.claim_maintain(uuid, interval)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.finish_maintain(uuid, text, integer, text, interval, interval)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.count_due(uuid) to authenticated, gnomon_worker;
 grant execute on function gnomon.erase_version_text(uuid, uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.erase_episode_rows(uuid, uuid)
@@ -429,15 +472,19 @@ begin
   alter function gnomon.erase_edge(uuid, uuid) owner to gnomon_eraser;
   alter function gnomon.erase_scope(uuid, text) owner to gnomon_eraser;
   alter function gnomon.maintain_search_index() owner to gnomon_definer;
+  alter function gnomon.forget_gap_failure() owner to gnomon_eraser;
+  alter function gnomon.request_maintain_after_erasure() owner to gnomon_eraser;
   for f in
     select p.oid::regprocedure from pg_catalog.pg_proc p
     where p.pronamespace = 'gnomon'::regnamespace
       and p.proname = any(array[
-        'record_episode', 'create_node', 'create_edge', 'write_node', 'write_edge',
+        'record_episode', 'record_episode_with_id', 'create_node', 'create_edge', 'write_node', 'write_edge',
         'correct_node', 'correct_edge', 'state_bound', 'state_edge_bound', 'end_validity',
         'retract_version', 'retract_episode', 'stage_pending', 'claim_stage', 'finish_stage',
-        'add_stage_usage', 'write_summary', 'write_community', 'store_embedding',
-        'store_sentence'])
+        'add_stage_usage', 'write_summary', 'write_community', 'end_community',
+        'store_embedding',
+        'store_sentence', 'record_gap_failure', 'reset_gap_failures',
+        'schedule_maintain', 'claim_maintain', 'finish_maintain', 'count_due'])
   loop
     execute format('alter function %s owner to gnomon_writer', f);
   end loop;

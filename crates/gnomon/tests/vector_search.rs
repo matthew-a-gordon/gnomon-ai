@@ -285,6 +285,7 @@ async fn the_one_call_attaches_a_vector_to_every_source_and_name_with_the_text()
             &NewCommunity {
                 scope: Scope::new(SCOPE),
                 replaces: vec![],
+                inherits: None,
                 members: vec![node],
                 content: text.into(),
                 as_of_valid: at(2024, 3, 1),
@@ -597,6 +598,7 @@ async fn no_call_leaves_a_full_vector_that_no_row_uses() {
     let new_community = |replaces, content: &str| NewCommunity {
         scope: scope.clone(),
         replaces,
+        inherits: None,
         members: vec![node],
         content: content.into(),
         as_of_valid: at(2024, 3, 1),
@@ -2127,6 +2129,7 @@ async fn erasure_deletes_the_embeddings_of_erased_and_recomputed_text_and_keeps_
             &NewCommunity {
                 scope: Scope::new(SCOPE),
                 replaces: vec![],
+                inherits: None,
                 members: vec![y],
                 content: "erased Community".into(),
                 as_of_valid: at(2024, 3, 1),

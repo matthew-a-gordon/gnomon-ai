@@ -19,12 +19,13 @@ use crate::connect::ConnectOptions;
 use crate::migrations::{EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::{CLAIMS, Conn, Transaction};
 use crate::{
-    AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, EdgeId, EdgeVersion,
-    EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, GapCursor,
-    GapPage, GraphErasure, Kind, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind,
-    NewNode, NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction,
-    Scope, SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary, SummaryId,
-    TenantId, Traversal, UnavailableReason, VersionId, WriteOutcome,
+    AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, EdgeId,
+    EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, Gap,
+    GapCursor, GapFailure, GapKey, GapPage, GraphErasure, Kind, MaintainClaim, MaintainOutcome,
+    Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary,
+    NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction, Scope, ScopeEdge,
+    SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary, SummaryId, TenantId,
+    Traversal, UnavailableReason, VersionId, WriteOutcome,
 };
 
 /// How many times a single call runs again after an [`Error::Conflict`],
@@ -351,6 +352,17 @@ impl Caller<'_> {
         single!(self, episode.tenant, tx => tx.record_episode(episode))
     }
 
+    /// Records an Episode under the ID given, which should be a UUID v7. It
+    /// fails with [`Error::Database`] (SQLSTATE 23505) when the Tenant has an
+    /// Episode of that ID, so a caller that retries reads the Episode first.
+    pub async fn record_episode_with_id(
+        &self,
+        id: EpisodeId,
+        episode: &NewEpisode,
+    ) -> Result<EpisodeId, Error> {
+        single!(self, episode.tenant, tx => tx.record_episode_with_id(id, episode))
+    }
+
     /// Reads an Episode, or `None` if this caller cannot see it.
     pub async fn read_episode(
         &self,
@@ -519,6 +531,17 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.read_edge(edge, as_of))
     }
 
+    /// Reads one Edge Version by its ID, open or closed, with its Sentence
+    /// if one is stored, or `None` if the caller cannot see it. It names no
+    /// valid-at instant, so `uncertain` is false.
+    pub async fn read_edge_version(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        version: VersionId,
+    ) -> Result<Option<EdgeVersion>, Error> {
+        single!(self, tenant.into(), tx => tx.read_edge_version(version))
+    }
+
     /// Traverses the Edges of a Node As-of a valid-at and a known-at
     /// instant, in one call: each Edge the traversal follows that held a
     /// Version then, with the Node at its other end and that Node's Version
@@ -648,6 +671,9 @@ impl Caller<'_> {
     /// Records a Correction of an Edge, as
     /// [`correct_node`](Self::correct_node) does for a Node. The patch may
     /// state no property value: it then corrects only that the Edge holds.
+    /// Only a Correction may name the built-in property `holds`, and only
+    /// with a JSON null: the Edge never held over the Valid time, so it holds
+    /// no Version there.
     pub async fn correct_edge(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -889,6 +915,49 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.claim_stage(episode, lease))
     }
 
+    /// Makes each writable Scope of the caller due for a `maintain` run now
+    /// when it has never run, and otherwise `every` after its last run,
+    /// unless it is due sooner. An Erasure asks for a run itself, in its own
+    /// transaction (#43).
+    pub async fn schedule_maintain(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        every: Duration,
+    ) -> Result<(), Error> {
+        single!(self, tenant.into(), tx => tx.schedule_maintain(every))
+    }
+
+    /// Claims one Scope with a `maintain` request that is due, among the
+    /// caller's writable Scopes, the one due longest first. It sets a lease
+    /// of `lease` from now, counts the attempt, commits and returns the
+    /// claim, or `None` when no request is due. Two concurrent claims never
+    /// return the same Scope (`FOR UPDATE SKIP LOCKED`).
+    pub async fn claim_maintain(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        lease: Duration,
+    ) -> Result<Option<MaintainClaim>, Error> {
+        single!(self, tenant.into(), tx => tx.claim_maintain(lease))
+    }
+
+    /// Finishes a claimed `maintain` run and sets when the Scope is due
+    /// next. It fails with [`Error::StageClaimLost`] once another claim has
+    /// taken the Scope.
+    pub async fn finish_maintain(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        claim: &MaintainClaim,
+        outcome: &MaintainOutcome,
+    ) -> Result<(), Error> {
+        single!(self, tenant.into(), tx => tx.finish_maintain(claim, outcome))
+    }
+
+    /// How many stage records and `maintain` requests a claim would take
+    /// now in the caller's writable Scopes.
+    pub async fn count_due(&self, tenant: impl Into<Option<TenantId>>) -> Result<DueCount, Error> {
+        single!(self, tenant.into(), tx => tx.count_due())
+    }
+
     /// Reads every stage record of an Episode, with its usage counts, in the
     /// order they were written. A caller that cannot see the Episode reads
     /// none.
@@ -927,8 +996,13 @@ impl Caller<'_> {
     /// Every Node must be one the caller sees in the Community's own Scope,
     /// and a Node of another Scope is refused even when the caller sees it
     /// (ADR-0014). That, no Node, a Community in `replaces` that is not a
-    /// current one of the Scope, and the refusals of `write_summary`, fail
-    /// with [`Error::InvalidWrite`].
+    /// current one of the Scope, an `inherits` that is not in `replaces`, and
+    /// the refusals of `write_summary`, fail with [`Error::InvalidWrite`].
+    ///
+    /// The new row's lasting ID is the one `inherits` names, or else its own
+    /// row's ID (ADR-0022). A Node in two current Communities fails the
+    /// commit with [`Error::InvalidWrite`], so a transaction may write and end
+    /// Communities in any order.
     pub async fn write_community(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -950,6 +1024,52 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.read_summaries(node, as_of))
     }
 
+    /// Ends a current Community of `scope` that no write replaces, and records
+    /// that it ended on purpose, so the gap listing skips it (ADR-0022). A
+    /// Community that is not current, or is not in a Scope the caller may
+    /// write, fails with [`Error::InvalidWrite`].
+    pub async fn end_community(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        community: CommunityId,
+    ) -> Result<(), Error> {
+        single!(self, tenant.into(), tx => tx.end_community(scope, community))
+    }
+
+    /// Reads the current Communities of `scope`, in order of ID.
+    pub async fn read_scope_communities(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+    ) -> Result<Vec<Community>, Error> {
+        single!(self, tenant.into(), tx => tx.read_scope_communities(scope))
+    }
+
+    /// Reads the Summaries in `scope` of the Nodes of `scope` As-of `as_of`,
+    /// as [`read_summaries`](Self::read_summaries) reads a Node's, in order
+    /// of Node.
+    pub async fn read_scope_summaries(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        as_of: AsOf,
+    ) -> Result<Vec<Summary>, Error> {
+        single!(self, tenant.into(), tx => tx.read_scope_summaries(scope, as_of))
+    }
+
+    /// Reads the Edge Versions of `scope` As-of `as_of` whose Edge joins two
+    /// different Nodes of `scope`, with their Sentences, in order of Edge. The
+    /// Pipeline builds the graph its Community detector reads from them.
+    pub async fn read_scope_edges(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        as_of: AsOf,
+    ) -> Result<Vec<ScopeEdge>, Error> {
+        single!(self, tenant.into(), tx => tx.read_scope_edges(scope, as_of))
+    }
+
     /// Reads the Communities that hold a Node As-of `as_of`, as
     /// [`read_summaries`](Self::read_summaries) reads Summaries, in order of
     /// Scope and then of ID.
@@ -960,6 +1080,19 @@ impl Caller<'_> {
         as_of: AsOf,
     ) -> Result<Vec<Community>, Error> {
         single!(self, tenant.into(), tx => tx.read_communities(node, as_of))
+    }
+
+    /// Reads one Community by its ID As-of `as_of`, as
+    /// [`read_communities`](Self::read_communities) reads them: the Community
+    /// the caller sees that was held then, or `None`. It reads what a Search
+    /// found.
+    pub async fn read_community(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        community: CommunityId,
+        as_of: AsOf,
+    ) -> Result<Option<Community>, Error> {
+        single!(self, tenant.into(), tx => tx.read_community(community, as_of))
     }
 
     /// Search: one fused, ranked list of the Versions, Summaries and
@@ -1031,6 +1164,45 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.store_sentence(version, sentence))
     }
 
+    /// Records that the last attempt to repair `gap` failed for a reason a
+    /// retry cannot change, such as a refusal by the model, so the gap
+    /// listing skips it (#39). `error_code` is a stable name such as
+    /// `model.refused`, and holds no text. A record the gap has is replaced.
+    /// The record goes when the gap is repaired, when what it names is
+    /// deleted, and when [`reset_gap_failures`](Self::reset_gap_failures)
+    /// deletes it. A gap that does not exist in a Scope the caller may write
+    /// fails with [`Error::InvalidWrite`].
+    pub async fn record_gap_failure(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        gap: &GapKey,
+        error_code: &str,
+    ) -> Result<(), Error> {
+        single!(self, tenant.into(), tx => tx.record_gap_failure(scope, gap, error_code))
+    }
+
+    /// Deletes the failure record of `gap` in `scope`, or with `None` every
+    /// record of the Scope, so the listing names the gaps again. It returns
+    /// how many it deleted (#39).
+    pub async fn reset_gap_failures(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        gap: Option<&GapKey>,
+    ) -> Result<u64, Error> {
+        single!(self, tenant.into(), tx => tx.reset_gap_failures(scope, gap))
+    }
+
+    /// The failure records of `scope`, in the order of the gap listing.
+    pub async fn read_gap_failures(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+    ) -> Result<Vec<GapFailure>, Error> {
+        single!(self, tenant.into(), tx => tx.read_gap_failures(scope))
+    }
+
     /// One page of the gaps of `scope`, the Scope's rows the caller sees
     /// that `maintain` repairs: at most `limit`, after `after`, or from the
     /// first when it is `None`. See [`Gap`](crate::Gap) for each kind. The order is the
@@ -1048,5 +1220,27 @@ impl Caller<'_> {
         limit: i32,
     ) -> Result<GapPage, Error> {
         single!(self, tenant.into(), tx => tx.list_gaps(scope, after, limit))
+    }
+
+    /// The gaps of the Versions `episode` cites in `scope`: the Edge Versions
+    /// with no Sentence, then the texts of those Versions that have no
+    /// embedding, at most `limit` of each kind. The Pipeline's Sentence and
+    /// embeddings stages repair these, so a backlog elsewhere in the Scope
+    /// costs an `add_episode` call nothing. An Edge stated with no property
+    /// value cites its Episode under `holds`, so it is among them. A Summary
+    /// or a Community is never an Episode's, so the listing holds none. The
+    /// order and the names of the gaps are those of
+    /// [`list_gaps`](Self::list_gaps).
+    ///
+    /// A Scope the caller cannot see fails with [`Error::InvalidWrite`], and
+    /// a `limit` below 1 with [`Error::Database`] and SQLSTATE 22023.
+    pub async fn list_episode_gaps(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        episode: EpisodeId,
+        limit: i32,
+    ) -> Result<Vec<Gap>, Error> {
+        single!(self, tenant.into(), tx => tx.list_episode_gaps(scope, episode, limit))
     }
 }

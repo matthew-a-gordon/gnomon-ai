@@ -78,6 +78,23 @@ pub struct EdgeVersion {
     pub sentence: Option<String>,
 }
 
+/// One Edge Version of a Scope's graph, as a read of the whole Scope returns
+/// it (ADR-0022). It holds what the Pipeline needs to build the graph its
+/// Community detector reads, and the Sentence the Community's Summary is
+/// written from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeEdge {
+    pub version: VersionId,
+    pub edge: EdgeId,
+    pub kind: String,
+    pub source: NodeId,
+    pub target: NodeId,
+    /// When gnomon began to hold this Version as its belief.
+    pub recorded_from: Timestamp,
+    /// `None` until the Pipeline stores it (ADR-0013).
+    pub sentence: Option<String>,
+}
+
 /// Which Edges of a Node a traversal follows.
 ///
 /// An Edge of a symmetric Kind, [`SAME_AS_KIND`](crate::SAME_AS_KIND) or

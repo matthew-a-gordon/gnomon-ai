@@ -520,6 +520,8 @@ const ERASERS: &[&str] = &[
     "gnomon.erase_node(",
     "gnomon.erase_edge(",
     "gnomon.erase_scope(",
+    "gnomon.forget_gap_failure(",
+    "gnomon.request_maintain_after_erasure(",
 ];
 
 /// The tables of history that only Erasure deletes or rewrites. Neither
@@ -539,6 +541,7 @@ const HISTORY_TABLES: &[&str] = &[
 /// `gnomon_writer` (#81).
 const WRITERS: &[&str] = &[
     "gnomon.record_episode(uuid,text,text,timestamp with time zone,integer)",
+    "gnomon.record_episode_with_id(uuid,text,uuid,text,timestamp with time zone,integer)",
     "gnomon.create_node(uuid,text,text)",
     "gnomon.create_edge(uuid,text,text,uuid,uuid)",
     "gnomon.write_node(uuid,uuid,uuid,timestamp with time zone,text,timestamp with time zone,text,jsonb,jsonb)",
@@ -552,12 +555,19 @@ const WRITERS: &[&str] = &[
     "gnomon.retract_episode(uuid,uuid)",
     "gnomon.stage_pending(uuid,uuid,text)",
     "gnomon.claim_stage(uuid,uuid,interval)",
+    "gnomon.schedule_maintain(uuid,interval)",
+    "gnomon.claim_maintain(uuid,interval)",
+    "gnomon.finish_maintain(uuid,text,integer,text,interval,interval)",
+    "gnomon.count_due(uuid)",
     "gnomon.finish_stage(uuid,uuid,text,integer,gnomon.stage_status,text,integer,interval)",
     "gnomon.add_stage_usage(uuid,uuid,text,text,integer,bigint,bigint,numeric)",
     "gnomon.write_summary(uuid,text,uuid,text,timestamp with time zone,uuid[],text[],text[])",
-    "gnomon.write_community(uuid,text,uuid[],uuid[],text,timestamp with time zone,uuid[],text[],text[])",
+    "gnomon.write_community(uuid,text,uuid[],uuid,uuid[],text,timestamp with time zone,uuid[],text[],text[])",
+    "gnomon.end_community(uuid,text,uuid)",
     "gnomon.store_embedding(uuid,text,text,real[])",
     "gnomon.store_sentence(uuid,uuid,text)",
+    "gnomon.record_gap_failure(uuid,text,text,uuid,text,text)",
+    "gnomon.reset_gap_failures(uuid,text,text,uuid,text)",
 ];
 
 /// The read functions and the helpers they call as the caller, which the
@@ -575,12 +585,19 @@ const CALLER_READS: &[&str] = &[
     "gnomon.kind_search(uuid,text)",
     "gnomon.list_citations(uuid,uuid)",
     "gnomon.list_gaps(uuid,text,text,uuid,text,integer)",
+    "gnomon.list_episode_gaps(uuid,text,uuid,integer)",
+    "gnomon.read_gap_failures(uuid,text)",
     "gnomon.list_node_episodes(uuid,uuid)",
     "gnomon.list_statements(uuid,uuid)",
     "gnomon.neighbourhood_edges(uuid,uuid[],timestamp with time zone,timestamp with time zone)",
     "gnomon.period_end(timestamp with time zone,gnomon.time_precision)",
     "gnomon.read_communities(uuid,uuid,timestamp with time zone,timestamp with time zone)",
+    "gnomon.read_scope_communities(uuid,text)",
+    "gnomon.read_scope_edges(uuid,text,timestamp with time zone,timestamp with time zone)",
+    "gnomon.read_scope_summaries(uuid,text,timestamp with time zone,timestamp with time zone)",
+    "gnomon.read_community(uuid,uuid,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_edge(uuid,uuid,timestamp with time zone,timestamp with time zone)",
+    "gnomon.read_edge_version(uuid,uuid)",
     "gnomon.read_episode(uuid,uuid)",
     "gnomon.read_kind(uuid,text)",
     "gnomon.read_node(uuid,uuid,timestamp with time zone,timestamp with time zone)",
@@ -1431,6 +1448,7 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
             &gnomon::NewCommunity {
                 scope: Scope::new("support"),
                 replaces: vec![],
+                inherits: None,
                 members: vec![gnomon::NodeId(n.n1)],
                 content: "a Community".into(),
                 as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
@@ -2241,6 +2259,11 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         .await
         .unwrap();
     single.retract_episode(None, spare).await.unwrap();
+    // A request to run `maintain` (#43).
+    single
+        .schedule_maintain(None, std::time::Duration::from_secs(3600))
+        .await
+        .unwrap();
     // A stage record with usage counts (ADR-0011).
     single
         .write_stages(None, &[gnomon::StageWrite::pending(episode, "graph")])
@@ -2313,6 +2336,7 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
             &gnomon::NewCommunity {
                 scope: Scope::new("support"),
                 replaces: vec![],
+                inherits: None,
                 members: vec![node],
                 content: "Ada, on her own.".into(),
                 as_of_valid: "2024-04-01T00:00:00Z".parse().unwrap(),
@@ -2324,6 +2348,16 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
     // Their embeddings and the others', for Search (`0004_search.sql`). The
     // search texts and token rows are written with each source.
     embed_gaps(&single, None, "support", 8).await;
+    // A failure record of a gap (#39).
+    single
+        .record_gap_failure(
+            None,
+            &Scope::new("support"),
+            &gnomon::GapKey::Summary(node),
+            "model.refused",
+        )
+        .await
+        .unwrap();
     let tables = tenant_tables(&operator).await;
     for expected in [
         "citation",
@@ -5760,6 +5794,7 @@ async fn summarized() -> Summarized {
             &gnomon::NewCommunity {
                 scope: Scope::new("support"),
                 replaces: vec![],
+                inherits: None,
                 members: vec![gnomon::NodeId(g.n.n1)],
                 content: "n1 alone".into(),
                 as_of_valid: at,
@@ -5812,7 +5847,7 @@ async fn no_function_commits_a_summary_or_community_without_a_citation_or_a_comm
     let before = summary_and_community_rows(&n.w.db).await;
     let summary = "select gnomon.write_summary($1, 'support', $2, 'prose', '2024-06-01', $3,
                      null, null)";
-    let community = "select gnomon.write_community($1, 'support', '{}', $2, 'prose',
+    let community = "select gnomon.write_community($1, 'support', '{}', null, $2, 'prose',
                        '2024-06-01', $3, null, null)";
     for role in [USER, WORKER] {
         for (sql, members, episodes, message) in [
@@ -6471,6 +6506,7 @@ async fn derived_world() -> DerivedWorld {
                 &gnomon::NewCommunity {
                     scope: Scope::new(scope.clone()),
                     replaces: vec![],
+                    inherits: None,
                     members: vec![gnomon::NodeId(node)],
                     content: format!("zebra community {scope}"),
                     as_of_valid: at,
