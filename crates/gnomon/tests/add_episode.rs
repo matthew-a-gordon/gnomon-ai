@@ -80,6 +80,8 @@ fn canned(request: &ModelRequest) -> ModelReply {
             { "name": "Acme Ltd", "kind": "company" },
             { "name": "Jo's account", "kind": "account" }
         ] })
+    } else if request.schema["properties"].get("sentences").is_some() {
+        json!({ "sentences": [{ "index": 0, "sentence": "Jo's account owns Acme Ltd" }] })
     } else {
         json!({ "edges": [{ "source": 1, "target": 0, "kind": "owns" }] })
     };
@@ -149,7 +151,7 @@ async fn count(w: &World, table: &str) -> i64 {
 }
 
 fn graph(result: &AddEpisodeResult) -> &StageReport {
-    assert_eq!(result.stages.len(), 1);
+    assert_eq!(result.stages.len(), 2);
     assert_eq!(result.stages[0].stage, "graph");
     &result.stages[0].report
 }
@@ -185,12 +187,12 @@ async fn a_new_episode_becomes_nodes_an_edge_and_a_result_that_lists_them() {
         .stage_records(w.tenant, result.episode)
         .await
         .unwrap();
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].status, StageStatus::Succeeded);
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|r| r.status == StageStatus::Succeeded));
 
     // What the model was told.
     let requests = model.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     let mentions = &requests[0];
     assert!(
         mentions
@@ -251,7 +253,8 @@ async fn a_retry_with_the_same_id_repeats_no_committed_work() {
     let again = pipeline.add_episode(&w.caller(), r).await.unwrap();
 
     assert_eq!(graph(&again), &StageReport::Unchanged);
-    assert_eq!(model.requests().len(), 2, "no second model call");
+    // Mentions, Edges and one batch of Sentences.
+    assert_eq!(model.requests().len(), 3, "no second model call");
     assert_eq!(count(&w, "node").await, 2);
     assert_eq!(count(&w, "edge").await, 1);
 }
@@ -396,8 +399,8 @@ async fn two_concurrent_calls_with_one_id_run_the_stage_once() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!second.is_finished(), "the second call waits for the stage");
 
-    // Let the two steps of the one running stage answer.
-    for _ in 0..2 {
+    // Let the three steps of the two running stages answer.
+    for _ in 0..3 {
         while model.requests().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -408,7 +411,7 @@ async fn two_concurrent_calls_with_one_id_run_the_stage_once() {
     let second = second.await.unwrap().unwrap();
     assert!(matches!(graph(&first), StageReport::Written(_)));
     assert_eq!(graph(&second), &StageReport::Unchanged);
-    assert_eq!(model.requests().len(), 2);
+    assert_eq!(model.requests().len(), 3);
     assert_eq!(count(&w, "node").await, 2);
 }
 
@@ -441,10 +444,14 @@ async fn a_stage_is_claimed_with_a_lease_longer_than_its_deadline_and_holds_no_c
                     .stage_records(tenant, id)
                     .await
                     .expect("a connection is free");
-                let lease = records[0].lease_until.unwrap();
+                let running = records
+                    .iter()
+                    .find(|r| r.status == StageStatus::Running)
+                    .expect("a stage runs during its model call");
+                let lease = running.lease_until.unwrap();
                 let left =
                     lease.as_millisecond() as f64 - jiff::Timestamp::now().as_millisecond() as f64;
-                seen.lock().unwrap().push((records[0].status, left));
+                seen.lock().unwrap().push((running.status, left));
                 Ok(reply)
             })
         })
@@ -559,7 +566,8 @@ async fn a_conflict_in_the_stages_transaction_runs_it_again_with_no_second_model
              grant usage on sequence public.forced_conflicts to public;
              create function public.force_conflict() returns trigger language plpgsql as $$
                begin
-                 if new.status = 'succeeded' and nextval('public.forced_conflicts') <= 2 then
+                 if new.status = 'succeeded' and new.stage = 'graph'
+                    and nextval('public.forced_conflicts') <= 2 then
                    raise exception using errcode = '40P01', message = 'forced deadlock';
                  end if;
                  return new;
@@ -581,7 +589,7 @@ async fn a_conflict_in_the_stages_transaction_runs_it_again_with_no_second_model
         matches!(graph(&result), StageReport::Written(_)),
         "{result:?}"
     );
-    assert_eq!(model.requests().len(), 2, "the reruns made no model call");
+    assert_eq!(model.requests().len(), 3, "the reruns made no model call");
     assert_eq!(model.calls("mentions"), 1);
     assert_eq!(count(&w, "node").await, 2);
     let nextval: i64 = admin

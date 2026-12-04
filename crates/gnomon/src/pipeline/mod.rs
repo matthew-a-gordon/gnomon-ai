@@ -12,8 +12,11 @@
 //!
 //! Stages so far: `graph`, which extracts mentions and Edges and writes
 //! them. Every mention becomes a new Node, because Resolution comes later.
+//! Then `sentences`, which writes the Sentence of each Edge Version that has
+//! none, from the Version as the Store holds it (ADR-0013).
 
 mod graph;
+mod sentences;
 
 use std::time::Duration;
 
@@ -23,14 +26,18 @@ use crate::config::PipelineConfig;
 use crate::model::Models;
 use crate::{
     Caller, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError, StageOutcome,
-    StageRecord, StageStatus, StageWrite, TenantId, WriteStatus,
+    StageRecord, StageStatus, StageWrite, TenantId, VersionId, WriteStatus,
 };
 
 /// The name of the stage that extracts and writes the graph.
 pub const GRAPH_STAGE: &str = "graph";
 
-/// The stages of `add_episode`, in the order they run.
-const STAGES: [&str; 1] = [GRAPH_STAGE];
+/// The name of the stage that writes Sentences.
+pub const SENTENCE_STAGE: &str = "sentences";
+
+/// The stages of `add_episode`, in the order they run. Each stage's commit
+/// writes the pending record of the next.
+const STAGES: [&str; 2] = [GRAPH_STAGE, SENTENCE_STAGE];
 
 /// What the Pipeline tells a model about one Kind.
 ///
@@ -114,6 +121,7 @@ pub struct Pipeline {
     ontology: Ontology,
     instructions: Option<String>,
     timing: Timing,
+    sentence_batch: usize,
 }
 
 /// One Episode to add.
@@ -147,6 +155,10 @@ impl AddEpisode {
     }
 }
 
+/// The Edge Versions one Sentence call covers unless the Pipeline says
+/// otherwise.
+const DEFAULT_SENTENCE_BATCH: usize = 20;
+
 /// What the graph stage wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GraphWrite {
@@ -154,11 +166,20 @@ pub struct GraphWrite {
     pub edges: Vec<(EdgeId, WriteStatus)>,
 }
 
+/// What the Sentence stage wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SentenceWrite {
+    /// The Edge Versions that gained a Sentence in this call.
+    pub versions: Vec<VersionId>,
+}
+
 /// How one stage stands after the call.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StageReport {
     /// This call ran the stage and committed what it lists.
     Written(GraphWrite),
+    /// This call ran the Sentence stage and committed what it lists.
+    Sentences(SentenceWrite),
     /// An earlier call committed the stage, so this call wrote nothing.
     Unchanged,
     /// The stage failed, with the error its record holds.
@@ -186,9 +207,12 @@ pub struct AddEpisodeResult {
 impl AddEpisodeResult {
     /// Whether every stage is committed.
     pub fn is_complete(&self) -> bool {
-        self.stages
-            .iter()
-            .all(|s| matches!(s.report, StageReport::Written(_) | StageReport::Unchanged))
+        self.stages.iter().all(|s| {
+            matches!(
+                s.report,
+                StageReport::Written(_) | StageReport::Sentences(_) | StageReport::Unchanged
+            )
+        })
     }
 }
 
@@ -211,6 +235,7 @@ impl Pipeline {
             ontology,
             instructions: None,
             timing: Timing::default(),
+            sentence_batch: DEFAULT_SENTENCE_BATCH,
         }
     }
 
@@ -222,6 +247,12 @@ impl Pipeline {
 
     pub fn with_timing(mut self, timing: Timing) -> Pipeline {
         self.timing = timing;
+        self
+    }
+
+    /// How many Edge Versions one Sentence call covers.
+    pub fn with_sentence_batch(mut self, size: usize) -> Pipeline {
+        self.sentence_batch = size.max(1);
         self
     }
 
@@ -238,7 +269,7 @@ impl Pipeline {
         request: AddEpisode,
     ) -> Result<AddEpisodeResult, PipelineError> {
         let (episode, tenant) = store_episode(caller, &request).await?;
-        let mut wrote = None;
+        let mut wrote = Vec::new();
         if request.wait {
             wrote = self.run_stages(caller, tenant, episode).await?;
         }
@@ -247,7 +278,13 @@ impl Pipeline {
             .iter()
             .map(|stage| StageResult {
                 stage: (*stage).to_owned(),
-                report: report(records.iter().find(|r| r.stage == *stage), &mut wrote),
+                report: report(
+                    records.iter().find(|r| r.stage == *stage),
+                    wrote
+                        .iter()
+                        .position(|w| w.stage() == *stage)
+                        .map(|i| wrote.remove(i)),
+                ),
             })
             .collect();
         Ok(AddEpisodeResult { episode, stages })
@@ -260,8 +297,8 @@ impl Pipeline {
         caller: &Caller<'_>,
         tenant: TenantId,
         episode: EpisodeId,
-    ) -> Result<Option<GraphWrite>, PipelineError> {
-        let mut wrote = None;
+    ) -> Result<Vec<Written>, PipelineError> {
+        let mut wrote = Vec::new();
         loop {
             let claim = caller
                 .claim_stage(tenant, Some(episode), self.timing.lease())
@@ -283,7 +320,7 @@ impl Pipeline {
             .await;
             let failure = match run {
                 Ok(Ok(write)) => {
-                    wrote = Some(write);
+                    wrote.push(write);
                     continue;
                 }
                 Ok(Err(graph::Failure::ClaimLost)) => continue,
@@ -317,35 +354,65 @@ impl Pipeline {
         tenant: TenantId,
         episode: EpisodeId,
         claim: &StageRecord,
-    ) -> Result<GraphWrite, graph::Failure> {
+    ) -> Result<Written, graph::Failure> {
         match claim.stage.as_str() {
-            GRAPH_STAGE => {
-                graph::run(
-                    graph::Context {
-                        models: &self.models,
-                        ontology: &self.ontology,
-                        instructions: self.instructions.as_deref(),
-                        timing: &self.timing,
-                    },
-                    caller,
-                    tenant,
-                    episode,
-                    claim,
-                )
-                .await
-            }
+            GRAPH_STAGE => graph::run(
+                graph::Context {
+                    models: &self.models,
+                    ontology: &self.ontology,
+                    instructions: self.instructions.as_deref(),
+                    timing: &self.timing,
+                },
+                caller,
+                tenant,
+                episode,
+                claim,
+            )
+            .await
+            .map(Written::Graph),
+            SENTENCE_STAGE => sentences::run(
+                sentences::Context {
+                    models: &self.models,
+                    ontology: &self.ontology,
+                    instructions: self.instructions.as_deref(),
+                    timing: &self.timing,
+                    batch: self.sentence_batch,
+                },
+                caller,
+                tenant,
+                episode,
+                claim,
+            )
+            .await
+            .map(Written::Sentences),
             other => unreachable!("no stage is named {other}"),
         }
     }
 }
 
-fn report(record: Option<&StageRecord>, wrote: &mut Option<GraphWrite>) -> StageReport {
+/// What a stage this call ran committed.
+enum Written {
+    Graph(GraphWrite),
+    Sentences(SentenceWrite),
+}
+
+impl Written {
+    fn stage(&self) -> &'static str {
+        match self {
+            Written::Graph(_) => GRAPH_STAGE,
+            Written::Sentences(_) => SENTENCE_STAGE,
+        }
+    }
+}
+
+fn report(record: Option<&StageRecord>, wrote: Option<Written>) -> StageReport {
     let Some(record) = record else {
         return StageReport::Pending;
     };
     match record.status {
-        StageStatus::Succeeded => match wrote.take() {
-            Some(write) => StageReport::Written(write),
+        StageStatus::Succeeded => match wrote {
+            Some(Written::Graph(write)) => StageReport::Written(write),
+            Some(Written::Sentences(write)) => StageReport::Sentences(write),
             None => StageReport::Unchanged,
         },
         StageStatus::Failed | StageStatus::Retry => match &record.last_error {

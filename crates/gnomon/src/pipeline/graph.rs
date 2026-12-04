@@ -204,7 +204,7 @@ fn quote(content: &str) -> String {
     Value::String(content.to_owned()).to_string()
 }
 
-fn with_deployment(mut instructions: String, deployment: Option<&str>) -> String {
+pub(super) fn with_deployment(mut instructions: String, deployment: Option<&str>) -> String {
     if let Some(extra) = deployment.filter(|s| !s.trim().is_empty()) {
         instructions.push_str("\n\n");
         instructions.push_str(extra.trim());
@@ -458,8 +458,11 @@ async fn write(
             .await?;
         out.edges.push((id, outcome.status));
     }
-    tx.write_stages(&[StageWrite::finish(claim, StageOutcome::Succeeded, vec![])])
-        .await?;
+    tx.write_stages(&[
+        StageWrite::finish(claim, StageOutcome::Succeeded, vec![]),
+        StageWrite::pending(episode, super::SENTENCE_STAGE),
+    ])
+    .await?;
     tx.commit().await?;
     Ok(out)
 }

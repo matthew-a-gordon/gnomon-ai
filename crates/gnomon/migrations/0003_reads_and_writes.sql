@@ -1340,6 +1340,46 @@ create function gnomon.read_edge(
           end
   $$;
 
+-- Reads one Edge Version by its ID, open or closed, as `read_edge` returns
+-- it, for a stage that writes from the Version as the Store holds it. It has
+-- no valid-at instant, so `uncertain` is false. The visibility rule is
+-- `read_edge`'s: a Version of an Edge with an endpoint the caller cannot see
+-- reads as no Version.
+create function gnomon.read_edge_version(p_tenant_id uuid, p_version_id uuid)
+  returns table (
+    id uuid,
+    edge_id uuid,
+    scope text,
+    kind text,
+    source_id uuid,
+    target_id uuid,
+    props jsonb,
+    valid_from timestamptz,
+    valid_from_precision gnomon.time_precision,
+    valid_to timestamptz,
+    valid_to_precision gnomon.time_precision,
+    recorded_from timestamptz,
+    recorded_to timestamptz,
+    merge_rule gnomon.merge_rule,
+    uncertain boolean,
+    sentence text
+  )
+  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select v.id, v.edge_id, v.scope, e.kind, e.source_id, e.target_id, v.props,
+           v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
+           v.recorded_from, v.recorded_to, v.merge_rule,
+           false,
+           s.sentence
+    from gnomon.version v
+    join gnomon.edge e on e.tenant_id = v.tenant_id and e.id = v.edge_id
+    join gnomon.node src on src.tenant_id = e.tenant_id and src.id = e.source_id
+    join gnomon.node tgt on tgt.tenant_id = e.tenant_id and tgt.id = e.target_id
+    left join gnomon.sentence s
+      on s.tenant_id = v.tenant_id and s.scope = v.scope and s.version_id = v.id
+    where v.tenant_id = p_tenant_id and v.id = p_version_id
+  $$;
+
 -- Reads many Nodes As-of one valid-at and one known-at instant, in one
 -- call: for each Node in `p_node_ids` that the caller can see and that held
 -- a Version then, that Version, as `read_node` returns it. The rows come in
