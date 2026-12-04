@@ -456,3 +456,41 @@ fn a_pool_setting_out_of_range_is_refused_and_the_error_says_where() {
         assert!(error.contains("pool"), "{key}: {error}");
     }
 }
+
+/// The queue's timing (#61): `pipeline.stage_deadline`,
+/// `pipeline.lease_margin` and `pipeline.queue_grace`, in seconds. A
+/// serverless consumer sets them so that `run_queue` returns before its
+/// function's time limit.
+#[test]
+fn the_queue_timing_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
+    use std::time::Duration;
+
+    let pipeline = Config::from_value(dict(), env([])).unwrap().pipeline;
+    assert_eq!(pipeline.stage_deadline(), Duration::from_secs(300));
+    assert_eq!(pipeline.lease_margin(), Duration::from_secs(60));
+    assert_eq!(pipeline.queue_grace(), Duration::from_secs(30));
+
+    let from_file = Config::from_toml(
+        &format!("{TOML}\n[pipeline]\nstage_deadline = 20\nlease_margin = 5\nqueue_grace = 0\n"),
+        env([]),
+    )
+    .unwrap()
+    .pipeline;
+    let mut d = dict();
+    d["pipeline"] = json!({"stage_deadline": 20, "lease_margin": 5, "queue_grace": 0});
+    assert_eq!(Config::from_value(d, env([])).unwrap().pipeline, from_file);
+    assert_eq!(from_file.stage_deadline(), Duration::from_secs(20));
+    assert_eq!(from_file.lease_margin(), Duration::from_secs(5));
+    // 0 abandons a running stage at the deadline itself.
+    assert_eq!(from_file.queue_grace(), Duration::ZERO);
+
+    let pipeline = Config::from_value(dict(), env([("GNOMON_PIPELINE__QUEUE_GRACE", "2")]))
+        .unwrap()
+        .pipeline;
+    assert_eq!(pipeline.queue_grace(), Duration::from_secs(2));
+
+    // A stage with no time to run could never finish.
+    let mut d = dict();
+    d["pipeline"] = json!({"stage_deadline": 0});
+    assert!(error_of(d, env([])).contains("pipeline"));
+}

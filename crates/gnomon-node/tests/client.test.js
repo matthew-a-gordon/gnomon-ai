@@ -322,3 +322,159 @@ test('dropping a Promise does not cancel the Rust work', async () => {
     assert.equal(model.counts.mentions, 1, 'the graph stage asked for mentions once')
   })
 })
+
+// The queue, and nothing in the background (#61, ADR-0016).
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// A TCP proxy in front of the database that counts the connections opened
+// through it and the bytes sent each way.
+async function countingProxy(url) {
+  const host = /host=(\S+)/.exec(url)[1]
+  const port = Number(/port=(\d+)/.exec(url)[1])
+  const seen = { connections: 0, bytes: 0 }
+  const sockets = new Set()
+  const server = net.createServer((client) => {
+    seen.connections += 1
+    const upstream = net.connect(port, host)
+    for (const [from, to] of [
+      [client, upstream],
+      [upstream, client],
+    ]) {
+      sockets.add(from)
+      from.on('data', (chunk) => {
+        seen.bytes += chunk.length
+        to.write(chunk)
+      })
+      from.on('close', () => to.destroy())
+      from.on('error', () => to.destroy())
+    }
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const proxied = url.replace(/host=\S+/, 'host=127.0.0.1').replace(/port=\d+/, `port=${server.address().port}`)
+  const close = () => {
+    for (const s of sockets) s.destroy()
+    return new Promise((resolve) => server.close(resolve))
+  }
+  return { url: proxied, seen: () => ({ ...seen }), close }
+}
+
+test('a client and its calls leave nothing running between calls', async () => {
+  const proxy = await countingProxy(needsDatabase())
+  try {
+    await withModel({}, async (model) => {
+      // An idle timeout of 1 second: a reaper or keepalive on a timer would
+      // show within the wait below.
+      const config = { ...model.config(), pool: { idle_timeout: 1 } }
+      const client = new Client(config, { databaseUrl: proxy.url, tls: 'plaintext' })
+      const tenant = crypto.randomUUID()
+      const user = client.asUser(claims(tenant, ['support']))
+      const worker = client.asWorker(tenant, 'support')
+      await sleep(500)
+      assert.deepEqual(proxy.seen(), { connections: 0, bytes: 0 }, 'creating the client sent something')
+
+      const episode = { tenant, scope: 'support', reference_time: '2026-03-01T09:00:00Z' }
+      const added = await user.addEpisode({ ...episode, content: '[Jo] reported a problem.' })
+      await user.addEpisode({ ...episode, content: 'Later.', wait: false })
+      const ran = await worker.runQueue({ tenant })
+      assert.equal(added.complete, true)
+      assert.equal(ran.left_due.stages, 0)
+
+      // After the calls return, nothing reaches the database or the model.
+      const afterCalls = proxy.seen()
+      const requests = model.requests
+      assert.ok(afterCalls.connections >= 1)
+      await sleep(2500)
+      assert.deepEqual(proxy.seen(), afterCalls, 'something ran after the calls returned')
+      assert.equal(model.requests, requests)
+
+      // The next call still works: it replaces the connection that sat idle
+      // past the timeout when it takes it.
+      assert.deepEqual(await worker.countDue({ tenant }), { stages: 0, maintains: 0 })
+    })
+  } finally {
+    await proxy.close()
+  }
+})
+
+// Nothing the binding starts keeps the event loop alive, so a process that
+// made its calls and never closed its client exits on its own.
+test('a process exits on its own once its calls return', async () => {
+  const databaseUrl = needsDatabase()
+  await withModel({}, async (model) => {
+    const script = `
+      const { Client } = require('gnomon-ai')
+      const tenant = require('node:crypto').randomUUID()
+      const client = new Client(JSON.parse(process.env.CONFIG), { databaseUrl: process.env.URL, tls: 'plaintext' })
+      const claims = { sub: tenant, role: 'authenticated', app_metadata: { tenant_id: tenant, scopes: ['support'] } }
+      const episode = { tenant, scope: 'support', reference_time: '2026-03-01T09:00:00Z', content: '[Jo] spoke.' }
+      ;(async () => {
+        await client.asUser(claims).addEpisode({ ...episode, wait: false })
+        const ran = await client.asWorker(tenant, 'support').runQueue({ tenant })
+        if (ran.left_due.stages !== 0) throw new Error(JSON.stringify(ran))
+        process.stdout.write('done\\n')
+      })()
+    `
+    const child = require('node:child_process').spawn(process.execPath, ['-e', script], {
+      env: { ...process.env, CONFIG: JSON.stringify(model.config()), URL: databaseUrl },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    let doneAt
+    child.stdout.on('data', (chunk) => {
+      if (String(chunk).includes('done')) doneAt = Date.now()
+    })
+    const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)))
+    const timeout = sleep(30_000).then(() => 'timeout')
+    const code = await Promise.race([exited, timeout])
+    if (code === 'timeout') child.kill('SIGKILL')
+    assert.equal(code, 0)
+    assert.ok(doneAt, 'the calls did not finish')
+    assert.ok(Date.now() - doneAt < 2000, `the process lived ${Date.now() - doneAt} ms after its calls`)
+  })
+})
+
+// The first model request is never answered, so the stage is still running
+// when the first call's deadline passes. With no grace period it is abandoned
+// there, and its lease of 1 second keeps every worker off it until it ends.
+test('a stage abandoned at the deadline is finished by another worker after its lease', async () => {
+  const databaseUrl = needsDatabase()
+  await withModel({ holdFirst: 1 }, async (model) => {
+    const config = { ...model.config(), pipeline: { stage_deadline: 1, lease_margin: 0, queue_grace: 0 } }
+    const tenant = crypto.randomUUID()
+    const first = new Client(config, { databaseUrl, tls: 'plaintext' })
+    const user = first.asUser(claims(tenant, ['support']))
+    await user.addEpisode({
+      tenant,
+      scope: 'support',
+      content: '[Jo] reported a problem.',
+      reference_time: '2026-03-01T09:00:00Z',
+      wait: false,
+    })
+
+    const started = Date.now()
+    const cut = await first.asWorker(tenant, 'support').runQueue({ tenant, deadline_ms: 300 })
+    assert.ok(Date.now() - started < 900, 'the call outlived its deadline')
+    assert.equal(cut.stopped, 'deadline')
+    assert.deepEqual([cut.stages, cut.abandoned], [0, 1])
+    assert.equal(cut.left_due.stages, 0, 'the lease still holds the stage')
+    await model.disconnected()
+
+    // Another worker, with a pool of its own as another function would have,
+    // finds nothing due until the lease ends, then finishes the stage.
+    const other = new Client(config, { databaseUrl, tls: 'plaintext' }).asWorker(tenant, 'support')
+    assert.equal((await other.runQueue({ tenant })).stages, 0)
+    await sleep(1200)
+    const late = await other.runQueue({ tenant })
+    assert.equal(late.stopped, 'empty')
+    assert.equal(late.failed, 0)
+    assert.ok(late.succeeded >= 1)
+    assert.deepEqual(late.left_due, { stages: 0, maintains: 0 })
+
+    // The abandoned attempt committed nothing, so Jo was written once.
+    const found = await user.search({ tenant, text: 'Jo', weights: { neighbourhood: 0 } })
+    assert.deepEqual(
+      found.results.map((r) => r.hit.of),
+      ['node'],
+    )
+  })
+})
