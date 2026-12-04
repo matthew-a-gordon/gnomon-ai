@@ -19,9 +19,12 @@
 //! Stages so far: `graph`, which extracts mentions, resolves each to an
 //! existing Node or a new one, extracts Edges and writes them. Then
 //! `sentences`, which writes the Sentence of each Edge Version that has
-//! none, from the Version as the Store holds it (ADR-0013).
+//! none, from the Version as the Store holds it (ADR-0013). Then
+//! `embeddings`, which stores a vector for each text of the Scope that has
+//! none, when the Pipeline has an embedder (ADR-0010, #36).
 
 mod contradict;
+mod embeddings;
 mod graph;
 mod properties;
 mod resolve;
@@ -31,12 +34,14 @@ pub mod valid_time;
 
 pub use resolve::ResolutionSettings;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
 
 use crate::config::PipelineConfig;
-use crate::model::Models;
+use crate::embed::Embedder;
+use crate::model::{AttemptBudget, Models};
 use crate::{
     Caller, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError, StageOutcome,
     StageRecord, StageStatus, StageWrite, TenantId, VersionId, WriteStatus,
@@ -48,9 +53,9 @@ pub const GRAPH_STAGE: &str = "graph";
 /// The name of the stage that writes Sentences.
 pub const SENTENCE_STAGE: &str = "sentences";
 
-/// The stages of `add_episode`, in the order they run. Each stage's commit
-/// writes the pending record of the next.
-const STAGES: [&str; 2] = [GRAPH_STAGE, SENTENCE_STAGE];
+/// The name of the stage that stores embeddings. The Pipeline has it only
+/// when it has an embedder.
+pub const EMBEDDING_STAGE: &str = "embeddings";
 
 /// What the Pipeline tells a model about one Kind.
 ///
@@ -163,6 +168,8 @@ pub struct Pipeline {
     max_background: usize,
     timing: Timing,
     sentence_batch: usize,
+    embedder: Option<Arc<dyn Embedder>>,
+    embed_budget: AttemptBudget,
     resolution: ResolutionSettings,
     scope_lock_timeout: Duration,
     allow_source_retractions: bool,
@@ -224,6 +231,14 @@ pub struct SentenceWrite {
     pub versions: Vec<VersionId>,
 }
 
+/// What the embeddings stage wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EmbeddingWrite {
+    /// The hash of each text that gained a vector in this call, as the
+    /// Store's gap listing gives it: SHA-256 of the text, in hex.
+    pub texts: Vec<String>,
+}
+
 /// How one stage stands after the call.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StageReport {
@@ -231,6 +246,8 @@ pub enum StageReport {
     Written(GraphWrite),
     /// This call ran the Sentence stage and committed what it lists.
     Sentences(SentenceWrite),
+    /// This call ran the embeddings stage and committed what it lists.
+    Embeddings(EmbeddingWrite),
     /// An earlier call committed the stage, so this call wrote nothing.
     Unchanged,
     /// The stage failed, with the error its record holds.
@@ -261,7 +278,10 @@ impl AddEpisodeResult {
         self.stages.iter().all(|s| {
             matches!(
                 s.report,
-                StageReport::Written(_) | StageReport::Sentences(_) | StageReport::Unchanged
+                StageReport::Written(_)
+                    | StageReport::Sentences(_)
+                    | StageReport::Embeddings(_)
+                    | StageReport::Unchanged
             )
         })
     }
@@ -297,6 +317,8 @@ impl Pipeline {
             max_background: PipelineConfig::default().max_background_episodes,
             timing: Timing::default(),
             sentence_batch: DEFAULT_SENTENCE_BATCH,
+            embedder: None,
+            embed_budget: AttemptBudget::default(),
             resolution: ResolutionSettings::default(),
             scope_lock_timeout: Duration::from_secs(5),
             allow_source_retractions: true,
@@ -345,6 +367,33 @@ impl Pipeline {
         self
     }
 
+    /// Gives the Pipeline an embedder, so `add_episode` ends with the
+    /// embeddings stage: a vector for each text of the Scope that has none.
+    /// Without one, no stage embeds anything, and Search finds only by text
+    /// until `maintain` runs with one.
+    pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Pipeline {
+        self.embedder = Some(embedder);
+        self
+    }
+
+    /// Sets how often, and after how long, a call to the embedder that fails
+    /// in a way that can pass is sent again. The default is the chat
+    /// models' budget.
+    pub fn with_embed_budget(mut self, budget: AttemptBudget) -> Pipeline {
+        self.embed_budget = budget;
+        self
+    }
+
+    /// The stages this Pipeline runs, in order. Each stage's commit writes
+    /// the pending record of the next.
+    fn stages(&self) -> Vec<&'static str> {
+        let mut stages = vec![GRAPH_STAGE, SENTENCE_STAGE];
+        if self.embedder.is_some() {
+            stages.push(EMBEDDING_STAGE);
+        }
+        stages
+    }
+
     /// Stores the Episode and runs its stages as `caller`.
     ///
     /// A call with an ID that exists resumes at the first unfinished stage.
@@ -367,15 +416,16 @@ impl Pipeline {
                 .await?;
         }
         let records = caller.stage_records(tenant, episode).await?;
-        let stages = STAGES
-            .iter()
+        let stages = self
+            .stages()
+            .into_iter()
             .map(|stage| StageResult {
-                stage: (*stage).to_owned(),
+                stage: stage.to_owned(),
                 report: report(
-                    records.iter().find(|r| r.stage == *stage),
+                    records.iter().find(|r| r.stage == stage),
                     wrote
                         .iter()
-                        .position(|w| w.stage() == *stage)
+                        .position(|w| w.stage() == stage)
                         .map(|i| wrote.remove(i)),
                 ),
             })
@@ -436,6 +486,7 @@ impl Pipeline {
         background: &[EpisodeId],
     ) -> Result<Vec<Written>, PipelineError> {
         let mut wrote = Vec::new();
+        self.queue_embeddings(caller, tenant, episode).await?;
         loop {
             let claim = caller
                 .claim_stage(tenant, Some(episode), self.timing.lease())
@@ -503,6 +554,30 @@ impl Pipeline {
         }
     }
 
+    /// Writes the pending embeddings record of an Episode whose Sentence
+    /// stage committed before this Pipeline had an embedder, so such an
+    /// Episode gets its embeddings from this call.
+    async fn queue_embeddings(
+        &self,
+        caller: &Caller<'_>,
+        tenant: TenantId,
+        episode: EpisodeId,
+    ) -> Result<(), Error> {
+        if self.embedder.is_none() {
+            return Ok(());
+        }
+        let records = caller.stage_records(tenant, episode).await?;
+        let sentences_done = records
+            .iter()
+            .any(|r| r.stage == SENTENCE_STAGE && r.status == StageStatus::Succeeded);
+        if sentences_done && records.iter().all(|r| r.stage != EMBEDDING_STAGE) {
+            caller
+                .write_stages(tenant, &[StageWrite::pending(episode, EMBEDDING_STAGE)])
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn run_stage(
         &self,
         caller: &Caller<'_>,
@@ -539,6 +614,7 @@ impl Pipeline {
                     instructions: self.instructions.as_deref(),
                     timing: &self.timing,
                     batch: self.sentence_batch,
+                    then: self.embedder.is_some().then_some(EMBEDDING_STAGE),
                 },
                 caller,
                 tenant,
@@ -547,6 +623,26 @@ impl Pipeline {
             )
             .await
             .map(Written::Sentences),
+            EMBEDDING_STAGE => {
+                let embedder = self
+                    .embedder
+                    .as_deref()
+                    .expect("only a Pipeline with an embedder queues the stage");
+                embeddings::run(
+                    embeddings::Context {
+                        models,
+                        embedder,
+                        timing: &self.timing,
+                        budget: self.embed_budget,
+                    },
+                    caller,
+                    tenant,
+                    episode,
+                    claim,
+                )
+                .await
+                .map(Written::Embeddings)
+            }
             other => unreachable!("no stage is named {other}"),
         }
     }
@@ -556,6 +652,7 @@ impl Pipeline {
 enum Written {
     Graph(GraphWrite),
     Sentences(SentenceWrite),
+    Embeddings(EmbeddingWrite),
 }
 
 impl Written {
@@ -563,6 +660,7 @@ impl Written {
         match self {
             Written::Graph(_) => GRAPH_STAGE,
             Written::Sentences(_) => SENTENCE_STAGE,
+            Written::Embeddings(_) => EMBEDDING_STAGE,
         }
     }
 }
@@ -575,6 +673,7 @@ fn report(record: Option<&StageRecord>, wrote: Option<Written>) -> StageReport {
         StageStatus::Succeeded => match wrote {
             Some(Written::Graph(write)) => StageReport::Written(write),
             Some(Written::Sentences(write)) => StageReport::Sentences(write),
+            Some(Written::Embeddings(write)) => StageReport::Embeddings(write),
             None => StageReport::Unchanged,
         },
         StageStatus::Failed | StageStatus::Retry => match &record.last_error {

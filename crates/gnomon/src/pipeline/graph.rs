@@ -21,6 +21,7 @@ use super::resolve::{self, ResolutionSettings, Resolved};
 use super::usage::{self, Metered};
 use super::valid_time::{self, StatedBound};
 use super::{GraphWrite, Ontology, Timing};
+use crate::embed::EmbedError;
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
     AsOf, Caller, DIFFERENT_FROM_KIND, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId,
@@ -45,12 +46,16 @@ pub(super) struct Context<'a> {
 #[derive(Debug)]
 pub(super) enum Failure {
     Model(ModelError),
+    Embed(EmbedError),
     Store(Error),
     /// A Kind the Ontology names is not registered, or is of the wrong sort.
     Ontology,
     Deadline,
     /// Another call took the stage record, so this call commits nothing.
     ClaimLost,
+    /// A text the embeddings stage listed is gone from the Store, so the
+    /// stage lists again.
+    Stale,
 }
 
 impl Failure {
@@ -68,6 +73,14 @@ impl Failure {
             Failure::Model(ModelError::UnexpectedResponse(_)) => {
                 ("model.unexpected_response", None, false)
             }
+            Failure::Embed(EmbedError::Network { .. }) => ("embedder.network", None, false),
+            Failure::Embed(EmbedError::Status { status, .. }) => {
+                ("embedder.status", Some(i32::from(*status)), false)
+            }
+            Failure::Embed(EmbedError::UnexpectedResponse(_)) => {
+                ("embedder.unexpected_response", None, false)
+            }
+            Failure::Stale => ("embedding.stale", None, false),
             Failure::Store(Error::Conflict(_)) => ("store.conflict", None, false),
             Failure::Store(Error::Unavailable { .. }) => ("store.unavailable", None, false),
             Failure::Store(Error::Forbidden(_)) => ("store.forbidden", None, true),
@@ -84,6 +97,12 @@ impl Failure {
             },
             permanent,
         )
+    }
+}
+
+impl From<EmbedError> for Failure {
+    fn from(e: EmbedError) -> Self {
+        Failure::Embed(e)
     }
 }
 

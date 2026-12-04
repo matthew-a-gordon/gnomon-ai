@@ -1,0 +1,11 @@
+{
+  "id": "gen-embed-1",
+  "object": "list",
+  "model": "openai/text-embedding-3-small",
+  "provider": "OpenAI",
+  "data": [
+    {"object": "embedding", "index": 0, "embedding": [0.0625, 0.75, -1.0]},
+    {"object": "embedding", "index": 1, "embedding": [0.5, -0.25, 0.125]}
+  ],
+  "usage": {"prompt_tokens": 9, "total_tokens": 9, "cost": 0.000002}
+}
