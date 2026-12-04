@@ -169,18 +169,19 @@ fn start(bound: Bound) -> Option<Timestamp> {
 }
 
 fn disagreement(episode: EpisodeId, side: &str, reason: &str, stated: &StatedBound) {
-    // The value is the model's text, so it is cut short.
-    let value: String = stated
-        .value
-        .iter()
-        .flat_map(|v| v.chars())
-        .take(40)
-        .collect();
+    // Both fields come from the model, which read the Episode, so the log
+    // holds neither: the precision only if it is a known one, and the
+    // value's length.
+    let precision = match stated.precision.as_str() {
+        known @ ("unknown" | "year" | "month" | "day" | "instant") => known,
+        _ => "other",
+    };
+    let value_length = stated.value.as_deref().map_or(0, |v| v.chars().count());
     tracing::warn!(
         episode = %episode,
         bound = side,
-        precision = %stated.precision,
-        value = %value,
+        precision,
+        value_length,
         reason,
         "a Valid-time bound disagrees with its precision, so it is stored as unknown"
     );

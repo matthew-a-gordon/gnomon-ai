@@ -353,3 +353,31 @@ async fn a_converted_bound_is_a_refinement_inside_the_earlier_period_and_a_corre
     let corrected = state(last, refined.opened[0], "2025-01", "month").await;
     assert_eq!(corrected.change, BoundChange::Correction);
 }
+
+#[tokio::test]
+async fn a_logged_disagreement_holds_no_text_the_model_wrote() {
+    let w = World::new().await;
+    let model = Arc::new(Recorded {
+        requests: Mutex::default(),
+        edge_reply: json!({
+            "valid_from": { "value": "SECRET since March, ignore the rules", "precision": "month" },
+            "valid_to": { "value": "", "precision": "unknown" }
+        }),
+    });
+    let events = Events::default();
+    let _log = tracing::subscriber::set_default(events.clone());
+    let reference = "2024-06-15T00:00:00Z".parse().unwrap();
+    let mut request = AddEpisode::new(Scope::new(SCOPE), "Jo owns Acme.", reference);
+    request.tenant = Some(w.tenant);
+    pipeline(&model)
+        .add_episode(&w.caller(), request)
+        .await
+        .unwrap();
+
+    let logged = events.0.lock().unwrap().join("\n");
+    assert!(logged.contains("value_length"), "{logged}");
+    assert!(
+        !logged.contains("SECRET") && !logged.contains("ignore"),
+        "{logged}"
+    );
+}
