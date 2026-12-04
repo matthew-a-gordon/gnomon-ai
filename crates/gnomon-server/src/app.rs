@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
+use gnomon::Store;
 use gnomon::api::ApiError;
 use gnomon::auth::{Verified, Verifier};
 use gnomon::config::{Config, ConfigError, McpConfig, WorkerConfig};
 use gnomon::pipeline::{Ontology, Pipeline};
-use gnomon::{ConnectOptions, Store};
 
 use crate::limits::{Identity, RateLimiter, Unlimited, Verdict};
 
@@ -31,6 +31,10 @@ pub enum StartError {
     NoDatabase,
     #[error("the database settings are not valid: {0}")]
     Database(#[from] gnomon::Error),
+    /// The startup check (`Store::check`) failed: the database could not be
+    /// reached, or its schema is not the one this build expects.
+    #[error("the startup check of the database failed: {0}")]
+    Check(gnomon::Error),
     #[error("the server cannot listen on {address}: {source}")]
     Listen {
         address: std::net::SocketAddr,
@@ -87,6 +91,13 @@ impl App {
         }
     }
 
+    /// Connects and checks the database's schema version and embedding
+    /// dimension (`Store::check`). `gnomon serve` calls it before it
+    /// listens, so a database it cannot use stops it at start.
+    pub async fn check(&self) -> Result<(), StartError> {
+        self.store.check().await.map_err(StartError::Check)
+    }
+
     /// The verifier of every request's token.
     pub fn verifier(&self) -> &Verifier {
         &self.verifier
@@ -100,7 +111,10 @@ impl App {
         database_url: &str,
         env: impl Fn(&str) -> Option<String> + Copy,
     ) -> Result<App, StartError> {
-        let options = ConnectOptions::default().tls(config.server.database_tls.tls());
+        let options = config
+            .pool
+            .server_options()
+            .tls(config.server.database_tls.tls());
         let store = Store::connect(database_url, &options).await?;
         let verifier = Verifier::with_env(&config.issuers, env)?;
         Ok(App::new(store, pipeline(config, env)?, verifier)
