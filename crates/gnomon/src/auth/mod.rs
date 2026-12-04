@@ -164,6 +164,15 @@ impl Verified {
         let Some(named) = named else {
             return Ok(());
         };
+        match self.tenant() {
+            Some(claimed) if claimed == named => Ok(()),
+            _ => Err(AuthError::TenantMismatch),
+        }
+    }
+
+    /// The Tenant at the issuer's `tenant_claim` path, or `None` when the
+    /// token has no claim there or it is not a UUID.
+    pub fn tenant(&self) -> Option<TenantId> {
         let mut at = None;
         for (i, key) in self.tenant_claim.split('.').enumerate() {
             at = if i == 0 {
@@ -172,10 +181,9 @@ impl Verified {
                 at.and_then(|v: &Value| v.get(key))
             };
         }
-        match at.and_then(Value::as_str).map(str::parse::<Uuid>) {
-            Some(Ok(claimed)) if claimed == named.0 => Ok(()),
-            _ => Err(AuthError::TenantMismatch),
-        }
+        at.and_then(Value::as_str)
+            .and_then(|t| t.parse::<Uuid>().ok())
+            .map(TenantId)
     }
 }
 
