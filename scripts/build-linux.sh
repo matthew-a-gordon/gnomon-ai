@@ -64,6 +64,6 @@ mkdir -p dist
 docker run --rm \
   -v "$PWD:/src" -w /src \
   -v gnomon-cargo-registry:/usr/local/cargo/registry \
-  -e CARGO_PROFILE_RELEASE_DEBUG=0 \
+  -e CARGO_PROFILE_RELEASE_DEBUG=0 -e CARGO_PROFILE_RELEASE_STRIP=symbols \
   "$image" sh -euc "$build && chown -R $(id -u):$(id -g) dist target"
 ls -l dist
