@@ -44,6 +44,32 @@ pub fn operations() -> Vec<&'static str> {
     api::OPERATIONS.to_vec()
 }
 
+/// The release this build belongs to, which the npm packages share (#69).
+#[napi]
+pub fn version() -> &'static str {
+    gnomon::VERSION
+}
+
+/// The range of `gnomon.schema_version` a build runs against.
+#[napi(object)]
+pub struct SchemaVersions {
+    /// The oldest version, included.
+    pub oldest: i32,
+    /// The newest version, included.
+    pub newest: i32,
+}
+
+/// The oldest and newest `gnomon.schema_version` this build runs against.
+/// A database outside them fails each call with `schema_version`.
+#[napi]
+pub fn schema_versions() -> SchemaVersions {
+    let range = &gnomon::migrations::ACCEPTED_SCHEMA_VERSIONS;
+    SchemaVersions {
+        oldest: *range.start(),
+        newest: *range.end(),
+    }
+}
+
 /// An error a JS caller gets as a `GnomonError`: `index.js` rethrows a
 /// native error whose `code` is a stable code as one.
 fn gnomon_error(error: &ApiError) -> Error<String> {

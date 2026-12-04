@@ -3,7 +3,7 @@
 //! gnomon never applies DDL itself. A consumer copies the files in
 //! `crates/gnomon/migrations` into its own migration chain, and its tooling
 //! applies them in order, each in one transaction. The Store refuses to run
-//! against any schema version but [`SCHEMA_VERSION`].
+//! against a schema version outside [`ACCEPTED_SCHEMA_VERSIONS`].
 
 /// One migration file. Once released, it never changes.
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +52,16 @@ pub const MIGRATIONS: &[Migration] = &[
 
 /// The schema version this build of the Store expects: the last file's.
 pub const SCHEMA_VERSION: i32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
+
+/// The `gnomon.schema_version` values this build runs against, oldest to
+/// newest. Every release embeds it (#69): the server prints it with
+/// `gnomon --version`, and the bindings expose it.
+///
+/// It holds one version. A build reads every object the last migration file
+/// defines, so it cannot run on a chain that stops earlier, and it cannot
+/// know what a later file changes. A release whose code runs on an earlier
+/// chain too would lower the start.
+pub const ACCEPTED_SCHEMA_VERSIONS: std::ops::RangeInclusive<i32> = SCHEMA_VERSION..=SCHEMA_VERSION;
 
 /// The width of every embedding the Store keeps, as
 /// `gnomon.embedding_dimension()` states it.
