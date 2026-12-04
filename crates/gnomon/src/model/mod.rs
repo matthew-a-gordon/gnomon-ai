@@ -6,7 +6,7 @@
 
 mod anthropic;
 mod call;
-mod http;
+pub(crate) mod http;
 mod openai;
 mod recorded;
 mod schema;
