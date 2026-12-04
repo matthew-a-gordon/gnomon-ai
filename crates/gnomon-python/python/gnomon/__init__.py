@@ -22,6 +22,7 @@ from .errors import (
     TenantMismatchError,
     TenantRequiredError,
     TooMuchBackgroundError,
+    UnauthenticatedError,
     UnavailableError,
 )
 
@@ -48,5 +49,6 @@ __all__ = [
     "TenantMismatchError",
     "TenantRequiredError",
     "TooMuchBackgroundError",
+    "UnauthenticatedError",
     "UnavailableError",
 ]
