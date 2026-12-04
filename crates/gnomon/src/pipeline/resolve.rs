@@ -20,7 +20,8 @@ use super::graph::{Context, Failure, Mention, with_deployment};
 use crate::model::{Call, ChatRequest};
 use crate::resolution::Mention as Query;
 use crate::{
-    AsOf, Caller, DIFFERENT_FROM_KIND, Direction, NodeId, NodeVersion, Scope, TenantId, Traversal,
+    AsOf, Caller, DIFFERENT_FROM_KIND, Direction, NodeId, NodeVersion, Scope, TenantId,
+    Transaction, Traversal,
 };
 
 /// How Resolution proposes and records.
@@ -65,7 +66,7 @@ impl Resolved {
     }
 }
 
-struct Candidate {
+pub(super) struct Candidate {
     node: NodeId,
     kind: String,
     name: String,
@@ -94,6 +95,139 @@ enum Decision {
     Unsure,
 }
 
+/// What Resolution decided, and which Nodes each decision was made without
+/// seeing.
+pub(super) struct Resolution {
+    pub resolved: Vec<Resolved>,
+    /// For each mention, the Nodes the lookup offered as candidates when it
+    /// was decided. A Node outside the set is a match the decision never
+    /// saw.
+    seen: Vec<HashSet<NodeId>>,
+}
+
+/// What one lookup of a mention found.
+enum Lookup {
+    Done(Resolved),
+    /// Candidates that need the model's judgement.
+    Judge(Vec<Candidate>),
+}
+
+struct Found {
+    lookup: Lookup,
+    seen: HashSet<NodeId>,
+}
+
+/// Looks up one mention in the Store. It makes no model call.
+async fn look_up(
+    tx: &mut Transaction,
+    settings: &ResolutionSettings,
+    scope: &Scope,
+    as_of: AsOf,
+    m: &Mention,
+    ancestors: &mut HashMap<String, Vec<String>>,
+) -> Result<Found, Failure> {
+    let found = tx.resolve(&Query::text(&m.name), 20).await?;
+    let found: Vec<_> = found.into_iter().filter(|c| c.scope == *scope).collect();
+    let ids: Vec<NodeId> = found.iter().map(|c| c.node).collect();
+    if ids.is_empty() {
+        return Ok(Found {
+            lookup: Lookup::Done(Resolved::new_node()),
+            seen: HashSet::new(),
+        });
+    }
+    let versions: HashMap<NodeId, NodeVersion> = tx
+        .read_nodes(&ids, as_of)
+        .await?
+        .into_iter()
+        .map(|v| (v.node, v))
+        .collect();
+    let mut candidates = Vec::new();
+    for c in &found {
+        let Some(v) = versions.get(&c.node) else {
+            continue;
+        };
+        if !ancestors.contains_key(&v.kind) {
+            let kind = tx.read_kind(&v.kind).await?;
+            ancestors.insert(
+                v.kind.clone(),
+                kind.map(|k| k.ancestors).unwrap_or_default(),
+            );
+        }
+        if v.kind != m.kind && !ancestors[&v.kind].contains(&m.kind) {
+            continue;
+        }
+        candidates.push(Candidate {
+            node: c.node,
+            kind: v.kind.clone(),
+            name: text(v.values.get("name")).unwrap_or_default(),
+            aliases: strings(v.values.get("aliases")),
+            summary: None,
+            score: c.score,
+        });
+    }
+    let seen: HashSet<NodeId> = candidates.iter().map(|c| c.node).collect();
+    let exact: Vec<&Candidate> = candidates
+        .iter()
+        .filter(|c| same_text(&c.name, &m.name) || c.aliases.iter().any(|a| same_text(a, &m.name)))
+        .collect();
+    if let [only] = exact.as_slice() {
+        return Ok(Found {
+            lookup: Lookup::Done(Resolved::Existing {
+                node: only.node,
+                alias: None,
+            }),
+            seen,
+        });
+    }
+    // A pair already recorded `different_from` is not proposed twice: of two
+    // such candidates the mention is closer to the better ranked one.
+    let mut kept: Vec<Candidate> = Vec::new();
+    let mut distinct: HashSet<NodeId> = HashSet::new();
+    for c in candidates {
+        if distinct.contains(&c.node) {
+            continue;
+        }
+        let steps = tx
+            .traverse(
+                c.node,
+                as_of,
+                &Traversal {
+                    direction: Direction::Both,
+                    kinds: vec![DIFFERENT_FROM_KIND.to_owned()],
+                },
+            )
+            .await?;
+        distinct.extend(steps.into_iter().map(|s| s.neighbour));
+        kept.push(c);
+        if kept.len() == settings.candidates {
+            break;
+        }
+    }
+    if kept.is_empty() {
+        return Ok(Found {
+            lookup: Lookup::Done(Resolved::new_node()),
+            seen,
+        });
+    }
+    for c in &mut kept {
+        let summaries = tx.read_summaries(c.node, as_of).await?;
+        c.summary = summaries.first().map(|s| {
+            s.content
+                .chars()
+                .take(settings.summary_opening)
+                .collect::<String>()
+        });
+    }
+    Ok(Found {
+        lookup: Lookup::Judge(kept),
+        seen,
+    })
+}
+
+/// Resolves every mention: exact matches from the Store, the rest by one
+/// batched judgement. The reads run in one transaction that is rolled back
+/// before the model is called. The result is a first answer: the write
+/// repeats the lookup under the Scope's lock ([`recheck`]).
 pub(super) async fn resolve(
     cx: &Context<'_>,
     caller: &Caller<'_>,
@@ -102,112 +236,102 @@ pub(super) async fn resolve(
     as_of: AsOf,
     mentions: &[Mention],
     quoted: &str,
-) -> Result<Vec<Resolved>, Failure> {
-    let settings = cx.resolution;
+) -> Result<Resolution, Failure> {
     let mut resolved: Vec<Option<Resolved>> = vec![None; mentions.len()];
+    let mut seen: Vec<HashSet<NodeId>> = vec![HashSet::new(); mentions.len()];
     let mut pending: Vec<(usize, Vec<Candidate>)> = Vec::new();
     {
         let mut tx = caller.transaction(tenant).await?;
-        let mut ancestors: HashMap<String, Vec<String>> = HashMap::new();
+        let mut ancestors = HashMap::new();
         for (i, m) in mentions.iter().enumerate() {
-            let found = tx.resolve(&Query::text(&m.name), 20).await?;
-            let found: Vec<_> = found.into_iter().filter(|c| c.scope == *scope).collect();
-            let ids: Vec<NodeId> = found.iter().map(|c| c.node).collect();
-            if ids.is_empty() {
-                resolved[i] = Some(Resolved::new_node());
-                continue;
+            let found = look_up(&mut tx, cx.resolution, scope, as_of, m, &mut ancestors).await?;
+            seen[i] = found.seen;
+            match found.lookup {
+                Lookup::Done(r) => resolved[i] = Some(r),
+                Lookup::Judge(candidates) => pending.push((i, candidates)),
             }
-            let versions: HashMap<NodeId, NodeVersion> = tx
-                .read_nodes(&ids, as_of)
-                .await?
-                .into_iter()
-                .map(|v| (v.node, v))
-                .collect();
-            let mut candidates = Vec::new();
-            for c in &found {
-                let Some(v) = versions.get(&c.node) else {
-                    continue;
-                };
-                if !ancestors.contains_key(&v.kind) {
-                    let kind = tx.read_kind(&v.kind).await?;
-                    ancestors.insert(
-                        v.kind.clone(),
-                        kind.map(|k| k.ancestors).unwrap_or_default(),
-                    );
-                }
-                if v.kind != m.kind && !ancestors[&v.kind].contains(&m.kind) {
-                    continue;
-                }
-                candidates.push(Candidate {
-                    node: c.node,
-                    kind: v.kind.clone(),
-                    name: text(v.values.get("name")).unwrap_or_default(),
-                    aliases: strings(v.values.get("aliases")),
-                    summary: None,
-                    score: c.score,
-                });
-            }
-            let exact: Vec<&Candidate> = candidates
-                .iter()
-                .filter(|c| {
-                    same_text(&c.name, &m.name) || c.aliases.iter().any(|a| same_text(a, &m.name))
-                })
-                .collect();
-            if let [only] = exact.as_slice() {
-                resolved[i] = Some(Resolved::Existing {
-                    node: only.node,
-                    alias: None,
-                });
-                continue;
-            }
-            // A pair already recorded `different_from` is not proposed
-            // twice: of two such candidates the mention is closer to the
-            // better ranked one.
-            let mut kept: Vec<Candidate> = Vec::new();
-            let mut distinct: HashSet<NodeId> = HashSet::new();
-            for c in candidates {
-                if distinct.contains(&c.node) {
-                    continue;
-                }
-                let steps = tx
-                    .traverse(
-                        c.node,
-                        as_of,
-                        &Traversal {
-                            direction: Direction::Both,
-                            kinds: vec![DIFFERENT_FROM_KIND.to_owned()],
-                        },
-                    )
-                    .await?;
-                distinct.extend(steps.into_iter().map(|s| s.neighbour));
-                kept.push(c);
-                if kept.len() == settings.candidates {
-                    break;
-                }
-            }
-            if kept.is_empty() {
-                resolved[i] = Some(Resolved::new_node());
-                continue;
-            }
-            for c in &mut kept {
-                let summaries = tx.read_summaries(c.node, as_of).await?;
-                c.summary = summaries.first().map(|s| {
-                    s.content
-                        .chars()
-                        .take(settings.summary_opening)
-                        .collect::<String>()
-                });
-            }
-            pending.push((i, kept));
         }
         tx.rollback().await?;
     }
-
     if !pending.is_empty() {
-        let judged = judge(cx, mentions, &pending, quoted).await?;
-        for (i, candidates) in &pending {
+        for (i, r) in judge_all(cx, mentions, &pending, quoted).await? {
+            resolved[i] = Some(r);
+        }
+    }
+    Ok(Resolution {
+        resolved: resolved
+            .into_iter()
+            .map(|r| r.expect("every mention is resolved"))
+            .collect(),
+        seen,
+    })
+}
+
+/// Repeats the lookup for each mention that resolved to a new Node, in the
+/// transaction that holds the Scope's lock. A mention that now matches one
+/// Node exactly resolves to it. A mention whose lookup offers a Node the
+/// first decision never saw is returned with its candidates, to go back
+/// through the judgement. This makes no model call.
+pub(super) async fn recheck(
+    cx: &Context<'_>,
+    tx: &mut Transaction,
+    scope: &Scope,
+    as_of: AsOf,
+    mentions: &[Mention],
+    resolution: &mut Resolution,
+) -> Result<Vec<(usize, Vec<Candidate>)>, Failure> {
+    let mut again = Vec::new();
+    let mut ancestors = HashMap::new();
+    for (i, m) in mentions.iter().enumerate() {
+        if !matches!(resolution.resolved[i], Resolved::New { .. }) {
+            continue;
+        }
+        let found = look_up(tx, cx.resolution, scope, as_of, m, &mut ancestors).await?;
+        match found.lookup {
+            Lookup::Done(Resolved::Existing { node, alias }) => {
+                resolution.resolved[i] = Resolved::Existing { node, alias };
+            }
+            Lookup::Done(Resolved::New { .. }) => {}
+            Lookup::Judge(candidates) => {
+                if found.seen.iter().any(|n| !resolution.seen[i].contains(n)) {
+                    again.push((i, candidates));
+                }
+            }
+        }
+    }
+    Ok(again)
+}
+
+/// Judges the mentions [`recheck`] returned, and records what was seen.
+pub(super) async fn rejudge(
+    cx: &Context<'_>,
+    mentions: &[Mention],
+    pending: &[(usize, Vec<Candidate>)],
+    quoted: &str,
+    resolution: &mut Resolution,
+) -> Result<(), Failure> {
+    for (i, r) in judge_all(cx, mentions, pending, quoted).await? {
+        resolution.resolved[i] = r;
+    }
+    for (i, candidates) in pending {
+        resolution.seen[*i].extend(candidates.iter().map(|c| c.node));
+    }
+    Ok(())
+}
+
+async fn judge_all(
+    cx: &Context<'_>,
+    mentions: &[Mention],
+    pending: &[(usize, Vec<Candidate>)],
+    quoted: &str,
+) -> Result<Vec<(usize, Resolved)>, Failure> {
+    let settings = cx.resolution;
+    let judged = judge(cx, mentions, pending, quoted).await?;
+    Ok(pending
+        .iter()
+        .map(|(i, candidates)| {
             let verdict = judged.iter().find(|j| j.mention == *i);
-            resolved[*i] = Some(match verdict {
+            let r = match verdict {
                 Some(j) if j.decision == Decision::Same && j.candidate < candidates.len() => {
                     Resolved::Existing {
                         node: candidates[j.candidate].node,
@@ -223,12 +347,9 @@ pub(super) async fn resolve(
                 },
                 // Doubt, a missing answer and a bad index make a new Node.
                 _ => Resolved::new_node(),
-            });
-        }
-    }
-    Ok(resolved
-        .into_iter()
-        .map(|r| r.expect("every mention is resolved"))
+            };
+            (*i, r)
+        })
         .collect())
 }
 

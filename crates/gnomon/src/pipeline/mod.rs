@@ -124,8 +124,35 @@ impl Timing {
     }
 }
 
+/// How long graph writes waited for a Scope's lock since the Pipeline was
+/// built (#32). A wait that timed out counts too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScopeLockWaits {
+    pub waits: u64,
+    pub total: Duration,
+    pub longest: Duration,
+}
+
+#[derive(Default)]
+pub(crate) struct LockStats {
+    waits: std::sync::atomic::AtomicU64,
+    total_micros: std::sync::atomic::AtomicU64,
+    longest_micros: std::sync::atomic::AtomicU64,
+}
+
+impl LockStats {
+    pub(crate) fn record(&self, wait: Duration) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let micros = u64::try_from(wait.as_micros()).unwrap_or(u64::MAX);
+        self.waits.fetch_add(1, Relaxed);
+        self.total_micros.fetch_add(micros, Relaxed);
+        self.longest_micros.fetch_max(micros, Relaxed);
+    }
+}
+
 /// The Pipeline of one deployment.
 pub struct Pipeline {
+    lock_stats: LockStats,
     models: Models,
     ontology: Ontology,
     instructions: Option<String>,
@@ -133,6 +160,7 @@ pub struct Pipeline {
     timing: Timing,
     sentence_batch: usize,
     resolution: ResolutionSettings,
+    scope_lock_timeout: Duration,
 }
 
 /// One Episode to add.
@@ -257,6 +285,7 @@ pub enum PipelineError {
 impl Pipeline {
     pub fn new(models: Models, ontology: Ontology) -> Pipeline {
         Pipeline {
+            lock_stats: LockStats::default(),
             models,
             ontology,
             instructions: None,
@@ -264,6 +293,7 @@ impl Pipeline {
             timing: Timing::default(),
             sentence_batch: DEFAULT_SENTENCE_BATCH,
             resolution: ResolutionSettings::default(),
+            scope_lock_timeout: Duration::from_secs(5),
         }
     }
 
@@ -278,6 +308,23 @@ impl Pipeline {
     pub fn with_resolution(mut self, settings: ResolutionSettings) -> Pipeline {
         self.resolution = settings;
         self
+    }
+
+    /// Sets how long a graph write waits for its Scope's lock before it
+    /// rolls back and runs again (#32). The default is 5 seconds.
+    pub fn with_scope_lock_timeout(mut self, wait: Duration) -> Pipeline {
+        self.scope_lock_timeout = wait;
+        self
+    }
+
+    /// How long graph writes have waited for a Scope's lock.
+    pub fn scope_lock_waits(&self) -> ScopeLockWaits {
+        use std::sync::atomic::Ordering::Relaxed;
+        ScopeLockWaits {
+            waits: self.lock_stats.waits.load(Relaxed),
+            total: Duration::from_micros(self.lock_stats.total_micros.load(Relaxed)),
+            longest: Duration::from_micros(self.lock_stats.longest_micros.load(Relaxed)),
+        }
     }
 
     pub fn with_timing(mut self, timing: Timing) -> Pipeline {
@@ -466,6 +513,8 @@ impl Pipeline {
                     instructions: self.instructions.as_deref(),
                     timing: &self.timing,
                     resolution: &self.resolution,
+                    scope_lock_timeout: self.scope_lock_timeout,
+                    lock_stats: &self.lock_stats,
                 },
                 caller,
                 tenant,

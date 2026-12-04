@@ -1991,3 +1991,61 @@ fn gap(r: &Row) -> Gap {
         other => unreachable!("gnomon.list_gaps returns no {other} gaps"),
     }
 }
+
+/// Locks that serialise a read-decide-write section.
+impl Transaction {
+    /// Takes the Scope's advisory lock for the rest of the transaction, and
+    /// waits at most `wait` for it (#32, #23).
+    ///
+    /// The Pipeline takes it before the lookup that decides whether a
+    /// mention names a new Node, so two Episodes in one Scope that mention
+    /// the same new name cannot both decide it is new. A write that takes it
+    /// takes it first, before any Node lock, so it adds no order to the Node
+    /// locks of ADR-0007. Erasure does not take it, and a write inside the
+    /// lock queues behind an Erasure on the Node locks like any write.
+    ///
+    /// Returns how long the wait took.
+    ///
+    /// A wait that ends without the lock fails with [`Error::Conflict`]
+    /// (SQLSTATE 55P03). The transaction is rolled back, and its holder runs
+    /// it again from the start.
+    pub async fn lock_scope(&mut self, scope: &Scope, wait: Duration) -> Result<Duration, Error> {
+        let call = self.call();
+        let previous: String = self
+            .query("select pg_catalog.current_setting('lock_timeout')", &[])
+            .await?[0]
+            .get(0);
+        let millis = i64::try_from(wait.as_millis().max(1)).unwrap_or(i64::MAX);
+        let limit = format!("{millis}ms");
+        self.query(
+            "select pg_catalog.set_config('lock_timeout', $1, true)",
+            &[(&limit, Type::TEXT)],
+        )
+        .await?;
+        let key = format!("{}/scope/{}", self.tenant.0, scope.as_str());
+        let started = std::time::Instant::now();
+        let locked = self
+            .conn
+            .query(
+                "select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))",
+                &[(&key, Type::TEXT)],
+            )
+            .await;
+        let waited = started.elapsed();
+        if let Err(e) = locked {
+            return Err(
+                if e.code() == Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) {
+                    Error::Conflict(e)
+                } else {
+                    e.into()
+                },
+            );
+        }
+        self.query(
+            "select pg_catalog.set_config('lock_timeout', $1, true)",
+            &[(&previous, Type::TEXT)],
+        )
+        .await?;
+        self.done(call, waited)
+    }
+}

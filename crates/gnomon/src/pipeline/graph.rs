@@ -1,8 +1,12 @@
 //! The graph stage: mention extraction, Edge extraction and the graph write.
 //!
 //! The model calls run first, with no transaction open. The write then
-//! commits the Nodes, Contributions, statements, Edges and Citations with
-//! the stage record in one Store transaction. A conflict runs that
+//! takes the Scope's lock, repeats the lookup for the mentions that resolved
+//! to new Nodes (#32), and commits the Nodes, Contributions, statements,
+//! Edges and Citations with the stage record in one Store transaction. A
+//! mention that gained a candidate since the first lookup releases the lock
+//! and goes back through the judgement, which is a model call and so runs
+//! with no lock held. A conflict runs that
 //! transaction again with the output still in memory, so it costs no second
 //! model call, and the output is stored nowhere.
 
@@ -29,6 +33,9 @@ pub(super) struct Context<'a> {
     pub instructions: Option<&'a str>,
     pub timing: &'a Timing,
     pub resolution: &'a ResolutionSettings,
+    /// The longest the write waits for the Scope's lock.
+    pub scope_lock_timeout: std::time::Duration,
+    pub lock_stats: &'a super::LockStats,
 }
 
 /// Why a stage did not commit.
@@ -197,16 +204,9 @@ pub(super) async fn run(
     );
 
     let mentions = extract_mentions(&cx, &node_kinds, &quoted).await?;
-    let resolved = resolve::resolve(
-        &cx,
-        caller,
-        tenant,
-        &scope,
-        AsOf::current(episode_row.reference_time),
-        &mentions,
-        &quoted,
-    )
-    .await?;
+    let as_of = AsOf::current(episode_row.reference_time);
+    let mut resolution =
+        resolve::resolve(&cx, caller, tenant, &scope, as_of, &mentions, &quoted).await?;
     let edges = if mentions.len() >= 2 {
         extract_edges(
             &cx,
@@ -229,7 +229,7 @@ pub(super) async fn run(
         AsOf::current(episode_row.reference_time),
         &node_kinds,
         &mentions,
-        &resolved,
+        &resolution.resolved,
         &quoted,
     )
     .await?
@@ -237,38 +237,68 @@ pub(super) async fn run(
         mentions[i].values = values;
     }
 
-    let spent = cx.models.usage();
-    let mut extracted = Extracted {
-        mentions: &mentions,
-        resolved: &resolved,
-        edges: &edges,
-        usage: &spent,
-    };
     let mut rerun = 0;
+    let mut rejudged = 0;
+    let mut keep_usage = true;
     loop {
-        match write(caller, tenant, &episode_row, claim, &extracted).await {
+        // A rejudgement makes more model calls, so count them each time.
+        let spent = if keep_usage {
+            cx.models.usage()
+        } else {
+            Vec::new()
+        };
+        let again = rejudged < MAX_REJUDGEMENTS;
+        match write(
+            &cx,
+            caller,
+            tenant,
+            &episode_row,
+            claim,
+            &mentions,
+            &mut resolution,
+            &edges,
+            &spent,
+            again,
+        )
+        .await
+        {
+            Ok(Written::Done(mut done)) => {
+                usage::trace(episode, &claim.stage, &spent);
+                done.background_read = read.clone();
+                return Ok(done);
+            }
+            // The write, under the Scope's lock, found a Node another
+            // Episode wrote since the lookup. The lock is released, the
+            // judgement runs with no lock held, and the write runs again.
+            Ok(Written::Rejudge(pending)) => {
+                resolve::rejudge(&cx, &mentions, &pending, &quoted, &mut resolution).await?;
+                rejudged += 1;
+            }
             // The Store refused the usage counts. They are not worth the
             // stage, so write it without them.
-            Err(Error::InvalidWrite(_)) if !extracted.usage.is_empty() => {
-                extracted.usage = &[];
+            Err(Failure::Store(Error::InvalidWrite(_))) if !spent.is_empty() => {
+                keep_usage = false;
             }
-            Err(e) if e.is_conflict() && rerun < cx.timing.conflict_reruns => {
+            Err(Failure::Store(e)) if e.is_conflict() && rerun < cx.timing.conflict_reruns => {
                 tokio::time::sleep(cx.timing.conflict_backoff * 2u32.pow(rerun)).await;
                 rerun += 1;
             }
-            done => {
-                if done.is_ok() {
-                    usage::trace(episode, &claim.stage, extracted.usage);
-                }
-                return done
-                    .map(|mut w| {
-                        w.background_read = read.clone();
-                        w
-                    })
-                    .map_err(Failure::from);
-            }
+            Err(e) => return Err(e),
         }
     }
+}
+
+/// How many times the write sends mentions back through the judgement. A
+/// write after the last one takes what it finds, so a Scope that other
+/// Episodes keep adding to cannot hold a stage forever.
+const MAX_REJUDGEMENTS: u32 = 3;
+
+/// What one run of the graph write came to.
+enum Written {
+    Done(GraphWrite),
+    /// Nothing was written. These mentions gained candidates and need the
+    /// judgement again.
+    Rejudge(Vec<(usize, Vec<resolve::Candidate>)>),
 }
 
 async fn describe(
@@ -587,35 +617,49 @@ async fn extract_edges(
         .collect())
 }
 
-/// What the model calls produced, and what they used.
-#[derive(Clone, Copy)]
-struct Extracted<'a> {
-    mentions: &'a [Mention],
-    resolved: &'a [Resolved],
-    edges: &'a [ExtractedEdge],
-    usage: &'a [StageUsage],
-}
-
 /// The graph write: one transaction with the stage record.
+#[allow(clippy::too_many_arguments)]
 async fn write(
+    cx: &Context<'_>,
     caller: &Caller<'_>,
     tenant: TenantId,
     episode_row: &crate::Episode,
     claim: &StageRecord,
-    extracted: &Extracted<'_>,
-) -> Result<GraphWrite, Error> {
-    let Extracted {
-        mentions,
-        resolved,
-        edges,
-        usage,
-    } = *extracted;
+    mentions: &[Mention],
+    resolution: &mut resolve::Resolution,
+    edges: &[ExtractedEdge],
+    usage: &[StageUsage],
+    may_rejudge: bool,
+) -> Result<Written, Failure> {
     let episode = episode_row.id;
     let scope = &episode_row.scope;
     let mut tx = caller.transaction(tenant).await?;
+    // The Scope's lock covers the lookup and the writes, and no model call.
+    // Waiting for it past the timeout rolls the write back as a conflict.
+    let waited = tx.lock_scope(scope, cx.scope_lock_timeout).await;
+    cx.lock_stats.record(match &waited {
+        Ok(w) => *w,
+        // A wait that timed out waited the whole timeout.
+        Err(_) => cx.scope_lock_timeout,
+    });
+    waited?;
+    let again = resolve::recheck(
+        cx,
+        &mut tx,
+        scope,
+        AsOf::current(episode_row.reference_time),
+        mentions,
+        resolution,
+    )
+    .await?;
+    if !again.is_empty() && may_rejudge {
+        tx.rollback().await?;
+        return Ok(Written::Rejudge(again));
+    }
+    let resolved = &resolution.resolved;
     let mut out = GraphWrite::default();
     let mut ids: Vec<NodeId> = Vec::new();
-    for (m, r) in mentions.iter().zip(resolved) {
+    for (m, r) in mentions.iter().zip(resolved.iter()) {
         match r {
             Resolved::Existing { node, alias } => {
                 let mut status = match alias {
@@ -690,7 +734,7 @@ async fn write(
     ])
     .await?;
     tx.commit().await?;
-    Ok(out)
+    Ok(Written::Done(out))
 }
 
 /// Adds `alias` to the Node's Aliases, keeping those it has. A Node that
