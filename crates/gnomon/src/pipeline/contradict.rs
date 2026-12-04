@@ -23,8 +23,9 @@
 //! - `retracted_by_source` is a Retraction of the candidate's Version. It
 //!   is not written when the deployment sets `allow_source_retractions` to
 //!   false.
-//! - `same` adds the Episode's Citation to the candidate and writes no new
-//!   Edge.
+//! - `same` on a candidate with other ends is treated as `unrelated`: only
+//!   the code's match on identical ends may cite an Edge and state bounds on
+//!   it.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -240,10 +241,11 @@ pub(super) async fn plan(
         }
         let plan = &mut plans[pair.edge];
         match r.label {
-            Label::Unrelated => {}
-            Label::Same => {
-                plan.same.get_or_insert(pair.candidate);
-            }
+            // A candidate never has the new Edge's ends, because the code
+            // matches those itself. So a `same` here names an Edge with
+            // other ends, and the model may not choose which Edge cites the
+            // Episode or takes its bounds.
+            Label::Unrelated | Label::Same => {}
             label => plan.labelled.push((pair.candidate, label)),
         }
     }

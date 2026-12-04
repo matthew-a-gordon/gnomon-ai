@@ -314,16 +314,17 @@ async fn a_new_edge_that_starts_before_the_candidate_ends_at_the_candidates_star
 }
 
 #[tokio::test]
-async fn same_adds_a_citation_to_the_matched_edge_and_writes_no_new_edge() {
+async fn a_model_same_on_an_edge_with_other_ends_is_unrelated_and_the_new_edge_is_written() {
     let w = World::new().await;
     let b = before(&w, ValidTime::since(at(2023, 1, 1))).await;
     let model = Script::new("same").arc();
 
     let result = run(&w, &model, &defaults(), "Sam owns Acme from March 2024.").await;
 
+    // Sam is not Jo, so the model cannot choose Jo's Edge for Sam's.
     let edges = &written(&result).edges;
     assert_eq!(edges.len(), 1);
-    assert_eq!(edges[0].0, b.owns, "no new Edge");
+    assert_ne!(edges[0].0, b.owns, "a new Edge");
     let version = w.current_edge_version(b.owns, at(2024, 6, 1)).await;
     let cited: Vec<EpisodeId> = w
         .caller()
@@ -333,9 +334,13 @@ async fn same_adds_a_citation_to_the_matched_edge_and_writes_no_new_edge() {
         .into_iter()
         .map(|c| c.episode)
         .collect();
-    assert!(cited.contains(&result.episode));
-    assert!(cited.contains(&b.old));
+    assert_eq!(
+        cited,
+        vec![b.old],
+        "the old Edge cites only its own Episode"
+    );
     assert!(statements(&w, b.owns).await.is_empty());
+    assert!(holds(&w, edges[0].0, at(2024, 6, 1)).await);
 }
 
 #[tokio::test]
