@@ -11,10 +11,15 @@ The Store's Search returns candidates from three branches, each an invoker funct
   - The full vector is stored once for each distinct text in a Scope, keyed by a hash of that text. Versions, Summaries, Communities, and Node names and Aliases share it.
   - The top 400 by bit distance are re-ranked at full precision. They are one pool of candidates across Versions, Summaries and Communities, which therefore compete for its places.
 - The full-text branch reads a token table maintained by trigger in the write's transaction, through a B-tree on leakproof equality. One token table covers every search text. Its BM25 counts are kept per Scope and summed over the caller's allowed Scopes.
-- The full-text branch bounds the work it spends on common words. This is planned, not built (#87).
+- The full-text branch bounds the work it spends on common words. This is built (#87), in `gnomon.search_full_text`, whose comment gives the detail.
   - It prunes by max-score first. A word's BM25 contribution is at most its idf times (k1 + 1), so a text that holds only common words is skipped when that bound is below the k-th score so far. The top k is identical to unpruned BM25.
-  - Before scoring, it sums the document frequencies of the query words over the caller's allowed Scopes. If more than M token rows would be read, it falls back to a cutoff: it drops each word that is in more than X% of the caller's visible texts. If every query word is above X, it keeps the rarest one.
-  - X and M are constants in the migrations, set by measurement. They are not parameters of Search.
+    - The words are scored rarest first. The k-th score so far is the k-th best whole score of the best 4k texts by score so far that are visible at the As-of instants. It comes from visible texts only, so it is never above the k-th score of the result.
+    - The other texts that could still reach it get the commoner words one at a time, each by a lookup by key of one token row, and a text drops out once it cannot reach it.
+    - A text's score adds its words' parts rarest word first, the word breaking a tie, on every path, so the scores equal unpruned BM25's to the last bit.
+  - It counts what it would read before it reads each word's token rows and before each round of lookups: a word's document frequency in token rows, summed over the caller's allowed Scopes, and one row for each lookup. If that is more than M token rows, it falls back to a cutoff: it drops each word that is in more than X% of the caller's texts. If every query word is above X, it keeps the rarest one. A query of one word is always scored whole.
+    - The count is of the plan the branch would settle on, not of all it has read. The lookups that give the best 4k texts their other words are counted after they run, and they are at most 4k for each other word. When the branch scores one more word, it reads the earlier words' token rows again. So M bounds the token rows of the plan it keeps, and a query can read more than M in all before the cutoff applies.
+    - "The caller's texts" are those the stored counts give: every search text of the allowed Scopes at every time, with the caller's own transaction's changes, the counts BM25 uses. A count of the texts visible at the As-of instants would cost a read of each, which is the work the cutoff avoids.
+  - X and M are constants in the migrations, set by measurement. They are not parameters of Search. M is 12,000 token rows and X is 10%.
   - A Search result does not say whether the cutoff applied.
 
 We chose this because, under RLS, only a leakproof condition can be an index condition (ADR-0004). A vector index scan applies Tenant, Scope and As-of only to the rows it returns. Prototype 1 found HNSW recall@10 of 0.13 for a 100-row Tenant in a 1M-row table. GIN on `tsvector` is not used at all, because `@@` is not leakproof. One plan shape gives exact recall for every Tenant and Scope on core Postgres with pgvector alone, which Supabase and DigitalOcean require: neither offers VectorChord or a BM25 extension. Background and sources are in `docs/research/search.md`.
@@ -45,8 +50,8 @@ We chose this because, under RLS, only a leakproof condition can be an index con
   - The cutoff path changes ranking on purpose. Its recall@10 against unpruned BM25, over the full-text branch alone, must be at least 0.9. That floor is lowered only after a measurement is reported.
   - If the budgets are still missed with both paths, the next option is a decision of its own, not a wider cutoff or a looser budget. The `SECURITY DEFINER` function using GIN, judged against the threat model of #81, is the option to revisit.
   - Resolution's full-text half keeps exact BM25 with no cutoff, because a missed candidate can create a duplicate Node. If it misses a budget, max-score pruning is the only allowed change.
-  - The values of X and M, and the timings with them, are to be added by #87.
-  - By reading the design, it does little for a query of one common word: there is no rarer word to prune against, and the cutoff keeps that word. So #87 measures and records those cases, the suite's number-word `text` query among them, and does not stop when they miss a budget. We judge them on its final timings. This is an exception to the two statements above that the budgets apply to every query class.
+  - #87 set M to 12,000 token rows and X to 10%. With them, a natural-language question met both budgets on both images: 78 to 82 ms at p95 at 50,000 visible rows and 228 to 234 ms at 200,000, against 385 to 388 ms and 1,139 to 1,150 ms before. Its recall@10 was 1.0 at 50,000 rows and 0.971 at 200,000. Rare and mid words met their budgets with no change outside the noise. See "Timings before and after #87" below.
+  - By reading the design, it does little for a query of one common word: there is no rarer word to prune against, and the cutoff keeps that word. So #87 measures and records the realistic common word, and does not stop when it misses a budget. We judge it on #87's final timings. By the maintainer's decision, #87 did not measure the suite's number-word `text` query, and this record makes no claim about its time after #87. This is an exception to the two statements above that the budgets apply to every query class.
   - Resolution's full-text half has no budget, so #87 leaves it unchanged, although a common name word took 0.6 to 3.5 s at p95 there after #86.
 - Larger visible sets need an approximate path: a static partial HNSW index on current Versions with an iterative scan. It is planned, not built. Running the three branches concurrently on separate connections may be enough first, and is to be measured before HNSW is added.
 - The pgvector floor is 0.7.0. It becomes 0.8.0 if the HNSW path is added.
@@ -71,6 +76,46 @@ We chose this because, under RLS, only a leakproof condition can be an index con
   - The known cost, accepted: the early stop looks up every scored text when almost none is visible at the As-of instants. With no matching Version visible, a common word took 348 ms at 50,000 visible rows and 1.7 s at 200,000, against 9 ms and 35 ms joined (#122). With no text visible it took 217 to 219 ms at 50,000 once it looked up search texts (#86). With about 1% of the Node Versions visible it was no slower than the join.
 - Search, both its branches and Resolution's full-text half run with JIT off: `gnomon.search`, `search_full_text`, `search_vector` and `resolve_full_text` each set it (#122, and #86 for `search_vector` and for the functions as they are now). At 200,000 visible rows the full-text branch's plan cost made JIT inline and optimise it: 218 ms against 3.6 ms without. Resolution's full-text half took 444 ms against 1.7 ms for a rare name word. JIT was not the cause of the slow join above: 72.6 ms with it and 72.7 ms without. The Supabase image ships no JIT library.
 - Summing BM25 counts over the allowed Scopes costs more for a caller who holds many Scopes.
+
+### Timings before and after #87
+
+#87 timed the cases with realistic word frequencies, `scripts/perf.sh words`, on both images: the run before it of `73031cb`, the run after it of this change. Each run built its own data set from the same seed. The runs were made on 2 and 3 December 2026, after the human cleared the host of other heavy work. Two bursts of load from other work on the host stopped the run before #87 twice. The stages timed during a burst were discarded, and the stages that had finished before it were kept. Each stage after that started only once the one-minute load had stayed under 12 for five minutes, out of 48 cores. No stage the table uses was flagged for load. † marks a run flagged for I/O pressure only, which counts.
+
+| p95 in ms | Image | Before #87 | After #87 | Budget |
+|---|---|---|---|---|
+| 50,000: rare word, fused Search | pgvector | 60.1† | 57.9 | 100 |
+| 50,000: rare word, fused Search | supabase | 63.8† | 60.8 | 100 |
+| 50,000: mid word, fused Search | pgvector | 58.5† | 57.4 | 100 |
+| 50,000: mid word, fused Search | supabase | 67.5† | 64.6 | 100 |
+| 50,000: question, fused Search | pgvector | 385.2† | 78.1 | 100 |
+| 50,000: question, fused Search | supabase | 387.5† | 81.8 | 100 |
+| 50,000: common word, fused Search | pgvector | 196.6† | 157.2 | recorded only |
+| 50,000: common word, fused Search | supabase | 209.0† | 165.3 | recorded only |
+| 50,000: question, full text alone | pgvector | 224.2† | 20.7 | |
+| 50,000: question, full text alone | supabase | 222.3† | 20.4 | |
+| 50,000: common word, full text alone | pgvector | 216.9† | 102.7 | |
+| 50,000: common word, full text alone | supabase | 231.9† | 104.0 | |
+| 200,000: rare word, fused Search | pgvector | 198.8† | 175.3† | 250 |
+| 200,000: rare word, fused Search | supabase | 185.7† | 185.1† | 250 |
+| 200,000: mid word, fused Search | pgvector | 180.8† | 178.8† | 250 |
+| 200,000: mid word, fused Search | supabase | 190.3† | 189.5† | 250 |
+| 200,000: question, fused Search | pgvector | 1139.0† | 227.8† | 250 |
+| 200,000: question, fused Search | supabase | 1150.0† | 233.9† | 250 |
+| 200,000: common word, fused Search | pgvector | 1362.8† | 618.2† | recorded only |
+| 200,000: common word, fused Search | supabase | 812.6† | 641.1† | recorded only |
+| 200,000: question, full text alone | pgvector | 976.6† | 47.2† | |
+| 200,000: question, full text alone | supabase | 977.1† | 45.6† | |
+| 200,000: common word, full text alone | pgvector | 640.8† | 454.4† | |
+| 200,000: common word, full text alone | supabase | 641.1† | 461.3† | |
+
+- Every asserted budget was met after #87, on both images. Rare and mid words on Supabase at 200,000 rows, with load sampled, took 185.1 and 189.5 ms, which closes #134.
+- Recall@10 of the full-text branch alone against unpruned BM25 was 1.0 for every class at 50,000 rows on both images. At 200,000 rows it was 1.0 for rare, mid and common words, and 0.971 on average for questions on both images: 51 of 55 distinct questions had the same top 10, and the lowest had 0.5. The 0.962 in the migration's comment is from the measurement that chose M: 60 questions of its own, three of the ten commonest words with a mid and a rare word, on pgvector.
+- Known gap: recall is below 0.9 at the limit that `gnomon.search` uses. The floor is judged as the suite measures it, over the full-text branch alone at a limit of 10. `gnomon.search` calls the branch with a limit of at least 100, and with more rows to find the cutoff applies to more questions. The measurement that chose M also took the top 10 of a call at a limit of 100 and compared it with unpruned BM25's top 10, over its 60 questions of three common words with a mid and a rare word, on pgvector. With M = 12,000 that recall was 0.807 at 200,000 visible rows and 0.893 at 50,000, and the branch alone took 73.9 ms and 32.3 ms at p95. At 200,000 rows a larger M costs time: M = 14,000 gave 0.872 and 69.0 ms, still under 0.9, and M = 20,000 gave 0.928 and 97.1 ms, 23 ms more than 12,000. Natural-language questions took 228 to 234 ms at p95 at 200,000 rows after #87, against a budget of 250 ms, so 23 ms more would likely miss it. That estimate was not timed. The human kept M = 12,000 and X = 0.1 knowing this, and a follow-up issue tracks the gap.
+- A query of one common word still misses the budget it would have, as the design predicted: 157 to 165 ms at 50,000 rows and 618 to 641 ms at 200,000. That is 20% or more faster than before #87, a cause #87 did not measure. The suite records it only. #87 did not time the number-word `text` query, by the maintainer's decision, so this record has no time for it after #87.
+- The run before #87 of pgvector at 200,000 rows took 1,362.8 ms for a common word, against 822 to 828 ms in the runs after #122. A burst of load from other work happened during the build of that stage's data set, not in its timed part, and the suite flagged the run for I/O pressure only.
+- Resolution's full-text half is unchanged. A common name word took 644 to 647 ms at p95 at 50,000 rows and 2,893 to 2,900 ms at 200,000 after #87.
+- `scripts/perf-compare.py` found one p95 up 20% or more: the full-text branch alone for a rare word on pgvector at 50,000 rows, from 1.9 to 2.5 ms. Its paired rerun, before and after back to back, both flagged for I/O pressure only, gave 1.8 and 1.6 ms, and no finding.
+- The long-text writes were within 7% of the run before #87 on both images.
 
 ## Amendment: search texts and one embedding call (#86)
 

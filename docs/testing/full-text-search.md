@@ -30,18 +30,37 @@
   totals, and the count of a word both texts say. After each of these the stored counts equal the
   counts the token rows give, and no committed transaction's changes to them are left, which
   `support::erasure::assert_search_counts_match_the_token_rows` checks. It checks the Scope totals
-  against the lengths in the search texts too. Four plan tests (#122, #86) load 4,000 Nodes with a
+  against the lengths in the search texts too. Six plan tests (#122, #86, #87) load 4,000 Nodes with a
   Summary each through `support::texts::load_plan_texts` and count one table's reads in one call,
   through `support::texts::reads_of_call`, at the default settings and with `enable_nestloop` off,
   which stands in for the planner's misestimates under RLS. `gnomon.search_full_text` looks up
   search texts by no sequential scan, and by 10 lookups fetching 10 rows for a word that 400 visible
-  Versions and Summaries hold alike at a limit of 10, so it stops at the limit. It reads the 410
-  token rows of its two query words and no other, the Summaries' among them, the one count of each
-  word, and the Version or Summary of each of 10 results by key. An index-only scan fetches no row
+  Versions and Summaries hold alike at a limit of 10, so it stops at the limit. For a word in 400
+  texts and one in 10, it reads the rarer word's 10 token rows and looks the commoner one up by key
+  in each of those 10 texts, and reads no other token row (max-score, #87). For two words in 400
+  texts each, which max-score cannot prune, it reads one word's 400 rows, 40 lookups by key of the
+  other, and then the 800 rows of both, and no row of another word. For those two queries it looks
+  up search texts by key only: 10 lookups for the first, whose 10 texts it checks once, and 50 for
+  the second, its best 40 and then the best texts until 10 are visible. It reads the one count of
+  each word, and the Version or Summary of each of 10 results by key. An index-only scan fetches no row
   from an all-visible page, so all but the first test count the index entries read, and a scan of a
   whole index fails them too. Each fails when its lookup is turned back into a plain join. No test
   asserts timing. Another plan test (#86) gives the caller's transaction 5,000 count changes, and
   the branch must read only those of its Scope and its two query words, by key.
+- The same file tests the full-text branch against unpruned BM25 (#87), a function kept for tests
+  only: `crates/gnomon/tests/support/bm25.sql`, which `support::bm25` creates in a schema of its
+  own, so no migration ships it. It scores every text that holds a query word from all its words,
+  with the same counts and the same expression, and adds a text's parts rarest word first, as the
+  branch does, so scores compare to the last bit. Over 3,000 Nodes with Summaries, words drawn from
+  a Zipf vocabulary of 300, and a third of the Versions and Summaries recorded later, 72 queries at
+  limits of 10 and 100 (`gnomon.search` asks the branch for at least 100), at the current belief
+  and at an earlier known-at instant, must give the same IDs, scores and order. Changing the test
+  of a text that could still reach the threshold to leave out the other words' bounds fails it.
+  Two tests reach the cutoff with a Scope of 20,500 texts in which one word is in all and another
+  in 15,000, at a limit of 10: a caller of both Scopes gets the results of the rarer words alone,
+  and the rarest word alone when every word is common, while a caller of only the small Scope,
+  whose 45 token rows are far below M, gets unpruned BM25. So no result depends on a Scope the
+  caller cannot read.
 
 ## Full-text Search's counts and the Sentences tests store
 

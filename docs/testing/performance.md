@@ -34,8 +34,16 @@ It asserts:
   and 487 ms at 200,000 on supabase. After #122 a rare word took 59 to 60 ms at 50,000 and 182 to
   186 ms at 200,000 on the two images, and a mid word 60 to 61 ms and 190 to 191 ms. After #86, two
   of the five runs on supabase at 200,000 missed an asserted budget. ADR-0010 gives the values. The
-  human accepted this with no further run, and the budgets stay. Common words and natural-language
-  questions are recorded with no budget, and #87 tracks their cost;
+  human accepted this with no further run, and the budgets stay. Since the full-text branch bounds
+  its work on common words (#87), a natural-language question has the same budgets. A query of one
+  common word is recorded with no budget: there is no rarer word to prune against, and the cutoff
+  keeps that word;
+- a recall@10 of at least 0.9 for the full-text branch alone against unpruned BM25 (#87), on
+  average over each class's distinct queries, at a limit of 10. It is measured after the timed
+  calls, with the reference of `crates/gnomon/tests/support/bm25.sql` (see
+  [Full-text Search](full-text-search.md)) created in the data set's database, and the record
+  holds it as `full_text_recall_at_10`. Max-score alone gives BM25's top 10, so a query whose top 10
+  differs is one the cutoff changed;
 - the p50 limit of each patch case on a small Store and on a large one, and that each case takes at
   most 1.5 times as long on the large Store as on the small one at p50 (ADR-0007, #84). The cases
   are bounded patches on Nodes of 10, 100 and 500 Contributions, an open-ended patch on 500, and one

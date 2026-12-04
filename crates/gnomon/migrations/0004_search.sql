@@ -1113,11 +1113,54 @@ create constraint trigger node_name_unused after delete on gnomon.node_name
 -- BM25 with k1 = 1.2 and b = 0.75. The number of search texts, their mean
 -- length and each word's frequency are the sums of the counts of the
 -- caller's allowed Scopes, which RLS selects, with the changes the caller's
--- own transaction has recorded. So one scale covers all three sources. Every
--- search text of those Scopes is scored from its token rows, read by key one
--- query word at a time, and the As-of instants are then checked on each,
--- best first, by a lookup by key, until `p_limit` are visible, so the result
--- is exact (see the header). Ties go to the lower ID.
+-- own transaction has recorded. So one scale covers all three sources. The
+-- words are taken rarest first, the word breaking a tie, and a text's score
+-- adds its words' parts in that order, so every path below gives a text the
+-- same score to the last bit.
+--
+-- Max-score (#87). A word's part is below its idf times k1 + 1, its bound.
+-- The rarest words are scored first, from their token rows read by key. The
+-- best `c_pool` times `p_limit` of their texts visible at the As-of instants,
+-- by score so far, get the parts of the other words, by one lookup by key of
+-- each token row, and the `p_limit`-th best of their scores is the
+-- threshold. It comes from texts visible at the As-of instants, so it is at
+-- most the `p_limit`-th best score of the result. When it is above the sum
+-- of the other words' bounds, no text that holds only other words can be in
+-- the result, so their token rows are not read. The other scored texts get
+-- the other words one at a time, rarest first, by one lookup by key each,
+-- and a text whose score so far plus the bounds of the words still to come
+-- is below the threshold is dropped. Otherwise the next rarest word is
+-- scored too. The result is BM25's, in IDs, scores and order.
+--
+-- The cutoff (#87). Before the token rows of another word are read, and
+-- before each round of lookups, the branch counts what it would have read:
+-- each word's frequency is its number of token rows, and each lookup is
+-- one. When that is more than `c_most_rows`, M, each word in more than
+-- `c_common_share`, X, of the texts is left out, or every word but the
+-- rarest when all are. "The texts" are those the stored counts give: every
+-- search text of the caller's allowed Scopes, at every time, with the
+-- caller's own transaction's changes, the same counts BM25 uses. When the
+-- words kept are the ones scored already, their scores so far are the
+-- result's; otherwise the words kept are scored by max-score with no limit
+-- on what they read. A query of one word is always scored whole. The result
+-- does not say whether a word was left out. The cutoff never applies to
+-- Resolution (`gnomon.resolve_full_text`).
+--
+-- The values, measured on pgvector over the performance suite's data set
+-- with realistic word frequencies, 60 natural-language questions at each
+-- size, recall@10 against unpruned BM25 at a limit of 10 (#87, ADR-0010):
+-- - M = 12,000. At 200,000 visible rows it gave a recall@10 of 0.962 and
+--   49 ms at p95 at a limit of 10, and 74 ms at the limit of 100 that
+--   `gnomon.search` asks for. 10,000 gave 0.912 and 51 ms at 100, and
+--   20,000 gave 1.0 and 97 ms. At 50,000 rows 12,000 gave 1.0, and 32 ms
+--   at 100. A lower M trades recall for time: below 10,000 recall fell
+--   under 0.9.
+-- - X = 0.1. In those questions the common words are in 25% or more of the
+--   texts and the others in 1.5% or fewer, so any X between gave the same
+--   results; 0.1 leaves out a word in more than one text in ten.
+-- - `c_pool` = 4. It cut the lookups of the slowest question at 200,000
+--   rows from 79 ms to 61 ms at a limit of 100, and a pool of 10 saved
+--   6 ms more at the cost of more lookups for every question.
 create function gnomon.search_full_text(
   p_tenant_id uuid,
   p_query text,
@@ -1136,6 +1179,59 @@ create function gnomon.search_full_text(
   )
   language plpgsql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
   as $$
+  declare
+    -- M and X of ADR-0010 (#87), set by measurement: see the comment above.
+    c_most_rows constant float8 := 12000;
+    c_common_share constant float8 := 0.1;
+    -- The best texts by score so far that get their whole score, as many
+    -- as this times the limit, so the threshold is the limit-th best of them.
+    c_pool constant integer := 4;
+    v_texts float8;
+    v_mean float8;
+    -- The query words that occur in the allowed Scopes, rarest first, each
+    -- with its frequency (its token rows) and its idf.
+    v_tokens text[];
+    v_rows float8[];
+    v_idf float8[];
+    v_n integer;
+    v_cut boolean := false;
+    -- Max-score scores words 1 to `v_j` from their token rows, and the
+    -- texts below hold the scores of words 1 to `v_scored`.
+    v_j integer;
+    v_scored integer;
+    v_read float8;
+    v_bound float8;
+    -- The texts that hold one of those words, by score so far, best first.
+    c_ids uuid[];
+    c_scopes text[];
+    c_dls integer[];
+    c_partials float8[];
+    -- The best `c_pool` times `p_limit` of them that are visible, with
+    -- their whole scores, the place in `c_ids` of the last, and the
+    -- threshold.
+    t_ids uuid[];
+    t_scopes text[];
+    t_versions uuid[];
+    t_summaries uuid[];
+    t_scores float8[];
+    v_last bigint;
+    v_threshold float8;
+    -- The other texts that could still reach it, with their scores so far.
+    r_ids uuid[];
+    r_scopes text[];
+    r_dls integer[];
+    r_scores float8[];
+    -- The texts to rank: an ID, a score, and the search text's columns when
+    -- the As-of instants are already checked.
+    f_ids uuid[];
+    f_scores float8[];
+    f_scopes text[];
+    f_versions uuid[];
+    f_summaries uuid[];
+    -- The words the cutoff keeps.
+    k_tokens text[];
+    k_rows float8[];
+    k_idf float8[];
   begin
     if p_limit is null or p_limit < 1 then
       raise exception using errcode = 'invalid_parameter_value',
@@ -1149,79 +1245,331 @@ create function gnomon.search_full_text(
       raise exception using errcode = 'invalid_parameter_value',
         message = pg_catalog.format('a Search needs a finite valid-at instant, not %s', p_valid_at);
     end if;
-    return query
-      with query as materialized (
-        select distinct w.lexeme as token
+
+    -- The counts, each read once by key. The changes a caller can see are
+    -- its own transaction's, whose ID is part of their key.
+    select t.versions, t.words / t.versions
+    into v_texts, v_mean
+    from (
+      select pg_catalog.sum(x.versions)::float8 as versions,
+             pg_catalog.sum(x.words)::float8 as words
+      from (
+        select s.versions, s.words from gnomon.search_scope_length s
+        where s.tenant_id = p_tenant_id
+        union all
+        select d.versions, d.words from gnomon.search_count_delta d
+        where d.tenant_id = p_tenant_id and d.token is null
+          and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
+      ) x
+    ) t;
+    select pg_catalog.array_agg(w.token order by w.versions, w.token),
+           pg_catalog.array_agg(w.versions order by w.versions, w.token),
+           pg_catalog.array_agg(pg_catalog.ln(1 + (v_texts - w.versions + 0.5) / (w.versions + 0.5))
+                                order by w.versions, w.token)
+    into v_tokens, v_rows, v_idf
+    from (
+      select q.token, f.versions
+      from (
+        select distinct x.lexeme as token
         from pg_catalog.unnest(pg_catalog.to_tsvector(
-               'simple'::pg_catalog.regconfig, coalesce(p_query, ''))) w
-      ),
-      totals as materialized (
-        select pg_catalog.sum(x.versions)::float8 as versions,
-               pg_catalog.sum(x.words)::float8 as words
+               'simple'::pg_catalog.regconfig, coalesce(p_query, ''))) x
+      ) q
+      cross join lateral (
+        select pg_catalog.sum(x.versions)::float8 as versions
         from (
-          select s.versions, s.words from gnomon.search_scope_length s
-          where s.tenant_id = p_tenant_id
+          select c.versions from gnomon.search_token_frequency c
+          where c.tenant_id = p_tenant_id and c.token = q.token
           union all
-          select d.versions, d.words from gnomon.search_count_delta d
-          where d.tenant_id = p_tenant_id and d.token is null
+          select d.versions from gnomon.search_count_delta d
+          where d.tenant_id = p_tenant_id and d.token = q.token
             and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
         ) x
-      ),
-      -- The counts of each query word, read by key. The changes a caller can
-      -- see are its own transaction's, whose ID is part of their key.
-      idf as materialized (
-        select q.token,
-               pg_catalog.ln(1 + (t.versions - f.versions + 0.5) / (f.versions + 0.5)) as idf
-        from query q
-        cross join totals t
-        cross join lateral (
-          select pg_catalog.sum(x.versions)::float8 as versions
+        offset 0
+      ) f
+      where f.versions > 0
+    ) w;
+    v_n := coalesce(pg_catalog.cardinality(v_tokens), 0);
+    if v_n = 0 then
+      return;
+    end if;
+
+    <<plan>>
+    loop
+      v_j := 1;
+      <<grow>>
+      loop
+        select pg_catalog.sum(r) into v_read from pg_catalog.unnest(v_rows[1:v_j]) r;
+        exit grow when not v_cut and v_read > c_most_rows;
+        -- Every word is scored from its token rows, below.
+        exit plan when v_j = v_n;
+
+        select pg_catalog.sum(u.idf) * 2.2 into v_bound
+        from pg_catalog.unnest(v_idf[v_j + 1:v_n]) u(idf);
+        -- Words 1 to `v_j`, from their token rows read by key.
+        select pg_catalog.array_agg(c.text_id order by c.partial desc, c.text_id),
+               pg_catalog.array_agg(c.scope order by c.partial desc, c.text_id),
+               pg_catalog.array_agg(c.dl order by c.partial desc, c.text_id),
+               pg_catalog.array_agg(c.partial order by c.partial desc, c.text_id)
+        into c_ids, c_scopes, c_dls, c_partials
+        from (
+          select p.text_id, p.scope, p.dl,
+                 pg_catalog.sum(e.idf * p.tf * 2.2
+                   / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / v_mean)) order by e.pos) as partial
+          from rows from (pg_catalog.unnest(v_tokens[1:v_j]), pg_catalog.unnest(v_idf[1:v_j]))
+                 with ordinality e(token, idf, pos)
+          cross join lateral (
+            select x.text_id, x.scope, x.tf, x.dl from gnomon.search_token x
+            where x.tenant_id = p_tenant_id and x.token = e.token
+            offset 0
+          ) p
+          group by p.text_id, p.scope, p.dl
+        ) c;
+        v_scored := v_j;
+
+        -- With fewer texts than the limit there is no threshold.
+        if pg_catalog.cardinality(c_ids) >= p_limit then
+          -- The best `c_pool` times `p_limit` visible at the As-of instants,
+          -- by score so far, each looked up by key, and then the parts of the other
+          -- words, by one lookup by key of each token row. The parts are
+          -- added in word order after the score so far, so the sum is the
+          -- one a text gets from all its words at once.
+          select pg_catalog.array_agg(t.text_id order by t.ord),
+                 pg_catalog.array_agg(t.vscope order by t.ord),
+                 pg_catalog.array_agg(t.version_id order by t.ord),
+                 pg_catalog.array_agg(t.summary_id order by t.ord),
+                 pg_catalog.array_agg(t.score order by t.ord),
+                 pg_catalog.max(t.ord),
+                 (pg_catalog.array_agg(t.score order by t.score desc))[p_limit]
+          into t_ids, t_scopes, t_versions, t_summaries, t_scores, v_last, v_threshold
           from (
-            select c.versions from gnomon.search_token_frequency c
-            where c.tenant_id = p_tenant_id and c.token = q.token
-            union all
-            select d.versions from gnomon.search_count_delta d
-            where d.tenant_id = p_tenant_id and d.token = q.token
-              and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
-          ) x
+            select c.ord, c.text_id, v.vscope, v.version_id, v.summary_id, f.score
+            from rows from (pg_catalog.unnest(c_ids), pg_catalog.unnest(c_dls),
+                            pg_catalog.unnest(c_partials))
+                   with ordinality c(text_id, dl, partial, ord)
+            cross join lateral (
+              select x.scope as vscope, x.version_id, x.summary_id
+              from gnomon.search_text x
+              where x.tenant_id = p_tenant_id and x.id = c.text_id
+                and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
+                and case
+                      when p_known_at is null then x.recorded_to = 'infinity'
+                      else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
+                    end
+              offset 0
+            ) v
+            -- After the As-of check: the scope is the visible row's.
+            cross join lateral (
+              select pg_catalog.sum(y.part order by y.pos) as score
+              from (
+                select 0::bigint as pos, c.partial as part
+                union all
+                select n.pos, n.idf * x.tf * 2.2 / (x.tf + 1.2 * (0.25 + 0.75 * c.dl / v_mean))
+                from rows from (pg_catalog.unnest(v_tokens[v_j + 1:v_n]),
+                                pg_catalog.unnest(v_idf[v_j + 1:v_n]))
+                       with ordinality n(token, idf, pos)
+                cross join lateral (
+                  select x.tf from gnomon.search_token x
+                  where x.tenant_id = p_tenant_id and x.scope = v.vscope and x.token = n.token
+                    and x.text_id = c.text_id
+                  offset 0
+                ) x
+              ) y
+            ) f
+            order by c.ord
+            limit p_limit * c_pool
+          ) t;
+
+          -- Strictly above, so a text that holds only other words scores
+          -- below the threshold and cannot tie with it.
+          if v_threshold > v_bound then
+            v_read := v_read + pg_catalog.cardinality(t_ids) * (v_n - v_j);
+            -- The other texts that could still reach the threshold. Those
+            -- before the last place were not visible.
+            select pg_catalog.array_agg(c.text_id order by c.ord),
+                   pg_catalog.array_agg(c.scope order by c.ord),
+                   pg_catalog.array_agg(c.dl order by c.ord),
+                   pg_catalog.array_agg(c.partial order by c.ord)
+            into r_ids, r_scopes, r_dls, r_scores
+            from rows from (pg_catalog.unnest(c_ids), pg_catalog.unnest(c_scopes),
+                            pg_catalog.unnest(c_dls), pg_catalog.unnest(c_partials))
+                   with ordinality c(text_id, scope, dl, partial, ord)
+            where c.ord > v_last and c.partial + v_bound >= v_threshold;
+            -- The other words one at a time, in word order: each text gets
+            -- the word's part by one lookup by key, and a text that can no
+            -- longer reach the threshold with the words after it is dropped.
+            for i in v_j + 1 .. v_n loop
+              exit when coalesce(pg_catalog.cardinality(r_ids), 0) = 0;
+              -- One lookup for each text left.
+              exit grow when not v_cut
+                and v_read + pg_catalog.cardinality(r_ids) > c_most_rows;
+              v_read := v_read + pg_catalog.cardinality(r_ids);
+              select coalesce(pg_catalog.sum(u.idf), 0) * 2.2 into v_bound
+              from pg_catalog.unnest(v_idf[i + 1:v_n]) u(idf);
+              select pg_catalog.array_agg(c.text_id), pg_catalog.array_agg(c.scope),
+                     pg_catalog.array_agg(c.dl), pg_catalog.array_agg(c.score)
+              into r_ids, r_scopes, r_dls, r_scores
+              from (
+                select c.text_id, c.scope, c.dl,
+                       case when x.tf is null then c.score
+                            else c.score + v_idf[i] * x.tf * 2.2
+                                   / (x.tf + 1.2 * (0.25 + 0.75 * c.dl / v_mean))
+                       end as score
+                from rows from (pg_catalog.unnest(r_ids), pg_catalog.unnest(r_scopes),
+                                pg_catalog.unnest(r_dls), pg_catalog.unnest(r_scores))
+                       c(text_id, scope, dl, score)
+                left join lateral (
+                  select x.tf from gnomon.search_token x
+                  where x.tenant_id = p_tenant_id and x.scope = c.scope and x.token = v_tokens[i]
+                    and x.text_id = c.text_id
+                  offset 0
+                ) x on true
+              ) c
+              where c.score + v_bound >= v_threshold;
+            end loop;
+            -- The best are visible already, and the others are checked below.
+            f_ids := t_ids || coalesce(r_ids, '{}');
+            f_scores := t_scores || coalesce(r_scores, '{}');
+            f_scopes := t_scopes;
+            f_versions := t_versions;
+            f_summaries := t_summaries;
+            exit plan;
+          end if;
+        end if;
+        v_j := v_j + 1;
+      end loop;
+
+      -- The cutoff: keep the words in at most `c_common_share` of the
+      -- texts, or the rarest when there is none, and score them with no
+      -- limit on the rows.
+      k_tokens := '{}';
+      k_rows := '{}';
+      k_idf := '{}';
+      for i in 1 .. v_n loop
+        if v_rows[i] <= c_common_share * v_texts then
+          k_tokens := k_tokens || v_tokens[i];
+          k_rows := k_rows || v_rows[i];
+          k_idf := k_idf || v_idf[i];
+        end if;
+      end loop;
+      if pg_catalog.cardinality(k_tokens) = 0 then
+        k_tokens := v_tokens[1:1];
+        k_rows := v_rows[1:1];
+        k_idf := v_idf[1:1];
+      end if;
+      v_cut := true;
+      if k_tokens = v_tokens[1:v_scored] then
+        -- The words kept are the ones scored already, in the same order.
+        f_ids := c_ids;
+        f_scores := c_partials;
+        exit plan;
+      end if;
+      v_tokens := k_tokens;
+      v_rows := k_rows;
+      v_idf := k_idf;
+      v_n := pg_catalog.cardinality(v_tokens);
+    end loop;
+
+    if f_ids is null and v_n = 1 then
+      -- One word: every text that holds it, scored in one statement and
+      -- checked best first, as before #87.
+      return query
+        with scored as materialized (
+          select p.text_id,
+                 v_idf[1] * p.tf * 2.2 / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / v_mean)) as score
+          from gnomon.search_token p
+          where p.tenant_id = p_tenant_id and p.token = v_tokens[1]
+        ),
+        visible as materialized (
+          select s.text_id, s.score, v.vscope, v.version_id, v.summary_id
+          from (select o.text_id, o.score from scored o order by o.score desc, o.text_id) s
+          cross join lateral (
+            select x.scope as vscope, x.version_id, x.summary_id
+            from gnomon.search_text x
+            where x.tenant_id = p_tenant_id and x.id = s.text_id
+              and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
+              and case
+                    when p_known_at is null then x.recorded_to = 'infinity'
+                    else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
+                  end
+            offset 0
+          ) v
+          order by s.score desc, s.text_id
+          limit p_limit
+        )
+        select case when r.version_id is not null then 'version'
+                    when r.summary_id is not null then 'summary'
+                    else 'community' end,
+               r.text_id, coalesce(v.node_id, y.node_id), v.edge_id, r.vscope, r.score,
+               pg_catalog.row_number() over (order by r.score desc, r.text_id)
+        from visible r
+        left join lateral (
+          select x.node_id, x.edge_id from gnomon.version x
+          where x.tenant_id = p_tenant_id and x.id = r.version_id
           offset 0
-        ) f
-        where f.versions > 0
-      ),
-      -- The token rows of each query word, read by key.
-      scored as materialized (
+        ) v on true
+        left join lateral (
+          select x.node_id from gnomon.summary x
+          where x.tenant_id = p_tenant_id and x.id = r.summary_id
+          offset 0
+        ) y on true
+        order by r.score desc, r.text_id;
+      return;
+    end if;
+
+    if f_ids is null then
+      -- Every word, from its token rows read by key, with no threshold.
+      select pg_catalog.array_agg(c.text_id), pg_catalog.array_agg(c.score)
+      into f_ids, f_scores
+      from (
         select p.text_id,
-               pg_catalog.sum(i.idf * p.tf * 2.2
-                 / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / (t.words / t.versions)))) as score
-        from idf i
-        cross join totals t
+               pg_catalog.sum(e.idf * p.tf * 2.2
+                 / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / v_mean)) order by e.pos) as score
+        from rows from (pg_catalog.unnest(v_tokens), pg_catalog.unnest(v_idf))
+               with ordinality e(token, idf, pos)
         cross join lateral (
           select x.text_id, x.tf, x.dl from gnomon.search_token x
-          where x.tenant_id = p_tenant_id and x.token = i.token
+          where x.tenant_id = p_tenant_id and x.token = e.token
           offset 0
         ) p
         group by p.text_id
-      ),
-      -- Each scored search text, best first, looked up by key and checked at
-      -- the As-of instants, until `p_limit` are visible.
-      visible as materialized (
-        select s.text_id, s.score, v.vscope, v.version_id, v.summary_id
-        from (select o.text_id, o.score from scored o order by o.score desc, o.text_id) s
-        cross join lateral (
+      ) c;
+    end if;
+
+    -- The texts to rank, best first, each not yet checked looked up by key
+    -- and checked at the As-of instants, until `p_limit` are visible, and
+    -- then the Node or Edge of each, from its source, by key. `unnest` pads
+    -- the search text's columns with nulls after the texts already checked.
+    return query
+      with visible as materialized (
+        select s.text_id, s.score,
+               coalesce(s.vscope, v.vscope) as vscope,
+               coalesce(s.version_id, v.version_id) as version_id,
+               coalesce(s.summary_id, v.summary_id) as summary_id
+        from (
+          select u.text_id, u.score, u.vscope, u.version_id, u.summary_id
+          from rows from (pg_catalog.unnest(f_ids), pg_catalog.unnest(f_scores),
+                          pg_catalog.unnest(coalesce(f_scopes, '{}')),
+                          pg_catalog.unnest(coalesce(f_versions, '{}')),
+                          pg_catalog.unnest(coalesce(f_summaries, '{}')))
+                 u(text_id, score, vscope, version_id, summary_id)
+          order by u.score desc, u.text_id
+        ) s
+        left join lateral (
           select x.scope as vscope, x.version_id, x.summary_id
           from gnomon.search_text x
-          where x.tenant_id = p_tenant_id and x.id = s.text_id
+          where s.vscope is null
+            and x.tenant_id = p_tenant_id and x.id = s.text_id
             and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
             and case
                   when p_known_at is null then x.recorded_to = 'infinity'
                   else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
                 end
           offset 0
-        ) v
+        ) v on true
+        where s.vscope is not null or v.vscope is not null
         order by s.score desc, s.text_id
         limit p_limit
       )
-      -- Then the Node or Edge of each, from its source, by key.
       select case when r.version_id is not null then 'version'
                   when r.summary_id is not null then 'summary'
                   else 'community' end,

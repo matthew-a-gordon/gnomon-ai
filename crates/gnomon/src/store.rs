@@ -981,6 +981,16 @@ impl Caller<'_> {
     /// the valid-at instant is on or after the one it was written for
     /// (ADR-0015).
     ///
+    /// The full-text branch bounds the work it spends on common words
+    /// (ADR-0010). It scores the rarest query words first and skips the texts
+    /// that hold only commoner words when they cannot reach the candidates it
+    /// hands to fusion, which leaves BM25's ranking unchanged. When a query
+    /// would still read too many rows, each word in more than a tenth of the
+    /// texts the caller may read is left out of scoring, or every word but
+    /// the rarest when all of them are. So a common word may be left out of
+    /// scoring and change the ranking, and a result does not say when that
+    /// happened. A query of one word is always scored.
+    ///
     /// Each result reports where each branch and signal ranked it.
     ///
     /// A `limit` below 1, a depth other than 1 or 2, a weight below 0 or not

@@ -18,6 +18,7 @@
 #![allow(dead_code)] // Each test binary uses a different part of the harness.
 
 pub mod alembic;
+pub mod bm25;
 pub mod bounds;
 pub mod branches;
 pub mod erasure;
