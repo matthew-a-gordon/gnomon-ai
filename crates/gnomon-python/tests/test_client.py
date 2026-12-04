@@ -100,6 +100,25 @@ def test_the_package_states_its_release_and_the_schema_versions_it_accepts():
     assert 1 <= oldest <= newest
 
 
+def test_the_wheel_carries_the_readme_and_its_examples_compile():
+    # PyPI shows the wheel's description, which is the package README (#70).
+    readme = (pathlib.Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    metadata = importlib.metadata.metadata("gnomon-ai")
+    assert metadata["Description-Content-Type"].startswith("text/markdown")
+    description = metadata["Description"] or metadata.get_payload()
+    assert description.strip() == readme.strip()
+    # The consumer guide's examples too.
+    guide = (pathlib.Path(__file__).parents[3] / "docs" / "consumer-guide.md").read_text(encoding="utf-8")
+    for name, text in [("README.md", readme), ("consumer-guide.md", guide)]:
+        examples = re.findall(r"```python\n(.*?)```", text, re.DOTALL)
+        assert examples, f"{name} has a Python example"
+        for example in examples:
+            compile(example, name, "exec")
+        # The examples call methods the Caller has.
+        for method in re.findall(r"caller\.(\w+)\(", text):
+            assert hasattr(gnomon.Caller, method), f"{name}: {method}"
+
+
 def test_each_exception_carries_its_code_and_is_a_gnomon_error():
     assert issubclass(gnomon.GnomonError, Exception)
     for code, cls in gnomon.BY_CODE.items():

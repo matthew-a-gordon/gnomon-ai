@@ -35,7 +35,7 @@ fi
 
 pkg="$work/pkg"
 mkdir -p "$pkg" "$work/tgz" "$work/app"
-cp "$crate/package.json" "$crate/index.js" "$crate/index.d.ts" "$crate/api.d.ts" "$pkg/"
+cp "$crate/package.json" "$crate/README.md" "$crate/index.js" "$crate/index.d.ts" "$crate/api.d.ts" "$pkg/"
 $napi build --platform --release \
   --manifest-path "$crate/Cargo.toml" \
   --package-json-path "$pkg/package.json" \
