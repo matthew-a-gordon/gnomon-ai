@@ -10,10 +10,17 @@
 //! The Pipeline writes only through a [`Caller`], as any other caller would,
 //! so row-level security applies to it.
 //!
-//! Stages so far: `graph`, which extracts mentions and Edges and writes
-//! them. Every mention becomes a new Node, because Resolution comes later.
+//! Valid time: the model states each Edge bound as a string and a precision,
+//! and [`valid_time`] checks and converts it (ADR-0008, #29).
+//!
+//! Stages so far: `graph`, which extracts mentions, resolves each to an
+//! existing Node or a new one, extracts Edges and writes them.
 
 mod graph;
+mod resolve;
+pub mod valid_time;
+
+pub use resolve::ResolutionSettings;
 
 use std::time::Duration;
 
@@ -115,6 +122,7 @@ pub struct Pipeline {
     instructions: Option<String>,
     max_background: usize,
     timing: Timing,
+    resolution: ResolutionSettings,
 }
 
 /// One Episode to add.
@@ -213,6 +221,9 @@ pub enum PipelineError {
     /// A background Episode does not exist, or the caller cannot read it.
     #[error("background Episode {0} is not readable by the caller")]
     BackgroundUnreadable(EpisodeId),
+    /// A background Episode is in a Scope other than the new Episode's.
+    #[error("background Episode {0} is in another Scope than the new Episode")]
+    BackgroundOtherScope(EpisodeId),
     #[error("{given} background Episodes given, and at most {limit} are allowed")]
     TooMuchBackground { limit: usize, given: usize },
 }
@@ -225,6 +236,7 @@ impl Pipeline {
             instructions: None,
             max_background: PipelineConfig::default().max_background_episodes,
             timing: Timing::default(),
+            resolution: ResolutionSettings::default(),
         }
     }
 
@@ -232,6 +244,12 @@ impl Pipeline {
     pub fn with_config(mut self, config: &PipelineConfig) -> Pipeline {
         self.instructions = config.instructions.clone();
         self.max_background = config.max_background_episodes;
+        self
+    }
+
+    /// Sets how Resolution proposes candidates and records rejections.
+    pub fn with_resolution(mut self, settings: ResolutionSettings) -> Pipeline {
+        self.resolution = settings;
         self
     }
 
@@ -296,9 +314,19 @@ impl Pipeline {
         }
         let mut tx = caller.transaction(request.tenant).await?;
         for id in &ids {
-            if tx.read_episode(*id).await?.is_none() {
-                let _ = tx.rollback().await;
-                return Err(PipelineError::BackgroundUnreadable(*id));
+            match tx.read_episode(*id).await? {
+                None => {
+                    let _ = tx.rollback().await;
+                    return Err(PipelineError::BackgroundUnreadable(*id));
+                }
+                // The model's output is written into the new Episode's
+                // Scope, so text from another Scope may not reach it
+                // (ADR-0014).
+                Some(b) if b.scope != request.scope => {
+                    let _ = tx.rollback().await;
+                    return Err(PipelineError::BackgroundOtherScope(*id));
+                }
+                Some(_) => {}
             }
         }
         tx.rollback().await?;
@@ -380,6 +408,7 @@ impl Pipeline {
                         ontology: &self.ontology,
                         instructions: self.instructions.as_deref(),
                         timing: &self.timing,
+                        resolution: &self.resolution,
                     },
                     caller,
                     tenant,

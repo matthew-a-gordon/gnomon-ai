@@ -20,6 +20,8 @@ only on demand: see [The performance suite](testing/performance.md).
 | [Vector Search](testing/vector-search.md) | `vector_search.rs`, embeddings and how tests load many of them. |
 | [Resolution](testing/resolution.md) | `resolution.rs`, name rows and how tests load many of them. |
 | `add_episode.rs` | The Pipeline's `add_episode` (#28): a scripted model client, so no network and no key. Resume, lease, concurrency, conflict reruns and the prompts the model gets. |
+| `valid_time.rs` | Valid-time extraction and conversion (#29): recorded model replies in `tests/recordings/valid_time/cases.json` (relative phrases, years, months, days, instants, an unstated time, disagreements), the string and precision check, and the Store's Refinement and Correction of a converted bound. |
+| `add_episode_resolution.rs` | Resolution inside `add_episode` (#31): exact matches, the batched judgement, doubt, `different_from` recording. A scripted model client, so no network and no key. |
 | [Search](testing/search.md) | `search.rs`, the one call that fuses the branches. |
 | [Tenants, Scopes and who recorded an Episode](testing/tenants-and-scopes.md) | `tenancy.rs`, `writable_scopes.rs` and `recorded_by.rs`. |
 | [The SQL boundary](testing/sql-boundary.md) | `sql_boundary.rs`, the adversarial tests that connect as a caller role. |

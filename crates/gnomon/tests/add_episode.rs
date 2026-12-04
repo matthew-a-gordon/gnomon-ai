@@ -81,7 +81,11 @@ fn canned(request: &ModelRequest) -> ModelReply {
             { "name": "Jo's account", "kind": "account" }
         ] })
     } else {
-        json!({ "edges": [{ "source": 1, "target": 0, "kind": "owns" }] })
+        json!({ "edges": [{
+            "source": 1, "target": 0, "kind": "owns",
+            "valid_from": { "value": "", "precision": "unknown" },
+            "valid_to": { "value": "", "precision": "unknown" }
+        }] })
     };
     ModelReply {
         text: text.to_string(),
@@ -713,6 +717,27 @@ async fn a_background_id_the_caller_cannot_read_fails_the_call_before_anything_i
             "{err:?}"
         );
     }
+    assert!(model.requests().is_empty());
+    assert_eq!(count(&w, "stage_record").await, 0);
+}
+
+#[tokio::test]
+async fn a_background_episode_in_another_scope_is_refused_even_when_the_caller_can_read_it() {
+    let w = world().await;
+    let other = w
+        .episode_in("billing", at(2024, 1, 1), "Billing only: Jo owes 5")
+        .await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    // A caller that sees both Scopes.
+    let caller = w.seeing(&[SCOPE, "billing"]);
+    let mut r = request(&w);
+    r.background = vec![other];
+    let err = pipeline.add_episode(&caller, r).await.unwrap_err();
+    assert!(
+        matches!(err, PipelineError::BackgroundOtherScope(id) if id == other),
+        "{err:?}"
+    );
     assert!(model.requests().is_empty());
     assert_eq!(count(&w, "stage_record").await, 0);
 }
