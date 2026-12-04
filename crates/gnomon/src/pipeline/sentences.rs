@@ -29,8 +29,8 @@ use super::usage::{self, Metered};
 use super::{Ontology, SentenceWrite, Timing};
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
-    AsOf, Bound, Caller, EdgeVersion, EpisodeId, Error, Gap, GapCursor, NodeId, StageOutcome,
-    StageRecord, StageUsage, StageWrite, TenantId, VersionId,
+    AsOf, Bound, Caller, EdgeVersion, EpisodeId, Error, Gap, GapCursor, NodeId, Scope,
+    StageOutcome, StageRecord, StageUsage, StageWrite, TenantId, VersionId,
 };
 
 /// The most Versions one run of the stage writes. Any beyond are left for
@@ -84,7 +84,7 @@ pub(super) async fn run(
         commit(
             caller,
             tenant,
-            claim,
+            Some(claim),
             &[],
             &mut out,
             cx.timing,
@@ -105,7 +105,7 @@ pub(super) async fn run(
         commit(
             caller,
             tenant,
-            claim,
+            Some(claim),
             &sentences,
             &mut out,
             cx.timing,
@@ -139,10 +139,22 @@ async fn gather(
             "Episode {episode} is not visible to the caller"
         ))));
     };
+    gather_in(cx, tx, &row.scope, row.reference_time).await
+}
+
+/// The Edge Versions of `scope` that have no Sentence, as the Store holds
+/// them now, with the names of their endpoints read at the Version's start or
+/// else at `fallback_time`. It ends `tx`.
+async fn gather_in(
+    cx: &Context<'_>,
+    mut tx: crate::Transaction,
+    scope: &Scope,
+    fallback_time: jiff::Timestamp,
+) -> Result<Vec<Item>, Failure> {
     let mut versions: Vec<VersionId> = Vec::new();
     let mut after: Option<GapCursor> = None;
     'pages: loop {
-        let page = tx.list_gaps(&row.scope, after.as_ref(), PAGE).await?;
+        let page = tx.list_gaps(scope, after.as_ref(), PAGE).await?;
         for gap in &page.gaps {
             match gap {
                 Gap::Sentence { version, .. } => {
@@ -167,7 +179,7 @@ async fn gather(
         let Some(version) = tx.read_edge_version(id).await? else {
             continue;
         };
-        let at = name_instant(&version, row.reference_time);
+        let at = name_instant(&version, fallback_time);
         let mut resolved = Vec::new();
         for node in [version.source, version.target] {
             let key = (node, at.as_second());
@@ -285,13 +297,13 @@ async fn write_batch(
     Ok(out)
 }
 
-/// Stores a batch's Sentences, and with `done` the stage record, in one
-/// transaction. A conflict runs it again.
+/// Stores a batch's Sentences, and with `done` and a claim the stage record,
+/// in one transaction. A conflict runs it again.
 #[allow(clippy::too_many_arguments)]
 async fn commit(
     caller: &Caller<'_>,
     tenant: TenantId,
-    claim: &StageRecord,
+    claim: Option<&StageRecord>,
     sentences: &[(VersionId, String)],
     out: &mut SentenceWrite,
     timing: &Timing,
@@ -321,7 +333,7 @@ async fn commit(
 async fn store(
     caller: &Caller<'_>,
     tenant: TenantId,
-    claim: &StageRecord,
+    claim: Option<&StageRecord>,
     sentences: &[(VersionId, String)],
     then: Option<&str>,
     done: Option<&[StageUsage]>,
@@ -330,7 +342,7 @@ async fn store(
     for (version, sentence) in sentences {
         tx.store_sentence(*version, sentence).await?;
     }
-    if let Some(usage) = done {
+    if let (Some(claim), Some(usage)) = (claim, done) {
         let mut writes = vec![StageWrite::finish(
             claim,
             StageOutcome::Succeeded,
@@ -342,4 +354,76 @@ async fn store(
         tx.write_stages(&writes).await?;
     }
     tx.commit().await
+}
+
+/// What one `maintain` pass over the Sentence gaps did.
+#[derive(Debug, Default)]
+pub(super) struct Repaired {
+    /// The Versions that gained a Sentence.
+    pub written: Vec<VersionId>,
+    /// The Versions a model refused to state, which no retry changes.
+    pub refused: Vec<VersionId>,
+    /// The failure that ended the pass early, if one did.
+    pub failure: Option<Failure>,
+}
+
+/// Writes the Sentence of each Edge Version of `scope` that has none, up to
+/// the pass's limit, with no stage record (`maintain`, #39). A batch the
+/// model refuses is sent again one Version at a time, so only a Version the
+/// model refuses on its own is reported as refused. Any other failure ends
+/// the pass, and what earlier batches stored stays.
+pub(super) async fn repair(
+    cx: &Context<'_>,
+    caller: &Caller<'_>,
+    tenant: TenantId,
+    scope: &Scope,
+    fallback_time: jiff::Timestamp,
+) -> Result<Repaired, Failure> {
+    let tx = caller.transaction(tenant).await?;
+    let items = gather_in(cx, tx, scope, fallback_time).await?;
+    let mut out = Repaired::default();
+    for batch in items.chunks(cx.batch.max(1)) {
+        let sentences = match write_batch(cx, batch).await {
+            Ok(sentences) => sentences,
+            Err(Failure::Model(ModelError::Refused { .. })) => {
+                let mut kept = Vec::new();
+                for item in batch {
+                    match write_batch(cx, std::slice::from_ref(item)).await {
+                        Ok(s) => kept.extend(s),
+                        Err(Failure::Model(ModelError::Refused { .. })) => {
+                            out.refused.push(item.version.id);
+                        }
+                        Err(failure) => {
+                            commit(
+                                caller,
+                                tenant,
+                                None,
+                                &kept,
+                                &mut SentenceWrite::default(),
+                                cx.timing,
+                                None,
+                                None,
+                            )
+                            .await?;
+                            out.written.extend(kept.iter().map(|(v, _)| *v));
+                            out.failure = Some(failure);
+                            return Ok(out);
+                        }
+                    }
+                }
+                kept
+            }
+            Err(failure) => {
+                out.failure = Some(failure);
+                return Ok(out);
+            }
+        };
+        let mut write = SentenceWrite::default();
+        commit(
+            caller, tenant, None, &sentences, &mut write, cx.timing, None, None,
+        )
+        .await?;
+        out.written.extend(write.versions);
+    }
+    Ok(out)
 }

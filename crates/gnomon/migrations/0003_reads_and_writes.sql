@@ -3150,6 +3150,9 @@ create function gnomon.write_summary(
       select distinct p_tenant_id, p_scope, v_id, c.episode_id, c.property, c.place,
              c.episode_reference_time, c.episode_recorded_at
       from gnomon.derived_citations(p_tenant_id, p_scope, p_episodes, p_properties, p_places) c;
+    -- The gap is repaired, so a failure recorded for it ends (#39).
+    delete from gnomon.gap_failure f
+      where f.tenant_id = p_tenant_id and f.scope = p_scope and f.node_id = p_node_id;
     return v_id;
   end
   $$;

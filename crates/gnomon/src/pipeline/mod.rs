@@ -29,6 +29,7 @@ mod contradict;
 mod embeddings;
 mod format;
 mod graph;
+mod maintain;
 mod properties;
 mod resolve;
 mod sentences;
@@ -47,6 +48,7 @@ pub use context::{
 pub use format::{
     Format, Formatter, JsonFormatter, MarkdownFormatter, ToonFormatter, UnknownFormat,
 };
+pub use maintain::{MaintainFailure, MaintainReport, MaintainStep};
 pub use resolve::ResolutionSettings;
 pub use summaries::{SummaryOutcome, SummaryRefresh};
 

@@ -585,6 +585,13 @@
 -- several Communities and an Erasure deleted only some of the new ones, the
 -- old rows still have a replacement that stands and are not listed.
 --
+-- A gap with a failure record (`gnomon.record_gap_failure`) is not listed: its
+-- last attempt failed for a reason a retry cannot change, and a run of
+-- `maintain` that listed it would pay for the same refusal again (#39). The
+-- record goes when the gap is repaired, when its Version, Node or Community
+-- is deleted, when the last text of its hash leaves the Scope, or when
+-- `gnomon.reset_gap_failures` deletes it.
+--
 -- Paging. The order is fixed: by kind as above, then by ID, or for a missing
 -- embedding by hash in byte order. A page holds at most the limit, and the
 -- next page starts after the last gap's key, the page token: its kind and its
@@ -1694,6 +1701,9 @@ create function gnomon.store_embedding(
     update gnomon.node_name n set q = null
       where n.tenant_id = p_tenant_id and n.scope = p_scope and n.text_hash = p_text_hash
         and n.q is null;
+    -- The gap is repaired, so a failure recorded for it ends (#39).
+    delete from gnomon.gap_failure f
+      where f.tenant_id = p_tenant_id and f.scope = p_scope and f.text_hash = p_text_hash;
   end
   $fn$;
 
@@ -2641,6 +2651,9 @@ create function gnomon.store_sentence(
       on conflict (tenant_id, scope, version_id)
         do update set sentence = excluded.sentence
         where s.sentence is distinct from excluded.sentence;
+    -- The gap is repaired, so a failure recorded for it ends (#39).
+    delete from gnomon.gap_failure f
+      where f.tenant_id = p_tenant_id and f.scope = v_scope and f.version_id = p_version_id;
   end
   $$;
 
@@ -2707,6 +2720,9 @@ create function gnomon.list_gaps(
              and not exists (select from gnomon.sentence s
                              where s.tenant_id = v.tenant_id and s.scope = v.scope
                                and s.version_id = v.id)
+             and not exists (select from gnomon.gap_failure f
+                             where f.tenant_id = v.tenant_id and f.scope = v.scope
+                               and f.version_id = v.id)
              and (v_after < 1 or v_after = 1 and v.id > v_id)
            order by v.id
            limit p_limit)
@@ -2726,6 +2742,9 @@ create function gnomon.list_gaps(
                     or v_after = 2 and n.text_hash collate "C" > v_hash collate "C")
              offset 0
            ) m
+           where not exists (select from gnomon.gap_failure f
+                             where f.tenant_id = p_tenant_id and f.scope = p_scope
+                               and f.text_hash = m.text_hash)
            order by m.text_hash collate "C"
            limit p_limit)
           union all
@@ -2738,6 +2757,9 @@ create function gnomon.list_gaps(
              and not exists (select from gnomon.summary s
                              where s.tenant_id = n.tenant_id and s.scope = p_scope
                                and s.node_id = n.id and s.recorded_to = 'infinity')
+             and not exists (select from gnomon.gap_failure f
+                             where f.tenant_id = n.tenant_id and f.scope = p_scope
+                               and f.node_id = n.id)
              and (v_after < 3 or v_after = 3 and n.id > v_id)
            order by n.id
            limit p_limit)
@@ -2747,6 +2769,9 @@ create function gnomon.list_gaps(
            where c.tenant_id = p_tenant_id and c.scope = p_scope
              and c.recorded_to <> 'infinity'
              and not c.ended_on_purpose
+             and not exists (select from gnomon.gap_failure f
+                             where f.tenant_id = c.tenant_id and f.scope = c.scope
+                               and f.community_id = c.id)
              and not exists (
                select from gnomon.community r
                where r.tenant_id = c.tenant_id and r.scope = c.scope
@@ -2797,6 +2822,190 @@ create function gnomon.list_gaps(
       order by p.ord, p.id, p.hash collate "C";
   end
   $$;
+
+-- Records that the last attempt to repair a gap failed for a reason a retry
+-- cannot change, so `gnomon.list_gaps` skips it (#39). The gap is an Edge
+-- Version without a Sentence (`sentence`, `p_id` the Version), a Node
+-- without a Summary (`summary`, the Node), a Community that lost its
+-- replacement (`community`, the Community) or a text without an embedding
+-- (`embedding`, `p_text_hash`). `p_error_code` names the error and holds no
+-- text. A record that exists is replaced. It runs as `gnomon_writer`.
+create function gnomon.record_gap_failure(
+  p_tenant_id uuid,
+  p_scope text,
+  p_kind text,
+  p_id uuid,
+  p_text_hash text,
+  p_error_code text
+)
+  returns void
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.require_read_committed();
+    perform gnomon.check_write_scope(p_tenant_id, p_scope);
+    if p_kind is null or p_kind <> all (array['sentence', 'embedding', 'summary', 'community'])
+       or (p_kind = 'embedding') <> (p_text_hash is not null)
+       or (p_kind = 'embedding') = (p_id is not null) then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('%s %s %s does not name a gap', p_kind, p_id, p_text_hash);
+    end if;
+    if p_kind = 'sentence' then
+      if not exists (select from gnomon.version v
+                     where v.tenant_id = p_tenant_id and v.scope = p_scope and v.id = p_id
+                       and v.edge_id is not null) then
+        raise exception using errcode = 'GNW01',
+          message = pg_catalog.format('%s is not an Edge Version of Scope %s the caller sees',
+                                      p_id, p_scope);
+      end if;
+      insert into gnomon.gap_failure as f (tenant_id, scope, version_id, error_code)
+        values (p_tenant_id, p_scope, p_id, p_error_code)
+        on conflict (tenant_id, scope, version_id) where version_id is not null
+          do update set error_code = excluded.error_code, recorded_at = pg_catalog.now();
+    elsif p_kind = 'summary' then
+      if not exists (select from gnomon.node n
+                     where n.tenant_id = p_tenant_id and n.scope = p_scope and n.id = p_id) then
+        raise exception using errcode = 'GNW01',
+          message = pg_catalog.format('%s is not a Node of Scope %s the caller sees',
+                                      p_id, p_scope);
+      end if;
+      insert into gnomon.gap_failure as f (tenant_id, scope, node_id, error_code)
+        values (p_tenant_id, p_scope, p_id, p_error_code)
+        on conflict (tenant_id, scope, node_id) where node_id is not null
+          do update set error_code = excluded.error_code, recorded_at = pg_catalog.now();
+    elsif p_kind = 'community' then
+      if not exists (select from gnomon.community c
+                     where c.tenant_id = p_tenant_id and c.scope = p_scope and c.id = p_id) then
+        raise exception using errcode = 'GNW01',
+          message = pg_catalog.format('%s is not a Community of Scope %s the caller sees',
+                                      p_id, p_scope);
+      end if;
+      insert into gnomon.gap_failure as f (tenant_id, scope, community_id, error_code)
+        values (p_tenant_id, p_scope, p_id, p_error_code)
+        on conflict (tenant_id, scope, community_id) where community_id is not null
+          do update set error_code = excluded.error_code, recorded_at = pg_catalog.now();
+    else
+      if not exists (select from gnomon.search_text t
+                     where t.tenant_id = p_tenant_id and t.scope = p_scope
+                       and t.text_hash = p_text_hash)
+         and not exists (select from gnomon.node_name n
+                         where n.tenant_id = p_tenant_id and n.scope = p_scope
+                           and n.text_hash = p_text_hash) then
+        raise exception using errcode = 'GNW01',
+          message = pg_catalog.format('no text of Scope %s has the hash %s', p_scope, p_text_hash);
+      end if;
+      insert into gnomon.gap_failure as f (tenant_id, scope, text_hash, error_code)
+        values (p_tenant_id, p_scope, p_text_hash, p_error_code)
+        on conflict (tenant_id, scope, text_hash) where text_hash is not null
+          do update set error_code = excluded.error_code, recorded_at = pg_catalog.now();
+    end if;
+  end
+  $$;
+
+-- Deletes the failure records of Scope `p_scope` the caller may write and
+-- returns how many. With `p_kind` null it deletes every record of the Scope.
+-- With a kind and no ID or hash, every record of the kind. With a kind and
+-- the ID or the hash that names a gap, that gap's record (#39).
+create function gnomon.reset_gap_failures(
+  p_tenant_id uuid,
+  p_scope text,
+  p_kind text,
+  p_id uuid,
+  p_text_hash text
+)
+  returns integer
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    v_count integer;
+  begin
+    perform gnomon.require_read_committed();
+    perform gnomon.check_write_scope(p_tenant_id, p_scope);
+    if p_kind is not null and p_kind <> all (array['sentence', 'embedding', 'summary', 'community'])
+       or p_kind is null and (p_id is not null or p_text_hash is not null)
+       or p_kind = 'embedding' and p_id is not null
+       or p_kind is distinct from 'embedding' and p_text_hash is not null then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('%s %s %s does not name gaps', p_kind, p_id, p_text_hash);
+    end if;
+    delete from gnomon.gap_failure f
+      where f.tenant_id = p_tenant_id and f.scope = p_scope
+        and (p_kind is null
+             or p_kind = 'sentence' and f.version_id is not null
+                and (p_id is null or f.version_id = p_id)
+             or p_kind = 'summary' and f.node_id is not null
+                and (p_id is null or f.node_id = p_id)
+             or p_kind = 'community' and f.community_id is not null
+                and (p_id is null or f.community_id = p_id)
+             or p_kind = 'embedding' and f.text_hash is not null
+                and (p_text_hash is null or f.text_hash = p_text_hash));
+    get diagnostics v_count = row_count;
+    return v_count;
+  end
+  $$;
+
+-- The failure records of Scope `p_scope` the caller sees, in the order of
+-- the gap listing: by kind, then by ID or hash (#39).
+create function gnomon.read_gap_failures(p_tenant_id uuid, p_scope text)
+  returns table (kind text, id uuid, text_hash text, error_code text, recorded_at timestamptz)
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
+      raise exception using errcode = 'insufficient_privilege',
+        message = 'the failure records are read only in the caller''s own Tenant';
+    end if;
+    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
+      raise exception using errcode = 'GNW01',
+        message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
+    end if;
+    return query
+      select case when f.version_id is not null then 'sentence'
+                  when f.text_hash is not null then 'embedding'
+                  when f.node_id is not null then 'summary'
+                  else 'community' end,
+             coalesce(f.version_id, f.node_id, f.community_id), f.text_hash,
+             f.error_code, f.recorded_at
+      from gnomon.gap_failure f
+      where f.tenant_id = p_tenant_id and f.scope = p_scope
+      order by 1, 2, f.text_hash collate "C";
+  end
+  $$;
+
+-- At commit: the failure record of a text goes when no search text and no
+-- name row of its Scope has the text's hash any more. The trigger runs in the
+-- transaction that deleted the last row, an Erasure's included, so no record
+-- outlives its text. It reads every row of the Tenant, as the Erasure does
+-- (0005).
+create function gnomon.forget_gap_failure() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if exists (select from gnomon.gap_failure f
+               where f.tenant_id = old.tenant_id and f.scope = old.scope
+                 and f.text_hash = old.text_hash)
+       and not exists (select from gnomon.search_text t
+                       where t.tenant_id = old.tenant_id and t.scope = old.scope
+                         and (t.text_hash = old.text_hash or t.embedded_hash = old.text_hash))
+       and not exists (select from gnomon.node_name n
+                       where n.tenant_id = old.tenant_id and n.scope = old.scope
+                         and (n.text_hash = old.text_hash or n.embedded_hash = old.text_hash)) then
+      delete from gnomon.gap_failure f
+        where f.tenant_id = old.tenant_id and f.scope = old.scope
+          and f.text_hash = old.text_hash;
+    end if;
+    return null;
+  end
+  $$;
+
+create constraint trigger search_text_forget_failure after delete on gnomon.search_text
+  deferrable initially deferred
+  for each row when (old.text_hash is not null)
+  execute function gnomon.forget_gap_failure();
+
+create constraint trigger node_name_forget_failure after delete on gnomon.node_name
+  deferrable initially deferred
+  for each row execute function gnomon.forget_gap_failure();
 
 -- The runner's own search path again (see pgvector's names above).
 do $$

@@ -65,7 +65,7 @@ pub(super) async fn run(
         commit(
             caller,
             tenant,
-            claim,
+            Some(claim),
             &scope,
             &[],
             &mut out,
@@ -86,7 +86,7 @@ pub(super) async fn run(
         commit(
             caller,
             tenant,
-            claim,
+            Some(claim),
             &scope,
             &stored,
             &mut out,
@@ -114,10 +114,17 @@ async fn gather(
             "Episode {episode} is not visible to the caller"
         ))));
     };
+    let missing = gather_in(tx, &row.scope).await?;
+    Ok((row.scope, missing))
+}
+
+/// The texts of `scope` that have no embedding, as the Store lists them now,
+/// up to the stage's limit. It ends `tx`.
+async fn gather_in(mut tx: crate::Transaction, scope: &Scope) -> Result<Vec<Missing>, Failure> {
     let mut missing: Vec<Missing> = Vec::new();
     let mut after: Option<GapCursor> = None;
     'pages: loop {
-        let page = tx.list_gaps(&row.scope, after.as_ref(), PAGE).await?;
+        let page = tx.list_gaps(scope, after.as_ref(), PAGE).await?;
         for gap in &page.gaps {
             match gap {
                 Gap::Embedding { text_hash, text } => {
@@ -141,7 +148,7 @@ async fn gather(
         }
     }
     tx.rollback().await?;
-    Ok((row.scope, missing))
+    Ok(missing)
 }
 
 /// One embedder call for a batch, sent again after a transient failure
@@ -177,7 +184,7 @@ async fn embed(cx: &Context<'_>, batch: &[Missing]) -> Result<Vec<Vec<f32>>, Fai
 async fn commit(
     caller: &Caller<'_>,
     tenant: TenantId,
-    claim: &StageRecord,
+    claim: Option<&StageRecord>,
     scope: &Scope,
     vectors: &[(&str, Vec<f32>)],
     out: &mut EmbeddingWrite,
@@ -211,7 +218,7 @@ async fn commit(
 async fn store(
     caller: &Caller<'_>,
     tenant: TenantId,
-    claim: &StageRecord,
+    claim: Option<&StageRecord>,
     scope: &Scope,
     vectors: &[(&str, Vec<f32>)],
     done: Option<&[StageUsage]>,
@@ -220,7 +227,7 @@ async fn store(
     for (hash, vector) in vectors {
         tx.store_embedding(scope, hash, vector).await?;
     }
-    if let Some(usage) = done {
+    if let (Some(claim), Some(usage)) = (claim, done) {
         tx.write_stages(&[StageWrite::finish(
             claim,
             StageOutcome::Succeeded,
@@ -229,4 +236,85 @@ async fn store(
         .await?;
     }
     tx.commit().await
+}
+
+/// What one `maintain` pass over the embedding gaps did.
+#[derive(Debug, Default)]
+pub(super) struct Repaired {
+    /// The hash of each text that gained a vector.
+    pub written: Vec<String>,
+    /// The hash of each text the embedder rejects on its own, which no retry
+    /// changes.
+    pub refused: Vec<String>,
+    /// The failure that ended the pass early, if one did.
+    pub failure: Option<Failure>,
+}
+
+/// Whether the embedder rejected its input, so the same input is rejected
+/// again: a bad request, a payload too large or an unprocessable entity.
+/// Other statuses, such as a refused key, say nothing of a text.
+fn rejects_input(error: &EmbedError) -> bool {
+    matches!(error, EmbedError::Status { status, .. } if matches!(*status, 400 | 413 | 422))
+}
+
+/// Embeds the texts of `scope` that have no vector, up to the stage's limit,
+/// with no stage record (`maintain`, #39). A batch the embedder rejects is
+/// sent again one text at a time, so only a text it rejects on its own is
+/// reported as refused. Any other failure ends the pass, and what earlier
+/// batches stored stays.
+pub(super) async fn repair(
+    cx: &Context<'_>,
+    caller: &Caller<'_>,
+    tenant: TenantId,
+    scope: &Scope,
+) -> Result<Repaired, Failure> {
+    let tx = caller.transaction(tenant).await?;
+    let missing = gather_in(tx, scope).await?;
+    let mut out = Repaired::default();
+    for batch in missing.chunks(cx.embedder.max_batch().max(1)) {
+        let mut stored: Vec<(&str, Vec<f32>)> = Vec::new();
+        match embed(cx, batch).await {
+            Ok(vectors) => {
+                stored.extend(batch.iter().map(|m| m.hash.as_str()).zip(vectors));
+            }
+            Err(Failure::Embed(e)) if rejects_input(&e) => {
+                for item in batch {
+                    match embed(cx, std::slice::from_ref(item)).await {
+                        Ok(vectors) => {
+                            stored.extend(std::iter::once(item.hash.as_str()).zip(vectors));
+                        }
+                        Err(Failure::Embed(e)) if rejects_input(&e) => {
+                            out.refused.push(item.hash.clone());
+                        }
+                        Err(failure) => {
+                            out.failure = Some(failure);
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(failure) => {
+                out.failure = Some(failure);
+                return Ok(out);
+            }
+        }
+        let mut write = EmbeddingWrite::default();
+        match commit(
+            caller, tenant, None, scope, &stored, &mut write, cx.timing, None,
+        )
+        .await
+        {
+            Ok(()) => out.written.extend(write.texts),
+            // A text gone since the listing: the next pass lists again.
+            Err(Failure::Stale) => {}
+            Err(failure) => {
+                out.failure = Some(failure);
+                return Ok(out);
+            }
+        }
+        if out.failure.is_some() {
+            return Ok(out);
+        }
+    }
+    Ok(out)
 }

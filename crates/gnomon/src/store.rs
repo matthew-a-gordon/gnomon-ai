@@ -21,10 +21,11 @@ use crate::transaction::{CLAIMS, Conn, Transaction};
 use crate::{
     AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, EdgeId, EdgeVersion,
     EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, GapCursor,
-    GapPage, GraphErasure, Kind, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind,
-    NewNode, NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction,
-    Scope, ScopeEdge, SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary,
-    SummaryId, TenantId, Traversal, UnavailableReason, VersionId, WriteOutcome,
+    GapFailure, GapKey, GapPage, GraphErasure, Kind, Mention, MergeRule, NewCommunity, NewEdge,
+    NewEpisode, NewKind, NewNode, NewSummary, NodeEpisode, NodeId, NodeVersion, Patch,
+    ResolutionCandidate, Retraction, Scope, ScopeEdge, SearchRequest, SearchResult, StageRecord,
+    StageWrite, Step, Summary, SummaryId, TenantId, Traversal, UnavailableReason, VersionId,
+    WriteOutcome,
 };
 
 /// How many times a single call runs again after an [`Error::Conflict`],
@@ -1118,6 +1119,45 @@ impl Caller<'_> {
         sentence: &str,
     ) -> Result<(), Error> {
         single!(self, tenant.into(), tx => tx.store_sentence(version, sentence))
+    }
+
+    /// Records that the last attempt to repair `gap` failed for a reason a
+    /// retry cannot change, such as a refusal by the model, so the gap
+    /// listing skips it (#39). `error_code` is a stable name such as
+    /// `model.refused`, and holds no text. A record the gap has is replaced.
+    /// The record goes when the gap is repaired, when what it names is
+    /// deleted, and when [`reset_gap_failures`](Self::reset_gap_failures)
+    /// deletes it. A gap that does not exist in a Scope the caller may write
+    /// fails with [`Error::InvalidWrite`].
+    pub async fn record_gap_failure(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        gap: &GapKey,
+        error_code: &str,
+    ) -> Result<(), Error> {
+        single!(self, tenant.into(), tx => tx.record_gap_failure(scope, gap, error_code))
+    }
+
+    /// Deletes the failure record of `gap` in `scope`, or with `None` every
+    /// record of the Scope, so the listing names the gaps again. It returns
+    /// how many it deleted (#39).
+    pub async fn reset_gap_failures(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        gap: Option<&GapKey>,
+    ) -> Result<u64, Error> {
+        single!(self, tenant.into(), tx => tx.reset_gap_failures(scope, gap))
+    }
+
+    /// The failure records of `scope`, in the order of the gap listing.
+    pub async fn read_gap_failures(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+    ) -> Result<Vec<GapFailure>, Error> {
+        single!(self, tenant.into(), tx => tx.read_gap_failures(scope))
     }
 
     /// One page of the gaps of `scope`, the Scope's rows the caller sees

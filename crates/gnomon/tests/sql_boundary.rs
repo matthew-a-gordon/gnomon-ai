@@ -520,6 +520,7 @@ const ERASERS: &[&str] = &[
     "gnomon.erase_node(",
     "gnomon.erase_edge(",
     "gnomon.erase_scope(",
+    "gnomon.forget_gap_failure(",
 ];
 
 /// The tables of history that only Erasure deletes or rewrites. Neither
@@ -560,6 +561,8 @@ const WRITERS: &[&str] = &[
     "gnomon.end_community(uuid,text,uuid)",
     "gnomon.store_embedding(uuid,text,text,real[])",
     "gnomon.store_sentence(uuid,uuid,text)",
+    "gnomon.record_gap_failure(uuid,text,text,uuid,text,text)",
+    "gnomon.reset_gap_failures(uuid,text,text,uuid,text)",
 ];
 
 /// The read functions and the helpers they call as the caller, which the
@@ -577,6 +580,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.kind_search(uuid,text)",
     "gnomon.list_citations(uuid,uuid)",
     "gnomon.list_gaps(uuid,text,text,uuid,text,integer)",
+    "gnomon.read_gap_failures(uuid,text)",
     "gnomon.list_node_episodes(uuid,uuid)",
     "gnomon.list_statements(uuid,uuid)",
     "gnomon.neighbourhood_edges(uuid,uuid[],timestamp with time zone,timestamp with time zone)",
@@ -2333,6 +2337,16 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
     // Their embeddings and the others', for Search (`0004_search.sql`). The
     // search texts and token rows are written with each source.
     embed_gaps(&single, None, "support", 8).await;
+    // A failure record of a gap (#39).
+    single
+        .record_gap_failure(
+            None,
+            &Scope::new("support"),
+            &gnomon::GapKey::Summary(node),
+            "model.refused",
+        )
+        .await
+        .unwrap();
     let tables = tenant_tables(&operator).await;
     for expected in [
         "citation",
