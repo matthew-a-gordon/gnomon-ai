@@ -10,13 +10,16 @@
 //! The Pipeline writes only through a [`Caller`], as any other caller would,
 //! so row-level security applies to it.
 //!
-//! Stages so far: `graph`, which extracts mentions and Edges and writes
-//! them. Every mention becomes a new Node, because Resolution comes later.
-//! Then `sentences`, which writes the Sentence of each Edge Version that has
+//! Stages so far: `graph`, which extracts mentions, resolves each to an
+//! existing Node or a new one, extracts Edges and writes them. Then
+//! `sentences`, which writes the Sentence of each Edge Version that has
 //! none, from the Version as the Store holds it (ADR-0013).
 
 mod graph;
+mod resolve;
 mod sentences;
+
+pub use resolve::ResolutionSettings;
 
 use std::time::Duration;
 
@@ -122,6 +125,7 @@ pub struct Pipeline {
     instructions: Option<String>,
     timing: Timing,
     sentence_batch: usize,
+    resolution: ResolutionSettings,
 }
 
 /// One Episode to add.
@@ -236,12 +240,19 @@ impl Pipeline {
             instructions: None,
             timing: Timing::default(),
             sentence_batch: DEFAULT_SENTENCE_BATCH,
+            resolution: ResolutionSettings::default(),
         }
     }
 
     /// Appends the deployment's `instructions` to each stage's prompt.
     pub fn with_config(mut self, config: &PipelineConfig) -> Pipeline {
         self.instructions = config.instructions.clone();
+        self
+    }
+
+    /// Sets how Resolution proposes candidates and records rejections.
+    pub fn with_resolution(mut self, settings: ResolutionSettings) -> Pipeline {
+        self.resolution = settings;
         self
     }
 
@@ -362,6 +373,7 @@ impl Pipeline {
                     ontology: &self.ontology,
                     instructions: self.instructions.as_deref(),
                     timing: &self.timing,
+                    resolution: &self.resolution,
                 },
                 caller,
                 tenant,

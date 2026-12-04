@@ -113,6 +113,9 @@ fn canned(request: &ModelRequest) -> ModelReply {
         ] })
     } else if request.schema["properties"].get("edges").is_some() {
         json!({ "edges": [{ "source": 1, "target": 0, "kind": "owns" }] })
+    } else if request.schema["properties"].get("judgements").is_some() {
+        // Doubt makes a new Node.
+        json!({ "judgements": [] })
     } else {
         assert_eq!(request.role, ModelRole::Small);
         let sentences: Vec<Value> = versions_of(request)
