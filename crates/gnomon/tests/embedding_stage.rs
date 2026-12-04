@@ -563,3 +563,31 @@ async fn the_stage_embeds_this_episodes_texts_and_leaves_the_rest_of_the_scope_t
     assert_eq!(left.len(), 30, "{left:?}");
     assert!(left.iter().all(|t| t.starts_with("Backlog ")));
 }
+
+#[tokio::test]
+async fn a_store_that_refuses_the_usage_counts_still_gets_the_embeddings_and_their_record() {
+    let w = World::new().await;
+    w.db.admin()
+        .await
+        .batch_execute(
+            "alter table gnomon.stage_usage
+               add constraint stage_usage_refused check (calls < 0)",
+        )
+        .await
+        .unwrap();
+    let embedder = Script::new(100);
+
+    let result = pipeline(&embedder)
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{result:?}");
+    assert_eq!(missing(&w).await, Vec::<String>::new());
+    let records = w
+        .caller()
+        .stage_records(w.tenant, result.episode)
+        .await
+        .unwrap();
+    assert!(records.iter().all(|r| r.usage.is_empty()), "{records:?}");
+}

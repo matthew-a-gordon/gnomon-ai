@@ -333,7 +333,7 @@ pub(super) async fn run(
             }
             // The Store refused the usage counts. They are not worth the
             // stage, so write it without them.
-            Err(Failure::Store(Error::InvalidWrite(_))) if !spent.is_empty() => {
+            Err(Failure::Store(e)) if e.is_usage_rejection() && !spent.is_empty() => {
                 keep_usage = false;
             }
             Err(Failure::Store(e)) if e.is_conflict() && rerun < cx.timing.conflict_reruns => {

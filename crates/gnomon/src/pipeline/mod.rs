@@ -658,7 +658,7 @@ impl Pipeline {
             )
             .await;
         let mut spent = spent;
-        if matches!(written, Err(Error::InvalidWrite(_))) && !spent.is_empty() {
+        if matches!(&written, Err(e) if e.is_usage_rejection()) && !spent.is_empty() {
             // The Store refused the usage counts. The record matters
             // more, so write it without them.
             spent.clear();

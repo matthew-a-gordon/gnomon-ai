@@ -335,7 +335,7 @@ async fn commit(
     loop {
         match store(caller, tenant, claim, sentences, then, done).await {
             // The Store refused the usage counts. Write the record without them.
-            Err(Error::InvalidWrite(_)) if done.is_some_and(|u| !u.is_empty()) => {
+            Err(e) if e.is_usage_rejection() && done.is_some_and(|u| !u.is_empty()) => {
                 done = Some(&[]);
             }
             Err(e) if e.is_conflict() && rerun < timing.conflict_reruns => {

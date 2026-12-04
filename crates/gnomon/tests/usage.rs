@@ -443,3 +443,105 @@ async fn token_counts_stay_far_below_what_the_sql_addition_could_overflow() {
         "{u:?}"
     );
 }
+
+/// Makes the Store refuse every usage count, as a check of its own would.
+async fn refuse_usage_counts(w: &World) {
+    w.db.admin()
+        .await
+        .batch_execute(
+            "alter table gnomon.stage_usage
+               add constraint stage_usage_refused check (calls < 0)",
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn stage_records_are_written_without_usage_when_the_store_refuses_the_counts() {
+    let w = World::new().await;
+    refuse_usage_counts(&w).await;
+    let models = models(|r| Ok(canned(r, used(Some("m1"), 100, 10, Some(0.25)))));
+
+    let result = Pipeline::new(models, ontology())
+        .with_timing(fast())
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    // The stages are written, so the Episode's data is kept. Their counts
+    // are not.
+    assert!(result.is_complete(), "{result:?}");
+    let records = records(&w, &result).await;
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|r| r.usage.is_empty()), "{records:?}");
+}
+
+#[tokio::test]
+async fn a_failed_attempt_is_recorded_without_usage_when_the_store_refuses_the_counts() {
+    let w = World::new().await;
+    refuse_usage_counts(&w).await;
+    let models = models(|r| {
+        if r.schema["properties"].get("mentions").is_some() {
+            Ok(canned(r, used(Some("m1"), 100, 10, Some(0.5))))
+        } else {
+            Err(ModelError::Status {
+                status: 400,
+                code: None,
+            })
+        }
+    });
+
+    let result = Pipeline::new(models, ontology())
+        .with_timing(fast())
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    assert!(matches!(result.stages[0].report, StageReport::Failed(_)));
+    let records = records(&w, &result).await;
+    assert_eq!(records[0].status, gnomon::StageStatus::Retry);
+    assert!(records[0].usage.is_empty());
+}
+
+#[tokio::test]
+async fn an_invalid_write_that_is_not_about_usage_is_not_written_again_without_it() {
+    let w = World::new().await;
+    let admin = w.db.admin().await;
+    // Finishing the graph record is refused as an invalid write, and the
+    // attempts at it are counted.
+    admin
+        .batch_execute(
+            "create sequence public.finish_attempts;
+             grant usage on sequence public.finish_attempts to public;
+             create function public.refuse_finish() returns trigger language plpgsql as $$
+               begin
+                 if new.status = 'succeeded' and new.stage = 'graph' then
+                   perform nextval('public.finish_attempts');
+                   raise exception using errcode = 'GNW01', message = 'forced refusal';
+                 end if;
+                 return new;
+               end $$;
+             create trigger refuse_finish before update on gnomon.stage_record
+               for each row execute function public.refuse_finish();",
+        )
+        .await
+        .unwrap();
+    let models = models(|r| Ok(canned(r, used(Some("m1"), 100, 10, Some(0.25)))));
+
+    let result = Pipeline::new(models, ontology())
+        .with_timing(fast())
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    let StageReport::Failed(error) = &result.stages[0].report else {
+        panic!("{result:?}")
+    };
+    assert_eq!(error.code, "store.invalid_write");
+    let attempts: i64 = admin
+        .query_one("select last_value from public.finish_attempts", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(attempts, 1, "the write was not repeated without usage");
+}

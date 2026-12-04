@@ -208,12 +208,13 @@ async fn commit(
     let mut rerun = 0;
     loop {
         match store(caller, tenant, claim, scope, vectors, done).await {
-            // The Store refused a write. Either it refused the usage counts,
-            // so write the record without them, or a text is gone: an
-            // Erasure or a newer Version replaced it since the listing.
-            Err(Error::InvalidWrite(_)) if done.is_some_and(|u| !u.is_empty()) => {
+            // The Store refused the usage counts, so write the record without
+            // them.
+            Err(e) if e.is_usage_rejection() && done.is_some_and(|u| !u.is_empty()) => {
                 done = Some(&[]);
             }
+            // A text is gone: an Erasure or a newer Version replaced it since
+            // the listing.
             Err(Error::InvalidWrite(_)) => return Err(Failure::Stale),
             Err(e) if e.is_conflict() && rerun < timing.conflict_reruns => {
                 tokio::time::sleep(timing.conflict_backoff * 2u32.pow(rerun)).await;
