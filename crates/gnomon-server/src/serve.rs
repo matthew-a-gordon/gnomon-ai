@@ -18,8 +18,8 @@ use crate::http::router;
 pub struct Components {
     /// The HTTP API's routes.
     pub api: bool,
-    /// The MCP endpoint (ADR-0019). It is not served yet: the flag exists so
-    /// that a deployment's command line stays the same when it is.
+    /// The MCP endpoint, `/mcp`, and its protected resource metadata
+    /// (ADR-0019).
     pub mcp: bool,
     /// The queue worker: one polling loop for each Scope of
     /// `server.worker.scopes`.
@@ -69,8 +69,12 @@ pub async fn serve(
             });
         }
     }
+    let mut routes = router(app.clone(), components);
+    if components.mcp {
+        routes = routes.merge(crate::mcp::router(app, listener.local_addr()?));
+    }
     let draining = stop.clone();
-    let served = axum::serve(listener, router(app, components))
+    let served = axum::serve(listener, routes)
         .with_graceful_shutdown(async move {
             shutdown.await;
             draining.stop();

@@ -109,6 +109,139 @@ pub struct Config {
     pub issuers: Vec<IssuerConfig>,
     /// The settings only `gnomon serve` reads. A binding ignores them.
     pub server: ServerConfig,
+    /// The MCP endpoint of `gnomon serve` (ADR-0019). A binding ignores it.
+    pub mcp: McpConfig,
+}
+
+/// The settings of the MCP endpoint, `/mcp` (ADR-0019).
+///
+/// ```toml
+/// [mcp]
+/// resource = "https://gnomon.example/mcp"
+/// allowed_origins = ["https://app.example"]
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    /// The URL clients connect to, which the protected resource metadata
+    /// names as the resource (RFC 9728 section 3.3). Left out, it is
+    /// `http://<listen address>/mcp`, which fits a server on a loopback
+    /// address and nothing else: a deployment behind a proxy or on a public
+    /// name sets it.
+    pub resource: Option<ResourceUrl>,
+    /// The browser origins whose requests the endpoint takes. A request
+    /// that carries any other `Origin` is refused with 403, before its
+    /// token is read, so a web page cannot drive the server (DNS rebinding).
+    /// A request with no `Origin`, as a client that is not a browser sends,
+    /// is not refused. Empty, the default, refuses every `Origin`.
+    pub allowed_origins: Vec<AllowedOrigin>,
+    /// The `Host` values the endpoint takes, as `host` or `host:port`.
+    /// Empty, the default, takes the host of `resource` when it is set and
+    /// `localhost`, `127.0.0.1` and `::1` when it is not.
+    pub allowed_hosts: Vec<String>,
+}
+
+/// The URL of the MCP endpoint: `http` or `https`, with a host, and no user
+/// name, password, query or fragment.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ResourceUrl(String);
+
+impl ResourceUrl {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Where the endpoint's protected resource metadata is: the well-known
+    /// path goes between the host and the endpoint's path (RFC 9728 section
+    /// 3.1).
+    pub fn metadata_url(&self) -> String {
+        let url = reqwest::Url::parse(&self.0).expect("checked when read");
+        let path = url.path().trim_end_matches('/');
+        let mut origin = url.origin().ascii_serialization();
+        origin.push_str("/.well-known/oauth-protected-resource");
+        origin.push_str(path);
+        origin
+    }
+
+    /// The host of the URL, with its port when the URL names one: the `Host`
+    /// a request to it carries.
+    pub fn authority(&self) -> String {
+        let url = reqwest::Url::parse(&self.0).expect("checked when read");
+        let host = url.host_str().expect("checked when read");
+        match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        }
+    }
+}
+
+impl TryFrom<String> for ResourceUrl {
+    type Error = &'static str;
+
+    fn try_from(url: String) -> Result<ResourceUrl, &'static str> {
+        let parsed = reqwest::Url::parse(&url).map_err(|_| "it must be a URL")?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err("it must be an http or https URL with a host");
+        }
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err("it must have no user name, password, query or fragment");
+        }
+        Ok(ResourceUrl(url))
+    }
+}
+
+/// A browser origin (RFC 6454): an `http` or `https` scheme, a host and a
+/// port, with no path. A port left out is the scheme's default, so
+/// `https://app.example` is `https://app.example:443` and nothing else.
+/// `null`, the origin of a sandboxed frame or a local file, is not one: a
+/// page of any site can send it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct AllowedOrigin {
+    scheme: String,
+    host: String,
+    port: u16,
+}
+
+impl AllowedOrigin {
+    /// Reads the value of an `Origin` header, or `None` when it is not an
+    /// origin of this form, such as `null`.
+    pub fn parse(origin: &str) -> Option<AllowedOrigin> {
+        let parsed = reqwest::Url::parse(origin.trim()).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || !matches!(parsed.path(), "" | "/")
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return None;
+        }
+        Some(AllowedOrigin {
+            scheme: parsed.scheme().to_owned(),
+            host: parsed.host_str()?.to_owned(),
+            port: parsed.port_or_known_default()?,
+        })
+    }
+
+    /// The origin with its port written out, as `scheme://host:port`.
+    pub fn as_explicit(&self) -> String {
+        format!("{}://{}:{}", self.scheme, self.host, self.port)
+    }
+}
+
+impl TryFrom<String> for AllowedOrigin {
+    type Error = &'static str;
+
+    fn try_from(origin: String) -> Result<AllowedOrigin, &'static str> {
+        AllowedOrigin::parse(&origin)
+            .ok_or("it must be an origin: an http or https scheme, a host and an optional port")
+    }
 }
 
 /// The settings of `gnomon serve` (ADR-0017).

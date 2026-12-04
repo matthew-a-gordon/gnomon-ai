@@ -12,7 +12,7 @@
 //! the same text. A Tenant travels as a UUID string and may be left out, as
 //! [`TenantId`] arguments may (ADR-0005).
 //!
-//! A route or tool is named by its operation: [`ADD_EPISODE`],
+//! A route or tool is named by its operation: [`ADD_EPISODE`], [`CONTEXT`],
 //! [`GET_AS_OF`] and the Store operations of [`store`]. A new operation adds
 //! a name, a request and a response.
 
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthError;
-use crate::pipeline::{AddEpisode, Pipeline, PipelineError, StageReport};
+use crate::pipeline::{AddEpisode, ContextRow, Format, Pipeline, PipelineError, StageReport};
 use crate::{Caller, EdgeId, Episode, EpisodeId, Error, NodeId, Scope, TenantId};
 
 /// The operation name, and so the HTTP route (`POST /v1/add_episode`) and
@@ -35,6 +35,104 @@ pub const ADD_EPISODE: &str = "add_episode";
 
 /// The operation name of [`GetAsOfRequest`].
 pub const GET_AS_OF: &str = "get_as_of";
+
+/// The operation name of [`ContextRequest`].
+pub const CONTEXT: &str = "context";
+
+/// The token budget of a [`ContextRequest`] that names none. The default
+/// counter takes 3 bytes of text to a token, so this is about 6 KB of text:
+/// room for a page of rows in a model's context without crowding it.
+pub const DEFAULT_CONTEXT_MAX_TOKENS: usize = 2000;
+
+/// The rows of a [`ContextRequest`] that names no `limit`, as
+/// [`pipeline::ContextRequest::new`](crate::pipeline::ContextRequest::new)
+/// has it.
+pub const DEFAULT_CONTEXT_LIMIT: usize = 10;
+
+/// Asks for Context: the rows the caller may read that answer a query,
+/// within a token budget, as of a valid time and a known time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContextRequest {
+    /// The Tenant to read in. Left out, it is the default Tenant of a
+    /// single-tenant deployment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<Uuid>,
+    /// What the rows should answer, in words.
+    pub query: String,
+    /// When in the world, as an RFC 3339 time. Left out, it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    pub valid_at: Option<String>,
+    /// According to what gnomon believed at this RFC 3339 time. Left out, it
+    /// is the current belief.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    pub known_at: Option<String>,
+    /// The most rows to return. Left out, it is 10.
+    #[serde(default = "default_context_limit")]
+    pub limit: usize,
+    /// The budget for the text, in tokens. Left out, it is 2000.
+    #[serde(default = "default_context_max_tokens")]
+    pub max_tokens: usize,
+    /// The Nodes the neighbourhood expands from, by ID. Left out, it expands
+    /// from the best Node hits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub center_nodes: Vec<Uuid>,
+    /// Whether each row lists the Episodes it was derived from.
+    #[serde(default)]
+    pub include_citations: bool,
+    /// The format of the text. Left out, it is the server's formatter,
+    /// which is Markdown unless the deployment replaced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<ContextFormat>,
+}
+
+fn default_context_limit() -> usize {
+    DEFAULT_CONTEXT_LIMIT
+}
+
+fn default_context_max_tokens() -> usize {
+    DEFAULT_CONTEXT_MAX_TOKENS
+}
+
+/// A built-in format of Context's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextFormat {
+    /// One flat TOON table per Kind.
+    Toon,
+    /// The rows as a compact JSON array.
+    JsonCompact,
+    /// One Markdown table per Kind.
+    Markdown,
+    /// The rows as an indented JSON array.
+    JsonPretty,
+}
+
+impl From<ContextFormat> for Format {
+    fn from(format: ContextFormat) -> Format {
+        match format {
+            ContextFormat::Toon => Format::Toon,
+            ContextFormat::JsonCompact => Format::JsonCompact,
+            ContextFormat::Markdown => Format::Markdown,
+            ContextFormat::JsonPretty => Format::JsonPretty,
+        }
+    }
+}
+
+/// Context: the rows in rank order, and the same rows as text. MCP returns
+/// only the text (ADR-0016).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextResponse {
+    pub rows: Vec<ContextRow>,
+    pub text: String,
+    /// Whether the query was embedded. When it was not, Search used the text
+    /// alone.
+    pub embedded: bool,
+    /// Whether a reranker ordered the rows.
+    pub reranked: bool,
+}
 
 /// Stores an Episode and runs the Pipeline's stages on it (ADR-0011).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -185,7 +283,8 @@ pub enum ErrorCode {
     TenantMismatch,
     InvalidConnection,
     StageClaimLost,
-    /// Row-level security or a missing grant refused the call.
+    /// Row-level security or a missing grant refused the call, or the MCP
+    /// endpoint refused the request's Origin (ADR-0019).
     Forbidden,
     Conflict,
     Unavailable,
@@ -476,9 +575,47 @@ pub async fn get_as_of(
     Ok(response)
 }
 
+/// Context for `request.query`, read as `caller`.
+pub async fn context(
+    pipeline: &Pipeline,
+    caller: &Caller<'_>,
+    request: &ContextRequest,
+) -> Result<ContextResponse, ApiError> {
+    let time =
+        |what, text: &Option<String>| text.as_deref().map(|t| parse_time(what, t)).transpose();
+    let mut call = crate::pipeline::ContextRequest::new(request.query.clone(), request.max_tokens);
+    call.tenant = request.tenant.map(TenantId);
+    call.valid_at = time("valid_at", &request.valid_at)?;
+    call.known_at = time("known_at", &request.known_at)?;
+    call.limit = request.limit;
+    call.center_nodes = request.center_nodes.iter().copied().map(NodeId).collect();
+    call.include_citations = request.include_citations;
+    call.format = request.format.map(Format::from);
+    let context = pipeline.context(caller, call).await?;
+    Ok(ContextResponse {
+        rows: context.rows,
+        text: context.text,
+        embedded: context.embedded,
+        reranked: context.reranked,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_context_request_needs_only_a_query() {
+        let r: ContextRequest = serde_json::from_value(serde_json::json!({"query": "q"})).unwrap();
+        assert_eq!((r.limit, r.max_tokens), (10, 2000));
+        assert!(!r.include_citations && r.format.is_none() && r.center_nodes.is_empty());
+        let schema = serde_json::to_value(schemars::schema_for!(ContextRequest)).unwrap();
+        assert_eq!(schema["required"], serde_json::json!(["query"]));
+        let format: ContextRequest =
+            serde_json::from_value(serde_json::json!({"query": "q", "format": "json_compact"}))
+                .unwrap();
+        assert_eq!(format.format.map(Format::from), Some(Format::JsonCompact));
+    }
 
     /// The codes are a public contract: this list is the literal, so a
     /// rename fails here and not in a consumer.

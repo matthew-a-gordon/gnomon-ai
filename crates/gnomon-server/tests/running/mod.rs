@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use gnomon::auth::{IssuerConfig, Verifier};
-use gnomon::config::WorkerConfig;
+use gnomon::config::{McpConfig, WorkerConfig};
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
@@ -58,6 +58,20 @@ impl Running {
 
     /// A server whose worker, when it is on, claims what `worker` says.
     pub async fn start_with(url: &str, components: Components, worker: WorkerConfig) -> Running {
+        Running::launch(url, components, worker, McpConfig::default()).await
+    }
+
+    /// A server with every component on and these MCP settings.
+    pub async fn start_with_mcp(url: &str, mcp: McpConfig) -> Running {
+        Running::launch(url, Components::all(), WorkerConfig::default(), mcp).await
+    }
+
+    async fn launch(
+        url: &str,
+        components: Components,
+        worker: WorkerConfig,
+        mcp: McpConfig,
+    ) -> Running {
         let issuer = TestIssuer::start().await;
         let issuers: Vec<IssuerConfig> =
             serde_json::from_value(json!([issuer.entry.clone()])).unwrap();
@@ -67,7 +81,11 @@ impl Running {
             .unwrap();
         let models = Models::new(Arc::new(Scripted), Arc::new(Scripted));
         let pipeline = Pipeline::new(models, Ontology::default());
-        let app = Arc::new(App::new(store, pipeline, verifier).with_worker(worker));
+        let app = Arc::new(
+            App::new(store, pipeline, verifier)
+                .with_worker(worker)
+                .with_mcp(mcp),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
@@ -117,6 +135,17 @@ impl Running {
             www_authenticate,
             body,
         }
+    }
+
+    /// The URL of the MCP endpoint.
+    pub fn mcp_url(&self) -> String {
+        format!("{}/mcp", self.base)
+    }
+
+    /// A user token for `tenant` with `scopes`, issued for the MCP server.
+    pub fn mcp_token(&self, tenant: &str, scopes: &[&str]) -> String {
+        let scopes: Vec<String> = scopes.iter().map(|s| s.to_string()).collect();
+        self.issuer.mcp_token("valid", tenant, &scopes)
     }
 
     /// A user token for `tenant` with `scopes`.

@@ -18,6 +18,11 @@ gnomon = { path = "../gnomon" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4.6", features = ["derive"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+# MCP over Streamable HTTP (ADR-0019). Pinned exactly: rmcp ships minor
+# versions weeks apart and several change the HTTP server, so a bump reads
+# its CHANGELOG.md from the pinned version up. 3.12.1 was read from 3.11.0,
+# the version docs/research/mcp.md checked.
+rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 schemars = { version = "1", features = ["uuid1"] }
 serde = { version = "1", features = ["derive"] }
@@ -37,6 +42,8 @@ bytes = "1"
 gnomon-conformance = { path = "../gnomon-conformance" }
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 postgres-protocol = "0.6.12"
+# The MCP tests drive the server with rmcp's client over HTTP.
+rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 tempfile = "3"
