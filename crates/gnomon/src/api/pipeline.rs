@@ -41,6 +41,12 @@ pub const DEFAULT_RUN_QUEUE_STAGES: u32 = 100;
 /// The highest stage limit a [`RunQueueRequest`] may name. A higher one is
 /// cut to it.
 pub const MAX_RUN_QUEUE_STAGES: u32 = 1000;
+/// The deadline of a [`MaintainRequest`] that names none, in milliseconds:
+/// `run_queue`'s, for the same idle timeouts.
+pub const DEFAULT_MAINTAIN_DEADLINE_MS: u64 = DEFAULT_RUN_QUEUE_DEADLINE_MS;
+/// The longest deadline a [`MaintainRequest`] may name, in milliseconds. A
+/// longer one is cut to it.
+pub const MAX_MAINTAIN_DEADLINE_MS: u64 = MAX_RUN_QUEUE_DEADLINE_MS;
 
 // ---------------------------------------------------------------------------
 // maintain
@@ -59,6 +65,11 @@ pub struct MaintainRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("format" = "date-time"))]
     pub valid_at: Option<String>,
+    /// How long the run may take, in milliseconds. Left out, it is 25000; at
+    /// most 120000. A run still going then ends with `unavailable`. What it
+    /// repaired before is kept, and the next run repairs the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
 }
 
 /// What a `maintain` run did. It holds no text a model wrote.
@@ -283,15 +294,15 @@ pub async fn maintain(
         Some(t) => parse_time("valid_at", t)?,
         None => Timestamp::now(),
     };
-    let report = pipeline
-        .maintain(
-            caller,
-            request.tenant.map(TenantId),
-            &Scope::new(request.scope.clone()),
-            valid_at,
-        )
-        .await?;
-    Ok(maintain_view(report))
+    let deadline = maintain_deadline(request)?;
+    let scope = Scope::new(request.scope.clone());
+    let run = pipeline.maintain(caller, request.tenant.map(TenantId), &scope, valid_at);
+    // Each repair commits on its own, so a run cut off here keeps what it
+    // wrote. The model call in flight is dropped.
+    match tokio::time::timeout(deadline, run).await {
+        Ok(report) => Ok(maintain_view(report?)),
+        Err(_) => Err(ApiError::DeadlinePassed(deadline)),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -407,6 +418,21 @@ fn queue_bounds(request: &RunQueueRequest) -> Result<(Duration, usize), ApiError
     Ok((Duration::from_millis(deadline), stages as usize))
 }
 
+/// The deadline a `maintain` request asks for, with the default and the
+/// ceiling applied. Zero is `invalid_request`.
+fn maintain_deadline(request: &MaintainRequest) -> Result<Duration, ApiError> {
+    let ms = match request.deadline_ms {
+        Some(0) => {
+            return Err(ApiError::InvalidRequest(
+                "deadline_ms must be at least 1".into(),
+            ));
+        }
+        Some(ms) => ms.min(MAX_MAINTAIN_DEADLINE_MS),
+        None => DEFAULT_MAINTAIN_DEADLINE_MS,
+    };
+    Ok(Duration::from_millis(ms))
+}
+
 /// Runs due stages as `caller`, a worker of one Tenant and Scope.
 pub async fn run_queue(
     pipeline: &Pipeline,
@@ -459,6 +485,27 @@ mod tests {
         ));
         assert!(matches!(
             bounds(serde_json::json!({"max_stages": 0})),
+            Err(ApiError::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn a_maintain_run_has_a_default_deadline_a_ceiling_and_no_zero() {
+        let deadline = |deadline_ms: Option<u64>| {
+            let mut request = serde_json::json!({"scope": "support"});
+            if let Some(ms) = deadline_ms {
+                request["deadline_ms"] = ms.into();
+            }
+            maintain_deadline(&serde_json::from_value(request).unwrap())
+        };
+        assert_eq!(deadline(None).unwrap(), Duration::from_secs(25));
+        assert_eq!(
+            deadline(Some(10_000_000)).unwrap(),
+            Duration::from_secs(120)
+        );
+        assert_eq!(deadline(Some(500)).unwrap(), Duration::from_millis(500));
+        assert!(matches!(
+            deadline(Some(0)),
             Err(ApiError::InvalidRequest(_))
         ));
     }

@@ -38,13 +38,50 @@ impl Components {
 }
 
 /// Serves `app` on `listener` until `shutdown` resolves. Then it takes no
-/// new connection, lets the worker finish the stage it is running, waits
-/// for the requests in flight, and returns.
+/// new connection and the worker claims no new stage. It waits for the
+/// requests in flight and the stage the worker is running for the grace
+/// period ([`App::with_shutdown_grace`]), and returns. A request or a stage
+/// still running then is dropped: the stage record stays running until its
+/// lease runs out, and another worker claims it again (ADR-0011).
 ///
 /// The listener stays open with every component off, so a worker-only
-/// replica still answers on its port. Dropping the returned future stops
-/// the worker too: its loops run inside it.
+/// replica still answers its health probes. Dropping the returned future
+/// stops the worker too: its loops run inside it.
 pub async fn serve(
+    listener: TcpListener,
+    app: Arc<App>,
+    components: Components,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let grace = app.grace;
+    let (signalled, drain_started) = tokio::sync::oneshot::channel::<()>();
+    let shutdown = async move {
+        shutdown.await;
+        tracing::info!("shutting down: draining for at most {grace:?}");
+        let _ = signalled.send(());
+    };
+    let drained = drain(listener, app, components, shutdown);
+    let grace_ended = async move {
+        match drain_started.await {
+            Ok(()) => tokio::time::sleep(grace).await,
+            // The server ended without a signal: nothing to time.
+            Err(_) => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        served = drained => served,
+        () = grace_ended => {
+            // Dropping the drain closes the connections still open and
+            // aborts the worker's loops mid-stage.
+            tracing::warn!("the grace period ended; abandoning the requests and the stage still running");
+            Ok(())
+        }
+    }
+}
+
+/// Serves until `shutdown` resolves, then waits, with no time limit, for the
+/// requests in flight and the worker's running stage.
+async fn drain(
     listener: TcpListener,
     app: Arc<App>,
     components: Components,
@@ -69,7 +106,7 @@ pub async fn serve(
             });
         }
     }
-    let mut routes = router(app.clone(), components);
+    let mut routes = router(app.clone(), components).merge(crate::health::router(app.clone()));
     if components.mcp {
         routes = routes.merge(crate::mcp::router(
             app,

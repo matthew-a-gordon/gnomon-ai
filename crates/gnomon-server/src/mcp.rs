@@ -146,6 +146,7 @@ pub(crate) fn router(app: Arc<App>, listening: SocketAddr, worker: bool) -> Rout
         .with_stateless_protocol_metadata_required(true)
         .with_json_response(true)
         .with_sse_keep_alive(None)
+        .with_max_request_body_bytes(app.max_body_bytes)
         .with_allowed_hosts(hosts)
         .with_allowed_origins(origins.iter().map(AllowedOrigin::as_explicit))
         .enforce_origin_validation();

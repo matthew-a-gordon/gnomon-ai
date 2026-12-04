@@ -90,6 +90,26 @@ impl Running {
         mcp: McpConfig,
         limiter: Option<Arc<dyn RateLimiter>>,
     ) -> Running {
+        let configure = move |app: App| {
+            let app = app.with_worker(worker).with_mcp(mcp);
+            match limiter {
+                Some(limiter) => app.with_limiter(limiter),
+                None => app,
+            }
+        };
+        let pending = std::future::pending();
+        Running::start_custom(url, components, Arc::new(Scripted), configure, pending).await
+    }
+
+    /// A server whose two model roles are `model`, whose App `configure`
+    /// finishes, and which shuts down when `shutdown` resolves.
+    pub async fn start_custom(
+        url: &str,
+        components: Components,
+        model: Arc<dyn ModelClient>,
+        configure: impl FnOnce(App) -> App,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Running {
         let issuer = TestIssuer::start().await;
         // The user issuer and the worker issuer.
         let issuers: Vec<IssuerConfig> = serde_json::from_value(issuer.entries()).unwrap();
@@ -97,19 +117,13 @@ impl Running {
         let store = Store::connect(url, &ConnectOptions::default().tls(Tls::plaintext()))
             .await
             .unwrap();
-        let models = Models::new(Arc::new(Scripted), Arc::new(Scripted));
+        let models = Models::new(model.clone(), model);
         let pipeline = Pipeline::new(models, Ontology::default());
-        let mut app = App::new(store, pipeline, verifier)
-            .with_worker(worker)
-            .with_mcp(mcp);
-        if let Some(limiter) = limiter {
-            app = app.with_limiter(limiter);
-        }
-        let app = Arc::new(app);
+        let app = Arc::new(configure(App::new(store, pipeline, verifier)));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
-            gnomon_server::serve(listener, app, components, std::future::pending())
+            gnomon_server::serve(listener, app, components, shutdown)
                 .await
                 .unwrap();
         });
@@ -119,6 +133,22 @@ impl Running {
             http: reqwest::Client::new(),
             server,
         }
+    }
+
+    /// Whether `serve` returned within `limit`.
+    pub async fn stops_within(&mut self, limit: std::time::Duration) -> bool {
+        tokio::time::timeout(limit, &mut self.server).await.is_ok()
+    }
+
+    /// `GET <path>`: its status and body.
+    pub async fn get(&self, path: &str) -> Reply {
+        let response = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .send()
+            .await
+            .unwrap();
+        Reply::of(response).await
     }
 
     /// A server whose Store points at nothing, for calls that never reach the
@@ -137,7 +167,12 @@ impl Running {
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
-        let response = request.send().await.unwrap();
+        Reply::of(request.send().await.unwrap()).await
+    }
+}
+
+impl Reply {
+    async fn of(response: reqwest::Response) -> Reply {
         let status = response.status().as_u16();
         let header = |name: &str| {
             response
@@ -156,7 +191,9 @@ impl Running {
             body,
         }
     }
+}
 
+impl Running {
     /// The URL of the MCP endpoint.
     pub fn mcp_url(&self) -> String {
         format!("{}/mcp", self.base)

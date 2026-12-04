@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, Uri, header};
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use gnomon::api::{
@@ -22,6 +23,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tracing::Instrument;
 
 use crate::App;
 use crate::problem::Problem;
@@ -199,8 +201,28 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
     if components.api {
         for operation in OPERATIONS {
             let route = post(
-                move |State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes| async move {
-                    match call(&app, operation, &headers, &body).await {
+                move |State(app): State<Arc<App>>,
+                      headers: HeaderMap,
+                      body: Result<Bytes, BytesRejection>| async move {
+                    // `DefaultBodyLimit` below sets the size limit.
+                    let body = match body {
+                        Ok(body) => body,
+                        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                            return Problem::too_large(app.max_body_bytes).into_response();
+                        }
+                        Err(_) => {
+                            let problem =
+                                ApiError::InvalidRequest("the body could not be read".into());
+                            return Problem::from(problem).into_response();
+                        }
+                    };
+                    // The span carries the operation's name and nothing from
+                    // the request, so a trace holds no token and no text.
+                    let span = tracing::info_span!("request", operation = operation.name);
+                    match call(&app, operation, &headers, &body)
+                        .instrument(span)
+                        .await
+                    {
                         Ok(body) => json(body),
                         Err(problem) => problem.into_response(),
                     }
@@ -223,6 +245,7 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
     }
     router
         .fallback(|uri: Uri| async move { Problem::no_route(uri.path()) })
+        .layer(DefaultBodyLimit::max(app.max_body_bytes))
         .with_state(app)
 }
 
