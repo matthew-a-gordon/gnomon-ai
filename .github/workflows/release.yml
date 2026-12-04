@@ -1,0 +1,210 @@
+# Publishes a release when a version tag (v0.2.0) is pushed (#69).
+#
+# packages.yml builds and smoke tests every artifact first; nothing is
+# published unless all of it passes. Then:
+#
+# - the wheels go to PyPI through trusted publishing (environment `pypi`);
+# - the npm packages go to npm through trusted publishing, which attaches
+#   provenance (environment `npm`), each platform package before the main
+#   package that names them;
+# - the container image goes to ghcr.io/<owner>/gnomon with the job's own
+#   GITHUB_TOKEN;
+# - a GitHub release carries the server binaries, their checksums, and notes
+#   that list the migration files the release adds (scripts/release-notes.py).
+#
+# No registry token is stored: PyPI and npm accept the job's OIDC token, which
+# each registry checks against this file's name, release.yml, and the job's
+# environment. The publishing jobs live in this file and not in a reusable
+# workflow because both registries check the calling workflow.
+#
+# The tag must name the version in Cargo.toml (scripts/set-version.sh sets
+# it). A version with a pre-release part, such as 0.2.0-rc.1, is published to
+# npm under the `next` dist-tag, marked a pre-release on GitHub, and not
+# tagged `latest` in the registry.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "the tag $TAG does not name the version in Cargo.toml, $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+        env:
+          TAG: ${{ github.ref_name }}
+
+  packages:
+    needs: tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/packages.yml
+
+  pypi:
+    needs: [tag, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/gnomon-ai/${{ needs.tag.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
+
+  npm:
+    needs: [tag, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/gnomon-ai/v/${{ needs.tag.outputs.version }}
+    permissions:
+      id-token: write
+    steps:
+      # Trusted publishing needs Node 22.14 or later and npm 11.5.1 or later.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@11.19.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm
+          path: npm
+      - name: Publish the platform packages, then the main package
+        run: |
+          tag=latest
+          [ "$PRERELEASE" = true ] && tag=next
+          main="npm/gnomon-ai-$VERSION.tgz"
+          for tarball in npm/*.tgz; do
+            [ "$tarball" = "$main" ] && continue
+            npm publish --provenance --access public --tag "$tag" "$tarball"
+          done
+          npm publish --provenance --access public --tag "$tag" "$main"
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+          PRERELEASE: ${{ needs.tag.outputs.prerelease }}
+
+  image:
+    needs: [tag, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: server-*
+          merge-multiple: true
+          path: server
+      - name: Lay out the build context
+        run: |
+          mkdir context
+          cp "server/gnomon-$VERSION-x86_64-unknown-linux-musl" context/gnomon-amd64
+          cp "server/gnomon-$VERSION-aarch64-unknown-linux-musl" context/gnomon-arm64
+          image="ghcr.io/${OWNER,,}/gnomon"
+          tags="$image:$VERSION"
+          [ "$PRERELEASE" = true ] || tags="$tags,$image:latest"
+          echo "TAGS=$tags" >> "$GITHUB_ENV"
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+          PRERELEASE: ${{ needs.tag.outputs.prerelease }}
+          OWNER: ${{ github.repository_owner }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: context
+          file: crates/gnomon-server/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.TAGS }}
+          provenance: mode=max
+          sbom: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.tag.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+  github-release:
+    needs: [tag, pypi, npm, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The notes compare this tag with the previous one, so they need the
+      # history and the tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: server-*
+          merge-multiple: true
+          path: server
+      - name: Write the notes and the checksums
+        run: |
+          chmod +x server/gnomon-*
+          python3 scripts/release-notes.py "$TAG" "server/gnomon-$VERSION-x86_64-unknown-linux-musl" > notes.md
+          (cd server && sha256sum gnomon-* > SHA256SUMS)
+          cat notes.md
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.tag.outputs.version }}
+      - name: Create the GitHub release
+        run: |
+          flags=()
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          gh release create "$TAG" --verify-tag --title "gnomon $VERSION" --notes-file notes.md \
+            "${flags[@]}" server/gnomon-* server/SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.tag.outputs.version }}
+          PRERELEASE: ${{ needs.tag.outputs.prerelease }}

@@ -1,7 +1,9 @@
 # What runs here and when is recorded in ADR-0020. The job names test-pg17,
 # test-supabase and lint are the required status checks of the ruleset on main,
 # so renaming one also means changing the ruleset. The advisories job is not
-# required, because the RustSec database it reads changes daily.
+# required, because the RustSec database it reads changes daily. The binding
+# jobs test-python and test-node are not required yet either: adding them to
+# the ruleset is the owner's step (#69).
 #
 # The workflow does not run on pushes to main, because the ruleset requires an
 # up-to-date branch and so the pull request run tests what lands there. It caches
@@ -85,6 +87,75 @@ jobs:
       TEST_IMAGE_REF: public.ecr.aws/supabase/postgres:17.12.0.000
       TEST_IMAGE_MIRROR_REF: ghcr.io/supabase/postgres@sha256:8630950b489ecc70563300180287a98c192a4a48f5ae00b4febdaeea1abe85de
 
+  # The Python binding: scripts/test-python.sh builds the abi3 wheel, installs
+  # it into a fresh environment on the oldest Python the wheel supports, and
+  # runs the conformance cases and the binding's pytest suite through it.
+  test-python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GNOMON_TEST_IMAGE: pgvector
+      TEST_IMAGE_REF: pgvector/pgvector:pg17
+      TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: nextest@0.9.152
+          fallback: none
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+          enable-cache: false
+
+      - name: Pull the test database image
+        run: scripts/pull-test-image.sh
+
+      - run: scripts/test-python.sh
+
+  # The Node binding: scripts/test-node.sh builds the addon, packs it as npm
+  # publishes it, installs the tarballs offline and runs the conformance cases
+  # and the binding's node:test suite through them, on the oldest Node the
+  # package supports.
+  test-node:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GNOMON_TEST_IMAGE: pgvector
+      TEST_IMAGE_REF: pgvector/pgvector:pg17
+      TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+      NAPI: npx --yes -p @napi-rs/cli@3.11.1 napi
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: nextest@0.9.152
+          fallback: none
+
+      # engines.node in crates/gnomon-node/package.json.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20.17.0"
+
+      - name: Pull the test database image
+        run: scripts/pull-test-image.sh
+
+      - run: scripts/test-node.sh
+
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -97,6 +168,9 @@ jobs:
         run: rustup toolchain install
 
       - run: cargo fmt --all --check
+
+      - name: Test the release notes script
+        run: python3 scripts/test_release_notes.py
 
       # deny.toml holds the rules. This step runs before Clippy, which would
       # rewrite an out-of-date Cargo.lock, and --locked fails on one. The

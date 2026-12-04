@@ -4,3 +4,4 @@
 __pycache__/
 /crates/gnomon-node/*.node
 /crates/gnomon-node/node_modules/
+/dist

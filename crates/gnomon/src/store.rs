@@ -16,7 +16,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
 use crate::connect::ConnectOptions;
-use crate::migrations::{EmbeddingDimension, SCHEMA_VERSION};
+use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::{CLAIMS, Conn, Transaction};
 use crate::{
     AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, EdgeId,
@@ -234,8 +234,8 @@ impl Store {
 }
 
 /// Reads the ledger and the embedding dimension on `conn`, as an end user
-/// would, in a transaction of its own, and refuses any version but the one
-/// this build expects.
+/// would, in a transaction of its own, and refuses any version outside the
+/// range this build accepts.
 async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
     conn.begin(CallerRole::User.name()).await?;
     let row = match conn
@@ -258,7 +258,7 @@ async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
     conn.commit().await?;
 
     let found: Option<i32> = row.get(0);
-    if found != Some(SCHEMA_VERSION) {
+    if !found.is_some_and(|v| ACCEPTED_SCHEMA_VERSIONS.contains(&v)) {
         return Err(Error::SchemaVersion {
             expected: SCHEMA_VERSION,
             found,

@@ -8,7 +8,7 @@
 #   scripts/test-node.sh [extra cargo nextest arguments]
 #
 # Needs Node, npm, the napi-rs CLI (`napi`, or set NAPI to another command
-# such as "npx @napi-rs/cli@3.11.1") and Docker. Set
+# such as "npx --yes -p @napi-rs/cli@3.11.1 napi") and Docker. Set
 # GNOMON_TEST_CONTAINER_PREFIX to name the container, as scripts/test.sh
 # does. It also fails when the checked-in native.js or native.d.ts differ
 # from what napi-rs generates.

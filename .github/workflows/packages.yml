@@ -1,0 +1,359 @@
+# Builds every release artifact and smoke tests each on its target (#69):
+#
+# - abi3 wheels for manylinux_2_28 and musllinux_1_2 on x86_64 and aarch64,
+#   macOS arm64 and Windows x64;
+# - the Node addon for the same six targets, packed as one npm package per
+#   platform plus the main package;
+# - the static musl server binary for Linux x64 and arm64, and a container
+#   image from it.
+#
+# The smoke tests install each artifact as a user would: the glibc Linux
+# artifacts inside Amazon Linux 2023, the musl ones inside Alpine, both on an
+# x64 and an arm64 runner, and the macOS and Windows ones on those runners.
+# Linux and macOS call run_queue against a migrated database; Windows has no
+# Postgres with pgvector on its runner, so it loads each package and checks
+# its version.
+#
+# release.yml calls this workflow on a version tag and publishes only when
+# every job here passes. It runs on its own on a pull request that changes
+# what it builds, and on demand. It publishes nothing and uses no secret.
+name: Packages
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/packages.yml
+      - .github/workflows/release.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - crates/gnomon-node/**
+      - crates/gnomon-python/**
+      - crates/gnomon-server/Dockerfile
+      - crates/gnomon-server/Cargo.toml
+      - scripts/build-linux.sh
+      - scripts/pack-npm.sh
+      - scripts/smoke/**
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  NAPI: npx --yes -p @napi-rs/cli@3.11.1 napi
+  # The oldest Python the wheel supports, which the smoke tests install into.
+  SMOKE_PYTHON_VERSION: "3.12"
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      toolchain: ${{ steps.read.outputs.toolchain }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          test -n "$version" && test -n "$toolchain"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+
+  wheels:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: manylinux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, manylinux: "2_28" }
+          - { name: manylinux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, manylinux: "2_28" }
+          - { name: musllinux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, manylinux: musllinux_1_2 }
+          - { name: musllinux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, manylinux: musllinux_1_2 }
+          - { name: macos-arm64, runner: macos-15, target: aarch64-apple-darwin, manylinux: "" }
+          - { name: windows-x64, runner: windows-2025, target: x86_64-pc-windows-msvc, manylinux: "" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          working-directory: crates/gnomon-python
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          rust-toolchain: ${{ needs.version.outputs.toolchain }}
+          args: --release --locked --out ${{ github.workspace }}/dist
+        env:
+          # aws-lc-sys uses its prebuilt NASM objects on Windows x64, so the
+          # runner needs no NASM.
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  node-addons:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64-gnu, runner: ubuntu-24.04 }
+          - { platform: linux-arm64-gnu, runner: ubuntu-24.04-arm }
+          - { platform: linux-x64-musl, runner: ubuntu-24.04 }
+          - { platform: linux-arm64-musl, runner: ubuntu-24.04-arm }
+          - { platform: darwin-arm64, runner: macos-15 }
+          - { platform: win32-x64-msvc, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build in a container (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/build-linux.sh node "${PLATFORM##*-}"
+        env:
+          PLATFORM: ${{ matrix.platform }}
+      - name: Build on the runner (macOS, Windows)
+        if: runner.os != 'Linux'
+        run: |
+          rustup toolchain install
+          cargo build --release --locked -p gnomon-node
+          mkdir -p dist
+          case "$PLATFORM" in
+            darwin-*) cp target/release/libgnomon_node.dylib "dist/gnomon.$PLATFORM.node" ;;
+            win32-*) cp target/release/gnomon_node.dll "dist/gnomon.$PLATFORM.node" ;;
+          esac
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: addon-${{ matrix.platform }}
+          path: dist/gnomon.${{ matrix.platform }}.node
+          if-no-files-found: error
+
+  npm:
+    needs: node-addons
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: addon-*
+          merge-multiple: true
+          path: addons
+      - run: scripts/pack-npm.sh addons npm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm
+          path: npm/*.tgz
+          if-no-files-found: error
+
+  server:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/build-linux.sh server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-${{ matrix.arch }}
+          path: dist/gnomon-*-unknown-linux-musl
+          if-no-files-found: error
+
+  image:
+    needs: [version, server]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: server-*
+          merge-multiple: true
+          path: server
+      - name: Lay out the build context
+        run: |
+          mkdir context
+          cp "server/gnomon-$VERSION-x86_64-unknown-linux-musl" context/gnomon-amd64
+          cp "server/gnomon-$VERSION-aarch64-unknown-linux-musl" context/gnomon-arm64
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Both platforms build, so a broken arm64 layer fails here. Copying a
+      # binary runs nothing, so no emulator is needed.
+      - name: Build the image for both platforms
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            -f crates/gnomon-server/Dockerfile --output type=oci,dest=image.tar context
+      - name: Load the amd64 image
+        run: docker buildx build --platform linux/amd64 -f crates/gnomon-server/Dockerfile --load -t gnomon:smoke context
+      - name: Smoke test the image
+        run: |
+          url=$(scripts/smoke/database.sh start)
+          scripts/smoke/image.sh gnomon:smoke "$VERSION" "$url"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - if: always()
+        run: scripts/smoke/database.sh stop
+
+  smoke-linux:
+    needs: [version, wheels, npm, server]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        libc: [gnu, musl]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist/wheels
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm
+          path: dist/npm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: server-*
+          merge-multiple: true
+          path: dist/server
+      - name: Start the database
+        id: db
+        run: echo "url=$(scripts/smoke/database.sh start)" >> "$GITHUB_OUTPUT"
+      # Amazon Linux 2023 has glibc 2.34; its oldest packaged Node is 20, the
+      # oldest the npm package supports. The musl artifacts run on Alpine.
+      - name: Install and call run_queue (Amazon Linux 2023)
+        if: matrix.libc == 'gnu'
+        run: |
+          docker run --rm --network host -v "$PWD:/src:ro" -w /src \
+            -e SMOKE_PYTHON="python$SMOKE_PYTHON_VERSION" \
+            amazonlinux:2023@sha256:3d8551cc614021b91b8079a8924cc32b8e95c556da686740db2ac38dec438987 sh -euc '
+              dnf install -y -q "python$SMOKE_PYTHON_VERSION" "python$SMOKE_PYTHON_VERSION-pip" \
+                nodejs20 nodejs20-npm openssl tar gzip findutils >/dev/null
+              scripts/smoke/run.sh dist "$0" "$1"' "$VERSION" "$URL"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          URL: ${{ steps.db.outputs.url }}
+      - name: Install and call run_queue (Alpine)
+        if: matrix.libc == 'musl'
+        run: |
+          docker run --rm --network host -v "$PWD:/src:ro" -w /src \
+            "python:$SMOKE_PYTHON_VERSION-alpine3.22" sh -euc '
+              apk add --no-cache bash nodejs npm openssl curl >/dev/null
+              scripts/smoke/run.sh dist "$0" "$1"' "$VERSION" "$URL"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          URL: ${{ steps.db.outputs.url }}
+      - if: always()
+        run: scripts/smoke/database.sh stop
+
+  smoke-macos:
+    needs: [version, wheels, npm]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.SMOKE_PYTHON_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist/wheels
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm
+          path: dist/npm
+      # The runner has no Docker, so Postgres 17 and pgvector come from
+      # Homebrew, set up as scripts/smoke/database.sh sets up its container.
+      - name: Start the database
+        id: db
+        run: |
+          brew install --quiet postgresql@17 pgvector
+          brew services start postgresql@17
+          bin="$(brew --prefix postgresql@17)/bin"
+          for _ in $(seq 60); do "$bin/pg_isready" -q -h 127.0.0.1 && break; sleep 1; done
+          SMOKE_PSQL="$bin/psql -h 127.0.0.1 -d postgres" scripts/smoke/database.sh setup
+          echo "url=postgres://gnomon_smoke:gnomon-smoke@127.0.0.1:5432/postgres" >> "$GITHUB_OUTPUT"
+      - run: scripts/smoke/run.sh dist "$VERSION" "$URL"
+        env:
+          SMOKE_PYTHON: python
+          SMOKE_PARTS: python node
+          VERSION: ${{ needs.version.outputs.version }}
+          URL: ${{ steps.db.outputs.url }}
+
+  smoke-windows:
+    needs: [version, wheels, npm]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.SMOKE_PYTHON_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist/wheels
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm
+          path: dist/npm
+      - run: scripts/smoke/run.sh dist "$VERSION"
+        env:
+          SMOKE_PYTHON: python
+          SMOKE_PARTS: python node
+          VERSION: ${{ needs.version.outputs.version }}

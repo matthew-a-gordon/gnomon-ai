@@ -63,6 +63,15 @@ OPERATIONS: tuple[str, ...] = tuple(_gnomon.operations())
 """Every operation, in the documented order. Each is a `Caller` method with a
 `_sync` twin."""
 
+__version__: str = _gnomon.version()
+"""The release, which the wheel, the npm packages, the server and the Rust
+crate share."""
+
+SCHEMA_VERSIONS: tuple[int, int] = _gnomon.schema_versions()
+"""The oldest and newest `gnomon.schema_version` this release runs against,
+both included. A database outside them fails each call with
+`SchemaVersionError`."""
+
 __all__ = [
     "BY_CODE",
     "OPERATIONS",
@@ -83,6 +92,7 @@ __all__ = [
     "KindConflictError",
     "RateLimitedError",
     "RolledBackError",
+    "SCHEMA_VERSIONS",
     "SchemaVersionError",
     "StageClaimLostError",
     "TenantMismatchError",

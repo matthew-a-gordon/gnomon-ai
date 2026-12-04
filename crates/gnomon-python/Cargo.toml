@@ -1,6 +1,6 @@
 [package]
 name = "gnomon-python"
-version = "0.0.0"
+version.workspace = true
 description = "The Python binding of gnomon: a PyO3 extension module, built as an abi3 wheel with maturin."
 edition.workspace = true
 rust-version.workspace = true

@@ -9,8 +9,10 @@ they are skipped, and the others still run.
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import json
 import os
+import pathlib
 import re
 import socket
 import threading
@@ -86,6 +88,16 @@ EPISODE = {"scope": "support", "content": "Jo reported a billing problem.",
 def test_the_exception_classes_cover_the_core_error_codes_in_order():
     assert _gnomon.error_codes() == CODES
     assert list(gnomon.BY_CODE) == CODES
+
+
+def test_the_package_states_its_release_and_the_schema_versions_it_accepts():
+    # One version for the wheel and the core it holds (#69).
+    assert gnomon.__version__ == importlib.metadata.version("gnomon-ai")
+    oldest, newest = gnomon.SCHEMA_VERSIONS
+    # The newest is the last migration file's number.
+    migrations = pathlib.Path(__file__).parents[2] / "gnomon" / "migrations"
+    assert newest == max(int(f.name[:4]) for f in migrations.glob("*.sql"))
+    assert 1 <= oldest <= newest
 
 
 def test_each_exception_carries_its_code_and_is_a_gnomon_error():

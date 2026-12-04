@@ -8,11 +8,18 @@ weekly. ADR-0020 records why.
 |---|---|
 | `test-pg17` | `cargo nextest run --workspace` on `pgvector/pgvector:pg17` |
 | `test-supabase` | The same on `supabase/postgres` 17.x (`GNOMON_TEST_IMAGE=supabase`) |
-| `lint` | `cargo fmt --all --check`, `cargo deny check bans licenses sources`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
+| `test-python` | `scripts/test-python.sh` on `pgvector/pgvector:pg17`: the conformance cases and the pytest suite through the built wheel, on Python 3.12 |
+| `test-node` | `scripts/test-node.sh` on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 20.17.0 |
+| `lint` | `cargo fmt --all --check`, the release notes script's tests, `cargo deny check bans licenses sources`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
 
 The names `test-pg17`, `test-supabase` and `lint` are the required status checks of the ruleset on
-`main`. A change to one of them changes the ruleset too. `advisories` is not required.
+`main`. A change to one of them changes the ruleset too. `advisories`, `test-python` and `test-node`
+are not required; the owner adds the binding jobs to the ruleset.
+
+`.github/workflows/packages.yml` builds every release artifact and smoke tests it on its target. It
+runs on a pull request that changes what it builds, on demand, and from
+`.github/workflows/release.yml` on a version tag. `docs/releasing.md` describes both.
 
 To run the dependency checks on your machine, install the version CI runs,
 `cargo install cargo-deny --version 0.21.0 --locked`, then run `cargo deny check`. Version 0.22
