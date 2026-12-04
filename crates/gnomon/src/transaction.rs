@@ -415,6 +415,26 @@ impl Transaction {
         let kind = read_kind(self, name).await?;
         self.done(call, kind)
     }
+
+    /// As [`Caller::list_kinds`](crate::Caller::list_kinds), in this
+    /// transaction.
+    pub async fn list_kinds(&mut self) -> Result<Vec<Kind>, Error> {
+        let call = self.call();
+        let tenant = self.tenant;
+        let rows = self
+            .query(
+                "select r.name, r.kind_of, r.parent, r.ancestors, r.properties, r.rules,
+                        r.search, r.source_kinds, r.target_kinds, r.is_symmetric
+                 from gnomon.kind k
+                 cross join lateral gnomon.read_kind(k.tenant_id, k.name) r
+                 where k.tenant_id = $1
+                 order by r.name",
+                &[(&tenant.0, Type::UUID)],
+            )
+            .await?;
+        let kinds = rows.iter().map(|r| kind_record(tenant, r)).collect();
+        self.done(call, kinds)
+    }
 }
 
 /// One write of a batch: to a new Node or Edge, or to an existing one. Every
@@ -2109,47 +2129,52 @@ fn bound(at: Option<Timestamp>, precision: &str) -> Bound {
     }
 }
 
+/// The columns of `gnomon.read_kind`, in the order [`kind_record`] reads them.
+const KIND_COLUMNS: &str = "name, kind_of, parent, ancestors, properties, rules, search,
+                    source_kinds, target_kinds, is_symmetric";
+
 async fn read_kind(tx: &Transaction, name: &str) -> Result<Option<Kind>, Error> {
     let tenant = tx.tenant;
     let rows = tx
         .query(
-            "select name, kind_of, parent, ancestors, properties, rules, search,
-                    source_kinds, target_kinds, is_symmetric
-             from gnomon.read_kind($1, $2)",
+            &format!("select {KIND_COLUMNS} from gnomon.read_kind($1, $2)"),
             &[(&tenant.0, Type::UUID), (&name, Type::TEXT)],
         )
         .await?;
-    Ok(rows.first().map(|r| {
-        let of = match r.get::<_, &str>(1) {
-            "node" => KindOf::Node,
-            "edge" => KindOf::Edge {
-                source: r.get(7),
-                target: r.get(8),
-            },
-            other => panic!("gnomon.read_kind returned kind_of {other:?}"),
-        };
-        let rules = match r.get::<_, Value>(5) {
-            Value::Object(m) => m
-                .into_iter()
-                .map(|(property, rule)| match rule {
-                    Value::String(rule) => (property, rule),
-                    other => panic!("gnomon.read_kind returned rule {other} for {property}"),
-                })
-                .collect(),
-            other => panic!("gnomon.read_kind returned rules {other}"),
-        };
-        Kind {
-            tenant,
-            name: r.get(0),
-            of,
-            parent: r.get(2),
-            ancestors: r.get(3),
-            properties: r.get(4),
-            rules,
-            search: r.get(6),
-            symmetric: r.get(9),
-        }
-    }))
+    Ok(rows.first().map(|r| kind_record(tenant, r)))
+}
+
+/// A Kind from a row of `gnomon.read_kind`'s columns, in their order.
+fn kind_record(tenant: TenantId, r: &Row) -> Kind {
+    let of = match r.get::<_, &str>(1) {
+        "node" => KindOf::Node,
+        "edge" => KindOf::Edge {
+            source: r.get(7),
+            target: r.get(8),
+        },
+        other => panic!("gnomon.read_kind returned kind_of {other:?}"),
+    };
+    let rules = match r.get::<_, Value>(5) {
+        Value::Object(m) => m
+            .into_iter()
+            .map(|(property, rule)| match rule {
+                Value::String(rule) => (property, rule),
+                other => panic!("gnomon.read_kind returned rule {other} for {property}"),
+            })
+            .collect(),
+        other => panic!("gnomon.read_kind returned rules {other}"),
+    };
+    Kind {
+        tenant,
+        name: r.get(0),
+        of,
+        parent: r.get(2),
+        ancestors: r.get(3),
+        properties: r.get(4),
+        rules,
+        search: r.get(6),
+        symmetric: r.get(9),
+    }
 }
 
 /// An Episode from a row of `gnomon.read_episode`'s columns, in their order.

@@ -22,7 +22,7 @@ trap 'rm -rf "$work"' EXIT
 
 pkg="$work/pkg"
 mkdir -p "$pkg"
-cp "$crate/package.json" "$crate/README.md" "$crate/index.js" "$crate/index.d.ts" "$crate/native.js" "$crate/native.d.ts" \
+cp "$crate/package.json" "$crate/README.md" "$crate/index.js" "$crate/index.d.ts" "$crate/api.d.ts" "$crate/native.js" "$crate/native.d.ts" \
   "$pkg/"
 # One directory per target in package.json, as `napi pre-publish` lays them out.
 $napi create-npm-dirs --cwd "$pkg" --npm-dir npm >/dev/null

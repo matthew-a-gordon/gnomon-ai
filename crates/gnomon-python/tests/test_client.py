@@ -325,7 +325,7 @@ def test_a_user_with_no_scope_is_refused(model):
 
 def test_every_operation_has_a_method_and_a_sync_twin():
     assert gnomon.OPERATIONS[:3] == ("add_episode", "maintain", "context")
-    assert len(gnomon.OPERATIONS) == 17
+    assert len(gnomon.OPERATIONS) == 18
     for operation in gnomon.OPERATIONS:
         assert callable(getattr(gnomon.Caller, operation)), operation
         assert callable(getattr(gnomon.Caller, f"{operation}_sync")), operation

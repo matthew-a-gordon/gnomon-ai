@@ -58,7 +58,7 @@ api_key_env = "OPENAI_API_KEY"
 Each call is a method of a `Caller` that returns a Promise.
 
 - The Pipeline calls: `addEpisode`, `maintain` and `context`. `addEpisode` waits for its stages unless the request says `wait: false`.
-- The Store calls beside them: `getAsOf`, `traverse`, `search`, `citations`, `listNodeEpisodes`, `retractEpisode`, the Erasure calls and Kind registration.
+- The Store calls beside them: `getAsOf`, `traverse`, `search`, `citations`, `listNodeEpisodes`, `retractEpisode`, the Erasure calls, Kind registration, and `kindSchemas` for generating your own types from the Kinds.
 - The queue: `client.asWorker(tenant, scope)` gives a caller for `runQueue` and `countDue`.
 
 A request is the matching HTTP request body, with the same snake_case keys, and the result is the response body. `OPERATIONS` maps each method to its operation. A failed call throws a `GnomonError` whose `code` is the stable error code.

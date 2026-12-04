@@ -11,6 +11,12 @@
 #   supavisor         The Supabase CLI local stack with only the database and
 #                     Supavisor running.
 #
+# Each run is the workspace suite (the Rust API, the HTTP API and MCP), then
+# the bindings' tests: scripts/test-node.sh and scripts/test-python.sh, which
+# build and install the package and replay the conformance cases and the
+# Tenant isolation run through it. LANE4_BINDINGS picks those (default:
+# "node python"; set it empty to skip both).
+#
 # The Store sends every statement unnamed, so both run at their defaults.
 #
 # In every run GNOMON_TEST_DATABASE_URL points at the pooler, so the Store and
@@ -39,6 +45,7 @@ pgbouncer_image=edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92
 cli=(npx --yes supabase@3.2.0)
 password=gnomon-test
 poolers=${LANE4_POOLERS:-pgbouncer supavisor}
+bindings=${LANE4_BINDINGS-node python}
 
 stop_pgbouncer() {
   docker rm -f "$name-pgbouncer" "$name-postgres" >/dev/null 2>&1 || true
@@ -81,9 +88,15 @@ wait_for() {
 start_pgbouncer() {
   stop_pgbouncer
   docker network create "$name-net" >/dev/null
+  # The server, not the pooler, gets more connections than its default of
+  # 100. PgBouncer opens up to default_pool_size (20) server connections for
+  # each test database, nextest runs one test per CPU, and the harness
+  # connects straight to the server for setup, so 100 runs out on a large
+  # machine. PgBouncer's own settings stay at their defaults.
   docker run -d --name "$name-postgres" --network "$name-net" \
     -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data \
-    -e POSTGRES_PASSWORD="$password" pgvector/pgvector:pg17 >/dev/null
+    -e POSTGRES_PASSWORD="$password" pgvector/pgvector:pg17 \
+    -c max_connections=400 >/dev/null
   wait_for "$name-net" "host=$name-postgres user=postgres dbname=postgres"
   # POOL_MODE is the one pooling setting the lane chooses. DB_* and
   # AUTH_TYPE only connect PgBouncer to the server: the image writes
@@ -104,6 +117,7 @@ start_pgbouncer() {
   psql_on "$name-net" "host=$name-pgbouncer user=postgres dbname=pgbouncer" -tA -F ' | ' -c 'show config' |
     grep -E '^(pool_mode|default_pool_size|min_pool_size|reserve_pool_size|max_client_conn|max_db_connections|max_user_connections|max_prepared_statements|server_reset_query|server_reset_query_always|server_check_query|server_idle_timeout|auth_type|auth_query|ignore_startup_parameters|track_extra_parameters) \| '
   psql_on "$name-net" "host=$name-postgres user=postgres dbname=postgres" -tAc 'select version()'
+  psql_on "$name-net" "host=$name-postgres user=postgres dbname=postgres" -tAc 'show max_connections'
 
   export GNOMON_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$(host_port "$name-pgbouncer")/postgres"
   export GNOMON_TEST_DIRECT_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$(host_port "$name-postgres")/postgres"
@@ -148,12 +162,32 @@ start_supavisor() {
   export GNOMON_TEST_SUPAVISOR_TENANT=pooler-dev
 }
 
+# The bindings' tests, through the pooler the run started, with the same
+# nextest arguments as the suite.
+run_bindings() {
+  local pooler=$1
+  shift
+  for binding in $bindings; do
+    case $binding in
+      node | python)
+        echo "== lane 4: the $binding binding through $pooler"
+        "scripts/test-$binding.sh" "$@"
+        ;;
+      *)
+        echo "LANE4_BINDINGS: unknown binding $binding; use node or python" >&2
+        exit 2
+        ;;
+    esac
+  done
+}
+
 for run in $poolers; do
   case $run in
     pgbouncer)
       start_pgbouncer
       echo "== lane 4: the suite through PgBouncer"
       cargo nextest run --workspace "$@"
+      run_bindings PgBouncer "$@"
       ;;
     supavisor)
       stop_pgbouncer
@@ -167,6 +201,7 @@ for run in $poolers; do
       # at a time stays near 60. Supavisor's settings stay at their defaults.
       cargo nextest run --workspace \
         --test-threads "${LANE4_SUPAVISOR_TEST_THREADS:-8}" "$@"
+      run_bindings Supavisor --test-threads "${LANE4_SUPAVISOR_TEST_THREADS:-8}" "$@"
       stop_supavisor
       ;;
     *)

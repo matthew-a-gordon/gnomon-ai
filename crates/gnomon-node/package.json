@@ -10,7 +10,7 @@
   },
   "main": "index.js",
   "types": "index.d.ts",
-  "files": ["README.md", "index.js", "index.d.ts", "native.js", "native.d.ts"],
+  "files": ["README.md", "index.js", "index.d.ts", "api.d.ts", "native.js", "native.d.ts"],
   "engines": {
     "node": ">=20.17.0"
   },
@@ -27,6 +27,7 @@
   },
   "scripts": {
     "build": "napi build --platform --release --js native.js --dts native.d.ts",
+    "types": "node scripts/api-types.js",
     "test": "node --test tests/"
   }
 }

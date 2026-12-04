@@ -14,3 +14,13 @@ fail-fast = false
 [[profile.default.overrides]]
 filter = 'binary_id(gnomon::erase_oracle)'
 slow-timeout = { period = "60s", terminate-after = 8 }
+
+# The Tenant isolation runs (#63) each hold about 26 client connections to
+# the server or pooler at once. One at a time keeps a lane 4 run under
+# PgBouncer's default max_client_conn of 100.
+[test-groups]
+tenant-isolation = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(/^tenants_stay_apart_under_concurrency/) | test(=concurrent_callers_never_see_another_callers_tenant_or_claims)'
+test-group = 'tenant-isolation'

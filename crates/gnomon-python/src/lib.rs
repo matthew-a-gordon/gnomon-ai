@@ -13,21 +13,28 @@
 
 mod client;
 mod errors;
+mod hints;
 
 use pyo3::prelude::*;
 
 #[pymodule]
 mod _gnomon {
     use pyo3::prelude::*;
-    use pyo3::types::PyType;
 
     #[pymodule_export]
     use super::client::{Caller, Client};
 
-    #[pymodule_init]
-    fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
-        super::errors::register(module)
-    }
+    // Each exception is exported by name, not added from a `#[pymodule_init]`
+    // function that takes the module, so that the generated stubs are complete.
+    #[pymodule_export]
+    use super::errors::{
+        BackgroundOtherScopeError, BackgroundUnreadableError, ConflictError, DatabaseError,
+        EpisodeIdReusedError, ForbiddenError, GnomonError, InvalidConnectionError,
+        InvalidEmbeddingDimensionError, InvalidKindError, InvalidRequestError, InvalidWriteError,
+        KindConflictError, RateLimitedError, RolledBackError, SchemaVersionError,
+        StageClaimLostError, TenantMismatchError, TenantRequiredError, TooMuchBackgroundError,
+        UnauthenticatedError, UnavailableError,
+    };
 
     /// The stable error codes, in the core's order.
     #[pyfunction]
@@ -40,7 +47,7 @@ mod _gnomon {
 
     /// The exception class of each code, in the order of `error_codes()`.
     #[pyfunction]
-    fn exception_classes(py: Python<'_>) -> Vec<Bound<'_, PyType>> {
+    fn exception_classes(py: Python<'_>) -> super::errors::Classes<'_> {
         super::errors::classes(py)
     }
 

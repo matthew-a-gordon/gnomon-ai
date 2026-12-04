@@ -1,0 +1,405 @@
+from collections.abc import Coroutine
+from os import PathLike
+from typing import Any, Final, Literal, final
+from typing_extensions import disjoint_base
+
+__all__ = ["BackgroundOtherScopeError", "BackgroundUnreadableError", "Caller", "Client", "ConflictError", "DatabaseError", "EpisodeIdReusedError", "ForbiddenError", "GnomonError", "InvalidConnectionError", "InvalidEmbeddingDimensionError", "InvalidKindError", "InvalidRequestError", "InvalidWriteError", "KindConflictError", "RateLimitedError", "RolledBackError", "SchemaVersionError", "StageClaimLostError", "TenantMismatchError", "TenantRequiredError", "TooMuchBackgroundError", "UnauthenticatedError", "UnavailableError", "error_codes", "exception_classes", "operations", "schema_versions", "version"]
+
+class BackgroundOtherScopeError(GnomonError):
+    """
+    The error with the code `BackgroundOtherScope`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> BackgroundOtherScopeError: ...
+
+class BackgroundUnreadableError(GnomonError):
+    """
+    The error with the code `BackgroundUnreadable`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> BackgroundUnreadableError: ...
+
+@final
+class Caller:
+    """
+    A [`Client`] acting as one user, or as the worker of one Scope. Every
+    call has an async form, which returns an awaitable, and a sync form with
+    the suffix `_sync`. Both take the fields of the operation's request as
+    keyword arguments, the required ones also by position, and return the
+    response as a dict.
+    """
+    def add_episode(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Stores an Episode and runs its stages. `wait` defaults to true: the
+        call returns when every stage has run. With `wait=False` it returns
+        once the Episode is stored and `run_queue` runs the stages.
+        """
+    def add_episode_sync(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> dict[str, Any]:
+        """
+        The sync form of `add_episode`, for a plain script.
+        """
+    def citations(self, /, version_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        The Episodes a Node or Edge Version cites, a page at a time.
+        """
+    def citations_sync(self, /, version_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `citations`, for a plain script.
+        """
+    def context(self, /, query: str, *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, max_tokens: int | None = None, center_nodes: list[str] | None = None, include_citations: bool | None = None, format: Literal["toon", "json_compact", "markdown", "json_pretty"] | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        The rows the caller may read that answer `query`, within a token
+        budget, as of a valid time and a known time, with the rows rendered as
+        `text` for a model's context.
+        """
+    def context_sync(self, /, query: str, *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, max_tokens: int | None = None, center_nodes: list[str] | None = None, include_citations: bool | None = None, format: Literal["toon", "json_compact", "markdown", "json_pretty"] | None = None) -> dict[str, Any]:
+        """
+        The sync form of `context`, for a plain script.
+        """
+    def count_due(self, /, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        How many stages and Maintain runs are due in the worker's Scope.
+        """
+    def count_due_sync(self, /, *, tenant: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `count_due`, for a plain script.
+        """
+    def erase_edge(self, /, edge_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Erases an Edge and its Versions. Needs the Erasure grant.
+        """
+    def erase_edge_sync(self, /, edge_id: str, *, tenant: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `erase_edge`, for a plain script.
+        """
+    def erase_episode(self, /, episode_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Erases an Episode and everything only it supported. Fails with
+        `ForbiddenError` unless the deployment granted Erasure.
+        """
+    def erase_episode_sync(self, /, episode_id: str, *, tenant: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `erase_episode`, for a plain script.
+        """
+    def erase_node(self, /, node_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Erases a Node, its Versions and its Edges. Needs the Erasure grant.
+        """
+    def erase_node_sync(self, /, node_id: str, *, tenant: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `erase_node`, for a plain script.
+        """
+    def erase_scope(self, /, scope: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Erases a whole Scope. Needs the Erasure grant.
+        """
+    def erase_scope_sync(self, /, scope: str, *, tenant: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `erase_scope`, for a plain script.
+        """
+    def get_as_of(self, /, target: dict[str, str], *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Reads an Episode, a Node or an Edge as of a valid time and a known
+        time. `target` is `{"type": "episode" | "node" | "edge", "id": ...}`.
+        """
+    def get_as_of_sync(self, /, target: dict[str, str], *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `get_as_of`, for a plain script.
+        """
+    def kind_schemas(self, /, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        The JSON Schema of every Kind the Tenant registered, flattened with
+        its ancestors: `{"kinds": [{"name", "of", "schema"}, ...]}`. A
+        consumer runs its own generator over the schemas.
+        """
+    def kind_schemas_sync(self, /, *, tenant: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `kind_schemas`, for a plain script.
+        """
+    def list_node_episodes(self, /, node_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        The Episodes that mention a Node, a page at a time.
+        """
+    def list_node_episodes_sync(self, /, node_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `list_node_episodes`, for a plain script.
+        """
+    def maintain(self, /, scope: str, *, tenant: str | None = None, valid_at: str | None = None, deadline_ms: int | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Repairs a Scope: fills the Sentences, embeddings, Node summaries and
+        Communities that are missing or stale, as of `valid_at` (default now).
+        It stops with `UnavailableError` once `deadline_ms` passes.
+        """
+    def maintain_sync(self, /, scope: str, *, tenant: str | None = None, valid_at: str | None = None, deadline_ms: int | None = None) -> dict[str, Any]:
+        """
+        The sync form of `maintain`, for a plain script.
+        """
+    def read_kind(self, /, name: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Reads a Kind by name.
+        """
+    def read_kind_sync(self, /, name: str, *, tenant: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `read_kind`, for a plain script.
+        """
+    def register_kind(self, /, name: str, of: dict[str, Any], *, tenant: str | None = None, parent: str | None = None, properties: dict[str, Any] | None = None, search: list[str] | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Registers a Node or Edge Kind. `of` is `{"type": "node"}`, or
+        `{"type": "edge", "source": [...], "target": [...]}`. Fails with
+        `ForbiddenError` unless the deployment granted Kind registration.
+        """
+    def register_kind_sync(self, /, name: str, of: dict[str, Any], *, tenant: str | None = None, parent: str | None = None, properties: dict[str, Any] | None = None, search: list[str] | None = None) -> dict[str, Any]:
+        """
+        The sync form of `register_kind`, for a plain script.
+        """
+    def retract_episode(self, /, episode_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Retracts an Episode: it stays in history, and what only it supported
+        stops being believed from now on.
+        """
+    def retract_episode_sync(self, /, episode_id: str, *, tenant: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `retract_episode`, for a plain script.
+        """
+    def run_queue(self, /, *, tenant: str | None = None, deadline_ms: int | None = None, max_stages: int | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Runs queued stages until the queue is empty, `deadline_ms` passes or
+        `max_stages` have run. Call it on a caller from `Client.as_worker`.
+        A stage still running at the deadline gets the `pipeline.queue_grace`
+        setting (30 seconds) to finish, then is abandoned, and another worker
+        finishes it once its lease ends. Set it to 0 for a call that returns
+        by its deadline.
+        """
+    def run_queue_sync(self, /, *, tenant: str | None = None, deadline_ms: int | None = None, max_stages: int | None = None) -> dict[str, Any]:
+        """
+        The sync form of `run_queue`, for a plain script.
+        """
+    def search(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        Searches the graph by `text`, an `embedding`, or `seeds` and their
+        neighbourhood, with the signals weighted by `weights`.
+        """
+    def search_sync(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None) -> dict[str, Any]:
+        """
+        The sync form of `search`, for a plain script.
+        """
+    def traverse(self, /, node_id: str, *, tenant: str | None = None, direction: Literal["outgoing", "incoming", "both"] | None = None, kinds: list[str] | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, cursor: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+        """
+        The Edges from and to a Node, a page at a time: pass the
+        `next_cursor` of one page as the `cursor` of the next.
+        """
+    def traverse_sync(self, /, node_id: str, *, tenant: str | None = None, direction: Literal["outgoing", "incoming", "both"] | None = None, kinds: list[str] | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, cursor: str | None = None) -> dict[str, Any]:
+        """
+        The sync form of `traverse`, for a plain script.
+        """
+
+@final
+class Client:
+    """
+    One client per process, made at module scope. Creating it reads the
+    configuration and opens no connection and starts no task.
+    """
+    def __new__(cls, /, config: str | PathLike[str] | dict[str, Any] | None = None, *, database_url: str | None = None, tls: Literal["verify", "unverified", "plaintext"] = ...) -> Client:
+        """
+        `config` is the path of a TOML file, a dict, or `None` for the
+        environment alone; `GNOMON_*` variables are laid over a file or dict.
+        The connection string is `database_url`, else `GNOMON_DATABASE_URL`.
+        The pool's settings are the configuration's `pool` section, and it
+        keeps at most 2 connections unless `pool.max` says otherwise
+        (ADR-0016).
+        """
+    def as_user(self, /, claims: dict[str, Any]) -> Caller:
+        """
+        A caller that runs each call as the user `claims` names, under
+        row-level security. `claims` are the verified claims of the user, such
+        as the claims of a JWT that the application has checked.
+        """
+    def as_worker(self, /, tenant: str | None, scope: str) -> Caller:
+        """
+        A caller that runs the queue (`run_queue`, `count_due`) in one Tenant
+        and Scope, as `gnomon_worker`. A `tenant` of `None` is the default
+        Tenant of a single-tenant deployment.
+        """
+
+class ConflictError(GnomonError):
+    """
+    The error with the code `Conflict`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> ConflictError: ...
+
+class DatabaseError(GnomonError):
+    """
+    The error with the code `Database`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> DatabaseError: ...
+
+class EpisodeIdReusedError(GnomonError):
+    """
+    The error with the code `EpisodeIdReused`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> EpisodeIdReusedError: ...
+
+class ForbiddenError(GnomonError):
+    """
+    The error with the code `Forbidden`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> ForbiddenError: ...
+
+@disjoint_base
+class GnomonError(Exception):
+    """
+    An error gnomon reports. `code` is the stable string, and `message` the
+    text the error was raised with.
+    """
+    def __new__(cls, /, message: str = ...) -> GnomonError: ...
+    def __repr__(self, /) -> str: ...
+    def __str__(self, /) -> str: ...
+    @property
+    def code(self, /) -> str:
+        """
+        The code of an error that has no more particular class. Every code
+        has one, so gnomon never raises `GnomonError` itself.
+
+        This is a property and each subclass has a class attribute of the
+        same name, so `ForbiddenError.code` and `error.code` both give the
+        code. A class attribute here would be `Final` in the stub, and a
+        subclass could not override it.
+        """
+    @property
+    def message(self, /) -> str: ...
+
+class InvalidConnectionError(GnomonError):
+    """
+    The error with the code `InvalidConnection`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> InvalidConnectionError: ...
+
+class InvalidEmbeddingDimensionError(GnomonError):
+    """
+    The error with the code `InvalidEmbeddingDimension`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> InvalidEmbeddingDimensionError: ...
+
+class InvalidKindError(GnomonError):
+    """
+    The error with the code `InvalidKind`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> InvalidKindError: ...
+
+class InvalidRequestError(GnomonError):
+    """
+    The error with the code `InvalidRequest`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> InvalidRequestError: ...
+
+class InvalidWriteError(GnomonError):
+    """
+    The error with the code `InvalidWrite`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> InvalidWriteError: ...
+
+class KindConflictError(GnomonError):
+    """
+    The error with the code `KindConflict`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> KindConflictError: ...
+
+class RateLimitedError(GnomonError):
+    """
+    The error with the code `RateLimited`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> RateLimitedError: ...
+
+class RolledBackError(GnomonError):
+    """
+    The error with the code `RolledBack`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> RolledBackError: ...
+
+class SchemaVersionError(GnomonError):
+    """
+    The error with the code `SchemaVersion`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> SchemaVersionError: ...
+
+class StageClaimLostError(GnomonError):
+    """
+    The error with the code `StageClaimLost`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> StageClaimLostError: ...
+
+class TenantMismatchError(GnomonError):
+    """
+    The error with the code `TenantMismatch`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> TenantMismatchError: ...
+
+class TenantRequiredError(GnomonError):
+    """
+    The error with the code `TenantRequired`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> TenantRequiredError: ...
+
+class TooMuchBackgroundError(GnomonError):
+    """
+    The error with the code `TooMuchBackground`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> TooMuchBackgroundError: ...
+
+class UnauthenticatedError(GnomonError):
+    """
+    The error with the code `Unauthenticated`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> UnauthenticatedError: ...
+
+class UnavailableError(GnomonError):
+    """
+    The error with the code `Unavailable`.
+    """
+    code: Final[str]
+    def __new__(cls, /, message: str = ...) -> UnavailableError: ...
+
+def error_codes() -> list[str]:
+    """
+    The stable error codes, in the core's order.
+    """
+
+def exception_classes() -> list[type[GnomonError]]:
+    """
+    The exception class of each code, in the order of `error_codes()`.
+    """
+
+def operations() -> list[str]:
+    """
+    Every operation, which is also the name of its `Caller` method, so
+    that a test can check that each has a method and a `_sync` twin.
+    """
+
+def schema_versions() -> tuple[int, int]:
+    """
+    The oldest and newest `gnomon.schema_version` this build runs
+    against, both included.
+    """
+
+def version() -> str:
+    """
+    The release this build belongs to, which the wheel shares (#69).
+    """

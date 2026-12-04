@@ -64,7 +64,7 @@ api_key_env = "OPENAI_API_KEY"
 Each call is a method of a `Caller`, with an async form and a sync form whose name ends in `_sync`. The sync form refuses to run in a thread with a running event loop.
 
 - The Pipeline calls: `add_episode`, `maintain` and `context`. `add_episode` waits for its stages unless you pass `wait=False`.
-- The Store calls beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls and Kind registration.
+- The Store calls beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls, Kind registration, and `kind_schemas` for generating your own types from the Kinds.
 - The queue: `client.as_worker(tenant, scope)` gives a caller for `run_queue` and `count_due`.
 
 The arguments are the fields of the matching HTTP request body, and the result is the response body as a dict. `gnomon.OPERATIONS` lists every call. A failed call raises a subclass of `gnomon.GnomonError` whose `code` is the stable error code.

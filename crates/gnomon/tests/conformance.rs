@@ -177,3 +177,17 @@ async fn every_token_case_passes_on_the_rust_api() {
         }
     }
 }
+
+/// Tenant isolation under concurrency (#63): 24 callers in 12 Tenants at
+/// once, on two Stores, as `gnomon_conformance::isolation` describes, with
+/// raw login-role connections watching beside them. Lane 4 runs it behind
+/// both poolers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tenants_stay_apart_under_concurrency_on_the_rust_api() {
+    let db = TestDb::migrated().await;
+    let surfaces = [
+        Rust::with_database(&db).await,
+        Rust::with_database(&db).await,
+    ];
+    support::isolation::tenants_stay_apart(&db, &surfaces).await;
+}

@@ -20,6 +20,16 @@ HTTP API and the MCP tools. The results must match (#49, ADR-0017).
   Node or an Edge. A list call returns at most `limit` items (default 50, at most 200) and an opaque
   `next_cursor`.
 
+## Tenant isolation under concurrency
+
+`crates/gnomon-conformance/src/isolation.rs` describes a run that the cases cannot express: 24
+callers in 12 Tenants at once on one database, each writing in its own Scope and reading its own,
+its sibling's and a stranger's Episodes (#63). `run_isolation` runs it on any `Surface`, and the
+Node and Python runners (`isolation.js`, `isolation.py`) follow the same steps. Every runner has a
+test named `tenants_stay_apart_under_concurrency_*`, which also watches the login role's
+connections with `support::bystanders`. Lane 4 runs them behind both poolers; see
+[Lane 4: the poolers](lane-4.md).
+
 ## The scripted model
 
 A case that asserts on the graph needs every surface to write the same graph, so every runner's
@@ -78,6 +88,12 @@ they are ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds
 `uvx maturin`, installs it with pytest in a throwaway environment, and runs them with
 `GNOMON_TEST_PYTHON` set to that interpreter. It takes the usual `GNOMON_TEST_CONTAINER_PREFIX`.
 
+`scripts/test-python.sh stubs` runs only the stub checks (#58), which need no Docker: the checked-in
+`python/gnomon/_gnomon.pyi` must equal what `maturin generate-stubs` writes, mypy's `stubtest` must
+accept the installed module against it with no allowlist, and `tests/test_stubs.py` fails when a
+function or method in the stub returns or takes `Any` or `Incomplete`. After a change to the binding,
+`scripts/test-python.sh update-stubs` rewrites the stub, and the change is committed with it.
+
 ## The Node runner
 
 `crates/gnomon-node/tests/conformance.js` is the Node runner (#52). It reads one case file, applies
@@ -93,8 +109,10 @@ the package, so they are ignored in a plain `cargo nextest run`. `scripts/test-n
 addon with the napi-rs CLI, packs the main package and this platform's package, installs both
 tarballs with `npm install --offline` into a throwaway directory, and runs the tests with
 `GNOMON_TEST_NODE_MODULES` set to its `node_modules`. It also fails when the checked-in
-`native.js` or `native.d.ts` differ from what napi-rs generates. It takes the usual
-`GNOMON_TEST_CONTAINER_PREFIX`.
+`native.js`, `native.d.ts` or `api.d.ts` differ from what generates them (#58): napi-rs for the first
+two, and `crates/gnomon-node/scripts/api-types.js` for `api.d.ts`, which holds the request and
+response types from the server's OpenAPI document. `scripts/test-node.sh types` runs only those
+checks, with no Docker. It takes the usual `GNOMON_TEST_CONTAINER_PREFIX`.
 
 ## The HTTP runner
 
