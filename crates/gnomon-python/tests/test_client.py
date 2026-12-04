@@ -13,6 +13,7 @@ import importlib.metadata
 import json
 import os
 import pathlib
+import re
 import socket
 import threading
 import time
@@ -413,5 +414,132 @@ def test_cancelling_an_awaited_call_cancels_the_rust_future():
         # The model call was in flight. Dropping the Rust future closed its
         # connection, which the endpoint sees.
         assert hanging.disconnected.wait(10), "the Rust future kept running"
+    finally:
+        hanging.close()
+
+
+# The queue, and nothing in the background (#61, ADR-0016)
+
+class CountingProxy:
+    """A TCP proxy in front of the database that counts the connections
+    opened through it and the bytes sent each way."""
+
+    def __init__(self, url: str) -> None:
+        self.host = re.search(r"host=(\S+)", url).group(1)
+        self.port = int(re.search(r"port=(\d+)", url).group(1))
+        self.connections = 0
+        self.bytes = 0
+        self.lock = threading.Lock()
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen()
+        port = self.listener.getsockname()[1]
+        self.url = re.sub(r"port=\d+", f"port={port}", re.sub(r"host=\S+", "host=127.0.0.1", url))
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            server = socket.create_connection((self.host, self.port))
+            with self.lock:
+                self.connections += 1
+            for source, sink in ((client, server), (server, client)):
+                threading.Thread(target=self._pipe, args=(source, sink), daemon=True).start()
+
+    def _pipe(self, source: socket.socket, sink: socket.socket) -> None:
+        try:
+            while data := source.recv(65536):
+                with self.lock:
+                    self.bytes += len(data)
+                sink.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for s in (source, sink):
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def seen(self) -> tuple[int, int]:
+        with self.lock:
+            return self.connections, self.bytes
+
+    def close(self) -> None:
+        self.listener.close()
+
+
+@needs_database
+def test_a_client_and_its_calls_leave_nothing_running_between_calls(model):
+    proxy = CountingProxy(DATABASE_URL)
+    try:
+        # An idle timeout of 1 second: a reaper or keepalive on a timer would
+        # show within the wait below.
+        config = model.config() | {"pool": {"idle_timeout": 1}}
+        client = gnomon.Client(config, database_url=proxy.url, tls="plaintext")
+        tenant = str(uuid.uuid4())
+        user = client.as_user(claims(tenant))
+        worker = client.as_worker(tenant, "support")
+        time.sleep(0.5)
+        assert proxy.seen() == (0, 0), "creating the client sent something"
+
+        added = user.add_episode_sync(**{**EPISODE, "content": "[Jo] reported a problem."}, tenant=tenant)
+        user.add_episode_sync(**{**EPISODE, "content": "Later."}, tenant=tenant, wait=False)
+        ran = worker.run_queue_sync(tenant=tenant)
+        assert added["complete"] is True and ran["left_due"]["stages"] == 0
+
+        # After the calls return, nothing reaches the database or the model.
+        after_calls, requests = proxy.seen(), model.requests
+        assert after_calls[0] >= 1
+        time.sleep(2.5)
+        assert proxy.seen() == after_calls, "something ran after the calls returned"
+        assert model.requests == requests
+
+        # The next call still works: it replaces the connection that sat idle
+        # past the timeout when it takes it.
+        assert worker.count_due_sync(tenant=tenant) == {"stages": 0, "maintains": 0}
+    finally:
+        proxy.close()
+
+
+@needs_database
+def test_a_stage_abandoned_at_the_deadline_is_finished_by_another_worker_after_its_lease():
+    # The first model request hangs, so the stage is still running when the
+    # first call's deadline passes. With no grace period it is abandoned
+    # there, and its lease of 1 second keeps every worker off it until it ends.
+    hanging = FakeModel(hang_first=1)
+    try:
+        config = hanging.config() | {
+            "pipeline": {"stage_deadline": 1, "lease_margin": 0, "queue_grace": 0}
+        }
+        tenant = str(uuid.uuid4())
+        first_client = gnomon.Client(config, database_url=DATABASE_URL, tls="plaintext")
+        user = first_client.as_user(claims(tenant))
+        user.add_episode_sync(**{**EPISODE, "content": "[Jo] reported a problem."},
+                              tenant=tenant, wait=False)
+
+        started = time.monotonic()
+        first = first_client.as_worker(tenant, "support").run_queue_sync(tenant=tenant, deadline_ms=300)
+        assert time.monotonic() - started < 0.9, "the call outlived its deadline"
+        assert first["stopped"] == "deadline"
+        assert (first["stages"], first["abandoned"]) == (0, 1)
+        assert first["left_due"]["stages"] == 0, "the lease still holds the stage"
+        assert hanging.disconnected.wait(5), "the abandoned stage kept its model call"
+
+        # Another worker, with a pool of its own as another function would
+        # have, finds nothing due until the lease ends, then finishes the stage.
+        other = gnomon.Client(config, database_url=DATABASE_URL, tls="plaintext").as_worker(tenant, "support")
+        assert other.run_queue_sync(tenant=tenant)["stages"] == 0
+        time.sleep(1.2)
+        late = other.run_queue_sync(tenant=tenant)
+        assert late["stopped"] == "empty" and late["failed"] == 0 and late["succeeded"] >= 1
+        assert late["left_due"] == {"stages": 0, "maintains": 0}
+
+        # The abandoned attempt committed nothing, so Jo was written once.
+        found = user.search_sync(text="Jo", tenant=tenant, weights={"neighbourhood": 0})
+        assert [r["hit"]["of"] for r in found["results"]] == ["node"]
     finally:
         hanging.close()

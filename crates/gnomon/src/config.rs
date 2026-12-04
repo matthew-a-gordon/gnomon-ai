@@ -512,10 +512,45 @@ pub struct PipelineConfig {
     /// The most Nodes in a Community the default detector builds. It defaults
     /// to 100.
     pub community_size_cap: usize,
+    /// The longest one stage may run, in seconds. A stage that runs longer
+    /// fails and is retried after a backoff. It defaults to 300.
+    pub stage_deadline: std::num::NonZeroU64,
+    /// How much longer than [`stage_deadline`](Self::stage_deadline) the
+    /// lease on a claimed stage lasts, in seconds. A stage whose worker
+    /// stopped, or was frozen, is claimed by another worker once its lease
+    /// ends. It defaults to 60.
+    pub lease_margin: u64,
+    /// How long a stage still running when a `run_queue` deadline passes may
+    /// go on to finish, in seconds. After it the stage is abandoned to its
+    /// lease. 0 abandons it at the deadline, so that `run_queue` returns by
+    /// its deadline, as a serverless function with a time limit needs. It
+    /// defaults to 30.
+    pub queue_grace: u64,
+}
+
+impl PipelineConfig {
+    /// [`stage_deadline`](Self::stage_deadline) as a duration.
+    pub fn stage_deadline(&self) -> Duration {
+        Duration::from_secs(self.stage_deadline.get())
+    }
+
+    /// [`lease_margin`](Self::lease_margin) as a duration.
+    pub fn lease_margin(&self) -> Duration {
+        Duration::from_secs(self.lease_margin)
+    }
+
+    /// [`queue_grace`](Self::queue_grace) as a duration.
+    pub fn queue_grace(&self) -> Duration {
+        Duration::from_secs(self.queue_grace)
+    }
 }
 
 impl Default for PipelineConfig {
     fn default() -> Self {
+        // The timing defaults are the Pipeline's own, so that a Pipeline
+        // built with and without the configuration behaves the same.
+        let timing = crate::pipeline::Timing::default();
+        let queue = crate::pipeline::QueueSettings::default();
         PipelineConfig {
             instructions: None,
             max_background_episodes: 5,
@@ -523,6 +558,10 @@ impl Default for PipelineConfig {
             summary_min_changes: 1,
             community_min_changes: 1,
             community_size_cap: 100,
+            stage_deadline: std::num::NonZeroU64::new(timing.stage_deadline.as_secs())
+                .expect("the default stage deadline is at least a second"),
+            lease_margin: timing.lease_margin.as_secs(),
+            queue_grace: queue.deadline_grace.as_secs(),
         }
     }
 }
