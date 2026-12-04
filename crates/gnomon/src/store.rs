@@ -199,9 +199,15 @@ impl Store {
 
     /// Takes a free connection from the pool, or opens one.
     async fn connection(&self) -> Result<Conn, Error> {
-        use deadpool_postgres::PoolError;
+        use deadpool_postgres::{PoolError, TimeoutType};
         match self.pool.get().await {
             Ok(object) => Ok(Conn::new(object)),
+            // The connect timeout expired while a new connection was being
+            // opened: the server could not be reached in time.
+            Err(PoolError::Timeout(TimeoutType::Create)) => Err(Error::Unavailable {
+                reason: UnavailableReason::Connect,
+                source: Box::new(PoolError::Timeout(TimeoutType::Create)),
+            }),
             Err(PoolError::Timeout(t)) => Err(Error::Unavailable {
                 reason: UnavailableReason::PoolTimeout,
                 source: Box::new(PoolError::Timeout(t)),
