@@ -115,6 +115,8 @@ impl ModelClient for Script {
                     .map(|(name, kind)| json!({ "name": name, "kind": kind }))
                     .collect();
                 json!({ "mentions": list })
+            } else if request.schema["properties"].get("nodes").is_some() {
+                json!({ "nodes": [] })
             } else if request.schema["properties"].get("judgements").is_some() {
                 self.judgements.fetch_add(1, Ordering::SeqCst);
                 self.judgement.clone()

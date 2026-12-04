@@ -207,7 +207,7 @@ pub(super) async fn run(
         AsOf::current(episode_row.reference_time),
         &node_kinds,
         &mentions,
-        &resolved,
+        &resolution.resolved,
         &quoted,
     )
     .await?

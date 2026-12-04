@@ -57,6 +57,8 @@ impl ModelClient for Script {
                     { "name": word("acct-"), "kind": "account" },
                     { "name": word("corp-"), "kind": "company" },
                 ] })
+            } else if request.schema["properties"].get("nodes").is_some() {
+                json!({ "nodes": [] })
             } else if request.schema["properties"].get("judgements").is_some() {
                 json!({ "judgements": [] })
             } else {
