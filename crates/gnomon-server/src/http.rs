@@ -191,7 +191,7 @@ pub static OPERATIONS: &[Operation] = &[
 
 /// The body as the operation's request type. A field it does not have, a
 /// missing one or a value of the wrong type is `invalid_request`.
-fn read<T: DeserializeOwned>(body: Value) -> Result<T, ApiError> {
+pub(crate) fn read<T: DeserializeOwned>(body: Value) -> Result<T, ApiError> {
     serde_json::from_value(body).map_err(|e| ApiError::InvalidRequest(e.to_string()))
 }
 

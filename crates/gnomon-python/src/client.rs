@@ -6,12 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gnomon::api::{self, ApiError};
-use gnomon::callback::{
-    CallbackEmbedder, CallbackModel, CallbackReranker, DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH,
-};
-use gnomon::config::{Config, process_env};
-use gnomon::model::Models;
-use gnomon::pipeline::{Ontology, Pipeline};
+use gnomon::callback::{DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH};
+use gnomon::config::{Config, DATABASE_URL_VARIABLE, process_env};
+use gnomon::pipeline::{Callbacks, Pipeline, Roles};
 use gnomon::{Scope, Store, TenantId};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::inspect::PyStaticExpr;
@@ -26,11 +23,6 @@ use crate::hints::{
     Awaitable, ConfigSource, ContextFormat, Count, Direction, EmbedderFunction, Flag, JSON_OBJECT,
     JsonObject, ModelFunction, NumberMap, Numbers, RerankerFunction, Text, TextMap, Texts, TlsMode,
 };
-
-/// The variable that holds the connection string when `database_url` is not
-/// given. The configuration's environment overlay would read it as a setting,
-/// so [`settings`] leaves it out of the overlay.
-const DATABASE_URL_VAR: &str = "GNOMON_DATABASE_URL";
 
 /// What a call needs: the Store and the Pipeline. A `Client` and every
 /// `Caller` made from it share one.
@@ -72,10 +64,8 @@ pub(crate) fn to_json(value: &Bound<'_, PyAny>) -> PyResult<Value> {
 /// The configuration, from a file path, a dict or the environment alone,
 /// with `GNOMON_*` variables laid over it.
 fn settings(config: Option<&Bound<'_, PyAny>>) -> PyResult<Config> {
-    let env = process_env()
-        .map_err(|e| PyValueError::new_err(e.to_string()))?
-        .into_iter()
-        .filter(|(name, _)| name != DATABASE_URL_VAR);
+    // The overlay leaves `GNOMON_DATABASE_URL` alone: it is no setting.
+    let env = process_env().map_err(|e| PyValueError::new_err(e.to_string()))?;
     let loaded = match config {
         None => Config::from_value(json!({}), env),
         Some(c) if c.is_instance_of::<PyDict>() => Config::from_value(to_json(c)?, env),
@@ -150,46 +140,33 @@ impl Client {
                     PyValueError::new_err("callback_deadline must be a positive number of seconds")
                 })?,
         };
-        let max_batch = match embedder_max_batch {
+        let embed_batch = match embedder_max_batch {
             None => DEFAULT_EMBED_BATCH,
             Some(n) => NonZeroUsize::new(n)
                 .ok_or_else(|| PyValueError::new_err("embedder_max_batch must be at least 1"))?,
         };
         let config = settings(config.as_ref().map(|c| &c.0))?;
         let url = database_url
-            .or_else(|| std::env::var(DATABASE_URL_VAR).ok())
+            .or_else(|| std::env::var(DATABASE_URL_VARIABLE).ok())
             .ok_or_else(|| {
                 PyValueError::new_err(format!(
-                    "no database: pass database_url or set {DATABASE_URL_VAR}"
+                    "no database: pass database_url or set {DATABASE_URL_VARIABLE}"
                 ))
             })?;
-        let key = |name: &str| std::env::var(name).ok();
-        let bad = |e: gnomon::config::ConfigError| PyValueError::new_err(e.to_string());
-        let callbacks = model.is_some() || embedder.is_some() || reranker.is_some();
-        let models = match model {
-            Some(model) => {
-                let client = Arc::new(CallbackModel::new(PyCallback::of(&model.0)?, deadline));
-                Models::new(client.clone(), client).with_call_roles(config.models.calls.clone())
-            }
-            None => Models::from_config(&config.models, key).map_err(bad)?,
+        let callback = |f: Option<&Bound<'_, PyAny>>| f.map(PyCallback::of).transpose();
+        let callbacks = Callbacks {
+            model: callback(model.as_ref().map(|f| &f.0))?,
+            embedder: callback(embedder.as_ref().map(|f| &f.0))?,
+            reranker: callback(reranker.as_ref().map(|f| &f.0))?,
+            deadline,
+            embed_batch,
         };
-        let mut pipeline =
-            Pipeline::new(models, Ontology::default()).with_config(&config.pipeline.binding());
-        if let Some(embedder) = embedder {
-            let callback = PyCallback::of(&embedder.0)?;
-            pipeline = pipeline.with_embedder(Arc::new(CallbackEmbedder::new(
-                callback, deadline, max_batch,
-            )));
-        } else if let Some(embedder) = &config.models.embedder {
-            pipeline = pipeline.with_embedder(gnomon::embed::embedder(embedder, key).map_err(bad)?);
-        }
-        if let Some(reranker) = reranker {
-            let callback = PyCallback::of(&reranker.0)?;
-            pipeline = pipeline.with_reranker(Arc::new(CallbackReranker::new(callback, deadline)));
-        } else if let Some(reranker) = &config.models.reranker {
-            pipeline =
-                pipeline.with_reranker(gnomon::rerank::reranker(reranker, key).map_err(bad)?);
-        }
+        let any_callback = callbacks.any();
+        // A binding's `queue_grace` is 0 unless set (`PipelineConfig::binding`).
+        let pipeline =
+            Roles::from_config(&config.models, callbacks, |name| std::env::var(name).ok())
+                .map_err(|e| PyValueError::new_err(e.to_string()))?
+                .pipeline(&config.pipeline.binding());
         let options = config.pool.binding_options().tls(tls.into());
         // `Store::connect` opens no connection: the pool is lazy.
         let store = get_runtime()
@@ -199,7 +176,7 @@ impl Client {
             inner: Arc::new(Inner {
                 store,
                 pipeline,
-                callbacks,
+                callbacks: any_callback,
             }),
         })
     }

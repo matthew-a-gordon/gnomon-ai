@@ -81,7 +81,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::http::bearer;
+use crate::http::{bearer, read};
 use crate::problem::Problem;
 use crate::{App, StartError};
 
@@ -562,10 +562,6 @@ impl ServerHandler for Tools {
 /// deployment or refuses with `tenant_required`.
 fn tenant(verified: &Verified, named: Option<Uuid>) -> Result<Option<Uuid>, ApiError> {
     Ok(verified.call_tenant(named.map(TenantId))?.map(|t| t.0))
-}
-
-fn read<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T, ApiError> {
-    serde_json::from_value(arguments).map_err(|e| ApiError::InvalidRequest(e.to_string()))
 }
 
 /// A result as structured content, and the same JSON as text for a client

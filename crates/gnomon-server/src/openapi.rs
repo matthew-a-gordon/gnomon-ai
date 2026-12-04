@@ -162,7 +162,7 @@ mod tests {
         for operation in OPERATIONS {
             let post = &paths[&format!("/v1/{}", operation.name)]["post"];
             assert_eq!(post["operationId"], operation.name);
-            let worker = matches!(operation.name, "run_queue" | "count_due");
+            let worker = operation.route == Route::Queue;
             let scheme = if worker { "worker" } else { "bearer" };
             assert_eq!(
                 post["security"],

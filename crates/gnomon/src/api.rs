@@ -593,12 +593,11 @@ pub async fn context(
     caller: &Caller<'_>,
     request: &ContextRequest,
 ) -> Result<ContextResponse, ApiError> {
-    let time =
-        |what, text: &Option<String>| text.as_deref().map(|t| parse_time(what, t)).transpose();
+    let as_of = store::as_of(request.valid_at.as_deref(), request.known_at.as_deref())?;
     let mut call = crate::pipeline::ContextRequest::new(request.query.clone(), request.max_tokens);
     call.tenant = request.tenant.map(TenantId);
-    call.valid_at = time("valid_at", &request.valid_at)?;
-    call.known_at = time("known_at", &request.known_at)?;
+    call.valid_at = Some(as_of.valid_at);
+    call.known_at = as_of.known_at;
     call.limit = request.limit;
     call.center_nodes = request.center_nodes.iter().copied().map(NodeId).collect();
     call.include_citations = request.include_citations;
