@@ -22,7 +22,9 @@ use reqwest::header::CONTENT_TYPE;
 use serde_json::Value;
 
 use crate::config::{ConfigError, RerankAdapter, RerankerConfig};
+use crate::model::HttpError;
 use crate::model::http::{self, HttpRequest};
+use crate::tokens::{BYTES_PER_TOKEN, tokens, trimmed};
 
 /// One candidate's place in a reranked list.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,22 +42,10 @@ pub struct Ranked {
 /// the candidates or the key that was sent.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RerankError {
-    /// The request did not reach the endpoint, or its response did not come
-    /// back whole.
-    #[error("the reranker could not be reached: {reason}")]
-    Network { reason: String },
-    /// The endpoint answered with an HTTP status that is not a success.
-    #[error("the reranker answered with status {status}{}", code.as_ref().map_or_else(String::new, |c| format!(" ({c})")))]
-    Status {
-        status: u16,
-        /// The vendor's name for the error, when it gave one that is an
-        /// identifier.
-        code: Option<String>,
-    },
-    /// The endpoint answered with a success whose body is not its API's
-    /// response.
-    #[error("the reranker's response cannot be read: {0}")]
-    UnexpectedResponse(&'static str),
+    /// The endpoint could not be reached, answered with an error status, or
+    /// answered with a body that is not its API's response.
+    #[error("the reranker: {0}")]
+    Http(#[from] HttpError),
     /// The query alone takes the whole `max_input_tokens`, so no document
     /// fits beside it.
     #[error("the query leaves no room for a document within max_input_tokens")]
@@ -67,9 +57,8 @@ impl RerankError {
     /// network error, a 429 or a 5xx.
     pub fn is_transient(&self) -> bool {
         match self {
-            RerankError::Network { .. } => true,
-            RerankError::Status { status, .. } => *status == 429 || (500..600).contains(status),
-            RerankError::UnexpectedResponse(_) | RerankError::QueryTooLong => false,
+            RerankError::Http(e) => e.is_transient(),
+            RerankError::QueryTooLong => false,
         }
     }
 }
@@ -101,15 +90,6 @@ pub struct Limits {
     pub max_input_tokens: usize,
 }
 
-/// Bytes of UTF-8 that count as one token. English takes four or more, and
-/// Chinese, Japanese and Korean about three, so this keeps a document inside
-/// its limit in every script, and trims English text early.
-pub(crate) const BYTES_PER_TOKEN: usize = 3;
-
-pub(crate) fn tokens(text: &str) -> usize {
-    text.len().div_ceil(BYTES_PER_TOKEN)
-}
-
 /// A [`Reranker`] that keeps another within [`Limits`].
 ///
 /// A list longer than `max_documents` goes in several calls, one after the
@@ -127,15 +107,6 @@ impl<R> Limited<R> {
     pub fn new(inner: R, limits: Limits) -> Limited<R> {
         Limited { inner, limits }
     }
-}
-
-/// `text` cut to at most `bytes` bytes, at a character's end.
-pub(crate) fn trimmed(text: &str, bytes: usize) -> &str {
-    let mut end = bytes.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 impl<R: Reranker> Reranker for Limited<R> {
@@ -180,7 +151,7 @@ pub(crate) trait RerankApi: Send + Sync {
 
     /// Reads the response to a request for `count` documents. `body` is
     /// null when it is not JSON, as a proxy's error page is not.
-    fn parse(&self, status: u16, body: &Value, count: usize) -> Result<Vec<Ranked>, RerankError>;
+    fn parse(&self, status: u16, body: &Value, count: usize) -> Result<Vec<Ranked>, HttpError>;
 }
 
 /// A [`Reranker`] that calls a [`RerankApi`] over HTTP.
@@ -204,7 +175,7 @@ impl<A: RerankApi> Reranker for HttpReranker<A> {
             for (name, value) in headers {
                 post = post.header(name, value);
             }
-            let network = |e| RerankError::Network {
+            let network = |e| HttpError::Network {
                 reason: http::network_reason(e),
             };
             let response = post.send().await.map_err(network)?;
@@ -380,10 +351,10 @@ mod tests {
         impl Reranker for Fails {
             fn rerank<'a>(&'a self, _: &'a str, _: &'a [String]) -> RerankFuture<'a> {
                 Box::pin(async {
-                    Err(RerankError::Status {
+                    Err(RerankError::Http(HttpError::Status {
                         status: 503,
                         code: None,
-                    })
+                    }))
                 })
             }
         }

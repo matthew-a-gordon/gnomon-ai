@@ -1,0 +1,47 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "object": "embedding",
+      "embedding": [
+        0.362060546875,
+        -0.08087158203125,
+        0.69189453125,
+        0.257080078125,
+        0.0496826171875,
+        0.2117919921875,
+        -0.0982666015625,
+        0.51025390625
+      ],
+      "index": 0
+    },
+    {
+      "object": "embedding",
+      "embedding": [
+        0.146240234375,
+        0.1563720703125,
+        0.498291015625,
+        0.159912109375,
+        0.180908203125,
+        0.27294921875,
+        0.353759765625,
+        0.669921875
+      ],
+      "index": 1
+    }
+  ],
+  "model": "text-embedding-3-small",
+  "usage": {
+    "prompt_tokens": 9,
+    "total_tokens": 9,
+    "cost": 1.8e-07,
+    "is_byok": false,
+    "cost_details": {
+      "upstream_inference_cost": 1.8e-07,
+      "upstream_inference_prompt_cost": 1.8e-07,
+      "upstream_inference_completions_cost": 0
+    }
+  },
+  "provider": "OpenAI",
+  "id": "gen-embed-live"
+}

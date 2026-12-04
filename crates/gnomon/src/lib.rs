@@ -41,6 +41,7 @@ mod stage;
 mod store;
 mod summary;
 mod timestamptz;
+mod tokens;
 mod transaction;
 
 use std::fmt;
@@ -405,6 +406,20 @@ impl Error {
     /// Whether a concurrent transaction conflicted with this one.
     pub(crate) fn is_conflict(&self) -> bool {
         matches!(self, Error::Conflict(_))
+    }
+
+    /// Whether the Store refused the usage counts of a stage record: a check
+    /// of `gnomon.stage_usage` failed. The Pipeline then writes the record
+    /// without them. No other error says anything of the counts.
+    pub(crate) fn is_usage_rejection(&self) -> bool {
+        match self {
+            Error::Database(e) => e.as_db_error().is_some_and(|d| {
+                *d.code() == SqlState::CHECK_VIOLATION
+                    && d.schema() == Some("gnomon")
+                    && d.table() == Some("stage_usage")
+            }),
+            _ => false,
+        }
     }
 
     /// Whether the connection was lost under the call.

@@ -404,6 +404,8 @@ grant execute on function gnomon.store_sentence(uuid, uuid, text)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.list_gaps(uuid, text, text, uuid, text, integer)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.list_episode_gaps(uuid, text, uuid, integer)
+  to authenticated, gnomon_worker;
 grant execute on function gnomon.record_gap_failure(uuid, text, text, uuid, text, text)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.reset_gap_failures(uuid, text, text, uuid, text)

@@ -8,7 +8,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use gnomon::embed::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind};
-use gnomon::model::{ModelClient, ModelFuture, ModelRequest, Models};
+use gnomon::model::{HttpError, ModelClient, ModelFuture, ModelRequest, Models};
 use gnomon::pipeline::{
     BytesCounter, ContextRequest, ContextRow, Format, Formatter, KindBrief, Ontology, Pipeline,
     TokenCounter,
@@ -84,10 +84,10 @@ impl Reranker for Scored {
             .unwrap()
             .push((query.to_owned(), documents.to_vec()));
         let result = match self.score {
-            None => Err(RerankError::Status {
+            None => Err(RerankError::Http(HttpError::Status {
                 status: 500,
                 code: None,
-            }),
+            })),
             Some(f) => {
                 let mut r: Vec<Ranked> = documents
                     .iter()

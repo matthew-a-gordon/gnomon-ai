@@ -82,4 +82,7 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   each, through `support::texts`, with nested loops on and off. The name rows and the search texts
   are each read once for the page, and then by one lookup by key for each gap that takes its text
   from them. The index entries read from each are at most its rows without bits and one for each
-  lookup.
+  lookup. `list_episode_gaps`, the listing the Sentence and embeddings stages read, names only the
+  Edge Versions without a Sentence and the missing embeddings of the Versions one Episode cites,
+  never those of another Episode, with the limit applied to each kind, and it refuses a Scope and
+  a limit as `list_gaps` does.

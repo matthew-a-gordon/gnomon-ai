@@ -1,0 +1,32 @@
+{
+  "id": "gen-rerank-live",
+  "model": "rerank-v3.5",
+  "results": [
+    {
+      "index": 1,
+      "relevance_score": 0.735737,
+      "document": {
+        "text": "Jo owns Acme Ltd."
+      }
+    },
+    {
+      "index": 2,
+      "relevance_score": 0.22921628,
+      "document": {
+        "text": "Acme Ltd was registered in 2019."
+      }
+    },
+    {
+      "index": 0,
+      "relevance_score": 0.015737634,
+      "document": {
+        "text": "The weather is mild in March."
+      }
+    }
+  ],
+  "usage": {
+    "search_units": 1,
+    "cost": 0.001
+  },
+  "provider": "Cohere"
+}

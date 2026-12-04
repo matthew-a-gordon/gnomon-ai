@@ -138,6 +138,45 @@ Two of the four are limits of the code's rules. The score with those two cases r
 0.91. The maintainer may relax the threshold, or change the rules (see below). The thresholds in
 `grade.rs` are unchanged.
 
+## The re-run with vectors, 2026-12-04
+
+Resolution now looks for candidates by vector as well as by text (#23). This run is the first with
+an embedder. The Resolution section gives the Pipeline `openai/text-embedding-3-small` through
+OpenRouter at 1536 dimensions, and stores a vector for each seeded name and Alias before the Episode
+is added, as the embeddings stage would have. `GNOMON_TEST_PROMPT_SET_NO_EMBEDDER` runs the section
+without it. The valid-time and contradiction sections have no embedder, as before. The run is kept in
+`docs/prompt-set/runs/2026-12-04/`. It used the same models and cases as the run above, one trial for
+each case. Its cost, as OpenRouter reports it, was US$0.43, and the embedding calls cost a few
+thousandths of a cent.
+
+| Score | Value | Threshold | Met |
+|---|---|---|---|
+| Valid-time bounds | 1.000 (52 of 52) | 0.90 | yes |
+| Valid-time precisions | 1.000 (52 of 52) | 0.90 | yes |
+| Resolution decisions | 0.880 (22 of 25) | 0.90 | **no** |
+| Wrong merges | 0.000 (0 of 25) | at most 0.05 | yes |
+| Contradiction labels | 0.800 (20 of 25) | 0.85 | **no** |
+| Contradiction effects | 0.920 (23 of 25) | 0.85 | yes |
+
+Resolution rose from 0.800 to 0.880. The four wrong splits that had no candidate (`IBM`, `Cafe
+Muller`, `Meta Platforms`, `J&J`) all reached a judgement call and matched. Every one of the 3 wrong
+splits left was judged: no case failed for want of a candidate. They are `res-07` (`Brightwave
+Incorporated` against `Brightwave Inc`), `res-09` (`Orion Logistics Group` against `Orion
+Logistics`, which was also a miss in the run above) and `res-11` (`Pacific Northwest Railway
+Company` against `Pacific Northwest Railway`). In each the model returned `unsure`, which makes a new
+Node by the rule for doubt. They are near-identical names that differ by a legal suffix, and the
+prompt and the rule were not changed. Still no wrong merge, including on the cases built to tempt one.
+
+The score is now 0.02 short of 0.90, which is one case in 25. Over the cases that reached a
+judgement call or matched exactly, it is 22 of 25, so the earlier argument for scoring that set
+no longer applies. The thresholds in `grade.rs` are unchanged, and the maintainer decides whether the
+suffix cases are a prompt matter or a case-set matter.
+
+Contradiction labels came out 0.800 against 0.840, with the same cases and no change to that code.
+`con-05` is the added miss, where the model said `retracted_by_source` and the label is
+`contradicts_and_wrong`, the overlap described under Contradiction. The effects score is the same
+0.920. This is the run-to-run variation of one trial for each case.
+
 ### The starts-before rules of #33
 
 `contradict.rs` sets these by reasoning. Each held in the run, with the case and the label the

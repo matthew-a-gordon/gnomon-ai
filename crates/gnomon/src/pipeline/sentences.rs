@@ -7,10 +7,10 @@
 //! says, a batch of Versions at a time. The input holds no Valid time, so a
 //! Refinement, which changes only Valid time, gets the same Sentence.
 //!
-//! The Store records no link from an Episode to an Edge it stated without a
-//! property value, so the stage writes the Sentence of every Edge Version in
-//! the Episode's Scope that has none, up to a limit. `maintain` repairs the
-//! rest.
+//! The stage covers the Edge Versions the Episode cites: an Edge stated with
+//! no property value cites its Episode under `holds`, so each Edge the
+//! Episode stated is among them. A backlog of Versions without a Sentence
+//! elsewhere in the Scope costs the call nothing. `maintain` repairs those.
 //!
 //! Each batch commits in its own Store transaction, so a later batch that
 //! fails keeps the Sentences already stored, and a retry lists only the
@@ -25,8 +25,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::graph::{Failure, with_deployment};
+use super::rerun::{Committer, Finish, commit_with_usage};
 use super::usage::{self, Metered};
-use super::{Ontology, SentenceWrite, Timing};
+use super::{Ontology, SentenceWrite, Stage, Timing};
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
     AsOf, Bound, Caller, EdgeVersion, EpisodeId, Error, Gap, GapCursor, NodeId, Scope,
@@ -48,7 +49,7 @@ pub(super) struct Context<'a> {
     pub batch: usize,
     /// The stage whose pending record the last commit writes, if the
     /// Pipeline has one after this.
-    pub then: Option<&'a str>,
+    pub then: Option<Stage>,
 }
 
 /// An Edge Version with what the model is told about it.
@@ -79,19 +80,20 @@ pub(super) async fn run(
 ) -> Result<SentenceWrite, Failure> {
     let items = gather(&cx, caller, tenant, episode).await?;
     let mut out = SentenceWrite::default();
+    let to = Committer {
+        caller,
+        tenant,
+        timing: cx.timing,
+    };
     let batches: Vec<&[Item]> = items.chunks(cx.batch.max(1)).collect();
     if batches.is_empty() {
-        commit(
-            caller,
-            tenant,
-            Some(claim),
-            &[],
-            &mut out,
-            cx.timing,
-            cx.then,
-            Some(&cx.models.usage()[..]),
-        )
-        .await?;
+        let usage = cx.models.usage();
+        let finish = Finish {
+            claim,
+            then: cx.then,
+            usage: &usage,
+        };
+        commit(&to, &[], &mut out, Some(&finish)).await?;
         return Ok(out);
     }
     let last = batches.len() - 1;
@@ -102,17 +104,12 @@ pub(super) async fn run(
         missing += batch.len() - sentences.len();
         let done = i == last && missing == 0;
         let usage = if done { cx.models.usage() } else { Vec::new() };
-        commit(
-            caller,
-            tenant,
-            Some(claim),
-            &sentences,
-            &mut out,
-            cx.timing,
-            cx.then,
-            done.then_some(&usage[..]),
-        )
-        .await?;
+        let finish = done.then_some(Finish {
+            claim,
+            then: cx.then,
+            usage: &usage,
+        });
+        commit(&to, &sentences, &mut out, finish.as_ref()).await?;
         if done {
             usage::trace(episode, &claim.stage, &usage);
         }
@@ -125,8 +122,8 @@ pub(super) async fn run(
     Ok(out)
 }
 
-/// The Edge Versions of the Episode's Scope that have no Sentence, as the
-/// Store holds them now.
+/// The Edge Versions the Episode cites that have no Sentence, as the Store
+/// holds them now, up to the stage's limit.
 async fn gather(
     cx: &Context<'_>,
     caller: &Caller<'_>,
@@ -139,12 +136,22 @@ async fn gather(
             "Episode {episode} is not visible to the caller"
         ))));
     };
-    gather_in(cx, tx, &row.scope, row.reference_time).await
+    let gaps = tx
+        .list_episode_gaps(&row.scope, episode, MAX_VERSIONS as i32)
+        .await?;
+    let versions = gaps
+        .iter()
+        .filter_map(|g| match g {
+            Gap::Sentence { version, .. } => Some(*version),
+            _ => None,
+        })
+        .collect();
+    items_of(cx, tx, versions, row.reference_time).await
 }
 
 /// The Edge Versions of `scope` that have no Sentence, as the Store holds
-/// them now, with the names of their endpoints read at the Version's start or
-/// else at `fallback_time`. It ends `tx`.
+/// them now, up to the pass's limit, with the names of their endpoints read
+/// at the Version's start or else at `fallback_time`. It ends `tx`.
 async fn gather_in(
     cx: &Context<'_>,
     mut tx: crate::Transaction,
@@ -172,6 +179,17 @@ async fn gather_in(
             _ => break,
         }
     }
+    items_of(cx, tx, versions, fallback_time).await
+}
+
+/// Reads each Version of `versions` with the names of its endpoints, read at
+/// the Version's start or else at `fallback_time`. It ends `tx`.
+async fn items_of(
+    cx: &Context<'_>,
+    mut tx: crate::Transaction,
+    versions: Vec<VersionId>,
+    fallback_time: jiff::Timestamp,
+) -> Result<Vec<Item>, Failure> {
     let mut items = Vec::new();
     let mut names: HashMap<(NodeId, i64), String> = HashMap::new();
     for id in versions {
@@ -299,57 +317,38 @@ async fn write_batch(
 
 /// Stores a batch's Sentences, and with `done` and a claim the stage record,
 /// in one transaction. A conflict runs it again.
-#[allow(clippy::too_many_arguments)]
 async fn commit(
-    caller: &Caller<'_>,
-    tenant: TenantId,
-    claim: Option<&StageRecord>,
+    to: &Committer<'_>,
     sentences: &[(VersionId, String)],
     out: &mut SentenceWrite,
-    timing: &Timing,
-    then: Option<&str>,
-    mut done: Option<&[StageUsage]>,
+    finish: Option<&Finish<'_>>,
 ) -> Result<(), Failure> {
-    let mut rerun = 0;
-    loop {
-        match store(caller, tenant, claim, sentences, then, done).await {
-            // The Store refused the usage counts. Write the record without them.
-            Err(Error::InvalidWrite(_)) if done.is_some_and(|u| !u.is_empty()) => {
-                done = Some(&[]);
-            }
-            Err(e) if e.is_conflict() && rerun < timing.conflict_reruns => {
-                tokio::time::sleep(timing.conflict_backoff * 2u32.pow(rerun)).await;
-                rerun += 1;
-            }
-            Err(e) => return Err(Failure::from(e)),
-            Ok(()) => {
-                out.versions.extend(sentences.iter().map(|(v, _)| *v));
-                return Ok(());
-            }
-        }
-    }
+    commit_with_usage(to.timing, finish.map(|f| f.usage), |usage| {
+        store(to, sentences, finish, usage)
+    })
+    .await?;
+    out.versions.extend(sentences.iter().map(|(v, _)| *v));
+    Ok(())
 }
 
 async fn store(
-    caller: &Caller<'_>,
-    tenant: TenantId,
-    claim: Option<&StageRecord>,
+    to: &Committer<'_>,
     sentences: &[(VersionId, String)],
-    then: Option<&str>,
-    done: Option<&[StageUsage]>,
+    finish: Option<&Finish<'_>>,
+    usage: Option<&[StageUsage]>,
 ) -> Result<(), Error> {
-    let mut tx = caller.transaction(tenant).await?;
+    let mut tx = to.caller.transaction(to.tenant).await?;
     for (version, sentence) in sentences {
         tx.store_sentence(*version, sentence).await?;
     }
-    if let (Some(claim), Some(usage)) = (claim, done) {
+    if let (Some(finish), Some(usage)) = (finish, usage) {
         let mut writes = vec![StageWrite::finish(
-            claim,
+            finish.claim,
             StageOutcome::Succeeded,
             usage.to_vec(),
         )];
-        if let Some(next) = then {
-            writes.push(StageWrite::pending(claim.episode, next));
+        if let Some(next) = finish.then {
+            writes.push(StageWrite::pending(finish.claim.episode, next.name()));
         }
         tx.write_stages(&writes).await?;
     }
@@ -381,6 +380,11 @@ pub(super) async fn repair(
 ) -> Result<Repaired, Failure> {
     let tx = caller.transaction(tenant).await?;
     let items = gather_in(cx, tx, scope, fallback_time).await?;
+    let to = Committer {
+        caller,
+        tenant,
+        timing: cx.timing,
+    };
     let mut out = Repaired::default();
     for batch in items.chunks(cx.batch.max(1)) {
         let sentences = match write_batch(cx, batch).await {
@@ -394,17 +398,7 @@ pub(super) async fn repair(
                             out.refused.push(item.version.id);
                         }
                         Err(failure) => {
-                            commit(
-                                caller,
-                                tenant,
-                                None,
-                                &kept,
-                                &mut SentenceWrite::default(),
-                                cx.timing,
-                                None,
-                                None,
-                            )
-                            .await?;
+                            commit(&to, &kept, &mut SentenceWrite::default(), None).await?;
                             out.written.extend(kept.iter().map(|(v, _)| *v));
                             out.failure = Some(failure);
                             return Ok(out);
@@ -419,10 +413,7 @@ pub(super) async fn repair(
             }
         };
         let mut write = SentenceWrite::default();
-        commit(
-            caller, tenant, None, &sentences, &mut write, cx.timing, None, None,
-        )
-        .await?;
+        commit(&to, &sentences, &mut write, None).await?;
         out.written.extend(write.versions);
     }
     Ok(out)

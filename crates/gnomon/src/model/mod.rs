@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use call::{AttemptBudget, Call, ChatRequest, Models, UsageMeter};
+pub use http::HttpError;
 pub use recorded::{RECORD_FLAG, RecordedClient};
 
 /// A chat model role. A deployment configures a model for each.

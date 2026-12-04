@@ -58,7 +58,7 @@ pub struct BytesCounter;
 
 impl TokenCounter for BytesCounter {
     fn count(&self, text: &str) -> usize {
-        text.len().div_ceil(crate::rerank::BYTES_PER_TOKEN)
+        text.len().div_ceil(crate::tokens::BYTES_PER_TOKEN)
     }
 }
 

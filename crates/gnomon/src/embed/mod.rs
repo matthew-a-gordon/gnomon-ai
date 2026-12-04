@@ -19,7 +19,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::config::{ConfigError, EmbedAdapter, EmbedderConfig};
-use crate::model::{ReplyUsage, http};
+use crate::model::{HttpError, ReplyUsage, http};
 
 /// What a text is embedded for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,37 +60,7 @@ pub(crate) fn merge(into: &mut Embedded, part: Embedded) {
 /// Why an embed call failed. The caller keeps the vectors it stored before
 /// and tries again later. An error leaves out what the endpoint wrote,
 /// because it can repeat the texts or the key that was sent.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum EmbedError {
-    /// The request did not reach the endpoint, or its response did not come
-    /// back whole.
-    #[error("the embedder could not be reached: {reason}")]
-    Network { reason: String },
-    /// The endpoint answered with an HTTP status that is not a success.
-    #[error("the embedder answered with status {status}{}", code.as_ref().map_or_else(String::new, |c| format!(" ({c})")))]
-    Status {
-        status: u16,
-        /// The vendor's name for the error, when it gave one that is an
-        /// identifier.
-        code: Option<String>,
-    },
-    /// The endpoint answered with a success whose body is not its API's
-    /// response.
-    #[error("the embedder's response cannot be read: {0}")]
-    UnexpectedResponse(&'static str),
-}
-
-impl EmbedError {
-    /// Whether the same call can succeed if it is sent again: after a
-    /// network error, a 429 or a 5xx.
-    pub fn is_transient(&self) -> bool {
-        match self {
-            EmbedError::Network { .. } => true,
-            EmbedError::Status { status, .. } => *status == 429 || (500..600).contains(status),
-            EmbedError::UnexpectedResponse(_) => false,
-        }
-    }
-}
+pub type EmbedError = HttpError;
 
 /// The future [`Embedder::embed`] returns.
 pub type EmbedFuture<'a> = Pin<Box<dyn Future<Output = Result<Embedded, EmbedError>> + Send + 'a>>;

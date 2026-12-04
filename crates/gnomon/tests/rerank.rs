@@ -3,6 +3,7 @@
 //! Nothing here needs a database, a key or a network.
 
 use gnomon::config::{Config, RerankAdapter};
+use gnomon::model::HttpError;
 use gnomon::rerank::{RerankError, reranker};
 use serde_json::{Value, json};
 
@@ -87,7 +88,10 @@ async fn an_unreachable_endpoint_is_a_transient_error_that_names_no_url_or_key()
     let documents = vec!["a".to_owned()];
     let error = reranker.rerank("q", &documents).await.unwrap_err();
 
-    assert!(matches!(error, RerankError::Network { .. }), "{error}");
+    assert!(
+        matches!(error, RerankError::Http(HttpError::Network { .. })),
+        "{error}"
+    );
     assert!(error.is_transient());
     assert!(!error.to_string().contains("127.0.0.1"), "{error}");
     assert!(!error.to_string().contains("the-key"), "{error}");

@@ -35,6 +35,7 @@ mod graph;
 mod maintain;
 mod properties;
 mod queue;
+mod rerun;
 mod resolve;
 mod sentences;
 mod summaries;
@@ -80,6 +81,25 @@ pub const SENTENCE_STAGE: &str = "sentences";
 /// The name of the stage that stores embeddings. The Pipeline has it only
 /// when it has an embedder.
 pub const EMBEDDING_STAGE: &str = "embeddings";
+
+/// A stage of the Pipeline, in the order an Episode passes through them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
+    Graph,
+    Sentences,
+    Embeddings,
+}
+
+impl Stage {
+    /// The name the stage's record carries.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Stage::Graph => GRAPH_STAGE,
+            Stage::Sentences => SENTENCE_STAGE,
+            Stage::Embeddings => EMBEDDING_STAGE,
+        }
+    }
+}
 
 /// What the Pipeline tells a model about one Kind.
 ///
@@ -658,7 +678,7 @@ impl Pipeline {
             )
             .await;
         let mut spent = spent;
-        if matches!(written, Err(Error::InvalidWrite(_))) && !spent.is_empty() {
+        if matches!(&written, Err(e) if e.is_usage_rejection()) && !spent.is_empty() {
             // The Store refused the usage counts. The record matters
             // more, so write it without them.
             spent.clear();
@@ -713,6 +733,7 @@ impl Pipeline {
             GRAPH_STAGE => graph::run(
                 graph::Context {
                     models,
+                    embedder: self.embedder.as_deref(),
                     ontology: &self.ontology,
                     instructions: self.instructions.as_deref(),
                     timing: &self.timing,
@@ -736,7 +757,7 @@ impl Pipeline {
                     instructions: self.instructions.as_deref(),
                     timing: &self.timing,
                     batch: self.sentence_batch,
-                    then: self.embedder.is_some().then_some(EMBEDDING_STAGE),
+                    then: self.embedder.is_some().then_some(Stage::Embeddings),
                 },
                 caller,
                 tenant,
@@ -846,7 +867,7 @@ async fn store_episode(
                 },
             },
         };
-        tx.write_stages(&[StageWrite::pending(id, GRAPH_STAGE)])
+        tx.write_stages(&[StageWrite::pending(id, Stage::Graph.name())])
             .await?;
         tx.commit().await?;
         return Ok((id, tenant));

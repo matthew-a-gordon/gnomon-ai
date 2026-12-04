@@ -8,6 +8,10 @@
 //! wrong split is repaired with a `same_as` Edge, and a wrong merge writes
 //! onto the wrong Node.
 //!
+//! Candidates come by full text and, when the Pipeline has an embedder, by
+//! vector: the mention names are embedded as queries in one call, metered on
+//! the stage. A failed call, or no embedder, leaves the lookup to text alone.
+//!
 //! The reads run in one short transaction that is rolled back before the
 //! model is called, so no connection is held during the call.
 
@@ -16,12 +20,12 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::graph::{Context, Failure, Mention, with_deployment};
+use super::graph::{Context, Failure, Mention, Reads, with_deployment};
+use crate::embed::InputKind;
 use crate::model::{Call, ChatRequest};
 use crate::resolution::Mention as Query;
 use crate::{
-    AsOf, Caller, DIFFERENT_FROM_KIND, Direction, NodeId, NodeVersion, Scope, TenantId,
-    Transaction, Traversal,
+    AsOf, DIFFERENT_FROM_KIND, Direction, NodeId, NodeVersion, Scope, Transaction, Traversal,
 };
 
 /// How Resolution proposes and records.
@@ -64,6 +68,14 @@ impl Resolved {
             distinct_from: Vec::new(),
         }
     }
+
+    /// The Node this is, or `None` for a Node that is not yet written.
+    pub(super) fn existing_node(&self) -> Option<NodeId> {
+        match self {
+            Resolved::Existing { node, .. } => Some(*node),
+            Resolved::New { .. } => None,
+        }
+    }
 }
 
 pub(super) struct Candidate {
@@ -103,6 +115,10 @@ pub(super) struct Resolution {
     /// was decided. A Node outside the set is a match the decision never
     /// saw.
     seen: Vec<HashSet<NodeId>>,
+    /// An embedding of each mention's name, when the Pipeline has an
+    /// embedder and its call succeeded. The lookups search by it as well as
+    /// by text.
+    embeddings: Option<Vec<Vec<f32>>>,
 }
 
 /// What one lookup of a mention found.
@@ -124,9 +140,14 @@ async fn look_up(
     scope: &Scope,
     as_of: AsOf,
     m: &Mention,
+    embedding: Option<&[f32]>,
     ancestors: &mut HashMap<String, Vec<String>>,
 ) -> Result<Found, Failure> {
-    let found = tx.resolve(&Query::text(&m.name), 20).await?;
+    let query = match embedding {
+        Some(embedding) => Query::text(&m.name).with_embedding(embedding),
+        None => Query::text(&m.name),
+    };
+    let found = tx.resolve(&query, 20).await?;
     let found: Vec<_> = found.into_iter().filter(|c| c.scope == *scope).collect();
     let ids: Vec<NodeId> = found.iter().map(|c| c.node).collect();
     if ids.is_empty() {
@@ -230,21 +251,30 @@ async fn look_up(
 /// repeats the lookup under the Scope's lock ([`recheck`]).
 pub(super) async fn resolve(
     cx: &Context<'_>,
-    caller: &Caller<'_>,
-    tenant: TenantId,
-    scope: &Scope,
-    as_of: AsOf,
+    reads: &Reads<'_>,
     mentions: &[Mention],
     quoted: &str,
 ) -> Result<Resolution, Failure> {
+    let (scope, as_of) = (reads.scope, reads.as_of);
+    let embeddings = embed_names(cx, mentions).await;
     let mut resolved: Vec<Option<Resolved>> = vec![None; mentions.len()];
     let mut seen: Vec<HashSet<NodeId>> = vec![HashSet::new(); mentions.len()];
     let mut pending: Vec<(usize, Vec<Candidate>)> = Vec::new();
     {
-        let mut tx = caller.transaction(tenant).await?;
+        let mut tx = reads.caller.transaction(reads.tenant).await?;
         let mut ancestors = HashMap::new();
         for (i, m) in mentions.iter().enumerate() {
-            let found = look_up(&mut tx, cx.resolution, scope, as_of, m, &mut ancestors).await?;
+            let embedding = embeddings.as_ref().map(|e| e[i].as_slice());
+            let found = look_up(
+                &mut tx,
+                cx.resolution,
+                scope,
+                as_of,
+                m,
+                embedding,
+                &mut ancestors,
+            )
+            .await?;
             seen[i] = found.seen;
             match found.lookup {
                 Lookup::Done(r) => resolved[i] = Some(r),
@@ -264,7 +294,35 @@ pub(super) async fn resolve(
             .map(|r| r.expect("every mention is resolved"))
             .collect(),
         seen,
+        embeddings,
     })
+}
+
+/// Embeds the mentions' names as queries in one call, metered on the stage.
+/// It gives nothing when the Pipeline has no embedder, when the call fails
+/// and when the embedder does not embed each name once: Resolution then
+/// searches by text alone, as a Pipeline with no embedder does.
+async fn embed_names(cx: &Context<'_>, mentions: &[Mention]) -> Option<Vec<Vec<f32>>> {
+    let embedder = cx.embedder?;
+    let names: Vec<String> = mentions.iter().map(|m| m.name.clone()).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let embedded = embedder.embed(&names, InputKind::Query).await.ok()?;
+    cx.models
+        .embedded(&embedder.model_name(), embedded.usage.as_ref());
+    (embedded.vectors.len() == names.len()).then_some(embedded.vectors)
+}
+
+/// What [`recheck`] found.
+pub(super) struct Rechecked {
+    /// Mentions whose lookup offers a Node the first decision never saw,
+    /// with their candidates, to go back through the judgement.
+    pub again: Vec<(usize, Vec<Candidate>)>,
+    /// Whether any mention now resolves to an existing Node that resolved to
+    /// a new one before. Whatever was planned from the old resolution, such
+    /// as the contradiction labels, is then out of date.
+    pub changed: bool,
 }
 
 /// Repeats the lookup for each mention that resolved to a new Node, in the
@@ -279,17 +337,29 @@ pub(super) async fn recheck(
     as_of: AsOf,
     mentions: &[Mention],
     resolution: &mut Resolution,
-) -> Result<Vec<(usize, Vec<Candidate>)>, Failure> {
+) -> Result<Rechecked, Failure> {
     let mut again = Vec::new();
+    let mut changed = false;
     let mut ancestors = HashMap::new();
     for (i, m) in mentions.iter().enumerate() {
         if !matches!(resolution.resolved[i], Resolved::New { .. }) {
             continue;
         }
-        let found = look_up(tx, cx.resolution, scope, as_of, m, &mut ancestors).await?;
+        let embedding = resolution.embeddings.as_ref().map(|e| e[i].as_slice());
+        let found = look_up(
+            tx,
+            cx.resolution,
+            scope,
+            as_of,
+            m,
+            embedding,
+            &mut ancestors,
+        )
+        .await?;
         match found.lookup {
             Lookup::Done(Resolved::Existing { node, alias }) => {
                 resolution.resolved[i] = Resolved::Existing { node, alias };
+                changed = true;
             }
             Lookup::Done(Resolved::New { .. }) => {}
             Lookup::Judge(candidates) => {
@@ -299,7 +369,7 @@ pub(super) async fn recheck(
             }
         }
     }
-    Ok(again)
+    Ok(Rechecked { again, changed })
 }
 
 /// Judges the mentions [`recheck`] returned, and records what was seen.
@@ -310,6 +380,9 @@ pub(super) async fn rejudge(
     quoted: &str,
     resolution: &mut Resolution,
 ) -> Result<(), Failure> {
+    if pending.is_empty() {
+        return Ok(());
+    }
     for (i, r) in judge_all(cx, mentions, pending, quoted).await? {
         resolution.resolved[i] = r;
     }

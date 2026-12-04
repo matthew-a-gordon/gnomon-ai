@@ -924,3 +924,120 @@ async fn a_scope_the_caller_cannot_see_another_tenant_and_a_limit_below_one_are_
     assert_eq!(page.gaps, vec![]);
     assert_eq!(page.next, None);
 }
+
+#[tokio::test]
+async fn an_episodes_gaps_are_those_of_the_versions_it_cites_and_no_others() {
+    let w = World::new().await;
+    let mine = w.episode(at(2024, 1, 1), None).await;
+    let theirs = w.episode(at(2024, 1, 2), None).await;
+    let a = w
+        .node(
+            "account",
+            mine,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Mine A" }),
+        )
+        .await;
+    let c = w
+        .node(
+            "company",
+            mine,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Mine C" }),
+        )
+        .await;
+    // An Edge stated with no property value cites its Episode under `holds`.
+    let edge = w.edge(a, c, mine, ValidTime::UNKNOWN, json!({})).await;
+    let other_a = w
+        .node(
+            "account",
+            theirs,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Other A" }),
+        )
+        .await;
+    let other_c = w
+        .node(
+            "company",
+            theirs,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Other C" }),
+        )
+        .await;
+    w.edge(other_a, other_c, theirs, ValidTime::UNKNOWN, json!({}))
+        .await;
+
+    let listed = w
+        .caller()
+        .list_episode_gaps(w.tenant, &Scope::new(SCOPE), mine, 100)
+        .await
+        .unwrap();
+
+    let version = w.current_edge_version(edge, at(2024, 6, 1)).await;
+    assert_eq!(listed[0], Gap::Sentence { version, edge });
+    let mut texts: Vec<&str> = listed
+        .iter()
+        .filter_map(|g| match g {
+            Gap::Embedding { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    texts.sort();
+    assert_eq!(texts, vec!["Mine A", "Mine C"]);
+    assert_eq!(listed.len(), 3, "a Sentence and two names: {listed:?}");
+
+    // The limit is for each kind.
+    let one = w
+        .caller()
+        .list_episode_gaps(w.tenant, &Scope::new(SCOPE), mine, 1)
+        .await
+        .unwrap();
+    assert_eq!(one.len(), 2);
+
+    // A Sentence ends the Sentence gap, and a stored vector the text's.
+    w.store_sentence(version, "Mine A owns Mine C").await;
+    embed_text(
+        &w,
+        SCOPE,
+        "Mine A",
+        &vec![0.5; support::DEFAULT_DIMENSION as usize],
+    )
+    .await
+    .unwrap();
+    let after = w
+        .caller()
+        .list_episode_gaps(w.tenant, &Scope::new(SCOPE), mine, 100)
+        .await
+        .unwrap();
+    assert!(
+        after.iter().all(|g| !matches!(g, Gap::Sentence { .. })) && after.len() == 2,
+        "{after:?}"
+    );
+
+    // An Episode that cites nothing has no gaps, and the other rules of the
+    // listing hold.
+    let none = w
+        .caller()
+        .list_episode_gaps(w.tenant, &Scope::new(SCOPE), EpisodeId(Uuid::new_v4()), 10)
+        .await
+        .unwrap();
+    assert_eq!(none, vec![]);
+    let refused = w
+        .caller()
+        .list_episode_gaps(w.tenant, &Scope::new("billing"), mine, 10)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, gnomon::Error::InvalidWrite(_)),
+        "{refused:?}"
+    );
+    let refused = w
+        .caller()
+        .list_episode_gaps(w.tenant, &Scope::new(SCOPE), mine, 0)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.sqlstate(),
+        Some(&tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE)
+    );
+}
