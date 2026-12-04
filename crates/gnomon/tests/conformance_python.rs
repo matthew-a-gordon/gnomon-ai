@@ -7,16 +7,19 @@
 //! the wheel into a virtual environment and runs them with
 //! `GNOMON_TEST_PYTHON` set to its interpreter.
 //!
-//! Each case replays twice, once through the async calls and once through
-//! the sync calls, each on a fresh database with the migration files
-//! applied.
+//! The model is the conformance suite's scripted model, served over HTTP by
+//! `gnomon_conformance::endpoint`, so the Python runner gets the same graph
+//! the Rust runner gets. Each case replays twice, once through the async
+//! calls and once through the sync calls, each on a fresh database with the
+//! migration files applied and the case's `grants` given to `authenticated`.
 
 mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gnomon_conformance::{cases_dir, load_cases};
+use gnomon_conformance::endpoint::ScriptedEndpoint;
+use gnomon_conformance::{GRANT_ERASURE, GRANT_KIND_REGISTRATION, cases_dir, load_cases};
 use support::TestDb;
 
 fn python() -> PathBuf {
@@ -43,20 +46,35 @@ async fn succeeds(mut command: Command) {
     );
 }
 
+async fn grant(db: &TestDb, grants: &[String]) {
+    for g in grants {
+        match g.as_str() {
+            GRANT_ERASURE => db.grant_erasure("authenticated").await,
+            GRANT_KIND_REGISTRATION => db.grant_kind_registration("authenticated").await,
+            other => panic!("no grant {other}"),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the wheel: run scripts/test-python.sh"]
 async fn every_case_passes_on_the_python_binding() {
     let python = python();
+    let endpoint = ScriptedEndpoint::start().unwrap();
+    let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(config.path(), endpoint.config().to_string()).unwrap();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
-    for (file, _) in cases {
+    for (file, case) in cases {
         for mode in ["async", "sync"] {
             let db = TestDb::migrated().await;
+            grant(&db, &case.grants).await;
             let mut command = Command::new(&python);
             command
                 .arg(tests_dir().join("conformance.py"))
                 .arg(db.login_url())
                 .arg(cases_dir().join(&file))
+                .arg(config.path())
                 .arg(mode);
             succeeds(command).await;
         }

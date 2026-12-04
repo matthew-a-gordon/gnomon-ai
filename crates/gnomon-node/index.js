@@ -4,6 +4,28 @@
 // by napi-rs) runs each operation; this file gives each operation a method
 // and turns a failed call into a GnomonError that carries the stable code.
 //
+// Make one Client at module scope, then a Caller for each user with
+// client.asUser(claims), where `claims` are the user's verified JWT claims.
+// Every call runs as that user under row-level security.
+//
+// The Pipeline calls are the entry point:
+//
+// - addEpisode({ scope, content, reference_time }) stores an Episode and runs
+//   its stages. It waits for them unless the request says `wait: false`.
+// - maintain({ scope }) repairs a Scope: missing Sentences, embeddings,
+//   summaries and Communities.
+// - context({ query }) gives the rows that answer a query, rendered for a
+//   model.
+//
+// The Store calls sit beside them: getAsOf, traverse, search, citations,
+// listNodeEpisodes, retractEpisode, the Erasure calls (eraseEpisode,
+// eraseNode, eraseEdge, eraseScope) and Kind registration (registerKind,
+// readKind). Erasure and Kind registration fail with the code `forbidden`
+// until the deployment grants them.
+//
+// client.asWorker(tenant, scope) gives a caller for the queue: runQueue runs
+// queued stages within a deadline and countDue says how many are due.
+//
 // A request is the body the HTTP route takes, with the same snake_case keys,
 // and a result is the body it returns, so the conformance cases replay here
 // unchanged.
@@ -57,14 +79,16 @@ function rethrow(error) {
   throw error
 }
 
-// Each method and the operation, and so the HTTP route, it calls.
-const OPERATIONS = {
+// Each method and the operation, and so the HTTP route, it calls. The
+// Pipeline calls come first: they are the entry point. The Store calls sit
+// beside them. A test checks this against the core's list.
+const OPERATIONS = Object.freeze({
   addEpisode: 'add_episode',
-  getAsOf: 'get_as_of',
-  context: 'context',
   maintain: 'maintain',
+  context: 'context',
   runQueue: 'run_queue',
   countDue: 'count_due',
+  getAsOf: 'get_as_of',
   traverse: 'traverse',
   search: 'search',
   citations: 'citations',
@@ -76,7 +100,7 @@ const OPERATIONS = {
   eraseScope: 'erase_scope',
   registerKind: 'register_kind',
   readKind: 'read_kind',
-}
+})
 
 // A Client acting as one user, or as the worker of one Scope. Every method
 // returns a Promise. Dropping the Promise does not stop the call: it runs to
@@ -137,4 +161,21 @@ class Client {
   }
 }
 
-module.exports = { Client, Caller, GnomonError, OPERATIONS, errorCodes: native.errorCodes }
+// The release, which the npm packages, the wheel, the server and the Rust
+// crate share.
+const version = native.version()
+
+// The oldest and newest gnomon.schema_version this release runs against, both
+// included. A database outside them fails each call with schema_version.
+const schemaVersions = Object.freeze(native.schemaVersions())
+
+module.exports = {
+  Client,
+  Caller,
+  GnomonError,
+  OPERATIONS,
+  errorCodes: native.errorCodes,
+  operations: native.operations,
+  version,
+  schemaVersions,
+}
