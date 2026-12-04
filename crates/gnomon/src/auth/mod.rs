@@ -212,6 +212,19 @@ impl Verified {
         }
     }
 
+    /// The Tenant a call runs in: the one it names, which must be the
+    /// token's ([`check_tenant`](Self::check_tenant)), or else the token's
+    /// own. Every surface that verifies a token, the HTTP API and the MCP
+    /// tools, fills a left-out Tenant so (ADR-0005). It never falls back to
+    /// the default Tenant for a caller of another: `None` here means the
+    /// token carries no Tenant either, and the Store then takes the default
+    /// Tenant of a single-tenant deployment or refuses with
+    /// `tenant_required`.
+    pub fn call_tenant(&self, named: Option<TenantId>) -> Result<Option<TenantId>, AuthError> {
+        self.check_tenant(named)?;
+        Ok(named.or_else(|| self.tenant()))
+    }
+
     /// The Tenant at the issuer's `tenant_claim` path, or `None` when the
     /// token has no claim there or it is not a UUID.
     pub fn tenant(&self) -> Option<TenantId> {

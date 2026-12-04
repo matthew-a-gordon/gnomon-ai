@@ -314,6 +314,23 @@ macro_rules! single {
 }
 
 impl Caller<'_> {
+    /// The Tenant this caller's claims bind at `app_metadata.tenant_id`,
+    /// where the reference `gnomon.tenant_id()` reads it and where
+    /// [`Store::as_worker`] writes it, or `None` when they bind none there.
+    /// `gnomon::api::call` fills a left-out Tenant with it. A deployment
+    /// whose `gnomon.tenant_id()` reads another claim gets `None`, and its
+    /// calls name their Tenant.
+    pub fn claimed_tenant(&self) -> Option<TenantId> {
+        let claims: Value = serde_json::from_str(&self.claims).ok()?;
+        claims
+            .get("app_metadata")?
+            .get("tenant_id")?
+            .as_str()?
+            .parse()
+            .ok()
+            .map(TenantId)
+    }
+
     /// Starts a transaction of this caller in one Tenant, `None` naming the
     /// default Tenant of a single-tenant deployment. Every Store call is a
     /// method on it, and nothing it writes is saved until

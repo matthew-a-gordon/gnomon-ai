@@ -1,0 +1,41 @@
+{
+  "name": "a call that leaves the Tenant out runs in the Tenant of the caller's claims",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "scope": "support",
+        "content": "[Jo] reported a problem to [Sam].",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false
+      },
+      "expect": { "ok": { "complete": false } },
+      "save": { "episode": "/episode_id" }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "target": { "type": "episode", "id": "${episode}" } },
+      "expect": {
+        "ok": { "episode": { "id": "${episode}", "tenant": "${tenant}", "scope": "support" } }
+      }
+    },
+    {
+      "operation": "count_due",
+      "input": {},
+      "expect": { "ok": { "stages": 1, "maintains": 0 } }
+    },
+    {
+      "operation": "run_queue",
+      "input": {},
+      "expect": { "ok": { "succeeded": 2, "stopped": "empty" } }
+    },
+    {
+      "operation": "search",
+      "input": { "text": "Jo", "weights": { "neighbourhood": 0 } },
+      "expect": {
+        "ok": { "results": [{ "hit": { "type": "version", "of": "node" }, "scope": "support" }] }
+      }
+    }
+  ]
+}

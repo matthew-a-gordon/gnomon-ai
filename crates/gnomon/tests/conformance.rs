@@ -129,8 +129,11 @@ impl Surface for Rust {
                 .and_then(Value::as_str)
                 .and_then(|t| t.parse().ok())
                 .map(TenantId);
-            if let Err(e) = verified.check_tenant(named) {
-                return outcome::<Value>(Err(e.into()));
+            // A Tenant left out is the token's, as the server fills it.
+            let mut input = input;
+            match verified.call_tenant(named) {
+                Ok(tenant) => api::fill_tenant(&mut input, tenant),
+                Err(e) => return outcome::<Value>(Err(e.into())),
             }
             let claims = match route {
                 Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),

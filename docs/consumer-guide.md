@@ -77,7 +77,7 @@ A standard Supabase token holds no gnomon Tenant or Scopes. Its `app_metadata` h
 
 ### The Tenant argument
 
-Every call takes an optional `tenant`. In single-tenant mode, leave it out, and the call runs in the default Tenant. In multi-tenant mode, a binding call passes the Tenant from the verified claims as `tenant`: a binding call without one fails with `tenant_required`. On every interface, a Tenant the claims do not carry fails with `tenant_mismatch`. The MCP tools fill a left-out Tenant from the token's Tenant claim.
+Every call takes an optional `tenant`. On every interface, a call that leaves it out runs in the caller's own Tenant: the HTTP API and the MCP tools read it from the token at the issuer's `tenant_claim`, and the bindings read it from the claims at `app_metadata.tenant_id`. When the claims carry no Tenant either, the call runs in the default Tenant in single-tenant mode and fails with `tenant_required` in multi-tenant mode. A Tenant the claims do not carry fails with `tenant_mismatch`.
 
 ### Supabase Auth in a Node function
 

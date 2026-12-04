@@ -32,8 +32,8 @@ export interface AddEpisodeRequest {
   reference_time: string
   scope: string
   /**
-   * The Tenant to write in. Left out, it is the default Tenant of a
-   * single-tenant deployment.
+   * The Tenant to write in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
    */
   tenant?: string | null
   /**
@@ -244,8 +244,8 @@ export interface ContextRequest {
    */
   query: string
   /**
-   * The Tenant to read in. Left out, it is the default Tenant of a
-   * single-tenant deployment.
+   * The Tenant to read in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
    */
   tenant?: string | null
   /**

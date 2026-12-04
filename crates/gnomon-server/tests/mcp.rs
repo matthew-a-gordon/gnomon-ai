@@ -1103,9 +1103,9 @@ async fn add_episode_refuses_a_wait_argument() {
     );
 }
 
-/// A Tenant left out is the token's, even in a multi-tenant deployment,
-/// where the HTTP API needs it named: a model cannot know a Tenant's ID
-/// (ADR-0005). Naming another Tenant is still refused.
+/// A Tenant left out is the token's, even in a multi-tenant deployment, as
+/// over HTTP: a model cannot know a Tenant's ID (ADR-0005). Naming another
+/// Tenant is still refused.
 #[tokio::test]
 async fn a_tenant_left_out_is_the_tokens() {
     let db = support::TestDb::migrated().await;

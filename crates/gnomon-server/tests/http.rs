@@ -285,10 +285,11 @@ async fn a_single_tenant_caller_may_leave_the_tenant_out() {
     assert_eq!(named.status, 200, "{}", named.body);
 }
 
-/// ADR-0005 in a multi-tenant deployment: a caller names its Tenant, and a
-/// Tenant other than the token's is refused.
+/// ADR-0005 in a multi-tenant deployment: a Tenant left out is the token's,
+/// as over MCP, a token with no Tenant must name one, which it cannot carry,
+/// and a Tenant other than the token's is refused.
 #[tokio::test]
-async fn a_multi_tenant_caller_names_its_tenant() {
+async fn a_multi_tenant_caller_runs_in_its_tokens_tenant() {
     let db = TestDb::migrated().await;
     db.switch_to_multi_tenant().await;
     let server = Running::start(&db.login_url(), Components::all()).await;
@@ -298,8 +299,23 @@ async fn a_multi_tenant_caller_names_its_tenant() {
     let left_out = server
         .post("add_episode", Some(&token), &episode(None))
         .await;
-    assert_eq!(left_out.status, 400, "{}", left_out.body);
-    assert_eq!(left_out.body["code"], "tenant_required");
+    assert_eq!(left_out.status, 200, "{}", left_out.body);
+    let id = left_out.body["episode_id"].as_str().unwrap();
+    let read = server
+        .post(
+            "get_as_of",
+            Some(&token),
+            &json!({"tenant": null, "target": {"type": "episode", "id": id}}).to_string(),
+        )
+        .await;
+    assert_eq!(read.body["episode"]["tenant"], tenant.as_str());
+
+    let no_tenant = without_tenant(&server);
+    let required = server
+        .post("add_episode", Some(&no_tenant), &episode(None))
+        .await;
+    assert_eq!(required.status, 400, "{}", required.body);
+    assert_eq!(required.body["code"], "tenant_required");
 
     let named = server
         .post("add_episode", Some(&token), &episode(Some(&tenant)))

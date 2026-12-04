@@ -57,8 +57,8 @@ pub const DEFAULT_CONTEXT_LIMIT: usize = 10;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContextRequest {
-    /// The Tenant to read in. Left out, it is the default Tenant of a
-    /// single-tenant deployment.
+    /// The Tenant to read in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
     /// What the rows should answer, in words.
@@ -141,8 +141,8 @@ pub struct ContextResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddEpisodeRequest {
-    /// The Tenant to write in. Left out, it is the default Tenant of a
-    /// single-tenant deployment.
+    /// The Tenant to write in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
     pub scope: String,
@@ -635,19 +635,43 @@ pub const OPERATIONS: [&str; 18] = [
     KIND_SCHEMAS,
 ];
 
+/// Puts `tenant` in a request body that leaves its Tenant out: one with no
+/// `tenant` key, or a `null` one. A body that names a Tenant keeps it, and
+/// a body that is not an object is left for the request type to refuse.
+///
+/// Every surface fills a left-out Tenant with the caller's own (ADR-0005):
+/// the HTTP API with the token's ([`Verified::call_tenant`]), and [`call`]
+/// with the claims'. `None` leaves the body as it is, and the Store then
+/// takes the default Tenant of a single-tenant deployment or refuses with
+/// `tenant_required`.
+///
+/// [`Verified::call_tenant`]: crate::auth::Verified::call_tenant
+pub fn fill_tenant(request: &mut serde_json::Value, tenant: Option<TenantId>) {
+    let (Some(tenant), Some(body)) = (tenant, request.as_object_mut()) else {
+        return;
+    };
+    if body.get("tenant").is_none_or(serde_json::Value::is_null) {
+        body.insert("tenant".into(), tenant.0.to_string().into());
+    }
+}
+
 /// Runs the operation named `operation` as `caller`, with `request` as the
 /// JSON body its route takes, and returns the JSON body the route returns.
 ///
 /// A surface that carries requests as JSON, such as a binding, calls this
-/// in place of matching on the name itself. A body the request type refuses,
-/// and a name that is not one of [`OPERATIONS`], are
-/// [`ApiError::InvalidRequest`], as the server answers them.
+/// in place of matching on the name itself. A body that leaves the Tenant
+/// out runs in the Tenant the caller's claims bind
+/// ([`Caller::claimed_tenant`]), as it does over HTTP ([`fill_tenant`]). A
+/// body the request type refuses, and a name that is not one of
+/// [`OPERATIONS`], are [`ApiError::InvalidRequest`], as the server answers
+/// them.
 pub async fn call(
     pipeline: &Pipeline,
     caller: &Caller<'_>,
     operation: &str,
-    request: serde_json::Value,
+    mut request: serde_json::Value,
 ) -> Result<serde_json::Value, ApiError> {
+    fill_tenant(&mut request, caller.claimed_tenant());
     macro_rules! run {
         ($f:path, $($before:expr),*) => {{
             let request = serde_json::from_value(request)
@@ -738,6 +762,30 @@ mod tests {
                 "{operation}"
             );
         }
+    }
+
+    /// A left-out or `null` Tenant is filled, and a named one, even one
+    /// that is not a UUID, is kept for the request type to judge.
+    #[test]
+    fn a_left_out_tenant_is_filled_and_a_named_one_kept() {
+        use serde_json::json;
+        let mine = TenantId(Uuid::from_u128(1));
+        let filled = |mut body: serde_json::Value, tenant| {
+            fill_tenant(&mut body, tenant);
+            body
+        };
+        let id = "00000000-0000-0000-0000-000000000001";
+        assert_eq!(filled(json!({}), Some(mine)), json!({"tenant": id}));
+        assert_eq!(
+            filled(json!({"tenant": null}), Some(mine)),
+            json!({"tenant": id})
+        );
+        assert_eq!(filled(json!({}), None), json!({}));
+        assert_eq!(
+            filled(json!({"tenant": "other"}), Some(mine)),
+            json!({"tenant": "other"})
+        );
+        assert_eq!(filled(json!([1]), Some(mine)), json!([1]));
     }
 
     /// The codes are a public contract: this list is the literal, so a
