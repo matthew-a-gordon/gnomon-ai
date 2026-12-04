@@ -8,9 +8,12 @@
 //! [`to_py_err`] has no wildcard, so a new code cannot ship without a class.
 
 use gnomon::api::{ApiError, ErrorCode};
+use pyo3::PyTypeInfo;
 use pyo3::exceptions::PyException;
+use pyo3::inspect::PyStaticExpr;
 use pyo3::prelude::*;
 use pyo3::types::PyType;
+use pyo3::{type_hint_identifier, type_hint_subscript};
 
 /// An error gnomon reports. `code` is the stable string, and `message` the
 /// text the error was raised with.
@@ -30,8 +33,13 @@ impl GnomonError {
 
     /// The code of an error that has no more particular class. Every code
     /// has one, so gnomon never raises `GnomonError` itself.
-    #[classattr]
-    fn code() -> &'static str {
+    ///
+    /// This is a property and each subclass has a class attribute of the
+    /// same name, so `ForbiddenError.code` and `error.code` both give the
+    /// code. A class attribute here would be `Final` in the stub, and a
+    /// subclass could not override it.
+    #[getter]
+    fn code(&self) -> &'static str {
         "unknown"
     }
 
@@ -75,13 +83,6 @@ macro_rules! exceptions {
                 $(ErrorCode::$variant => py.get_type::<$class>(),)*
             }
         }
-
-        /// Adds every exception class to the module.
-        pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-            module.add_class::<GnomonError>()?;
-            $(module.add_class::<$class>()?;)*
-            Ok(())
-        }
     };
 }
 
@@ -111,8 +112,29 @@ exceptions! {
 
 /// Every exception class, in the order of [`ErrorCode::ALL`], so that a
 /// test can check that each code has its class.
-pub fn classes(py: Python<'_>) -> Vec<Bound<'_, PyType>> {
-    ErrorCode::ALL.iter().map(|code| class(py, *code)).collect()
+pub fn classes(py: Python<'_>) -> Classes<'_> {
+    Classes(ErrorCode::ALL.iter().map(|code| class(py, *code)).collect())
+}
+
+/// A list of exception classes. Its type for the stub is
+/// `list[type[GnomonError]]`, which `Vec<Bound<PyType>>` cannot say.
+pub struct Classes<'py>(Vec<Bound<'py, PyType>>);
+
+impl<'py> IntoPyObject<'py> for Classes<'py> {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+    const OUTPUT_TYPE: PyStaticExpr = type_hint_subscript!(
+        type_hint_identifier!("builtins", "list"),
+        type_hint_subscript!(
+            type_hint_identifier!("builtins", "type"),
+            <GnomonError as PyTypeInfo>::TYPE_HINT
+        )
+    );
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
+        self.0.into_pyobject(py)
+    }
 }
 
 /// The Python exception for an API error.

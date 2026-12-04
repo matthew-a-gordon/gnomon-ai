@@ -386,7 +386,9 @@ impl Pipeline {
         }
     }
 
-    /// Appends the deployment's `instructions` to each stage's prompt.
+    /// Applies the deployment's settings: the `instructions` appended to each
+    /// stage's prompt, the refresh thresholds, and the stage deadline, lease
+    /// margin and queue grace period.
     pub fn with_config(mut self, config: &PipelineConfig) -> Pipeline {
         self.instructions = config.instructions.clone();
         self.max_background = config.max_background_episodes;
@@ -394,6 +396,9 @@ impl Pipeline {
         self.summary_min_changes = config.summary_min_changes;
         self.community_min_changes = config.community_min_changes;
         self.community_size_cap = config.community_size_cap;
+        self.timing.stage_deadline = config.stage_deadline();
+        self.timing.lease_margin = config.lease_margin();
+        self.queue.deadline_grace = config.queue_grace();
         self
     }
 

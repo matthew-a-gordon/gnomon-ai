@@ -1,7 +1,8 @@
 //! The Node binding's tests (#52): the conformance cases replayed through
-//! the installed npm package, and the binding's own `node --test` suite.
+//! the installed npm package, the Tenant isolation run (#63), and the
+//! binding's own `node --test` suite.
 //!
-//! Both need the package built and installed, so they are ignored in a
+//! They need the package built and installed, so they are ignored in a
 //! plain `cargo nextest run`. `scripts/test-node.sh` builds the addon, packs
 //! the main package and the build platform's package, installs both from the
 //! tarballs into a directory with no network, and runs them with
@@ -81,6 +82,25 @@ async fn every_case_passes_on_the_node_binding() {
             .arg(config.path());
         succeeds(command).await;
     }
+}
+
+/// Tenant isolation under concurrency (#63) through the package: 24
+/// callers in 12 Tenants at once on 12 Clients, as
+/// `gnomon_conformance::isolation` describes, with raw login-role
+/// connections watching beside them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the npm package: run scripts/test-node.sh"]
+async fn tenants_stay_apart_under_concurrency_on_the_node_binding() {
+    let endpoint = ScriptedEndpoint::start().unwrap();
+    let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(config.path(), endpoint.config().to_string()).unwrap();
+    let db = TestDb::migrated().await;
+    let mut command = node();
+    command
+        .arg(tests_dir().join("isolation.js"))
+        .arg(db.login_url())
+        .arg(config.path());
+    support::isolation::watched(&db, succeeds(command)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

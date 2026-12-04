@@ -12,8 +12,9 @@ use gnomon::callback::{
 use gnomon::config::{Config, process_env};
 use gnomon::model::Models;
 use gnomon::pipeline::{Ontology, Pipeline};
-use gnomon::{Scope, Store, TenantId, Tls};
+use gnomon::{Scope, Store, TenantId};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::inspect::PyStaticExpr;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
@@ -21,6 +22,10 @@ use serde_json::{Map, Value, json};
 
 use crate::callbacks::PyCallback;
 use crate::errors::to_py_err;
+use crate::hints::{
+    Awaitable, ConfigSource, ContextFormat, Count, Direction, EmbedderFunction, Flag, JSON_OBJECT,
+    JsonObject, ModelFunction, NumberMap, Numbers, RerankerFunction, Text, TextMap, Texts, TlsMode,
+};
 
 /// The variable that holds the connection string when `database_url` is not
 /// given. The configuration's environment overlay would read it as a setting,
@@ -45,6 +50,7 @@ impl<'py> IntoPyObject<'py> for Json {
     type Target = PyAny;
     type Output = Bound<'py, PyAny>;
     type Error = PyErr;
+    const OUTPUT_TYPE: PyStaticExpr = JSON_OBJECT;
 
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
         let text = serde_json::to_string(&self.0).expect("a JSON value serializes");
@@ -88,19 +94,6 @@ fn settings(config: Option<&Bound<'_, PyAny>>) -> PyResult<Config> {
     loaded.map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-/// How the Store uses TLS: `"verify"` checks the server's certificate
-/// against the platform's roots, and is the default.
-fn tls(name: &str) -> PyResult<Tls> {
-    match name {
-        "verify" => Ok(Tls::platform_roots()),
-        "unverified" => Ok(Tls::unverified()),
-        "plaintext" => Ok(Tls::plaintext()),
-        other => Err(PyValueError::new_err(format!(
-            "tls must be \"verify\", \"unverified\" or \"plaintext\", not {other:?}"
-        ))),
-    }
-}
-
 /// One client per process, made at module scope. Creating it reads the
 /// configuration and opens no connection and starts no task.
 #[pyclass(frozen, module = "gnomon")]
@@ -134,17 +127,17 @@ impl Client {
     /// is cut off after `callback_deadline` seconds (default 120).
     #[new]
     #[pyo3(signature = (
-        config = None, *, database_url = None, tls = "verify", model = None, embedder = None,
-        reranker = None, embedder_max_batch = None, callback_deadline = None
+        config = None, *, database_url = None, tls = TlsMode::Verify, model = None,
+        embedder = None, reranker = None, embedder_max_batch = None, callback_deadline = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        config: Option<&Bound<'_, PyAny>>,
+        config: Option<ConfigSource<'_>>,
         database_url: Option<String>,
-        tls: &str,
-        model: Option<&Bound<'_, PyAny>>,
-        embedder: Option<&Bound<'_, PyAny>>,
-        reranker: Option<&Bound<'_, PyAny>>,
+        tls: TlsMode,
+        model: Option<ModelFunction<'_>>,
+        embedder: Option<EmbedderFunction<'_>>,
+        reranker: Option<RerankerFunction<'_>>,
         embedder_max_batch: Option<usize>,
         callback_deadline: Option<f64>,
     ) -> PyResult<Client> {
@@ -162,7 +155,7 @@ impl Client {
             Some(n) => NonZeroUsize::new(n)
                 .ok_or_else(|| PyValueError::new_err("embedder_max_batch must be at least 1"))?,
         };
-        let config = settings(config)?;
+        let config = settings(config.as_ref().map(|c| &c.0))?;
         let url = database_url
             .or_else(|| std::env::var(DATABASE_URL_VAR).ok())
             .ok_or_else(|| {
@@ -172,16 +165,17 @@ impl Client {
             })?;
         let key = |name: &str| std::env::var(name).ok();
         let bad = |e: gnomon::config::ConfigError| PyValueError::new_err(e.to_string());
+        let callbacks = model.is_some() || embedder.is_some() || reranker.is_some();
         let models = match model {
             Some(model) => {
-                let client = Arc::new(CallbackModel::new(PyCallback::of(model)?, deadline));
+                let client = Arc::new(CallbackModel::new(PyCallback::of(&model.0)?, deadline));
                 Models::new(client.clone(), client).with_call_roles(config.models.calls.clone())
             }
             None => Models::from_config(&config.models, key).map_err(bad)?,
         };
         let mut pipeline = Pipeline::new(models, Ontology::default()).with_config(&config.pipeline);
         if let Some(embedder) = embedder {
-            let callback = PyCallback::of(embedder)?;
+            let callback = PyCallback::of(&embedder.0)?;
             pipeline = pipeline.with_embedder(Arc::new(CallbackEmbedder::new(
                 callback, deadline, max_batch,
             )));
@@ -189,14 +183,13 @@ impl Client {
             pipeline = pipeline.with_embedder(gnomon::embed::embedder(embedder, key).map_err(bad)?);
         }
         if let Some(reranker) = reranker {
-            let callback = PyCallback::of(reranker)?;
+            let callback = PyCallback::of(&reranker.0)?;
             pipeline = pipeline.with_reranker(Arc::new(CallbackReranker::new(callback, deadline)));
         } else if let Some(reranker) = &config.models.reranker {
             pipeline =
                 pipeline.with_reranker(gnomon::rerank::reranker(reranker, key).map_err(bad)?);
         }
-        let callbacks = model.is_some() || embedder.is_some() || reranker.is_some();
-        let options = config.pool.binding_options().tls(self::tls(tls)?);
+        let options = config.pool.binding_options().tls(tls.into());
         // `Store::connect` opens no connection: the pool is lazy.
         let store = get_runtime()
             .block_on(Store::connect(&url, &options))
@@ -213,8 +206,8 @@ impl Client {
     /// A caller that runs each call as the user `claims` names, under
     /// row-level security. `claims` are the verified claims of the user, such
     /// as the claims of a JWT that the application has checked.
-    fn as_user(&self, claims: &Bound<'_, PyAny>) -> PyResult<Caller> {
-        let Value::Object(claims) = to_json(claims)? else {
+    fn as_user(&self, claims: JsonObject<'_>) -> PyResult<Caller> {
+        let Value::Object(claims) = to_json(&claims.0)? else {
             return Err(PyTypeError::new_err("claims must be a dict"));
         };
         Ok(Caller {
@@ -344,12 +337,15 @@ fn finish(
 /// ones are keyword-only and default to `None`. Each argument is the request
 /// field of the same name, so a value the request type refuses fails with
 /// `InvalidRequestError`, as the server answers it.
+///
+/// An argument's type is one of the wrappers of [`crate::hints`]: it holds
+/// the value for `json.dumps` and names the Python type for the stub.
 macro_rules! operations {
     ($(
         $(#[doc = $doc:expr])*
         $method:ident, $sync:ident = $operation:path;
-        required($($required:ident),*);
-        optional($($optional:ident),*);
+        required($($required:ident: $rty:ident),*);
+        optional($($optional:ident: $oty:ident),*);
     )*) => {
         #[pymethods]
         impl Caller {
@@ -360,14 +356,14 @@ macro_rules! operations {
                 fn $method<'py>(
                     &self,
                     py: Python<'py>,
-                    $($required: &Bound<'py, PyAny>,)*
-                    $($optional: Option<&Bound<'py, PyAny>>,)*
-                ) -> PyResult<Bound<'py, PyAny>> {
+                    $($required: $rty<'py>,)*
+                    $($optional: Option<$oty<'py>>,)*
+                ) -> PyResult<Awaitable<'py>> {
                     let body = request(&[
-                        $((stringify!($required), Some($required)),)*
-                        $((stringify!($optional), $optional),)*
+                        $((stringify!($required), Some(&$required.0)),)*
+                        $((stringify!($optional), $optional.as_ref().map(|a| &a.0)),)*
                     ])?;
-                    start(py, self, $operation, body)
+                    start(py, self, $operation, body).map(Awaitable)
                 }
 
                 #[doc = concat!("The sync form of `", stringify!($method), "`, for a plain script.")]
@@ -376,12 +372,12 @@ macro_rules! operations {
                 fn $sync<'py>(
                     &self,
                     py: Python<'py>,
-                    $($required: &Bound<'py, PyAny>,)*
-                    $($optional: Option<&Bound<'py, PyAny>>,)*
+                    $($required: $rty<'py>,)*
+                    $($optional: Option<$oty<'py>>,)*
                 ) -> PyResult<Json> {
                     let body = request(&[
-                        $((stringify!($required), Some($required)),)*
-                        $((stringify!($optional), $optional),)*
+                        $((stringify!($required), Some(&$required.0)),)*
+                        $((stringify!($optional), $optional.as_ref().map(|a| &a.0)),)*
                     ])?;
                     finish(py, self, $operation, body)
                 }
@@ -397,98 +393,109 @@ operations! {
     /// call returns when every stage has run. With `wait=False` it returns
     /// once the Episode is stored and `run_queue` runs the stages.
     add_episode, add_episode_sync = api::ADD_EPISODE;
-    required(scope, content, reference_time);
-    optional(tenant, authority, episode_id, wait, background);
+    required(scope: Text, content: Text, reference_time: Text);
+    optional(tenant: Text, authority: Count, episode_id: Text, wait: Flag, background: Texts);
 
     /// Repairs a Scope: fills the Sentences, embeddings, Node summaries and
     /// Communities that are missing or stale, as of `valid_at` (default now).
     /// It stops with `UnavailableError` once `deadline_ms` passes.
     maintain, maintain_sync = api::MAINTAIN;
-    required(scope);
-    optional(tenant, valid_at, deadline_ms);
+    required(scope: Text);
+    optional(tenant: Text, valid_at: Text, deadline_ms: Count);
 
     /// The rows the caller may read that answer `query`, within a token
     /// budget, as of a valid time and a known time, with the rows rendered as
     /// `text` for a model's context.
     context, context_sync = api::CONTEXT;
-    required(query);
-    optional(tenant, valid_at, known_at, limit, max_tokens, center_nodes, include_citations, format);
+    required(query: Text);
+    optional(tenant: Text, valid_at: Text, known_at: Text, limit: Count, max_tokens: Count, center_nodes: Texts, include_citations: Flag, format: ContextFormat);
 
     /// Runs queued stages until the queue is empty, `deadline_ms` passes or
     /// `max_stages` have run. Call it on a caller from `Client.as_worker`.
+    /// A stage still running at the deadline gets the `pipeline.queue_grace`
+    /// setting (30 seconds) to finish, then is abandoned, and another worker
+    /// finishes it once its lease ends. Set it to 0 for a call that returns
+    /// by its deadline.
     run_queue, run_queue_sync = api::RUN_QUEUE;
     required();
-    optional(tenant, deadline_ms, max_stages);
+    optional(tenant: Text, deadline_ms: Count, max_stages: Count);
 
     /// How many stages and Maintain runs are due in the worker's Scope.
     count_due, count_due_sync = api::COUNT_DUE;
     required();
-    optional(tenant);
+    optional(tenant: Text);
 
     /// Reads an Episode, a Node or an Edge as of a valid time and a known
     /// time. `target` is `{"type": "episode" | "node" | "edge", "id": ...}`.
     get_as_of, get_as_of_sync = api::GET_AS_OF;
-    required(target);
-    optional(tenant, valid_at, known_at);
+    required(target: TextMap);
+    optional(tenant: Text, valid_at: Text, known_at: Text);
 
     /// The Edges from and to a Node, a page at a time: pass the
     /// `next_cursor` of one page as the `cursor` of the next.
     traverse, traverse_sync = api::TRAVERSE;
-    required(node_id);
-    optional(tenant, direction, kinds, valid_at, known_at, limit, cursor);
+    required(node_id: Text);
+    optional(tenant: Text, direction: Direction, kinds: Texts, valid_at: Text, known_at: Text, limit: Count, cursor: Text);
 
     /// Searches the graph by `text`, an `embedding`, or `seeds` and their
     /// neighbourhood, with the signals weighted by `weights`.
     search, search_sync = api::SEARCH;
     required();
-    optional(tenant, text, embedding, valid_at, known_at, seeds, depth, weights, limit);
+    optional(tenant: Text, text: Text, embedding: Numbers, valid_at: Text, known_at: Text, seeds: Texts, depth: Count, weights: NumberMap, limit: Count);
 
     /// The Episodes a Node or Edge Version cites, a page at a time.
     citations, citations_sync = api::CITATIONS;
-    required(version_id);
-    optional(tenant, limit, cursor);
+    required(version_id: Text);
+    optional(tenant: Text, limit: Count, cursor: Text);
 
     /// The Episodes that mention a Node, a page at a time.
     list_node_episodes, list_node_episodes_sync = api::LIST_NODE_EPISODES;
-    required(node_id);
-    optional(tenant, limit, cursor);
+    required(node_id: Text);
+    optional(tenant: Text, limit: Count, cursor: Text);
 
     /// Retracts an Episode: it stays in history, and what only it supported
     /// stops being believed from now on.
     retract_episode, retract_episode_sync = api::RETRACT_EPISODE;
-    required(episode_id);
-    optional(tenant);
+    required(episode_id: Text);
+    optional(tenant: Text);
 
     /// Erases an Episode and everything only it supported. Fails with
     /// `ForbiddenError` unless the deployment granted Erasure.
     erase_episode, erase_episode_sync = api::ERASE_EPISODE;
-    required(episode_id);
-    optional(tenant);
+    required(episode_id: Text);
+    optional(tenant: Text);
 
     /// Erases a Node, its Versions and its Edges. Needs the Erasure grant.
     erase_node, erase_node_sync = api::ERASE_NODE;
-    required(node_id);
-    optional(tenant);
+    required(node_id: Text);
+    optional(tenant: Text);
 
     /// Erases an Edge and its Versions. Needs the Erasure grant.
     erase_edge, erase_edge_sync = api::ERASE_EDGE;
-    required(edge_id);
-    optional(tenant);
+    required(edge_id: Text);
+    optional(tenant: Text);
 
     /// Erases a whole Scope. Needs the Erasure grant.
     erase_scope, erase_scope_sync = api::ERASE_SCOPE;
-    required(scope);
-    optional(tenant);
+    required(scope: Text);
+    optional(tenant: Text);
 
     /// Registers a Node or Edge Kind. `of` is `{"type": "node"}`, or
     /// `{"type": "edge", "source": [...], "target": [...]}`. Fails with
     /// `ForbiddenError` unless the deployment granted Kind registration.
     register_kind, register_kind_sync = api::REGISTER_KIND;
-    required(name, of);
-    optional(tenant, parent, properties, search);
+    required(name: Text, of: JsonObject);
+    optional(tenant: Text, parent: Text, properties: JsonObject, search: Texts);
 
     /// Reads a Kind by name.
     read_kind, read_kind_sync = api::READ_KIND;
-    required(name);
-    optional(tenant);
+    required(name: Text);
+    optional(tenant: Text);
+
+    /// The JSON Schema of every Kind the Tenant registered, flattened with
+    /// its ancestors: `{"kinds": [{"name", "of", "schema"}, ...]}`. A
+    /// consumer runs its own generator over the schemas.
+    kind_schemas, kind_schemas_sync = api::KIND_SCHEMAS;
+    required();
+    optional(tenant: Text);
 }

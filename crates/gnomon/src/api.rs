@@ -614,7 +614,7 @@ pub async fn context(
 
 /// Every operation, in the order the bindings document them: the Pipeline
 /// calls first, then the Store calls beside them (ADR-0016).
-pub const OPERATIONS: [&str; 17] = [
+pub const OPERATIONS: [&str; 18] = [
     ADD_EPISODE,
     MAINTAIN,
     CONTEXT,
@@ -632,6 +632,7 @@ pub const OPERATIONS: [&str; 17] = [
     ERASE_SCOPE,
     REGISTER_KIND,
     READ_KIND,
+    KIND_SCHEMAS,
 ];
 
 /// Runs the operation named `operation` as `caller`, with `request` as the
@@ -673,6 +674,7 @@ pub async fn call(
         ERASE_SCOPE => run!(erase_scope, c),
         REGISTER_KIND => run!(register_kind, c),
         READ_KIND => run!(read_kind, c),
+        KIND_SCHEMAS => run!(kind_schemas, c),
         other => {
             return Err(ApiError::InvalidRequest(format!(
                 "there is no operation {other}"

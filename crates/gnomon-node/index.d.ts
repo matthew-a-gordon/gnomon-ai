@@ -2,9 +2,13 @@
 // own types are native.d.ts, which napi-rs generates.
 //
 // A request is the body the HTTP route of the same operation takes, and a
-// result is the body it returns (ADR-0017). `add_episode` and `get_as_of`
-// are typed here; the other operations take and return plain JSON until the
-// generated types land.
+// result is the body it returns (ADR-0017). Their types are api.d.ts, which
+// scripts/api-types.js generates from the server's OpenAPI document, so they
+// follow the Rust types. Run `npm run types` after a change to one.
+
+import type { ErrorCode, Json, Operations } from './api'
+
+export * from './api'
 
 /** A chat request, as a model function gets it. */
 export interface ModelRequest {
@@ -67,93 +71,13 @@ export declare class ModelRefused extends Error {
   readonly reason: string
 }
 
-/** A JSON value, as a request body or a result holds it. */
-export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
-
 /** A request body: an object of JSON values. */
 export type Request = { [key: string]: Json }
 
-export interface AddEpisodeRequest {
-  /** The Tenant to write in. Left out, it is the default Tenant. */
-  tenant?: string
-  scope: string
-  content: string
-  /** When the Episode happened, as an RFC 3339 time. */
-  reference_time: string
-  authority?: number
-  /** The Episode's ID, to resume an earlier call. Left out, one is made. */
-  episode_id?: string
-  /** Whether to run the stages before returning. Left out, it is true. */
-  wait?: boolean
-  background?: string[]
-}
-
-export interface StageView {
-  stage: string
-  status: 'written' | 'unchanged' | 'failed' | 'pending'
-}
-
-export interface AddEpisodeResponse {
-  episode_id: string
-  complete: boolean
-  stages: StageView[]
-}
-
-export type AsOfTarget =
-  | { type: 'episode'; id: string }
-  | { type: 'node'; id: string }
-  | { type: 'edge'; id: string }
-
-export interface GetAsOfRequest {
-  tenant?: string
-  target: AsOfTarget
-  /** When in the world, as an RFC 3339 time. Left out, it is now. */
-  valid_at?: string
-  /** According to what gnomon believed at this RFC 3339 time. */
-  known_at?: string
-}
-
-export interface EpisodeView {
-  id: string
-  tenant: string
-  scope: string
-  content: string
-  reference_time: string
-  authority: number | null
-  recorded_at: string
-  recorded_by: string | null
-  retracted: { [key: string]: Json } | null
-}
-
-export interface GetAsOfResponse {
-  episode: EpisodeView | null
-  node: { [key: string]: Json } | null
-  edge: { [key: string]: Json } | null
-}
-
-/** The stable error codes (ADR-0017). */
-export type ErrorCode =
-  | 'schema_version'
-  | 'invalid_embedding_dimension'
-  | 'invalid_kind'
-  | 'kind_conflict'
-  | 'invalid_write'
-  | 'tenant_required'
-  | 'tenant_mismatch'
-  | 'invalid_connection'
-  | 'stage_claim_lost'
-  | 'forbidden'
-  | 'conflict'
-  | 'unavailable'
-  | 'rolled_back'
-  | 'database'
-  | 'episode_id_reused'
-  | 'background_unreadable'
-  | 'background_other_scope'
-  | 'too_much_background'
-  | 'invalid_request'
-  | 'rate_limited'
-  | 'unauthenticated'
+/** The request of an operation. */
+type Req<Name extends keyof Operations> = Operations[Name]['request']
+/** The response of an operation. */
+type Res<Name extends keyof Operations> = Promise<Operations[Name]['response']>
 
 /** The error of every failed gnomon call. */
 export declare class GnomonError extends Error {
@@ -178,51 +102,57 @@ export declare class Caller {
    * Promise settles when every stage has run. With `wait: false` it settles
    * once the Episode is stored, and runQueue runs the stages.
    */
-  addEpisode(request: AddEpisodeRequest): Promise<AddEpisodeResponse>
+  addEpisode(request: Req<'add_episode'>): Res<'add_episode'>
   /**
    * Repairs a Scope (`{ scope, valid_at? }`): fills the Sentences,
    * embeddings, Node summaries and Communities that are missing or stale.
    */
-  maintain(request: Request): Promise<Json>
+  maintain(request: Req<'maintain'>): Res<'maintain'>
   /**
    * The rows the caller may read that answer `query`, within `max_tokens`,
    * as of a valid time and a known time, rendered as `text` for a model.
    */
-  context(request: Request): Promise<Json>
+  context(request: Req<'context'>): Res<'context'>
   /**
    * Runs queued stages until the queue is empty, `deadline_ms` passes or
    * `max_stages` have run. Call it on a caller from Client.asWorker.
    */
-  runQueue(request?: Request): Promise<Json>
+  runQueue(request?: Req<'run_queue'>): Res<'run_queue'>
   /** How many stages and Maintain runs are due in the worker's Scope. */
-  countDue(request?: Request): Promise<Json>
+  countDue(request?: Req<'count_due'>): Res<'count_due'>
 
   // The Store calls, beside them.
 
   /** Reads an Episode, a Node or an Edge as of a valid time and a known time. */
-  getAsOf(request: GetAsOfRequest): Promise<GetAsOfResponse>
+  getAsOf(request: Req<'get_as_of'>): Res<'get_as_of'>
   /** The Edges from and to `node_id`, a page at a time (`cursor`). */
-  traverse(request: Request): Promise<Json>
+  traverse(request: Req<'traverse'>): Res<'traverse'>
   /** Searches by `text`, an `embedding`, or `seeds` and their neighbourhood. */
-  search(request: Request): Promise<Json>
+  search(request: Req<'search'>): Res<'search'>
   /** The Episodes a Node or Edge Version (`version_id`) cites, a page at a time. */
-  citations(request: Request): Promise<Json>
+  citations(request: Req<'citations'>): Res<'citations'>
   /** The Episodes that mention `node_id`, a page at a time. */
-  listNodeEpisodes(request: Request): Promise<Json>
+  listNodeEpisodes(request: Req<'list_node_episodes'>): Res<'list_node_episodes'>
   /** Retracts `episode_id`: it stays in history and stops being believed. */
-  retractEpisode(request: Request): Promise<Json>
+  retractEpisode(request: Req<'retract_episode'>): Res<'retract_episode'>
   /** Erases `episode_id` and what only it supported. Needs the Erasure grant. */
-  eraseEpisode(request: Request): Promise<Json>
+  eraseEpisode(request: Req<'erase_episode'>): Res<'erase_episode'>
   /** Erases `node_id`, its Versions and its Edges. Needs the Erasure grant. */
-  eraseNode(request: Request): Promise<Json>
+  eraseNode(request: Req<'erase_node'>): Res<'erase_node'>
   /** Erases `edge_id` and its Versions. Needs the Erasure grant. */
-  eraseEdge(request: Request): Promise<Json>
+  eraseEdge(request: Req<'erase_edge'>): Res<'erase_edge'>
   /** Erases a whole `scope`. Needs the Erasure grant. */
-  eraseScope(request: Request): Promise<Json>
+  eraseScope(request: Req<'erase_scope'>): Res<'erase_scope'>
   /** Registers a Node or Edge Kind. Needs the Kind registration grant. */
-  registerKind(request: Request): Promise<Json>
+  registerKind(request: Req<'register_kind'>): Res<'register_kind'>
   /** Reads a Kind by `name`. */
-  readKind(request: Request): Promise<Json>
+  readKind(request: Req<'read_kind'>): Res<'read_kind'>
+  /**
+   * The JSON Schema of every Kind the Tenant registered, flattened with its
+   * ancestors, for a consumer's own type generator. Property values cross
+   * the binding as plain JSON, and no Kind-specific class is generated.
+   */
+  kindSchemas(request?: Req<'kind_schemas'>): Res<'kind_schemas'>
 }
 
 /**

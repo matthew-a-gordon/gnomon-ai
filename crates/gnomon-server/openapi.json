@@ -1470,6 +1470,55 @@
           }
         ]
       },
+      "KindSchemaView": {
+        "description": "One Kind's schema.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "of": {
+            "$ref": "#/components/schemas/KindOfView"
+          },
+          "schema": {
+            "description": "A JSON Schema 2020-12 document for the `values` of a Node or Edge of\nthis Kind, flattened with its ancestors' properties: a `$schema`, the\nKind's name as `title`, `type: \"object\"`, `properties` and `required`.\nIt uses only the profile of ADR-0002, so it has no `$ref`."
+          }
+        },
+        "required": [
+          "name",
+          "of",
+          "schema"
+        ],
+        "type": "object"
+      },
+      "KindSchemasRequest": {
+        "additionalProperties": false,
+        "description": "Asks for the JSON Schema of every Kind the Tenant registered, so that a\nconsumer generates its own types from them (ADR-0016). Kind properties\ncross every surface as plain JSON, and these schemas describe that JSON.",
+        "properties": {
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "KindSchemasResponse": {
+        "description": "The schemas of every registered Kind, by name. A Tenant with no Kind gets\nan empty list: the root Kinds and the reserved Edge Kinds declare no\nproperty.",
+        "properties": {
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/KindSchemaView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kinds"
+        ],
+        "type": "object"
+      },
       "KindView": {
         "description": "A Kind as the Ontology holds it, flattened with its ancestors.",
         "properties": {
@@ -2080,7 +2129,7 @@
         "description": "Claims due stage records, and `maintain` requests when none is due, in\nthe caller's writable Scopes, and runs them until the deadline passes,\nthe stage limit is reached or nothing is due.",
         "properties": {
           "deadline_ms": {
-            "description": "How long the call may claim new stages, in milliseconds. Left out, it\nis 25000; at most 120000. A stage running when it passes gets the\nqueue's grace period to finish.",
+            "description": "How long the call may claim new stages, in milliseconds. Left out, it\nis 25000; at most 120000. A stage running when it passes gets the\n`pipeline.queue_grace` setting (30 seconds unless set) to finish.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -3109,6 +3158,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GetAsOfResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/kind_schemas": {
+      "post": {
+        "operationId": "kind_schemas",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KindSchemasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KindSchemasResponse"
                 }
               }
             },

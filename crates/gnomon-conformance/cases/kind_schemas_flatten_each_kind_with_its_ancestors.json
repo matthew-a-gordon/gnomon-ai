@@ -1,0 +1,94 @@
+{
+  "name": "the schema of each registered Kind holds its ancestors' properties, and a Tenant with no Kind has none",
+  "caller": { "scopes": ["support"] },
+  "grants": ["kind_registration"],
+  "steps": [
+    {
+      "operation": "kind_schemas",
+      "input": { "tenant": "${tenant}" },
+      "expect": { "ok": { "kinds": [] } }
+    },
+    {
+      "operation": "register_kind",
+      "input": {
+        "tenant": "${tenant}",
+        "name": "party",
+        "of": { "type": "node" },
+        "properties": {
+          "type": "object",
+          "properties": { "email": { "type": "string" } },
+          "required": ["email"]
+        }
+      },
+      "expect": { "ok": { "name": "party" } }
+    },
+    {
+      "operation": "register_kind",
+      "input": {
+        "tenant": "${tenant}",
+        "name": "customer",
+        "of": { "type": "node" },
+        "parent": "party",
+        "properties": {
+          "type": "object",
+          "properties": { "plan": { "enum": ["free", "paid"] } }
+        }
+      },
+      "expect": { "ok": { "name": "customer", "ancestors": ["node", "party"] } }
+    },
+    {
+      "operation": "register_kind",
+      "input": {
+        "tenant": "${tenant}",
+        "name": "buys",
+        "of": { "type": "edge", "source": ["customer"], "target": ["party"] }
+      },
+      "expect": { "ok": { "name": "buys" } }
+    },
+    {
+      "operation": "kind_schemas",
+      "input": { "tenant": "${tenant}" },
+      "expect": {
+        "ok": {
+          "kinds": [
+            {
+              "name": "buys",
+              "of": { "type": "edge", "source": ["customer"], "target": ["party"] },
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "title": "buys",
+                "type": "object",
+                "properties": {},
+                "required": []
+              }
+            },
+            {
+              "name": "customer",
+              "of": { "type": "node" },
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "title": "customer",
+                "type": "object",
+                "properties": {
+                  "email": { "type": "string" },
+                  "plan": { "enum": ["free", "paid"] }
+                },
+                "required": ["email"]
+              }
+            },
+            {
+              "name": "party",
+              "of": { "type": "node" },
+              "schema": {
+                "title": "party",
+                "type": "object",
+                "properties": { "email": { "type": "string" } },
+                "required": ["email"]
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

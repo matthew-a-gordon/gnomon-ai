@@ -755,6 +755,7 @@ async fn erase_episode_is_a_tool_only_with_the_switch_on() {
     for absent in [
         "register_kind",
         "read_kind",
+        "kind_schemas",
         "maintain",
         "run_queue",
         "count_due",
@@ -990,6 +991,18 @@ async fn every_case_passes_over_mcp() {
             panic!("{file}: {e}");
         }
     }
+}
+
+/// Tenant isolation under concurrency (#63) through the MCP tools: 24
+/// callers in 12 Tenants at once, spread over two MCP surfaces on one
+/// database, as `gnomon_conformance::isolation` describes, with raw
+/// login-role connections watching beside them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tenants_stay_apart_under_concurrency_over_mcp() {
+    let db = support::TestDb::migrated().await;
+    let url = db.login_url();
+    let surfaces = [Mcp::start(&url).await, Mcp::start(&url).await];
+    support::isolation::tenants_stay_apart(&db, &surfaces).await;
 }
 
 /// The token cases need no database, as over HTTP.

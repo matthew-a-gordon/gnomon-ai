@@ -83,6 +83,7 @@ mod app;
 mod cap;
 pub mod health;
 mod http;
+pub mod kinds;
 mod limits;
 mod mcp;
 pub mod openapi;

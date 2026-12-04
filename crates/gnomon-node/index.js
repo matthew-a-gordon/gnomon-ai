@@ -24,7 +24,12 @@
 // until the deployment grants them.
 //
 // client.asWorker(tenant, scope) gives a caller for the queue: runQueue runs
-// queued stages within a deadline and countDue says how many are due.
+// queued stages within a deadline and countDue says how many are due. The
+// binding starts no worker of its own, so a consumer calls runQueue from its
+// own scheduler. A stage still running at the deadline gets the
+// `pipeline.queue_grace` setting (30 seconds) to finish, then is abandoned
+// and another worker finishes it once its lease ends. Set it to 0 for a call
+// that returns by its deadline.
 //
 // A request is the body the HTTP route takes, with the same snake_case keys,
 // and a result is the body it returns, so the conformance cases replay here
@@ -100,6 +105,7 @@ const OPERATIONS = Object.freeze({
   eraseScope: 'erase_scope',
   registerKind: 'register_kind',
   readKind: 'read_kind',
+  kindSchemas: 'kind_schemas',
 })
 
 // A Client acting as one user, or as the worker of one Scope. Every method

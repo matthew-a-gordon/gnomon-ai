@@ -318,7 +318,7 @@ pub struct RunQueueRequest {
     pub tenant: Option<Uuid>,
     /// How long the call may claim new stages, in milliseconds. Left out, it
     /// is 25000; at most 120000. A stage running when it passes gets the
-    /// queue's grace period to finish.
+    /// `pipeline.queue_grace` setting (30 seconds unless set) to finish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_ms: Option<u64>,
     /// The most stages and `maintain` runs to make. Left out, it is 100; at
