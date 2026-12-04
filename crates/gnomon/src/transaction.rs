@@ -939,6 +939,28 @@ impl Transaction {
         self.done(call, version)
     }
 
+    /// As [`Caller::read_edge_version`](crate::Caller::read_edge_version), in
+    /// this transaction.
+    pub async fn read_edge_version(
+        &mut self,
+        version: VersionId,
+    ) -> Result<Option<EdgeVersion>, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select id, edge_id, scope, kind, source_id, target_id, props,
+                        nullif(valid_from, '-infinity'), valid_from_precision::text,
+                        nullif(valid_to, 'infinity'), valid_to_precision::text,
+                        recorded_from, nullif(recorded_to, 'infinity'), uncertain,
+                        merge_rule::text, sentence
+                 from gnomon.read_edge_version($1, $2)",
+                &[(&self.tenant.0, Type::UUID), (&version.0, Type::UUID)],
+            )
+            .await?;
+        let version = rows.first().map(|r| edge_version(r, 0)).transpose()?;
+        self.done(call, version)
+    }
+
     /// As [`Caller::traverse`](crate::Caller::traverse), in this transaction.
     pub async fn traverse(
         &mut self,

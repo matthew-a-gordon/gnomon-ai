@@ -530,6 +530,17 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.read_edge(edge, as_of))
     }
 
+    /// Reads one Edge Version by its ID, open or closed, with its Sentence
+    /// if one is stored, or `None` if the caller cannot see it. It names no
+    /// valid-at instant, so `uncertain` is false.
+    pub async fn read_edge_version(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        version: VersionId,
+    ) -> Result<Option<EdgeVersion>, Error> {
+        single!(self, tenant.into(), tx => tx.read_edge_version(version))
+    }
+
     /// Traverses the Edges of a Node As-of a valid-at and a known-at
     /// instant, in one call: each Edge the traversal follows that held a
     /// Version then, with the Node at its other end and that Node's Version

@@ -276,6 +276,8 @@ grant execute on function gnomon.uncertain_at(timestamptz, timestamptz, gnomon.t
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_edge(uuid, uuid, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.read_edge_version(uuid, uuid)
+  to authenticated, gnomon_worker;
 grant execute on function gnomon.read_nodes(uuid, uuid[], timestamptz, timestamptz)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.traverse(uuid, uuid, timestamptz, timestamptz, text, text[])

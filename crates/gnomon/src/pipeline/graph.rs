@@ -621,8 +621,11 @@ async fn write(
             .await?;
         out.edges.push((id, outcome.status));
     }
-    tx.write_stages(&[StageWrite::finish(claim, StageOutcome::Succeeded, vec![])])
-        .await?;
+    tx.write_stages(&[
+        StageWrite::finish(claim, StageOutcome::Succeeded, vec![]),
+        StageWrite::pending(episode, super::SENTENCE_STAGE),
+    ])
+    .await?;
     tx.commit().await?;
     Ok(out)
 }
