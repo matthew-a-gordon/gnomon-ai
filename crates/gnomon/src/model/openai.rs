@@ -5,7 +5,7 @@ use reqwest::header::{HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
 use super::http::{ChatApi, HttpRequest, messages, secret, status_error};
-use super::{ModelError, ModelReply, ModelRequest, schema};
+use super::{ModelError, ModelReply, ModelRequest, ReplyUsage, schema};
 use crate::config::ChatModelConfig;
 
 /// OpenAI's Chat Completions API.
@@ -92,8 +92,24 @@ impl ChatApi for OpenAi {
         let text = message.get("content").and_then(Value::as_str);
         Ok(ModelReply {
             text: schema::from_openai(&request.schema, text.unwrap_or_default()),
+            usage: usage(body),
         })
     }
+}
+
+/// The usage a response reports. OpenRouter adds the cost in US dollars.
+fn usage(body: &Value) -> Option<ReplyUsage> {
+    let usage = body["usage"].as_object()?;
+    let tokens = |name: &str| usage.get(name).and_then(Value::as_u64);
+    Some(ReplyUsage {
+        model: body["model"].as_str().map(str::to_owned),
+        input_tokens: tokens("prompt_tokens")?,
+        output_tokens: tokens("completion_tokens")?,
+        cost_usd: usage
+            .get("cost")
+            .and_then(Value::as_f64)
+            .filter(|cost| cost.is_finite() && *cost >= 0.0),
+    })
 }
 
 /// The error a body holds. `status` is the response's, or `None` when the
@@ -130,7 +146,7 @@ mod tests {
     use crate::model::http::testing::{
         both_sides_of_an_any_of, code_schema, header, kind_schema, request, schema_beside_any_of,
     };
-    use crate::model::{Author, Message, ModelError, schema};
+    use crate::model::{Author, Message, ModelError, ReplyUsage, schema};
 
     fn adapter(key: Option<&str>) -> OpenAi {
         let config = ChatModelConfig {
@@ -723,5 +739,49 @@ mod tests {
                 "{body}: {reply:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_reply_carries_the_usage_and_the_cost_openrouter_reports() {
+        let reply = adapter(None)
+            .parse(
+                &request(kind_schema()),
+                200,
+                &json!({
+                    "model": "anthropic/claude-sonnet-5-5",
+                    "choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 30, "cost": 0.00042}
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            reply.usage,
+            Some(ReplyUsage {
+                model: Some("anthropic/claude-sonnet-5-5".into()),
+                input_tokens: 120,
+                output_tokens: 30,
+                cost_usd: Some(0.00042),
+            })
+        );
+    }
+
+    #[test]
+    fn a_response_with_no_cost_or_no_usage_reports_none() {
+        let parse = |body: Value| {
+            adapter(None)
+                .parse(&request(kind_schema()), 200, &body)
+                .unwrap()
+                .usage
+        };
+        let choices = json!([{"message": {"content": "{}"}, "finish_reason": "stop"}]);
+        let no_cost = parse(json!({
+            "choices": choices,
+            "usage": {"prompt_tokens": 5, "completion_tokens": 6}
+        }));
+        assert_eq!(
+            no_cost.map(|u| (u.input_tokens, u.cost_usd)),
+            Some((5, None))
+        );
+        assert_eq!(parse(json!({"choices": choices})), None);
     }
 }

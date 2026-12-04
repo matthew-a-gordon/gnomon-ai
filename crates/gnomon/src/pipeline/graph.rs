@@ -11,15 +11,17 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::usage::{self, Metered};
 use super::{GraphWrite, Ontology, Timing};
-use crate::model::{Call, ChatRequest, ModelError, Models};
+use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
     Caller, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId, Patch, ROOT_EDGE_KIND,
-    ROOT_NODE_KIND, StageError, StageOutcome, StageRecord, StageWrite, TenantId, ValidTime,
+    ROOT_NODE_KIND, StageError, StageOutcome, StageRecord, StageUsage, StageWrite, TenantId,
+    ValidTime,
 };
 
 pub(super) struct Context<'a> {
-    pub models: &'a Models,
+    pub models: &'a Metered<'a>,
     pub ontology: &'a Ontology,
     pub instructions: Option<&'a str>,
     pub timing: &'a Timing,
@@ -158,14 +160,25 @@ pub(super) async fn run(
         Vec::new()
     };
 
+    let spent = cx.models.usage();
+    let extracted = Extracted {
+        mentions: &mentions,
+        edges: &edges,
+        usage: &spent,
+    };
     let mut rerun = 0;
     loop {
-        match write(caller, tenant, &scope, episode, claim, &mentions, &edges).await {
+        match write(caller, tenant, &scope, episode, claim, &extracted).await {
             Err(e) if e.is_conflict() && rerun < cx.timing.conflict_reruns => {
                 tokio::time::sleep(cx.timing.conflict_backoff * 2u32.pow(rerun)).await;
                 rerun += 1;
             }
-            done => return done.map_err(Failure::from),
+            done => {
+                if done.is_ok() {
+                    usage::trace(episode, &claim.stage, &spent);
+                }
+                return done.map_err(Failure::from);
+            }
         }
     }
 }
@@ -414,6 +427,14 @@ async fn extract_edges(
         .collect())
 }
 
+/// What the model calls produced, and what they used.
+#[derive(Clone, Copy)]
+struct Extracted<'a> {
+    mentions: &'a [Mention],
+    edges: &'a [ExtractedEdge],
+    usage: &'a [StageUsage],
+}
+
 /// The graph write: one transaction with the stage record.
 async fn write(
     caller: &Caller<'_>,
@@ -421,9 +442,13 @@ async fn write(
     scope: &crate::Scope,
     episode: EpisodeId,
     claim: &StageRecord,
-    mentions: &[Mention],
-    edges: &[ExtractedEdge],
+    extracted: &Extracted<'_>,
 ) -> Result<GraphWrite, Error> {
+    let Extracted {
+        mentions,
+        edges,
+        usage,
+    } = *extracted;
     let mut tx = caller.transaction(tenant).await?;
     let mut out = GraphWrite::default();
     let mut ids: Vec<NodeId> = Vec::new();
@@ -458,8 +483,12 @@ async fn write(
             .await?;
         out.edges.push((id, outcome.status));
     }
-    tx.write_stages(&[StageWrite::finish(claim, StageOutcome::Succeeded, vec![])])
-        .await?;
+    tx.write_stages(&[StageWrite::finish(
+        claim,
+        StageOutcome::Succeeded,
+        usage.to_vec(),
+    )])
+    .await?;
     tx.commit().await?;
     Ok(out)
 }

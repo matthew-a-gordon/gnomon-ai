@@ -4,7 +4,7 @@ use reqwest::header::{HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
 use super::http::{ChatApi, HttpRequest, messages, secret, status_error};
-use super::{ModelError, ModelReply, ModelRequest, schema};
+use super::{ModelError, ModelReply, ModelRequest, ReplyUsage, schema};
 use crate::config::ChatModelConfig;
 
 /// The version of the API that the request and response here are.
@@ -99,8 +99,26 @@ impl ChatApi for Anthropic {
             .filter(|block| block["type"] == "text")
             .filter_map(|block| block["text"].as_str())
             .collect();
-        Ok(ModelReply { text })
+        Ok(ModelReply {
+            text,
+            usage: usage(body),
+        })
     }
+}
+
+/// The usage a response reports. Tokens read from or written to the cache
+/// count as input.
+fn usage(body: &Value) -> Option<ReplyUsage> {
+    let usage = body["usage"].as_object()?;
+    let tokens = |name: &str| usage.get(name).and_then(Value::as_u64);
+    let cached = tokens("cache_creation_input_tokens").unwrap_or(0)
+        + tokens("cache_read_input_tokens").unwrap_or(0);
+    Some(ReplyUsage {
+        model: body["model"].as_str().map(str::to_owned),
+        input_tokens: tokens("input_tokens")?.saturating_add(cached),
+        output_tokens: tokens("output_tokens")?,
+        cost_usd: None,
+    })
 }
 
 #[cfg(test)]
@@ -113,7 +131,7 @@ mod tests {
     use crate::model::http::testing::{
         both_sides_of_an_any_of, code_schema, header, kind_schema, request, schema_beside_any_of,
     };
-    use crate::model::{Author, Message, ModelError, schema};
+    use crate::model::{Author, Message, ModelError, ReplyUsage, schema};
 
     fn adapter(base_url: &str) -> Anthropic {
         let config = ChatModelConfig {
@@ -344,5 +362,35 @@ mod tests {
                 "{body}: {reply:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_reply_carries_the_usage_with_cached_tokens_counted_as_input() {
+        let reply = adapter("https://api.anthropic.com")
+            .parse(
+                &request(kind_schema()),
+                200,
+                &json!({
+                    "model": "claude-opus-5-5",
+                    "stop_reason": "end_turn",
+                    "content": [{"type": "text", "text": "{}"}],
+                    "usage": {
+                        "input_tokens": 100,
+                        "cache_creation_input_tokens": 10,
+                        "cache_read_input_tokens": 5,
+                        "output_tokens": 40
+                    }
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            reply.usage,
+            Some(ReplyUsage {
+                model: Some("claude-opus-5-5".into()),
+                input_tokens: 115,
+                output_tokens: 40,
+                cost_usd: None,
+            })
+        );
     }
 }

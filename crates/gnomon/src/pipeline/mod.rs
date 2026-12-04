@@ -14,6 +14,7 @@
 //! them. Every mention becomes a new Node, because Resolution comes later.
 
 mod graph;
+mod usage;
 
 use std::time::Duration;
 
@@ -276,9 +277,10 @@ impl Pipeline {
                 }
                 return Ok(wrote);
             };
+            let metered = usage::Metered::new(&self.models);
             let run = tokio::time::timeout(
                 self.timing.stage_deadline,
-                self.run_stage(caller, tenant, episode, &claim),
+                self.run_stage(caller, tenant, episode, &claim, &metered),
             )
             .await;
             let failure = match run {
@@ -299,11 +301,19 @@ impl Pipeline {
                     after: Duration::ZERO,
                 }
             };
+            // A failed attempt's calls cost money too.
+            let spent = metered.usage();
             match caller
-                .write_stages(tenant, &[StageWrite::finish(&claim, outcome, vec![])])
+                .write_stages(
+                    tenant,
+                    &[StageWrite::finish(&claim, outcome, spent.clone())],
+                )
                 .await
             {
-                Ok(()) => return Ok(wrote),
+                Ok(()) => {
+                    usage::trace(episode, &claim.stage, &spent);
+                    return Ok(wrote);
+                }
                 // Another call took the stage after our lease ended.
                 Err(Error::StageClaimLost(_)) => continue,
                 Err(e) => return Err(e.into()),
@@ -317,12 +327,13 @@ impl Pipeline {
         tenant: TenantId,
         episode: EpisodeId,
         claim: &StageRecord,
+        models: &usage::Metered<'_>,
     ) -> Result<GraphWrite, graph::Failure> {
         match claim.stage.as_str() {
             GRAPH_STAGE => {
                 graph::run(
                     graph::Context {
-                        models: &self.models,
+                        models,
                         ontology: &self.ontology,
                         instructions: self.instructions.as_deref(),
                         timing: &self.timing,

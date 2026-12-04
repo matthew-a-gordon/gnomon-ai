@@ -31,11 +31,9 @@ struct Scripted {
 
 impl Scripted {
     fn new(answers: impl IntoIterator<Item = Result<&'static str, ModelError>>) -> Arc<Scripted> {
-        let answers = answers.into_iter().map(|answer| {
-            answer.map(|text| ModelReply {
-                text: text.to_owned(),
-            })
-        });
+        let answers = answers
+            .into_iter()
+            .map(|answer| answer.map(ModelReply::new));
         Arc::new(Scripted {
             answers: Mutex::new(answers.collect()),
             sent: Mutex::default(),
@@ -594,7 +592,7 @@ async fn a_reply_is_checked_against_the_schema_it_was_asked_for() {
             )
         };
         let reply = |value: &Value| json!({"a/b": [value]}).to_string();
-        let answer = |value: &Value| Ok(ModelReply { text: reply(value) });
+        let answer = |value: &Value| Ok(ModelReply::new(reply(value)));
 
         let model = Arc::new(Scripted {
             answers: Mutex::new(VecDeque::from([answer(&fits)])),
@@ -681,11 +679,7 @@ async fn a_repair_is_told_every_violation_within_the_limits() {
 /// Sends `reply`, which must break `schema`, and returns what the repair is
 /// told.
 async fn repair(schema: Value, reply: Value) -> String {
-    let answer = || {
-        Ok(ModelReply {
-            text: reply.to_string(),
-        })
-    };
+    let answer = || Ok(ModelReply::new(reply.to_string()));
     let model = Arc::new(Scripted {
         answers: Mutex::new(VecDeque::from([answer(), answer()])),
         sent: Mutex::default(),
@@ -994,11 +988,7 @@ async fn a_long_reply_with_many_violations_gets_a_short_repair() {
         "items": {"anyOf": [{"enum": names}, {"type": "null"}]}
     }}});
     let reply = json!({"names": vec![1; 2_000]}).to_string();
-    let answer = || {
-        Ok(ModelReply {
-            text: reply.clone(),
-        })
-    };
+    let answer = || Ok(ModelReply::new(reply.clone()));
     let model = Arc::new(Scripted {
         answers: Mutex::new(VecDeque::from([answer(), answer()])),
         sent: Mutex::default(),
