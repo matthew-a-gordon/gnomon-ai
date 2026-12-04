@@ -63,6 +63,8 @@ impl ModelClient for Recorded {
                 { "name": "Acme Ltd", "kind": "company" },
                 { "name": "Jo's account", "kind": "account" }
             ] })
+        } else if request.schema["properties"].get("nodes").is_some() {
+            json!({ "nodes": [] })
         } else {
             let mut edge = json!({ "source": 1, "target": 0, "kind": "owns" });
             edge.as_object_mut()
@@ -170,7 +172,15 @@ async fn each_recorded_reply_is_stored_as_the_start_of_its_period_in_utc() {
 
         // The model was told the Reference time, to resolve phrases against.
         // The model was told the Reference time, to resolve phrases against.
-        let sent = model.requests.lock().unwrap().last().unwrap().messages[0]
+        let sent = model
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|r| r.schema["properties"].get("edges").is_some())
+            .unwrap()
+            .messages[0]
             .text
             .clone();
         assert!(sent.contains(&case.reference_time), "{}: {sent}", case.name);
