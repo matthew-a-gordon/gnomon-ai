@@ -98,6 +98,13 @@ class RateLimitedError(GnomonError):
     code = "rate_limited"
 
 
+class UnauthenticatedError(GnomonError):
+    """A token was refused. The server raises it, and the binding takes
+    verified claims, so a binding does not."""
+
+    code = "unauthenticated"
+
+
 BY_CODE: dict[str, type[GnomonError]] = {
     cls.code: cls for cls in GnomonError.__subclasses__()
 }

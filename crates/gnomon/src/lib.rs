@@ -24,6 +24,7 @@
 //! reads one fails with [`Error::Database`].
 
 pub mod api;
+pub mod auth;
 pub mod config;
 mod connect;
 mod edge;

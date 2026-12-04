@@ -51,6 +51,41 @@
 //! A new optional field on a case or a step is not a change of format: a
 //! runner that does not know it fails the case it appears in, and the files
 //! of other cases still run.
+//!
+//! # Token cases
+//!
+//! `cases/tokens/` holds the cases for a surface that verifies a JWT: the
+//! server, MCP and the Rust runner, which sends every call through
+//! `gnomon::auth::Verifier`. The bindings take claims that the application
+//! has verified, so their runners read `cases/` only, which [`load_cases`]
+//! does not descend from, and [`tokens_dir`] names the other directory.
+//!
+//! A step in a token case may name the token it authenticates with in
+//! `token`, and a runner mints it from a test issuer of its own, whose key
+//! the deployment's configuration trusts. The kinds are:
+//!
+//! - `valid`, the default: signed by the issuer's current key, for the
+//!   case's Tenant and Scopes, for the audience of the API routes.
+//! - `expired`: valid, but `exp` was an hour ago.
+//! - `wrong_audience`: valid, but for an audience that no route accepts.
+//! - `unknown_issuer`: valid, but its `iss` is not a configured issuer.
+//! - `alg_none`: the claims of a valid token, with `alg: none` and no
+//!   signature.
+//! - `signed_with_public_key`: the claims of a valid token, with `alg:
+//!   HS256` and the issuer's public key as the shared secret.
+//! - `retired_key` and `rotated_key`: valid, signed by the issuer's first
+//!   key and by its second. The issuer publishes the first until the case's
+//!   `rotate_keys` step, and the second after it.
+//!
+//! The operation `rotate_keys` is not a gnomon operation. The runner
+//! answers it itself by changing which key its test issuer publishes, and
+//! returns `{"ok": {}}`.
+//!
+//! A refused token is the error code `unauthenticated`, and a Tenant that the
+//! token does not carry is `tenant_mismatch`. The refusal comes before the
+//! request is read, so a step that expects a token to be accepted, with no
+//! database in reach, can send a request that is then refused for its own
+//! reason, and expect `invalid_request`.
 
 use std::future::Future;
 use std::path::Path;
@@ -81,6 +116,10 @@ pub struct Step {
     pub operation: String,
     pub input: Value,
     pub expect: Expect,
+    /// The kind of token the step authenticates with, in a token case. Left
+    /// out, it is `valid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     /// Names bound from the `ok` result, each to a JSON Pointer into it.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub save: Map<String, Value>,
@@ -111,6 +150,9 @@ pub struct Caller {
     /// The Tenant made for the case, as a UUID string.
     pub tenant: String,
     pub scopes: Vec<String>,
+    /// The kind of token this call authenticates with, from the step's
+    /// `token`. `None` is `valid`.
+    pub token: Option<String>,
 }
 
 /// A way in to gnomon. A runner for a surface implements this once, and
@@ -126,6 +168,11 @@ pub trait Surface {
 /// The directory of this crate's cases.
 pub fn cases_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("cases")
+}
+
+/// The directory of the token cases, for a surface that verifies a JWT.
+pub fn tokens_dir() -> std::path::PathBuf {
+    cases_dir().join("tokens")
 }
 
 /// Reads every `*.json` file of `dir` as a case, in file name order.
@@ -220,16 +267,17 @@ pub fn subset(expected: &Value, actual: &Value, path: &str) -> Result<(), String
 /// Replays one case on `surface`, with a Tenant made for it. The error says
 /// which step failed and why.
 pub async fn run_case(surface: &impl Surface, case: &Case, tenant: &str) -> Result<(), String> {
-    let caller = Caller {
-        tenant: tenant.to_owned(),
-        scopes: case.caller.scopes.clone(),
-    };
     let mut bindings = Bindings::default();
     bindings.bind("tenant", Value::String(tenant.to_owned()));
     for (i, step) in case.steps.iter().enumerate() {
         let fail =
             |why: String| format!("{}: step {} ({}): {why}", case.name, i + 1, step.operation);
         let input = bindings.substitute(&step.input).map_err(&fail)?;
+        let caller = Caller {
+            tenant: tenant.to_owned(),
+            scopes: case.caller.scopes.clone(),
+            token: step.token.clone(),
+        };
         let outcome = surface.call(&caller, &step.operation, input).await;
         match (&step.expect, outcome) {
             (Expect::Ok(want), Outcome::Ok(got)) => {
@@ -343,6 +391,49 @@ mod tests {
                 ("two".to_owned(), json!({ "id": "x" })),
             ]
         );
+    }
+
+    /// Keeps the token kind each call was made with.
+    struct Tokens(RefCell<Vec<Option<String>>>);
+
+    impl Surface for Tokens {
+        async fn call(&self, caller: &Caller, _: &str, _: Value) -> Outcome {
+            self.0.borrow_mut().push(caller.token.clone());
+            Outcome::Ok(json!({}))
+        }
+    }
+
+    #[test]
+    fn a_step_names_the_token_its_call_is_made_with() {
+        let case: Case = serde_json::from_value(json!({
+            "name": "c",
+            "caller": { "scopes": [] },
+            "steps": [
+                { "operation": "a", "input": {}, "expect": { "ok": {} } },
+                { "operation": "b", "token": "expired", "input": {}, "expect": { "ok": {} } }
+            ]
+        }))
+        .unwrap();
+        let surface = Tokens(RefCell::default());
+        block_on(run_case(&surface, &case, "T")).unwrap();
+        assert_eq!(*surface.0.borrow(), [None, Some("expired".to_owned())]);
+    }
+
+    #[test]
+    fn the_token_cases_are_a_directory_of_their_own_that_the_cases_loader_skips() {
+        let plain = load_cases(&cases_dir()).unwrap();
+        let tokens = load_cases(&tokens_dir()).unwrap();
+        assert!(!tokens.is_empty());
+        for (file, _) in &tokens {
+            assert!(plain.iter().all(|(other, _)| other != file), "{file}");
+        }
+        for (_, case) in &plain {
+            assert!(
+                case.steps.iter().all(|s| s.token.is_none()),
+                "{}: a case that names a token belongs in cases/tokens",
+                case.name
+            );
+        }
     }
 
     #[test]

@@ -45,6 +45,7 @@ CODES = [
     "too_much_background",
     "invalid_request",
     "rate_limited",
+    "unauthenticated",
 ]
 
 

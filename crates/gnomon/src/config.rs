@@ -37,7 +37,18 @@
 //! dimensions = 1536
 //! max_batch = 256
 //! max_input_tokens = 8192
+//!
+//! [[issuers]]
+//! iss = "https://project.example/auth/v1"
+//! jwks_url = "https://project.example/auth/v1/.well-known/jwks.json"
+//! audiences = ["authenticated"]
+//! mcp_audience = "https://gnomon.example/mcp"
+//! algorithms = ["ES256"]
 //! ```
+//!
+//! Each `[[issuers]]` entry is a source of tokens the server accepts. Its
+//! keys are in [`IssuerConfig`](crate::auth::IssuerConfig), and
+//! [`auth`](crate::auth) says how a token is checked.
 //!
 //! # The environment overlay
 //!
@@ -67,6 +78,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::auth::{IssuerConfig, validate_issuers};
 use crate::model::{Call, ModelRole};
 
 /// The prefix of a variable that the overlay reads.
@@ -81,6 +93,9 @@ const TEST_PREFIX: &str = "GNOMON_TEST_";
 pub struct Config {
     pub models: ModelsConfig,
     pub pipeline: PipelineConfig,
+    /// The issuers whose tokens the server accepts (ADR-0018). With none,
+    /// the server accepts no token.
+    pub issuers: Vec<IssuerConfig>,
 }
 
 /// The Pipeline's settings.
@@ -391,13 +406,15 @@ impl Config {
                 set(&mut value, &name, path, &text)?;
             }
         }
-        serde_path_to_error::deserialize(value).map_err(|e| {
+        let config: Config = serde_path_to_error::deserialize(value).map_err(|e| {
             ConfigError::new(format_args!(
                 "{}: {}",
                 e.path(),
                 without_value(&e.inner().to_string())
             ))
-        })
+        })?;
+        validate_issuers(&config.issuers)?;
+        Ok(config)
     }
 }
 

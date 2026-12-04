@@ -15,6 +15,26 @@ HTTP API and the MCP tools. The results must match (#49, ADR-0017).
 - `crates/gnomon/tests/conformance.rs` is the Rust runner. Each case gets a fresh database with the
   migration files applied and a Pipeline whose model extracts nothing.
 
+## Token cases
+
+`crates/gnomon-conformance/cases/tokens/` holds the cases for a surface that verifies a JWT: an
+expired token, a wrong audience, an unknown issuer, `alg: none`, an asymmetric key used as a shared
+secret, a Tenant the token does not carry, and a key rotation (#53, ADR-0018). A step names the kind
+of token it is sent with in `token`, and the runner mints it from a test issuer whose JWKS the
+verifier trusts. The kinds and the `rotate_keys` operation are listed in the crate's documentation.
+The Rust runner sends every call, in these cases and in `cases/`, through `gnomon::auth::Verifier`,
+so the server's runner has the same order to follow: verify the token, check a named Tenant against
+the token's, read the request.
+
+- `load_cases(&cases_dir())` does not read `tokens/`, so a binding's runner, which takes claims the
+  application has verified, runs only `cases/`. A surface that verifies tokens also calls
+  `load_cases(&tokens_dir())`.
+- A token case needs no database. Its requests are not valid (`known_at` is not a time), so a token
+  that is accepted ends in `invalid_request` and one that is refused ends in `unauthenticated`,
+  and neither reaches the Store. `every_token_case_passes_on_the_rust_api` runs them without Docker.
+- `unauthenticated` is the one code for every refusal of a token (HTTP 401). A Tenant the token
+  does not carry is `tenant_mismatch`. Keys that cannot be fetched are `unavailable`.
+
 To add a runner for another surface, implement `Surface::call` (send the operation and input as the
 caller, return `Outcome::Ok(body)` or `Outcome::Error(code)`), then call `load_cases(&cases_dir())`
 and `run_case` for each case. A runner in another language reads the same files and applies the same

@@ -1,0 +1,42 @@
+{
+  "name": "a Tenant the token does not carry is refused",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" },
+        "known_at": "not a time"
+      },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "target": { "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" },
+        "known_at": "not a time"
+      },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "0192e5a0-0000-7000-8000-0000000000ff",
+        "target": { "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" },
+        "known_at": "not a time"
+      },
+      "expect": { "error": "tenant_mismatch" }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "0192e5a0-0000-7000-8000-0000000000ff",
+        "scope": "support",
+        "content": "Jo reported a billing problem.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "error": "tenant_mismatch" }
+    }
+  ]
+}
