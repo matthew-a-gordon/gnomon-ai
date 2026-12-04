@@ -332,6 +332,8 @@ grant execute on function gnomon.read_summaries(uuid, uuid, timestamptz, timesta
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_communities(uuid, uuid, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.read_community(uuid, uuid, timestamptz, timestamptz)
+  to authenticated, gnomon_worker;
 grant execute on function gnomon.kind_search(uuid, text)
   to authenticated, gnomon_worker, gnomon_definer;
 grant execute on function gnomon.text_hash(text)

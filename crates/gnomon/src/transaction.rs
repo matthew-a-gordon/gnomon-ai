@@ -1512,6 +1512,49 @@ impl Transaction {
             .collect::<Result<_, Error>>()?;
         self.done(call, communities)
     }
+
+    /// As [`Caller::read_community`](crate::Caller::read_community), in
+    /// this transaction.
+    pub async fn read_community(
+        &mut self,
+        community: CommunityId,
+        as_of: AsOf,
+    ) -> Result<Option<Community>, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select id, scope, members, content, as_of_valid, recorded_from, recorded_to,
+                        cited_episodes, cited_properties, cited_places
+                 from gnomon.read_community($1, $2, $3, $4)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&community.0, Type::UUID),
+                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
+                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                ],
+            )
+            .await?;
+        let communities: Vec<Community> = rows
+            .iter()
+            .map(|r| {
+                Ok(Community {
+                    id: CommunityId(r.get(0)),
+                    scope: Scope::new(r.get::<_, String>(1)),
+                    members: r
+                        .get::<_, Vec<uuid::Uuid>>(2)
+                        .into_iter()
+                        .map(NodeId)
+                        .collect(),
+                    content: r.get(3),
+                    as_of_valid: time(r, 4)?,
+                    recorded_from: time(r, 5)?,
+                    recorded_to: optional_time(r, 6)?,
+                    citations: derived_citations(r, 7),
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+        self.done(call, communities.into_iter().next())
+    }
 }
 
 /// What an End of validity or a Retraction is made of.

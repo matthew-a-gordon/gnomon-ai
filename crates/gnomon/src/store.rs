@@ -987,6 +987,19 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.read_communities(node, as_of))
     }
 
+    /// Reads one Community by its ID As-of `as_of`, as
+    /// [`read_communities`](Self::read_communities) reads them: the Community
+    /// the caller sees that was held then, or `None`. It reads what a Search
+    /// found.
+    pub async fn read_community(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        community: CommunityId,
+        as_of: AsOf,
+    ) -> Result<Option<Community>, Error> {
+        single!(self, tenant.into(), tx => tx.read_community(community, as_of))
+    }
+
     /// Search: one fused, ranked list of the Versions, Summaries and
     /// Communities that match `request` As-of its instants, best first, at most
     /// `limit` of them.
