@@ -1,0 +1,7 @@
+# The Python binding is a cdylib extension module: the interpreter that imports
+# it supplies libpython. This tells PyO3 not to link libpython, so that
+# `cargo build --workspace` and `cargo nextest run --workspace` build it on a
+# machine that has no Python development files. maturin sets the same variable
+# for the wheels it builds.
+[env]
+PYO3_BUILD_EXTENSION_MODULE = "1"

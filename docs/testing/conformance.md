@@ -39,3 +39,18 @@ To add a runner for another surface, implement `Surface::call` (send the operati
 caller, return `Outcome::Ok(body)` or `Outcome::Error(code)`), then call `load_cases(&cases_dir())`
 and `run_case` for each case. A runner in another language reads the same files and applies the same
 rules. A new case needs no runner change unless it uses a new operation.
+
+## The Python runner
+
+`crates/gnomon-python/tests/conformance.py` is the Python runner (#51). It reads the same case files,
+applies the same rules in Python, and calls the binding's `Caller`: `add_episode` and `get_as_of` for
+the async form, `add_episode_sync` and `get_as_of_sync` for the sync form. An `error` expectation is
+compared with the exception's `code`. The model is a fake chat endpoint
+(`crates/gnomon-python/tests/fake_model.py`) that extracts nothing, reached through the configuration
+dict, so the cases run through the real HTTP adapter.
+
+`crates/gnomon/tests/conformance_python.rs` replays every case through the runner, once for each
+form, on a fresh database. It also runs the binding's pytest suite. Both tests need the wheel, so
+they are ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds the wheel with
+`uvx maturin`, installs it with pytest in a throwaway environment, and runs them with
+`GNOMON_TEST_PYTHON` set to that interpreter. It takes the usual `GNOMON_TEST_CONTAINER_PREFIX`.
