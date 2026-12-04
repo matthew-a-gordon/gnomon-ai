@@ -29,10 +29,12 @@ mod graph;
 mod properties;
 mod resolve;
 mod sentences;
+mod summaries;
 mod usage;
 pub mod valid_time;
 
 pub use resolve::ResolutionSettings;
+pub use summaries::{SummaryOutcome, SummaryRefresh};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -173,6 +175,7 @@ pub struct Pipeline {
     resolution: ResolutionSettings,
     scope_lock_timeout: Duration,
     allow_source_retractions: bool,
+    summary_min_changes: usize,
 }
 
 /// One Episode to add.
@@ -322,6 +325,7 @@ impl Pipeline {
             resolution: ResolutionSettings::default(),
             scope_lock_timeout: Duration::from_secs(5),
             allow_source_retractions: true,
+            summary_min_changes: PipelineConfig::default().summary_min_changes,
         }
     }
 
@@ -330,6 +334,14 @@ impl Pipeline {
         self.instructions = config.instructions.clone();
         self.max_background = config.max_background_episodes;
         self.allow_source_retractions = config.allow_source_retractions;
+        self.summary_min_changes = config.summary_min_changes;
+        self
+    }
+
+    /// Sets how many changes a Node's Summary waits for before a refresh
+    /// regenerates it (#37). A Node with no Summary gets one at once.
+    pub fn with_summary_min_changes(mut self, changes: usize) -> Pipeline {
+        self.summary_min_changes = changes;
         self
     }
 
