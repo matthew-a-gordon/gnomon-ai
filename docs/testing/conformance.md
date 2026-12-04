@@ -25,8 +25,8 @@ HTTP API and the MCP tools. The results must match (#49, ADR-0017).
 A case that asserts on the graph needs every surface to write the same graph, so every runner's
 model answers with the rules in `crates/gnomon-conformance/src/script.rs`: a name in square
 brackets in an Episode is a Node of the first Node Kind offered, the first Node gets an Edge to each
-of the others, and each Edge Version gets the Sentence "The two are joined.". Content with no
-brackets writes no Node. A runner in another language answers its fake chat endpoint with the same
+of the others, each Edge Version gets the Sentence "The two are joined.", and each Node Summary and
+Community Summary is "Known from the Episodes.". Content with no brackets writes no Node. A runner in another language answers its fake chat endpoint with the same
 rules.
 
 ## Grants
@@ -85,6 +85,20 @@ as a bearer token. A `200` body is compared as the result, and an error must be
 `application/problem+json` whose `code` is compared. It replays `cases/` and `cases/tokens/`, and
 the token cases run without Docker. The tests include gnomon's database harness and test issuer
 with `#[path]`, from `crates/gnomon/tests/support` and `crates/gnomon/tests/issuer`.
+
+The Pipeline operations have cases too (#56): `context` returns the rows beside their text,
+`maintain` writes the missing Summaries once, and an Episode added with `wait: false` returns its
+ID at once, leaves its stages due for `count_due`, and is finished by `run_queue`. No runner's
+Pipeline has an embedder, so `context` reads by text alone.
+
+## The OpenAPI document
+
+`gnomon_server::openapi` builds the OpenAPI 3.1 document from the route table, and the server serves
+it at `GET /v1/openapi.json` without a token. A copy is checked in at
+`crates/gnomon-server/openapi.json`. The unit test
+`openapi::tests::the_checked_in_document_matches_the_types` fails when a request or response type
+changes without the copy, in both CI lanes. To accept a change, run
+`GNOMON_TEST_UPDATE_OPENAPI=1 cargo nextest run -p gnomon-server openapi` and commit the file.
 
 `crates/gnomon-server/tests/serve.rs` starts the `gnomon` binary itself with a configuration file
 and `GNOMON_DATABASE_URL`, and checks that it answers as the verified caller, that the component

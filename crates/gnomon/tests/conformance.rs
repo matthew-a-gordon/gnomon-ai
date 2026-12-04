@@ -140,6 +140,10 @@ impl Surface for Rust {
             match operation.as_str() {
                 api::ADD_EPISODE => run!(api::add_episode, &self.pipeline, c),
                 api::GET_AS_OF => run!(api::get_as_of, c),
+                api::CONTEXT => run!(api::context, &self.pipeline, c),
+                api::MAINTAIN => run!(api::maintain, &self.pipeline, c),
+                api::RUN_QUEUE => run!(api::run_queue, &self.pipeline, c),
+                api::COUNT_DUE => run!(api::count_due, c),
                 api::TRAVERSE => run!(api::traverse, c),
                 api::SEARCH => run!(api::search, c),
                 api::CITATIONS => run!(api::citations, c),

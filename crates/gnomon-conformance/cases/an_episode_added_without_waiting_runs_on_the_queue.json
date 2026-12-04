@@ -1,0 +1,91 @@
+{
+  "name": "an Episode added without waiting returns its ID at once and runs on the queue",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000002",
+        "content": "[Jo] reported a problem to [Sam].",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false
+      },
+      "expect": {
+        "ok": { "episode_id": "0192e5a0-0000-7000-8000-000000000002", "complete": false }
+      }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Jo", "weights": { "neighbourhood": 0 } },
+      "expect": { "ok": { "results": [] } }
+    },
+    {
+      "operation": "count_due",
+      "input": { "tenant": "${tenant}" },
+      "expect": { "ok": { "stages": 1, "maintains": 0 } }
+    },
+    {
+      "operation": "run_queue",
+      "input": { "tenant": "${tenant}", "max_stages": 1 },
+      "expect": {
+        "ok": {
+          "stages": 1,
+          "succeeded": 1,
+          "failed": 0,
+          "abandoned": 0,
+          "stopped": "stage_limit",
+          "left_due": { "stages": 1, "maintains": 0 }
+        }
+      }
+    },
+    {
+      "operation": "run_queue",
+      "input": { "tenant": "${tenant}" },
+      "expect": {
+        "ok": {
+          "stages": 1,
+          "succeeded": 1,
+          "stopped": "empty",
+          "left_due": { "stages": 0, "maintains": 0 }
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Jo", "weights": { "neighbourhood": 0 } },
+      "expect": {
+        "ok": { "results": [{ "hit": { "type": "version", "of": "node" }, "scope": "support" }] }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000002",
+        "content": "[Jo] reported a problem to [Sam].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": { "episode_id": "0192e5a0-0000-7000-8000-000000000002", "complete": true }
+      }
+    },
+    {
+      "operation": "count_due",
+      "input": { "tenant": "${tenant}" },
+      "expect": { "ok": { "stages": 0, "maintains": 0 } }
+    },
+    {
+      "operation": "run_queue",
+      "input": { "tenant": "${tenant}", "deadline_ms": 0 },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "run_queue",
+      "input": { "tenant": "${tenant}", "max_stages": 0 },
+      "expect": { "error": "invalid_request" }
+    }
+  ]
+}

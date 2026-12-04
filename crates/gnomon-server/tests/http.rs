@@ -367,4 +367,32 @@ async fn the_http_api_can_be_turned_off() {
     let token = server.token(&tenant, &["support"]);
     let reply = server.post("get_as_of", Some(&token), PROBE).await;
     assert_eq!(reply.status, 404);
+    let url = format!("{}{}", server.base, gnomon_server::openapi::PATH);
+    assert_eq!(server.http.get(&url).send().await.unwrap().status(), 404);
+}
+
+/// The OpenAPI document is served without a token, as the server builds it,
+/// and every route it lists is served.
+#[tokio::test]
+async fn the_openapi_document_is_served_without_a_token() {
+    let server = Running::without_database().await;
+    let url = format!("{}{}", server.base, gnomon_server::openapi::PATH);
+    let response = server.http.get(&url).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()["content-type"].to_str().unwrap(),
+        "application/json"
+    );
+    let text = response.text().await.unwrap();
+    assert_eq!(text, gnomon_server::openapi::text());
+    let document: Value = serde_json::from_str(&text).unwrap();
+    let paths = document["paths"].as_object().unwrap();
+    assert_eq!(paths.len(), gnomon_server::OPERATIONS.len());
+    for path in paths.keys() {
+        let operation = path.strip_prefix("/v1/").unwrap();
+        // Without a token a served route is refused, where a missing one is
+        // 404.
+        let reply = server.post(operation, None, "{}").await;
+        assert_eq!(reply.status, 401, "{path}");
+    }
 }

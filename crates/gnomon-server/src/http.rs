@@ -10,7 +10,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use gnomon::api::{
     self, AddEpisodeRequest, AddEpisodeResponse, ApiError, ErrorCode, GetAsOfRequest,
     GetAsOfResponse,
@@ -64,6 +64,24 @@ macro_rules! store_operation {
     };
 }
 
+/// The entry of a Pipeline operation: as [`store_operation!`], with the
+/// server's Pipeline as the function's first argument.
+macro_rules! pipeline_operation {
+    ($name:ident, $request:ident, $response:ident, $function:ident) => {
+        Operation {
+            name: api::$name,
+            request: schema::<api::$request>,
+            response: schema::<api::$response>,
+            run: |app, caller, body| {
+                Box::pin(async move {
+                    let request: api::$request = read(body)?;
+                    answer(api::$function(&app.pipeline, caller, &request).await)
+                })
+            },
+        }
+    };
+}
+
 /// Every operation the HTTP API serves. Adding an operation adds an entry:
 /// its name, its two types and a function that runs it.
 pub static OPERATIONS: &[Operation] = &[
@@ -89,6 +107,12 @@ pub static OPERATIONS: &[Operation] = &[
             })
         },
     },
+    pipeline_operation!(CONTEXT, ContextRequest, ContextResponse, context),
+    pipeline_operation!(MAINTAIN, MaintainRequest, MaintainResponse, maintain),
+    // The queue routes. Until the worker issuer exists (#64) they take a
+    // user token, and run in the Scopes it may write.
+    pipeline_operation!(RUN_QUEUE, RunQueueRequest, RunQueueResponse, run_queue),
+    store_operation!(COUNT_DUE, CountDueRequest, DueView, count_due),
     store_operation!(TRAVERSE, TraverseRequest, TraverseResponse, traverse),
     store_operation!(SEARCH, SearchRequest, SearchResponse, search),
     store_operation!(CITATIONS, CitationsRequest, CitationsResponse, citations),
@@ -162,6 +186,17 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
             .fallback(|| async { Problem::method_not_allowed() });
             router = router.route(&format!("/v1/{}", operation.name), route);
         }
+        // The document is the same for every caller and names no data, so it
+        // needs no token.
+        router = router.route(
+            crate::openapi::PATH,
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    crate::openapi::text(),
+                )
+            }),
+        );
     }
     router
         .fallback(|uri: Uri| async move { Problem::no_route(uri.path()) })

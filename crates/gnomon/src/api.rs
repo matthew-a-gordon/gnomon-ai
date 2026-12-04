@@ -13,11 +13,14 @@
 //! [`TenantId`] arguments may (ADR-0005).
 //!
 //! A route or tool is named by its operation: [`ADD_EPISODE`], [`CONTEXT`],
-//! [`GET_AS_OF`] and the Store operations of [`store`]. A new operation adds
-//! a name, a request and a response.
+//! [`GET_AS_OF`], the Store operations of [`store`] and the Pipeline
+//! operations of [`pipeline`]. A new operation adds a name, a request and a
+//! response.
 
+mod pipeline;
 mod store;
 
+pub use pipeline::*;
 pub use store::*;
 
 use jiff::Timestamp;
