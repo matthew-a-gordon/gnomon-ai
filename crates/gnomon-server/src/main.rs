@@ -31,7 +31,7 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
@@ -44,10 +44,23 @@ use gnomon::config::{
 use gnomon::{Scope, TenantId};
 use gnomon_server::{App, Components, StartError, kinds, serve, serve_stdio, telemetry};
 
+/// What `gnomon --version` prints after the name: the release, and the
+/// range of `gnomon.schema_version` it runs against (#69), so an operator
+/// can check a database's migrations before deploying it.
+static VERSION: LazyLock<String> = LazyLock::new(|| {
+    let range = &gnomon::migrations::ACCEPTED_SCHEMA_VERSIONS;
+    format!(
+        "{} (gnomon.schema_version {} to {})",
+        gnomon::VERSION,
+        range.start(),
+        range.end()
+    )
+});
+
 #[derive(Parser)]
 #[command(
     name = "gnomon",
-    version,
+    version = VERSION.as_str(),
     about = "A bi-temporal knowledge graph in plain Postgres"
 )]
 struct Cli {

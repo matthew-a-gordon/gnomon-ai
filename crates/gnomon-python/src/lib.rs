@@ -57,4 +57,18 @@ mod _gnomon {
     fn operations() -> Vec<&'static str> {
         gnomon::api::OPERATIONS.to_vec()
     }
+
+    /// The release this build belongs to, which the wheel shares (#69).
+    #[pyfunction]
+    fn version() -> &'static str {
+        gnomon::VERSION
+    }
+
+    /// The oldest and newest `gnomon.schema_version` this build runs
+    /// against, both included.
+    #[pyfunction]
+    fn schema_versions() -> (i32, i32) {
+        let range = &gnomon::migrations::ACCEPTED_SCHEMA_VERSIONS;
+        (*range.start(), *range.end())
+    }
 }

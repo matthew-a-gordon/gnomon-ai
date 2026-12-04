@@ -840,7 +840,7 @@ export interface RunQueueRequest {
   /**
    * How long the call may claim new stages, in milliseconds. Left out, it
    * is 25000; at most 120000. A stage running when it passes gets the
-   * queue's grace period to finish.
+   * `pipeline.queue_grace` setting (30 seconds unless set) to finish.
    */
   deadline_ms?: number | null
   /**

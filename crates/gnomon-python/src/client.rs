@@ -337,6 +337,10 @@ operations! {
 
     /// Runs queued stages until the queue is empty, `deadline_ms` passes or
     /// `max_stages` have run. Call it on a caller from `Client.as_worker`.
+    /// A stage still running at the deadline gets the `pipeline.queue_grace`
+    /// setting (30 seconds) to finish, then is abandoned, and another worker
+    /// finishes it once its lease ends. Set it to 0 for a call that returns
+    /// by its deadline.
     run_queue, run_queue_sync = api::RUN_QUEUE;
     required();
     optional(tenant: Text, deadline_ms: Count, max_stages: Count);

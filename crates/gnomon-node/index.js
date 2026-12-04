@@ -24,7 +24,12 @@
 // until the deployment grants them.
 //
 // client.asWorker(tenant, scope) gives a caller for the queue: runQueue runs
-// queued stages within a deadline and countDue says how many are due.
+// queued stages within a deadline and countDue says how many are due. The
+// binding starts no worker of its own, so a consumer calls runQueue from its
+// own scheduler. A stage still running at the deadline gets the
+// `pipeline.queue_grace` setting (30 seconds) to finish, then is abandoned
+// and another worker finishes it once its lease ends. Set it to 0 for a call
+// that returns by its deadline.
 //
 // A request is the body the HTTP route takes, with the same snake_case keys,
 // and a result is the body it returns, so the conformance cases replay here
@@ -162,6 +167,14 @@ class Client {
   }
 }
 
+// The release, which the npm packages, the wheel, the server and the Rust
+// crate share.
+const version = native.version()
+
+// The oldest and newest gnomon.schema_version this release runs against, both
+// included. A database outside them fails each call with schema_version.
+const schemaVersions = Object.freeze(native.schemaVersions())
+
 module.exports = {
   Client,
   Caller,
@@ -169,4 +182,6 @@ module.exports = {
   OPERATIONS,
   errorCodes: native.errorCodes,
   operations: native.operations,
+  version,
+  schemaVersions,
 }

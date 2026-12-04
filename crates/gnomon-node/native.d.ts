@@ -67,3 +67,20 @@ export declare function errorCodes(): Array<string>
  * methods in `index.js` against the core's list.
  */
 export declare function operations(): Array<string>
+
+/**
+ * The oldest and newest `gnomon.schema_version` this build runs against.
+ * A database outside them fails each call with `schema_version`.
+ */
+export declare function schemaVersions(): SchemaVersions
+
+/** The range of `gnomon.schema_version` a build runs against. */
+export interface SchemaVersions {
+  /** The oldest version, included. */
+  oldest: number
+  /** The newest version, included. */
+  newest: number
+}
+
+/** The release this build belongs to, which the npm packages share (#69). */
+export declare function version(): string

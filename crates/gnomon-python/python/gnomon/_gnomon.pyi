@@ -3,7 +3,7 @@ from os import PathLike
 from typing import Any, Final, Literal, final
 from typing_extensions import disjoint_base
 
-__all__ = ["BackgroundOtherScopeError", "BackgroundUnreadableError", "Caller", "Client", "ConflictError", "DatabaseError", "EpisodeIdReusedError", "ForbiddenError", "GnomonError", "InvalidConnectionError", "InvalidEmbeddingDimensionError", "InvalidKindError", "InvalidRequestError", "InvalidWriteError", "KindConflictError", "RateLimitedError", "RolledBackError", "SchemaVersionError", "StageClaimLostError", "TenantMismatchError", "TenantRequiredError", "TooMuchBackgroundError", "UnauthenticatedError", "UnavailableError", "error_codes", "exception_classes", "operations"]
+__all__ = ["BackgroundOtherScopeError", "BackgroundUnreadableError", "Caller", "Client", "ConflictError", "DatabaseError", "EpisodeIdReusedError", "ForbiddenError", "GnomonError", "InvalidConnectionError", "InvalidEmbeddingDimensionError", "InvalidKindError", "InvalidRequestError", "InvalidWriteError", "KindConflictError", "RateLimitedError", "RolledBackError", "SchemaVersionError", "StageClaimLostError", "TenantMismatchError", "TenantRequiredError", "TooMuchBackgroundError", "UnauthenticatedError", "UnavailableError", "error_codes", "exception_classes", "operations", "schema_versions", "version"]
 
 class BackgroundOtherScopeError(GnomonError):
     """
@@ -165,6 +165,10 @@ class Caller:
         """
         Runs queued stages until the queue is empty, `deadline_ms` passes or
         `max_stages` have run. Call it on a caller from `Client.as_worker`.
+        A stage still running at the deadline gets the `pipeline.queue_grace`
+        setting (30 seconds) to finish, then is abandoned, and another worker
+        finishes it once its lease ends. Set it to 0 for a call that returns
+        by its deadline.
         """
     def run_queue_sync(self, /, *, tenant: str | None = None, deadline_ms: int | None = None, max_stages: int | None = None) -> dict[str, Any]:
         """
@@ -387,4 +391,15 @@ def operations() -> list[str]:
     """
     Every operation, which is also the name of its `Caller` method, so
     that a test can check that each has a method and a `_sync` twin.
+    """
+
+def schema_versions() -> tuple[int, int]:
+    """
+    The oldest and newest `gnomon.schema_version` this build runs
+    against, both included.
+    """
+
+def version() -> str:
+    """
+    The release this build belongs to, which the wheel shares (#69).
     """

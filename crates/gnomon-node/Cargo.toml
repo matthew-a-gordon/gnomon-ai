@@ -1,6 +1,6 @@
 [package]
 name = "gnomon-node"
-version = "0.0.0"
+version.workspace = true
 description = "The Node binding of gnomon: a napi-rs addon, shipped as prebuilt npm packages."
 edition.workspace = true
 rust-version.workspace = true
