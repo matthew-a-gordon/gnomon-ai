@@ -97,6 +97,10 @@ pub struct PipelineConfig {
     /// a current Edge `retracted_by_source`. A deployment with sources it does
     /// not trust sets it to false. It defaults to true.
     pub allow_source_retractions: bool,
+    /// How many changes to a Node's Versions or Edges a refresh waits for
+    /// before it regenerates the Node's Summary. A Node with no Summary gets
+    /// one at once. It defaults to 1.
+    pub summary_min_changes: usize,
 }
 
 impl Default for PipelineConfig {
@@ -105,6 +109,7 @@ impl Default for PipelineConfig {
             instructions: None,
             max_background_episodes: 5,
             allow_source_retractions: true,
+            summary_min_changes: 1,
         }
     }
 }
