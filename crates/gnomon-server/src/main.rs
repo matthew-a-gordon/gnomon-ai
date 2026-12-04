@@ -2,9 +2,14 @@
 //!
 //! ```text
 //! gnomon serve [--config <file>] [--no-api] [--no-mcp] [--no-worker]
+//! gnomon mcp [--config <file>]
 //! gnomon token mint-worker [--config <file>] --tenant <uuid> --scope <scope>
 //!     [--issuer <iss>] [--expires-in <seconds>]
 //! ```
+//!
+//! `gnomon mcp` serves MCP over standard input and output, for a client on
+//! the same machine, as the caller whose JWT is in `GNOMON_MCP_TOKEN`
+//! (ADR-0019). It runs no worker and listens on no port.
 //!
 //! The configuration is a TOML file with `GNOMON_*` variables laid over it,
 //! or the variables alone when no file is named (`gnomon::config`). The
@@ -26,9 +31,11 @@ use clap::{Parser, Subcommand};
 use gnomon::auth::{
     DEFAULT_WORKER_TOKEN_SECONDS, IssuerConfig, WorkerSigningKey, mint_worker_token,
 };
-use gnomon::config::{Config, DATABASE_URL_VARIABLE, WORKER_SIGNING_KEY_VARIABLE, process_env};
+use gnomon::config::{
+    Config, DATABASE_URL_VARIABLE, MCP_TOKEN_VARIABLE, WORKER_SIGNING_KEY_VARIABLE, process_env,
+};
 use gnomon::{Scope, TenantId};
-use gnomon_server::{App, Components, StartError, serve};
+use gnomon_server::{App, Components, StartError, serve, serve_stdio};
 
 #[derive(Parser)]
 #[command(
@@ -45,6 +52,9 @@ struct Cli {
 enum Command {
     /// Runs the HTTP API, MCP and the queue worker in one process.
     Serve(ServeArgs),
+    /// Serves MCP over standard input and output, as the caller whose JWT is
+    /// in GNOMON_MCP_TOKEN.
+    Mcp(McpArgs),
     /// Makes tokens.
     #[command(subcommand)]
     Token(TokenCommand),
@@ -76,6 +86,13 @@ struct MintWorkerArgs {
     /// How long the token is valid, in seconds, at most 3600.
     #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WORKER_TOKEN_SECONDS)]
     expires_in: u64,
+}
+
+#[derive(clap::Args)]
+struct McpArgs {
+    /// The configuration file, in TOML.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -122,6 +139,7 @@ fn main() -> ExitCode {
     };
     let result: Result<(), Box<dyn Error>> = match cli.command {
         Command::Serve(args) => runtime.block_on(run_serve(args)).map_err(Into::into),
+        Command::Mcp(args) => runtime.block_on(run_mcp(args)).map_err(Into::into),
         Command::Token(TokenCommand::MintWorker(args)) => mint_worker(args),
     };
     match result {
@@ -186,10 +204,25 @@ fn worker_issuer<'a>(
     }
 }
 
-async fn run_serve(args: ServeArgs) -> Result<(), StartError> {
-    let config = load_config(args.config.as_deref())?;
+/// The configuration in `file`, or in the environment alone, and the state
+/// it describes.
+async fn load(file: Option<&Path>) -> Result<(Config, Arc<App>), StartError> {
+    let config = load_config(file)?;
     let url = std::env::var(DATABASE_URL_VARIABLE).map_err(|_| StartError::NoDatabase)?;
     let app = Arc::new(App::from_config(&config, &url, |name| std::env::var(name).ok()).await?);
+    Ok((config, app))
+}
+
+/// `gnomon mcp`: the token comes from the environment, as the MCP
+/// specification has a stdio server take its credentials.
+async fn run_mcp(args: McpArgs) -> Result<(), StartError> {
+    let token = std::env::var(MCP_TOKEN_VARIABLE).map_err(|_| StartError::NoToken)?;
+    let (_, app) = load(args.config.as_deref()).await?;
+    serve_stdio(app, token).await
+}
+
+async fn run_serve(args: ServeArgs) -> Result<(), StartError> {
+    let (config, app) = load(args.config.as_deref()).await?;
     let components = Components {
         api: !args.no_api,
         mcp: !args.no_mcp,

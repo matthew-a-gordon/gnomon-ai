@@ -306,8 +306,8 @@ async fn the_worker_runs_the_stages_of_an_episode_that_did_not_wait() {
     let db = TestDb::migrated().await;
     let tenant = db.default_tenant().await.to_string();
     let scopes = WorkerConfig {
-        tenant: None,
         scopes: vec!["support".into()],
+        ..WorkerConfig::default()
     };
     let on = Running::start_with(&db.login_url(), Components::all(), scopes.clone()).await;
     let token = on.token(&tenant, &["support"]);

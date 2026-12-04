@@ -36,6 +36,14 @@ pub enum StartError {
         address: std::net::SocketAddr,
         source: std::io::Error,
     },
+    #[error("no token: set {}", gnomon::config::MCP_TOKEN_VARIABLE)]
+    NoToken,
+    /// `gnomon mcp` refused the token in the environment. The text names the
+    /// reason and no part of the token.
+    #[error("the token in {variable} is refused: {0}", variable = gnomon::config::MCP_TOKEN_VARIABLE)]
+    Token(gnomon::auth::AuthError),
+    #[error("MCP over standard input and output stopped: {0}")]
+    Stdio(String),
 }
 
 impl App {
