@@ -12,11 +12,13 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::properties::{self, Subject};
+use super::resolve::{self, ResolutionSettings, Resolved};
 use super::{GraphWrite, Ontology, Timing};
 use crate::model::{Call, ChatRequest, ModelError, Models};
 use crate::{
-    Caller, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId, Patch, ROOT_EDGE_KIND,
-    ROOT_NODE_KIND, StageError, StageOutcome, StageRecord, StageWrite, TenantId, ValidTime,
+    AsOf, Caller, DIFFERENT_FROM_KIND, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId,
+    Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND, StageError, StageOutcome, StageRecord, StageWrite,
+    TenantId, ValidTime, WriteStatus,
 };
 
 pub(super) struct Context<'a> {
@@ -24,6 +26,7 @@ pub(super) struct Context<'a> {
     pub ontology: &'a Ontology,
     pub instructions: Option<&'a str>,
     pub timing: &'a Timing,
+    pub resolution: &'a ResolutionSettings,
 }
 
 /// Why a stage did not commit.
@@ -116,11 +119,11 @@ struct EdgeReply {
     kind: String,
 }
 
-struct Mention {
-    name: String,
-    kind: String,
+pub(super) struct Mention {
+    pub name: String,
+    pub kind: String,
     /// The property values the Episode states for the Node.
-    values: Map<String, Value>,
+    pub values: Map<String, Value>,
 }
 
 struct ExtractedEdge {
@@ -155,19 +158,50 @@ pub(super) async fn run(
     let quoted = quote(&episode_row.content);
 
     let mentions = extract_mentions(&cx, &node_kinds, &quoted).await?;
+    let resolved = resolve::resolve(
+        &cx,
+        caller,
+        tenant,
+        &scope,
+        AsOf::current(episode_row.reference_time),
+        &mentions,
+        &quoted,
+    )
+    .await?;
     let edges = if mentions.len() >= 2 {
         extract_edges(&cx, &node_kinds, &edge_kinds, &mentions, &quoted).await?
     } else {
         Vec::new()
     };
     let mut mentions = mentions;
-    for (i, values) in extract_values(&cx, &node_kinds, &mentions, &quoted).await? {
+    for (i, values) in extract_values(
+        &cx,
+        caller,
+        tenant,
+        AsOf::current(episode_row.reference_time),
+        &node_kinds,
+        &mentions,
+        &resolved,
+        &quoted,
+    )
+    .await?
+    {
         mentions[i].values = values;
     }
 
     let mut rerun = 0;
     loop {
-        match write(caller, tenant, &scope, episode, claim, &mentions, &edges).await {
+        match write(
+            caller,
+            tenant,
+            &episode_row,
+            claim,
+            &mentions,
+            &resolved,
+            &edges,
+        )
+        .await
+        {
             Err(e) if e.is_conflict() && rerun < cx.timing.conflict_reruns => {
                 tokio::time::sleep(cx.timing.conflict_backoff * 2u32.pow(rerun)).await;
                 rerun += 1;
@@ -289,25 +323,50 @@ async fn extract_mentions(
         .collect())
 }
 
-/// The property values the Episode states for each mention, by index. Every
-/// mention is a new Node, so none holds a value yet.
+/// The property values the Episode states for each mention, by index.
+#[allow(clippy::too_many_arguments)]
 async fn extract_values(
     cx: &Context<'_>,
+    caller: &Caller<'_>,
+    tenant: TenantId,
+    as_of: AsOf,
     kinds: &[Described],
     mentions: &[Mention],
+    resolved: &[Resolved],
     quoted: &str,
 ) -> Result<BTreeMap<usize, Map<String, Value>>, Failure> {
+    // A Node that resolved to an existing one is sent with what it holds.
+    let existing: Vec<NodeId> = resolved
+        .iter()
+        .filter_map(|r| match r {
+            Resolved::Existing { node, .. } => Some(*node),
+            Resolved::New { .. } => None,
+        })
+        .collect();
+    let held = if existing.is_empty() {
+        Vec::new()
+    } else {
+        caller.read_nodes(tenant, &existing, as_of).await?
+    };
     let subjects: Vec<Subject> = mentions
         .iter()
+        .zip(resolved)
         .enumerate()
-        .map(|(index, m)| Subject {
+        .map(|(index, (m, r))| Subject {
             index,
             name: &m.name,
             kind: kinds
                 .iter()
                 .find(|k| k.kind.name == m.kind)
                 .expect("a mention has a listed Kind"),
-            current: Map::new(),
+            current: match r {
+                Resolved::Existing { node, .. } => held
+                    .iter()
+                    .find(|v| v.node == *node)
+                    .map(|v| v.values.clone())
+                    .unwrap_or_default(),
+                Resolved::New { .. } => Map::new(),
+            },
         })
         .collect();
     properties::extract(cx.models, cx.instructions, quoted, &subjects).await
@@ -450,32 +509,72 @@ async fn extract_edges(
 async fn write(
     caller: &Caller<'_>,
     tenant: TenantId,
-    scope: &crate::Scope,
-    episode: EpisodeId,
+    episode_row: &crate::Episode,
     claim: &StageRecord,
     mentions: &[Mention],
+    resolved: &[Resolved],
     edges: &[ExtractedEdge],
 ) -> Result<GraphWrite, Error> {
+    let episode = episode_row.id;
+    let scope = &episode_row.scope;
     let mut tx = caller.transaction(tenant).await?;
     let mut out = GraphWrite::default();
     let mut ids: Vec<NodeId> = Vec::new();
-    for m in mentions {
-        let mut values = m.values.clone();
-        values.insert("name".into(), Value::String(m.name.clone()));
-        let (id, outcome) = tx
-            .create_node(
-                &NewNode {
-                    tenant: Some(tenant),
-                    scope: scope.clone(),
-                    kind: m.kind.clone(),
-                },
-                &Patch::new(episode, ValidTime::UNKNOWN, values),
-            )
-            .await?;
-        ids.push(id);
-        out.nodes.push((id, outcome.status));
+    for (m, r) in mentions.iter().zip(resolved) {
+        match r {
+            Resolved::Existing { node, alias } => {
+                let mut status = match alias {
+                    Some(alias) => add_alias(&mut tx, *node, alias, episode_row).await?,
+                    None => WriteStatus::Unchanged,
+                };
+                if !m.values.is_empty() {
+                    let outcome = tx
+                        .write_node(
+                            *node,
+                            &Patch::new(episode, ValidTime::UNKNOWN, m.values.clone()),
+                        )
+                        .await?;
+                    if outcome.status == WriteStatus::Written {
+                        status = WriteStatus::Written;
+                    }
+                }
+                ids.push(*node);
+                out.nodes.push((*node, status));
+            }
+            Resolved::New { distinct_from } => {
+                let mut values = m.values.clone();
+                values.insert("name".into(), Value::String(m.name.clone()));
+                let (id, outcome) = tx
+                    .create_node(
+                        &NewNode {
+                            tenant: Some(tenant),
+                            scope: scope.clone(),
+                            kind: m.kind.clone(),
+                        },
+                        &Patch::new(episode, ValidTime::UNKNOWN, values),
+                    )
+                    .await?;
+                ids.push(id);
+                out.nodes.push((id, outcome.status));
+                for other in distinct_from {
+                    let (edge, outcome) = tx
+                        .create_edge(
+                            &NewEdge {
+                                tenant: Some(tenant),
+                                scope: scope.clone(),
+                                kind: DIFFERENT_FROM_KIND.to_owned(),
+                                source: id,
+                                target: *other,
+                            },
+                            &Patch::new(episode, ValidTime::UNKNOWN, Map::new()),
+                        )
+                        .await?;
+                    out.edges.push((edge, outcome.status));
+                }
+            }
+        }
     }
-    for e in edges {
+    for e in edges.iter().filter(|e| ids[e.source] != ids[e.target]) {
         let (id, outcome) = tx
             .create_edge(
                 &NewEdge {
@@ -494,4 +593,34 @@ async fn write(
         .await?;
     tx.commit().await?;
     Ok(out)
+}
+
+/// Adds `alias` to the Node's Aliases, keeping those it has. A Node that
+/// already holds the text as its name or an Alias is left as it is.
+async fn add_alias(
+    tx: &mut crate::Transaction,
+    node: NodeId,
+    alias: &str,
+    episode: &crate::Episode,
+) -> Result<WriteStatus, Error> {
+    let current = tx
+        .read_node(node, AsOf::current(episode.reference_time))
+        .await?;
+    let mut aliases: Vec<Value> = current
+        .as_ref()
+        .and_then(|v| v.values.get("aliases"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let name = current.as_ref().and_then(|v| v.values.get("name"));
+    if name.and_then(Value::as_str) == Some(alias) || aliases.iter().any(|a| a == alias) {
+        return Ok(WriteStatus::Unchanged);
+    }
+    aliases.push(Value::String(alias.to_owned()));
+    let mut values = Map::new();
+    values.insert("aliases".into(), Value::Array(aliases));
+    let outcome = tx
+        .write_node(node, &Patch::new(episode.id, ValidTime::UNKNOWN, values))
+        .await?;
+    Ok(outcome.status)
 }

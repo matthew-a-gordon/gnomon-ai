@@ -277,3 +277,41 @@ async fn a_repaired_reply_is_written() {
     assert!(result.is_complete(), "{:?}", result.stages);
     assert_eq!(values_of(&w, "Acme Trading").await["tier"], "silver");
 }
+
+#[tokio::test]
+async fn a_node_resolved_to_an_existing_one_is_sent_with_its_values() {
+    let w = world().await;
+    let model = answer(|r| match kind_of_call(r) {
+        "account" => json!({ "nodes": [{ "index": 0, "values": { "plan": "pro" } }] }),
+        _ => json!({ "nodes": [] }),
+    });
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    let mut later = request(&w);
+    later.reference_time = at(2024, 4, 1);
+    later.content = format!("{TEXT} Later.");
+    pipeline.add_episode(&w.caller(), later).await.unwrap();
+
+    let calls = model.property_calls();
+    let second = calls
+        .iter()
+        .filter(|r| kind_of_call(r) == "account")
+        .nth(1)
+        .unwrap();
+    assert!(second.messages[0].text.contains("\"plan\":\"pro\""));
+    let nodes: i64 =
+        w.db.admin()
+            .await
+            .query_one(
+                "select count(*) from gnomon.node where kind = 'account'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+    assert_eq!(nodes, 2, "the second Episode reused both accounts");
+}
