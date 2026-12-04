@@ -20,7 +20,7 @@ use std::sync::Arc;
 use gnomon::api::{self, ApiError, ErrorCode};
 use gnomon::config::{Config, ConfigError, process_env};
 use gnomon::pipeline::{Ontology, Pipeline};
-use gnomon::{ConnectOptions, Scope, Store, TenantId, Tls};
+use gnomon::{Scope, Store, TenantId, Tls};
 use napi::bindgen_prelude::block_on;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
@@ -29,10 +29,6 @@ use serde_json::{Map, Value, json};
 /// The variable that holds the connection string when `databaseUrl` is not
 /// given, as in the Python binding.
 const DATABASE_URL_VAR: &str = "GNOMON_DATABASE_URL";
-
-/// The bindings keep at most 2 connections by default (ADR-0016), so many
-/// concurrent function instances do not exhaust a pooler.
-const DEFAULT_MAX_CONNECTIONS: u32 = 2;
 
 /// Every stable error code, in declaration order, so that a test can check
 /// the `GnomonError` codes in `index.js` against the core's list.
@@ -57,8 +53,6 @@ fn invalid_arg(reason: impl ToString) -> Error<String> {
 pub struct ClientOptions {
     /// The connection string. Left out, it is `GNOMON_DATABASE_URL`.
     pub database_url: Option<String>,
-    /// The most connections the pool opens. Left out, it is 2.
-    pub max_connections: Option<u32>,
     /// `"verify"` (the default) checks the server's certificate against the
     /// platform's roots; `"unverified"` and `"plaintext"` are for tests.
     pub tls: Option<String>,
@@ -132,7 +126,6 @@ impl Client {
     ) -> std::result::Result<Client, Error<String>> {
         let options = options.unwrap_or(ClientOptions {
             database_url: None,
-            max_connections: None,
             tls: None,
         });
         let config = settings(config)?;
@@ -145,9 +138,12 @@ impl Client {
                 ))
             })?;
         let pipeline = pipeline(&config).map_err(invalid_arg)?;
-        let connect = ConnectOptions::default()
-            .tls(tls(options.tls.as_deref())?)
-            .max_connections(options.max_connections.unwrap_or(DEFAULT_MAX_CONNECTIONS) as usize);
+        // The pool comes from the `[pool]` section: at most 2 connections
+        // unless `pool.max` says otherwise (ADR-0016).
+        let connect = config
+            .pool
+            .binding_options()
+            .tls(tls(options.tls.as_deref())?);
         // `Store::connect` opens no connection: the pool is lazy.
         let store = block_on(Store::connect(&url, &connect))
             .map_err(|e| gnomon_error(&ApiError::Store(e)))?;

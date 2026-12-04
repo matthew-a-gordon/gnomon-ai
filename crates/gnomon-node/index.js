@@ -111,8 +111,10 @@ for (const [method, operation] of Object.entries(OPERATIONS)) {
 //
 // `config` is the path of a TOML file, an object, or null for the
 // environment alone; GNOMON_* variables are laid over it. `options` holds
-// `databaseUrl` (else GNOMON_DATABASE_URL), `maxConnections` (2) and `tls`
-// ("verify", "unverified" or "plaintext").
+// `databaseUrl` (else GNOMON_DATABASE_URL) and `tls`
+// ("verify", "unverified" or "plaintext"). The pool comes from the
+// configuration's [pool] section: at most 2 connections unless pool.max says
+// otherwise.
 class Client {
   constructor(config = null, options = {}) {
     try {

@@ -113,6 +113,13 @@ test('a misspelt setting is refused, from an object or a file', () => {
   }
 })
 
+test('the pool comes from the pool section', () => {
+  const options = { databaseUrl: 'postgres://nobody@127.0.0.1:1/none' }
+  new Client({ ...NO_MODEL, pool: { max: 1, connect_timeout: 1 } }, options)
+  assert.throws(() => new Client({ ...NO_MODEL, pool: { maxx: 1 } }, options), /maxx/)
+  assert.throws(() => new Client({ ...NO_MODEL, pool: { max: 0 } }, options))
+})
+
 test('without databaseUrl the connection string comes from GNOMON_DATABASE_URL', () => {
   const saved = process.env.GNOMON_DATABASE_URL
   delete process.env.GNOMON_DATABASE_URL

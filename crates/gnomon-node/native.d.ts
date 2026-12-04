@@ -49,8 +49,6 @@ export declare class Client {
 export interface ClientOptions {
   /** The connection string. Left out, it is `GNOMON_DATABASE_URL`. */
   databaseUrl?: string
-  /** The most connections the pool opens. Left out, it is 2. */
-  maxConnections?: number
   /**
    * `"verify"` (the default) checks the server's certificate against the
    * platform's roots; `"unverified"` and `"plaintext"` are for tests.
