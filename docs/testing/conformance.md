@@ -26,8 +26,10 @@ A case that asserts on the graph needs every surface to write the same graph, so
 model answers with the rules in `crates/gnomon-conformance/src/script.rs`: a name in square
 brackets in an Episode is a Node of the first Node Kind offered, the first Node gets an Edge to each
 of the others, each Edge Version gets the Sentence "The two are joined.", and each Node Summary and
-Community Summary is "Known from the Episodes.". Content with no brackets writes no Node. A runner in another language answers its fake chat endpoint with the same
-rules.
+Community Summary is "Known from the Episodes.". Content with no brackets writes no Node. A runner whose surface reaches its model over HTTP, such
+as a binding, uses `gnomon_conformance::endpoint::ScriptedEndpoint`: a fake chat endpoint with
+OpenAI's Chat Completions API that answers with the same rules. `endpoint.config()` is the model
+configuration that points both chat roles at it.
 
 ## Grants
 
@@ -75,6 +77,24 @@ form, on a fresh database. It also runs the binding's pytest suite. Both tests n
 they are ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds the wheel with
 `uvx maturin`, installs it with pytest in a throwaway environment, and runs them with
 `GNOMON_TEST_PYTHON` set to that interpreter. It takes the usual `GNOMON_TEST_CONTAINER_PREFIX`.
+
+## The Node runner
+
+`crates/gnomon-node/tests/conformance.js` is the Node runner (#52). It reads one case file, applies
+the same rules in JavaScript and calls the installed package's `Caller.call(operation, input)`, so it
+runs every operation in `cases/`. A queue operation (`run_queue`, `count_due`) runs on
+`client.asWorker(tenant, firstScope)` and every other on `client.asUser(claims)`. An `error`
+expectation is compared with the `GnomonError`'s `code`.
+
+`crates/gnomon/tests/conformance_node.rs` serves the scripted model with `ScriptedEndpoint`, and
+runs the runner once for each case on a fresh database with the case's `grants` applied. It also
+runs the binding's `node --test` suite (`crates/gnomon-node/tests/client.test.js`). Both tests need
+the package, so they are ignored in a plain `cargo nextest run`. `scripts/test-node.sh` builds the
+addon with the napi-rs CLI, packs the main package and this platform's package, installs both
+tarballs with `npm install --offline` into a throwaway directory, and runs the tests with
+`GNOMON_TEST_NODE_MODULES` set to its `node_modules`. It also fails when the checked-in
+`native.js` or `native.d.ts` differ from what napi-rs generates. It takes the usual
+`GNOMON_TEST_CONTAINER_PREFIX`.
 
 ## The HTTP runner
 
