@@ -63,6 +63,8 @@ impl ModelClient for Script {
             json!({ "mentions": list })
         } else if request.schema["properties"].get("judgements").is_some() {
             self.judgement.lock().unwrap().clone()
+        } else if request.schema["properties"].get("nodes").is_some() {
+            json!({ "nodes": [] })
         } else {
             // Every Node the Episode names is owned by the first account.
             json!({ "edges": [{

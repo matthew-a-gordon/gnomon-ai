@@ -17,6 +17,7 @@
 //! existing Node or a new one, extracts Edges and writes them.
 
 mod graph;
+mod properties;
 mod resolve;
 pub mod valid_time;
 
