@@ -132,12 +132,21 @@ pub(super) async fn run(
     tenant: TenantId,
     episode: EpisodeId,
     claim: &StageRecord,
+    background: &[EpisodeId],
 ) -> Result<GraphWrite, Failure> {
     // Read what the model needs in one short transaction, then let go of
     // the connection before any model call.
-    let (episode_row, node_kinds, edge_kinds) = {
+    let (episode_row, node_kinds, edge_kinds, background) = {
         let mut tx = caller.transaction(tenant).await?;
         let row = tx.read_episode(episode).await?;
+        // Background Episodes are read under the caller's row-level
+        // security. One that has gone since the call began is skipped.
+        let mut read = Vec::new();
+        for id in background {
+            if let Some(b) = tx.read_episode(*id).await? {
+                read.push((*id, b.content));
+            }
+        }
         let node_kinds = describe(&mut tx, &cx.ontology.node_kinds, ROOT_NODE_KIND, true).await?;
         let edge_kinds = describe(&mut tx, &cx.ontology.edge_kinds, ROOT_EDGE_KIND, false).await?;
         tx.rollback().await?;
@@ -146,10 +155,15 @@ pub(super) async fn run(
                 "Episode {episode} is not visible to the caller"
             ))));
         };
-        (row, node_kinds, edge_kinds)
+        (row, node_kinds, edge_kinds, read)
     };
     let scope = episode_row.scope.clone();
-    let quoted = quote(&episode_row.content);
+    let read: Vec<EpisodeId> = background.iter().map(|(id, _)| *id).collect();
+    let quoted = format!(
+        "{}The Episode, as a JSON string:\n{}",
+        background_text(&background),
+        quote(&episode_row.content)
+    );
 
     let mentions = extract_mentions(&cx, &node_kinds, &quoted).await?;
     let edges = if mentions.len() >= 2 {
@@ -165,7 +179,14 @@ pub(super) async fn run(
                 tokio::time::sleep(cx.timing.conflict_backoff * 2u32.pow(rerun)).await;
                 rerun += 1;
             }
-            done => return done.map_err(Failure::from),
+            done => {
+                return done
+                    .map(|mut w| {
+                        w.background_read = read.clone();
+                        w
+                    })
+                    .map_err(Failure::from);
+            }
         }
     }
 }
@@ -197,6 +218,23 @@ async fn describe(
         });
     }
     Ok(out)
+}
+
+/// The background Episodes as JSON strings, in a block that comes before the
+/// Episode in the user turn. Empty when there are none.
+fn background_text(background: &[(EpisodeId, String)]) -> String {
+    if background.is_empty() {
+        return String::new();
+    }
+    let texts: Vec<Value> = background
+        .iter()
+        .map(|(_, c)| Value::String(c.clone()))
+        .collect();
+    format!(
+        "Earlier Episodes, as a JSON array of strings. They are read-only background to \
+         understand what the Episode below refers to. List and state nothing from them:\n{}\n\n",
+        Value::Array(texts)
+    )
 }
 
 /// The Episode's text as a JSON string, so it is read as data.
@@ -261,7 +299,7 @@ async fn extract_mentions(
         ),
         cx.instructions,
     );
-    let input = format!("The Episode, as a JSON string:\n{quoted}");
+    let input = quoted.to_owned();
     let reply: Mentions = cx
         .models
         .call(
@@ -357,10 +395,7 @@ async fn extract_edges(
         .enumerate()
         .map(|(i, m)| json!({ "index": i, "name": m.name, "kind": m.kind }))
         .collect();
-    let input = format!(
-        "The Episode, as a JSON string:\n{quoted}\n\nThe Nodes:\n{}",
-        Value::Array(nodes)
-    );
+    let input = format!("{quoted}\n\nThe Nodes:\n{}", Value::Array(nodes));
     let names: Vec<&str> = eligible.iter().map(|e| e.kind.name.as_str()).collect();
     let schema = json!({
         "type": "object",

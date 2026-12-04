@@ -161,6 +161,7 @@ async fn a_new_episode_becomes_nodes_an_edge_and_a_result_that_lists_them() {
     let pipeline = Pipeline::new(model.models(), ontology())
         .with_config(&PipelineConfig {
             instructions: Some("Prefer legal names.".into()),
+            ..PipelineConfig::default()
         })
         .with_timing(fast());
 
@@ -624,6 +625,118 @@ async fn a_transaction_that_keeps_conflicting_fails_the_stage_and_stores_no_outp
     assert_eq!(error.code, "store.conflict");
     assert_eq!(count(&w, "node").await, 0);
     assert_eq!(model.requests().len(), 2);
+}
+
+const BACKGROUND: &str = "Jo opened the account for her company last week.";
+
+#[tokio::test]
+async fn background_episodes_are_shown_to_the_model_and_cited_by_nothing_the_call_writes() {
+    let w = world().await;
+    let a = w.episode_saying(at(2024, 2, 1), None, BACKGROUND).await;
+    let b = w
+        .episode_saying(at(2024, 2, 2), None, "She runs Acme.")
+        .await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_config(&PipelineConfig {
+            instructions: Some("Prefer legal names.".into()),
+            ..PipelineConfig::default()
+        })
+        .with_timing(fast());
+    let mut r = request(&w);
+    r.background = vec![a, b];
+
+    let result = pipeline.add_episode(&w.caller(), r).await.unwrap();
+
+    let StageReport::Written(write) = graph(&result) else {
+        panic!("{result:?}")
+    };
+    // The call records which background Episodes it read.
+    assert_eq!(write.background_read, vec![a, b]);
+    // Both model steps see them, after the instructions and apart from the
+    // Episode, as quoted data.
+    for request in model.requests() {
+        let text = &request.messages[0].text;
+        assert!(request.instructions.ends_with("Prefer legal names."));
+        assert!(!request.instructions.contains("opened the account"));
+        assert!(text.contains(BACKGROUND), "{text}");
+        assert!(text.contains("She runs Acme."));
+        assert!(text.find("opened the account").unwrap() < text.find("owns Acme Ltd").unwrap());
+    }
+    // Nothing the call wrote refers to a background Episode.
+    let admin = w.db.admin().await;
+    let tables = support::erasure::tables_with_an_episode_reference(&admin).await;
+    let rows = support::erasure::rows_of(&admin, &tables).await;
+    assert!(
+        rows.iter()
+            .any(|r| r.contains(&result.episode.0.to_string()))
+    );
+    for id in [a, b] {
+        assert!(
+            !rows.iter().any(|r| r.contains(&id.0.to_string())),
+            "a row refers to {id:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_without_background_shows_the_model_none() {
+    let w = world().await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+    let StageReport::Written(write) = graph(&result) else {
+        panic!("{result:?}")
+    };
+    assert!(write.background_read.is_empty());
+    assert!(!model.requests()[0].messages[0].text.contains("background"));
+}
+
+#[tokio::test]
+async fn a_background_id_the_caller_cannot_read_fails_the_call_before_anything_is_stored() {
+    let w = world().await;
+    let hidden = w
+        .episode_in("billing", at(2024, 1, 1), "a hidden Episode")
+        .await;
+    let missing = EpisodeId(uuid::Uuid::now_v7_for_test());
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    for bad in [hidden, missing] {
+        let mut r = request(&w);
+        r.background = vec![bad];
+        let err = pipeline.add_episode(&w.caller(), r).await.unwrap_err();
+        assert!(
+            matches!(err, PipelineError::BackgroundUnreadable(id) if id == bad),
+            "{err:?}"
+        );
+    }
+    assert!(model.requests().is_empty());
+    assert_eq!(count(&w, "stage_record").await, 0);
+}
+
+#[tokio::test]
+async fn more_background_episodes_than_configured_fail_the_call() {
+    let w = world().await;
+    let a = w.episode_saying(at(2024, 2, 1), None, "one").await;
+    let b = w.episode_saying(at(2024, 2, 2), None, "two").await;
+    let pipeline = Pipeline::new(Script::steady().models(), ontology())
+        .with_config(&PipelineConfig {
+            max_background_episodes: 1,
+            ..PipelineConfig::default()
+        })
+        .with_timing(fast());
+    let mut r = request(&w);
+    r.background = vec![a];
+    pipeline.add_episode(&w.caller(), r.clone()).await.unwrap();
+    r.background = vec![a, b];
+    let err = pipeline.add_episode(&w.caller(), r).await.unwrap_err();
+    assert!(
+        matches!(err, PipelineError::TooMuchBackground { limit: 1, given: 2 }),
+        "{err:?}"
+    );
 }
 
 /// The suites' UUID v7 for an Episode ID, from the database's clock order

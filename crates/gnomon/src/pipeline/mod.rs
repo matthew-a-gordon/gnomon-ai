@@ -113,6 +113,7 @@ pub struct Pipeline {
     models: Models,
     ontology: Ontology,
     instructions: Option<String>,
+    max_background: usize,
     timing: Timing,
 }
 
@@ -130,6 +131,10 @@ pub struct AddEpisode {
     /// `false` stores the Episode and returns its ID without running the
     /// stages.
     pub wait: bool,
+    /// Earlier Episodes the model reads as background, to understand "she"
+    /// and "the project". They are read-only: nothing the call writes cites
+    /// them. At most [`PipelineConfig::max_background_episodes`].
+    pub background: Vec<EpisodeId>,
 }
 
 impl AddEpisode {
@@ -143,6 +148,7 @@ impl AddEpisode {
             reference_time,
             authority: None,
             wait: true,
+            background: Vec::new(),
         }
     }
 }
@@ -152,6 +158,8 @@ impl AddEpisode {
 pub struct GraphWrite {
     pub nodes: Vec<(NodeId, WriteStatus)>,
     pub edges: Vec<(EdgeId, WriteStatus)>,
+    /// The background Episodes the model read, in the order given.
+    pub background_read: Vec<EpisodeId>,
 }
 
 /// How one stage stands after the call.
@@ -202,6 +210,11 @@ pub enum PipelineError {
     /// Authority. An Episode is immutable.
     #[error("Episode {0} exists with different content, Scope, Reference time or Authority")]
     EpisodeMismatch(EpisodeId),
+    /// A background Episode does not exist, or the caller cannot read it.
+    #[error("background Episode {0} is not readable by the caller")]
+    BackgroundUnreadable(EpisodeId),
+    #[error("{given} background Episodes given, and at most {limit} are allowed")]
+    TooMuchBackground { limit: usize, given: usize },
 }
 
 impl Pipeline {
@@ -210,6 +223,7 @@ impl Pipeline {
             models,
             ontology,
             instructions: None,
+            max_background: PipelineConfig::default().max_background_episodes,
             timing: Timing::default(),
         }
     }
@@ -217,6 +231,7 @@ impl Pipeline {
     /// Appends the deployment's `instructions` to each stage's prompt.
     pub fn with_config(mut self, config: &PipelineConfig) -> Pipeline {
         self.instructions = config.instructions.clone();
+        self.max_background = config.max_background_episodes;
         self
     }
 
@@ -237,10 +252,14 @@ impl Pipeline {
         caller: &Caller<'_>,
         request: AddEpisode,
     ) -> Result<AddEpisodeResult, PipelineError> {
+        let mut request = request;
+        request.background = self.check_background(caller, &request).await?;
         let (episode, tenant) = store_episode(caller, &request).await?;
         let mut wrote = None;
         if request.wait {
-            wrote = self.run_stages(caller, tenant, episode).await?;
+            wrote = self
+                .run_stages(caller, tenant, episode, &request.background)
+                .await?;
         }
         let records = caller.stage_records(tenant, episode).await?;
         let stages = STAGES
@@ -253,6 +272,39 @@ impl Pipeline {
         Ok(AddEpisodeResult { episode, stages })
     }
 
+    /// The background IDs without repeats, once the call is known to be
+    /// within the limit and every Episode is readable by the caller.
+    async fn check_background(
+        &self,
+        caller: &Caller<'_>,
+        request: &AddEpisode,
+    ) -> Result<Vec<EpisodeId>, PipelineError> {
+        let mut ids = Vec::new();
+        for id in &request.background {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        if ids.len() > self.max_background {
+            return Err(PipelineError::TooMuchBackground {
+                limit: self.max_background,
+                given: ids.len(),
+            });
+        }
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+        let mut tx = caller.transaction(request.tenant).await?;
+        for id in &ids {
+            if tx.read_episode(*id).await?.is_none() {
+                let _ = tx.rollback().await;
+                return Err(PipelineError::BackgroundUnreadable(*id));
+            }
+        }
+        tx.rollback().await?;
+        Ok(ids)
+    }
+
     /// Runs due stages of the Episode until each is committed, failed, or
     /// held by another call that has finished with it.
     async fn run_stages(
@@ -260,6 +312,7 @@ impl Pipeline {
         caller: &Caller<'_>,
         tenant: TenantId,
         episode: EpisodeId,
+        background: &[EpisodeId],
     ) -> Result<Option<GraphWrite>, PipelineError> {
         let mut wrote = None;
         loop {
@@ -278,7 +331,7 @@ impl Pipeline {
             };
             let run = tokio::time::timeout(
                 self.timing.stage_deadline,
-                self.run_stage(caller, tenant, episode, &claim),
+                self.run_stage(caller, tenant, episode, &claim, background),
             )
             .await;
             let failure = match run {
@@ -317,6 +370,7 @@ impl Pipeline {
         tenant: TenantId,
         episode: EpisodeId,
         claim: &StageRecord,
+        background: &[EpisodeId],
     ) -> Result<GraphWrite, graph::Failure> {
         match claim.stage.as_str() {
             GRAPH_STAGE => {
@@ -331,6 +385,7 @@ impl Pipeline {
                     tenant,
                     episode,
                     claim,
+                    background,
                 )
                 .await
             }
