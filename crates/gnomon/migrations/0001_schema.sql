@@ -1422,6 +1422,44 @@ create index search_token_text on gnomon.search_token (tenant_id, text_id, scope
 
 alter table gnomon.search_token enable row level security;
 
+-- A gap whose last attempt failed for a reason a retry cannot change, such as
+-- a model's refusal (#39). The gap listing skips it until the record is
+-- reset. A record names one gap: an Edge Version without a Sentence, a Node
+-- without a Summary, a Community that lost its replacement, or the hash of a
+-- text without an embedding. It holds the name of the error and no text a
+-- model or an Episode wrote. The rows of a Version, a Node and a Community
+-- go with them. A record of a text goes when the last text of the Scope with
+-- that hash does, in the transaction that deletes it (0004).
+create table gnomon.gap_failure (
+  tenant_id uuid not null,
+  scope text not null,
+  version_id uuid,
+  node_id uuid,
+  community_id uuid,
+  text_hash text check (text_hash ~ '^[0-9a-f]{64}$'),
+  error_code text not null
+    constraint gap_failure_error_code_shape check (error_code ~ '^[a-z][a-z0-9_.]{0,62}$'),
+  recorded_at timestamptz not null default pg_catalog.now(),
+  constraint gap_failure_one_gap check (num_nonnulls(version_id, node_id, community_id, text_hash) = 1),
+  foreign key (tenant_id, scope, version_id)
+    references gnomon.version (tenant_id, scope, id) on delete cascade,
+  foreign key (tenant_id, scope, node_id)
+    references gnomon.node (tenant_id, scope, id) on delete cascade,
+  foreign key (tenant_id, scope, community_id)
+    references gnomon.community (tenant_id, scope, id) on delete cascade
+);
+
+create unique index gap_failure_version on gnomon.gap_failure (tenant_id, scope, version_id)
+  where version_id is not null;
+create unique index gap_failure_node on gnomon.gap_failure (tenant_id, scope, node_id)
+  where node_id is not null;
+create unique index gap_failure_community on gnomon.gap_failure (tenant_id, scope, community_id)
+  where community_id is not null;
+create unique index gap_failure_text on gnomon.gap_failure (tenant_id, scope, text_hash)
+  where text_hash is not null;
+
+alter table gnomon.gap_failure enable row level security;
+
 -- The Tenant and Scope policies of the graph tables (ADR-0005, ADR-0009).
 --
 --   <table>_tenant_scope   callers, and `gnomon_writer` on the tables it
@@ -1507,7 +1545,8 @@ begin
          'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select'),
       ('community_member',     true,  true,  null, null, true,  null),
       ('community_citation',   true,  true,  null, null, true,  null),
-      ('node_name',            true,  false, 'true', 'true', false, 'all')
+      ('node_name',            true,  false, 'true', 'true', false, 'all'),
+      ('gap_failure',          true,  true,  'true', 'true', false, null)
     ) x(name, reads, inserts, update_using, update_check, deletes, definer)
   loop
     execute format(
@@ -1549,6 +1588,13 @@ begin
   end loop;
 end
 $$;
+
+-- A gap failure is reset by the caller who may write its Scope, so the writer
+-- deletes it by Scope alone, not only when its own transaction wrote it.
+create policy gap_failure_writer_delete on gnomon.gap_failure for delete to gnomon_writer
+  using (tenant_id = (select gnomon.tenant_id())
+         and scope = any ((select gnomon.allowed_scopes())::text[])
+         and scope = any ((select gnomon.writable_scopes())::text[]));
 
 -- The runner's own search path again (see pgvector's names above).
 do $$

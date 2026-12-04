@@ -54,7 +54,7 @@ pub use edge::{
     Direction, EdgeId, EdgeVersion, EpisodeErasure, GraphErasure, NewEdge, ScopeEdge, Step,
     Traversal,
 };
-pub use gap::{Gap, GapCursor, GapPage};
+pub use gap::{Gap, GapCursor, GapFailure, GapKey, GapPage};
 pub use kind::{
     DIFFERENT_FROM_KIND, Kind, KindOf, MergeRule, NewKind, ROOT_EDGE_KIND, ROOT_NODE_KIND,
     SAME_AS_KIND,

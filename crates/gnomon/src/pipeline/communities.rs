@@ -351,9 +351,30 @@ impl Pipeline {
         scope: &Scope,
         as_of_valid: Timestamp,
     ) -> Result<CommunityRefresh, Error> {
+        self.refresh_communities_with(
+            caller,
+            tenant,
+            scope,
+            as_of_valid,
+            self.community_min_changes,
+        )
+        .await
+    }
+
+    /// [`refresh_communities`](Self::refresh_communities) with its own
+    /// minimum number of changes, which `maintain` sets to 1 (ADR-0025).
+    pub(super) async fn refresh_communities_with(
+        &self,
+        caller: &Caller<'_>,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        as_of_valid: Timestamp,
+        minimum: usize,
+    ) -> Result<CommunityRefresh, Error> {
+        let minimum = minimum.max(1);
         let mut tx = caller.transaction(tenant).await?;
         let tenant = tx.tenant();
-        let planned = self.plan(&mut tx, scope, as_of_valid).await;
+        let planned = self.plan(&mut tx, scope, as_of_valid, minimum).await;
         let closed = tx.rollback().await;
         let plan = planned?;
         closed?;
@@ -363,7 +384,16 @@ impl Pipeline {
         let mut reports: Vec<CommunityReport> = Vec::new();
         for group in &plan.groups {
             let settled = self
-                .settle(caller, tenant, scope, as_of_valid, &metered, &plan, group)
+                .settle(
+                    caller,
+                    tenant,
+                    scope,
+                    as_of_valid,
+                    &metered,
+                    &plan,
+                    group,
+                    minimum,
+                )
                 .await?;
             out.ended.extend(settled.ended);
             for (n, outcome) in settled.outcomes {
@@ -386,6 +416,7 @@ impl Pipeline {
         tx: &mut Transaction,
         scope: &Scope,
         as_of_valid: Timestamp,
+        minimum: usize,
     ) -> Result<Plan, Error> {
         let now = Snapshot::read(tx, scope, AsOf::current(as_of_valid)).await?;
         let graph = build_graph(&now.edges);
@@ -422,7 +453,6 @@ impl Pipeline {
         let mut groups = link(&parts, &matched, &stored_members);
         let mut then: HashMap<Timestamp, Snapshot> = HashMap::new();
         let mut episodes = EpisodeScopes::default();
-        let minimum = self.community_min_changes.max(1);
         let mut decisions: Vec<Option<Decision>> = parts.iter().map(|_| None).collect();
         for group in &mut groups {
             let mut changes: Vec<(usize, usize)> = Vec::new();
@@ -495,6 +525,7 @@ impl Pipeline {
         models: &Metered<'_>,
         plan: &Plan,
         group: &Group,
+        minimum: usize,
     ) -> Result<Settled, Error> {
         let all = |outcome: CommunityOutcome| -> Vec<(usize, CommunityOutcome)> {
             group.news.iter().map(|&n| (n, outcome.clone())).collect()
@@ -574,7 +605,6 @@ impl Pipeline {
         let mut ids = written.into_iter();
         let mut outcomes = Vec::new();
         for &n in &group.news {
-            let minimum = self.community_min_changes.max(1);
             outcomes.push((
                 n,
                 match &candidates[n].decision {

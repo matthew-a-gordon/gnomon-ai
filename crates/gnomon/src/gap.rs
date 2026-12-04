@@ -17,6 +17,8 @@
 
 use uuid::Uuid;
 
+use jiff::Timestamp;
+
 use crate::{CommunityId, EdgeId, NodeId, VersionId};
 
 /// One thing `maintain` repairs in a Scope.
@@ -59,6 +61,43 @@ impl Gap {
             Gap::Community { community } => Key::Id("community", community.0),
         })
     }
+}
+
+/// The name of one gap, with no more than it takes to find it again: what a
+/// failure record is keyed by (#39).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GapKey {
+    /// The Edge Version that has no Sentence.
+    Sentence(VersionId),
+    /// The hash of the text that has no embedding.
+    Embedding(String),
+    /// The Node that has no current Summary.
+    Summary(NodeId),
+    /// The closed Community that lost its replacement.
+    Community(CommunityId),
+}
+
+impl Gap {
+    /// The key a failure record of this gap is stored under.
+    pub fn key(&self) -> GapKey {
+        match self {
+            Gap::Sentence { version, .. } => GapKey::Sentence(*version),
+            Gap::Embedding { text_hash, .. } => GapKey::Embedding(text_hash.clone()),
+            Gap::Summary { node } => GapKey::Summary(*node),
+            Gap::Community { community } => GapKey::Community(*community),
+        }
+    }
+}
+
+/// A gap whose last attempt failed for a reason a retry cannot change, such
+/// as a refusal by the model. The gap listing skips it until the record is
+/// reset (#39). It holds the name of the error and no text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GapFailure {
+    pub key: GapKey,
+    /// A stable name such as `model.refused`.
+    pub error_code: String,
+    pub recorded_at: Timestamp,
 }
 
 /// The page token of the gap listing: the key of a gap, after which the

@@ -47,7 +47,7 @@ use crate::{
 const MAX_SENTENCES: usize = 50;
 
 /// The most Nodes one refresh takes from the gap listing.
-const MAX_GAP_NODES: usize = 200;
+pub(super) const MAX_GAP_NODES: usize = 200;
 
 /// How many gaps one page of the listing holds.
 const PAGE: i32 = 200;
@@ -105,6 +105,28 @@ impl Pipeline {
         candidates: &[NodeId],
         as_of_valid: Timestamp,
     ) -> Result<SummaryRefresh, Error> {
+        self.refresh_summaries_with(
+            caller,
+            tenant,
+            scope,
+            candidates,
+            as_of_valid,
+            self.summary_min_changes,
+        )
+        .await
+    }
+
+    /// [`refresh_summaries`](Self::refresh_summaries) with its own minimum
+    /// number of changes, which `maintain` sets to 1 (ADR-0025).
+    pub(super) async fn refresh_summaries_with(
+        &self,
+        caller: &Caller<'_>,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        candidates: &[NodeId],
+        as_of_valid: Timestamp,
+        minimum: usize,
+    ) -> Result<SummaryRefresh, Error> {
         let probe = caller.transaction(tenant).await?;
         let tenant = probe.tenant();
         probe.rollback().await?;
@@ -118,7 +140,7 @@ impl Pipeline {
         let mut out = SummaryRefresh::default();
         for node in nodes {
             let outcome = self
-                .refresh_node(&metered, caller, tenant, scope, node, as_of_valid)
+                .refresh_node(&metered, caller, tenant, scope, node, as_of_valid, minimum)
                 .await?;
             out.nodes.push((node, outcome));
         }
@@ -126,6 +148,7 @@ impl Pipeline {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn refresh_node(
         &self,
         models: &Metered<'_>,
@@ -134,23 +157,12 @@ impl Pipeline {
         scope: &Scope,
         node: NodeId,
         as_of_valid: Timestamp,
+        minimum: usize,
     ) -> Result<SummaryOutcome, Error> {
-        let input = match gather(
-            caller,
-            tenant,
-            scope,
-            node,
-            as_of_valid,
-            self.summary_min_changes,
-        )
-        .await?
-        {
+        let input = match gather(caller, tenant, scope, node, as_of_valid, minimum).await? {
             Gathered::Fresh => return Ok(SummaryOutcome::Fresh),
             Gathered::Deferred { changes } => {
-                return Ok(SummaryOutcome::Deferred {
-                    changes,
-                    minimum: self.summary_min_changes,
-                });
+                return Ok(SummaryOutcome::Deferred { changes, minimum });
             }
             Gathered::Missing => return Ok(SummaryOutcome::Missing),
             Gathered::SentencesPending => return Ok(SummaryOutcome::SentencesPending),
@@ -236,7 +248,7 @@ enum Gathered {
 }
 
 /// The Nodes of `scope` with no current Summary.
-async fn gap_nodes(
+pub(super) async fn gap_nodes(
     caller: &Caller<'_>,
     tenant: TenantId,
     scope: &Scope,
