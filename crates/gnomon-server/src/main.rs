@@ -6,7 +6,7 @@
 //! gnomon kinds export [--config <file>] [--tenant <uuid>] [--format json-schema]
 //!     [--out <dir>]
 //! gnomon token mint-worker [--config <file>] --tenant <uuid> --scope <scope>
-//!     [--issuer <iss>] [--expires-in <seconds>]
+//!     [--issuer <iss>] [--kid <kid>] [--expires-in <seconds>]
 //! ```
 //!
 //! `gnomon mcp` serves MCP over standard input and output, for a client on
@@ -137,6 +137,10 @@ struct MintWorkerArgs {
     /// one.
     #[arg(long, value_name = "ISS")]
     issuer: Option<String>,
+    /// The `kid` of the issuer's key that the signing key belongs to, when
+    /// the issuer lists more than one, as during a key rotation.
+    #[arg(long, value_name = "KID")]
+    kid: Option<String>,
     /// How long the token is valid, in seconds, at most 3600.
     #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WORKER_TOKEN_SECONDS)]
     expires_in: u64,
@@ -214,6 +218,7 @@ fn mint_worker(args: MintWorkerArgs) -> Result<(), Box<dyn Error>> {
     let token = mint_worker_token(
         issuer,
         &key,
+        args.kid.as_deref(),
         TenantId(args.tenant),
         &Scope::new(args.scope),
         Duration::from_secs(args.expires_in),

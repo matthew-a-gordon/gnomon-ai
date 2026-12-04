@@ -23,3 +23,8 @@ A worker token is a token from one more issuer entry, with its own key that no u
 - Rotating a key is a JWKS change for asymmetric issuers, and a configuration change for an HS256 issuer.
 - Whether a Supabase project can sign with EdDSA, and whether Supabase Auth checks `aud` and `iss` on incoming tokens, are not confirmed. A deployment on another host needs only a JWKS URL.
 - The conformance suite covers an expired token, a wrong audience, `alg: none`, a user token on a queue route, a worker token on a user route, a mismatched Tenant and a key rotation.
+
+## Amendment: a worker issuer lists its keys by `kid` (#49)
+
+- A worker issuer's key source is `public_keys`, a list of public keys each under a `kid`, and a worker token names its key by `kid`. A token with no `kid`, or one the list does not hold, is refused, and so is a token whose `alg` is not that of the key its `kid` names.
+- Rotating a worker key is a configuration change: list the new key beside the old, restart, mint with the new one (`gnomon token mint-worker --kid`), and remove the old one once the last token it signed has expired, at most an hour later. `mint-worker` checks the token it signs against the listed public key, so a signing key that does not match its `kid` fails at once.

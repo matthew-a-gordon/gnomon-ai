@@ -113,7 +113,9 @@ fn a_worker_issuer_that_breaks_a_rule_is_refused() {
     // `typ` is compared without regard to case.
     user_with_worker_typ["typ"] = json!("Gnomon-Worker+JWT");
     let mut user_with_public_key = user.clone();
-    user_with_public_key["public_key"] = json!(key.public_pem);
+    user_with_public_key["public_keys"] = json!([key.listed()]);
+    let other = WorkerKey::eddsa().with_kid("worker-2");
+    let p256 = WorkerKey::es256().with_kid("worker-2");
     let refused: Vec<(&str, Result<Config, _>)> = vec![
         (
             "a JWKS",
@@ -126,25 +128,62 @@ fn a_worker_issuer_that_breaks_a_rule_is_refused() {
         (
             "no public key",
             changed(&|v| {
-                v.as_object_mut().unwrap().remove("public_key");
+                v.as_object_mut().unwrap().remove("public_keys");
+            }),
+        ),
+        (
+            "an empty list of public keys",
+            changed(&|v| v["public_keys"] = json!([])),
+        ),
+        (
+            "the old single `public_key`",
+            changed(&|v| {
+                v.as_object_mut().unwrap().remove("public_keys");
+                v["public_key"] = json!(key.public_pem);
             }),
         ),
         (
             "a public key that is not PEM",
-            changed(&|v| v["public_key"] = json!("MCowBQYDK2VwAyEA")),
+            changed(&|v| v["public_keys"][0]["pem"] = json!("MCowBQYDK2VwAyEA")),
         ),
         (
             "a private key where the public key goes",
-            changed(&|v| v["public_key"] = json!(key.private_pem)),
+            changed(&|v| v["public_keys"][0]["pem"] = json!(key.private_pem)),
         ),
-        ("a P-384 key", changed(&|v| v["public_key"] = json!(p384))),
+        (
+            "a P-384 key",
+            changed(&|v| v["public_keys"][0]["pem"] = json!(p384)),
+        ),
+        (
+            "a key with no kid",
+            changed(&|v| {
+                v["public_keys"][0].as_object_mut().unwrap().remove("kid");
+            }),
+        ),
+        (
+            "a key with an empty kid",
+            changed(&|v| v["public_keys"][0]["kid"] = json!("")),
+        ),
+        (
+            "two keys under one kid",
+            read(json!([
+                user.clone(),
+                WorkerKey::entry_for(&[&key, &other.with_kid(&key.kid)])
+            ])),
+        ),
         (
             "an algorithm that is not its key's",
             changed(&|v| v["algorithms"] = json!(["ES256"])),
         ),
         (
-            "a second algorithm",
+            "an algorithm no key uses",
             changed(&|v| v["algorithms"] = json!(["EdDSA", "ES256"])),
+        ),
+        (
+            "a key whose algorithm the issuer does not allow",
+            changed(&|v| {
+                v["public_keys"] = json!([key.listed(), p256.listed()]);
+            }),
         ),
         ("no audience", changed(&|v| v["audiences"] = json!([]))),
         (
@@ -196,18 +235,114 @@ fn a_worker_issuer_is_read_from_toml_with_its_key_inline() {
             [[issuers]]
             iss = "{WORKER_ISS}"
             worker = true
-            public_key = """
-            {}"""
             audiences = ["{WORKER_AUDIENCE}"]
             algorithms = ["EdDSA"]
             typ = "{WORKER_TYP}"
+
+            [[issuers.public_keys]]
+            kid = "2026-11"
+            pem = """
+            {}"""
+
+            [[issuers.public_keys]]
+            kid = "2026-12"
+            pem = """
+            {}"""
             "#,
-            key.public_pem
+            key.public_pem,
+            WorkerKey::eddsa().public_pem,
         ),
         [],
     )
     .unwrap();
     assert!(config.issuers[0].worker);
+    let kids: Vec<&str> = config.issuers[0]
+        .public_keys
+        .iter()
+        .map(|k| k.kid.as_str())
+        .collect();
+    assert_eq!(kids, ["2026-11", "2026-12"]);
+}
+
+/// A key rotation (story 70): the deployment lists the new key beside the
+/// old, mints with the new, and drops the old once the last token it signed
+/// has expired. While both are listed both verify, and once the old is
+/// dropped its tokens are refused. A token is matched to a key by its
+/// `kid` alone, so a `kid` the issuer does not list, or none, is refused.
+#[tokio::test]
+async fn a_worker_issuer_rotates_its_keys_by_kid() {
+    let old = WorkerKey::eddsa().with_kid("2026-11");
+    let new = WorkerKey::eddsa().with_kid("2026-12");
+    let claims = worker_claims(TENANT, "support");
+    let by_old = old.sign_with(&old.header(), &claims);
+    let by_new = new.sign_with(&new.header(), &claims);
+
+    let both = verifier(json!([WorkerKey::entry_for(&[&old, &new])]));
+    for (what, token) in [("old", &by_old), ("new", &by_new)] {
+        both.verify(token, Route::Queue)
+            .await
+            .unwrap_or_else(|e| panic!("the {what} key: {e:?}"));
+    }
+
+    let rotated = verifier(json!([new.entry()]));
+    rotated.verify(&by_new, Route::Queue).await.unwrap();
+    assert_eq!(
+        rotated.verify(&by_old, Route::Queue).await.unwrap_err(),
+        AuthError::UnknownKey,
+        "a dropped key"
+    );
+
+    let mut unknown = new.header();
+    unknown.kid = Some("2027-01".into());
+    let mut none = new.header();
+    none.kid = None;
+    // The new key's `kid` on a token the old key signed: the `kid` picks
+    // the key, and the signature is checked under it.
+    let mut borrowed = old.header();
+    borrowed.kid = Some(new.kid.clone());
+    let refusals = [
+        (
+            "an unknown kid",
+            new.sign_with(&unknown, &claims),
+            AuthError::UnknownKey,
+        ),
+        (
+            "no kid",
+            new.sign_with(&none, &claims),
+            AuthError::UnknownKey,
+        ),
+        (
+            "another key's signature under the new kid",
+            old.sign_with(&borrowed, &claims),
+            AuthError::Signature,
+        ),
+    ];
+    for (what, token, reason) in refusals {
+        assert_eq!(
+            both.verify(&token, Route::Queue).await.unwrap_err(),
+            reason,
+            "{what}"
+        );
+    }
+
+    // A rotation may move to the other algorithm, and a token's `alg` must
+    // then be that of the key its `kid` names.
+    let p256 = WorkerKey::es256().with_kid("2027-01");
+    let mixed = verifier(json!([WorkerKey::entry_for(&[&old, &p256])]));
+    mixed.verify(&by_old, Route::Queue).await.unwrap();
+    mixed
+        .verify(&p256.sign_with(&p256.header(), &claims), Route::Queue)
+        .await
+        .unwrap();
+    let mut wrong_alg = old.header();
+    wrong_alg.kid = Some(p256.kid.clone());
+    assert_eq!(
+        mixed
+            .verify(&old.sign_with(&wrong_alg, &claims), Route::Queue)
+            .await
+            .unwrap_err(),
+        AuthError::UnknownKey
+    );
 }
 
 #[tokio::test]
@@ -414,13 +549,16 @@ async fn a_worker_token_needs_its_issuers_typ_and_key() {
             .unwrap_err(),
         AuthError::Signature
     );
-    // A `kid` names no other key: a worker issuer has one.
+    // The user issuer's `kid` names no worker key.
     let mut with_kid = p256.worker.header();
     with_kid.kid = Some("k1".into());
-    p256.verifier
-        .verify(&p256.worker.sign_with(&with_kid, &claims), Route::Queue)
-        .await
-        .unwrap();
+    assert_eq!(
+        p256.verifier
+            .verify(&p256.worker.sign_with(&with_kid, &claims), Route::Queue)
+            .await
+            .unwrap_err(),
+        AuthError::UnknownKey
+    );
 }
 
 #[tokio::test]
@@ -448,6 +586,7 @@ async fn a_minted_worker_token_verifies_on_the_queue_routes_only() {
         let token = mint_worker_token(
             &worker_issuer(&b.worker),
             &signing,
+            None,
             tenant,
             &Scope::new("support"),
             Duration::from_secs(DEFAULT_WORKER_TOKEN_SECONDS),
@@ -457,6 +596,7 @@ async fn a_minted_worker_token_verifies_on_the_queue_routes_only() {
         let header = jsonwebtoken::decode_header(&token).unwrap();
         assert_eq!(header.typ.as_deref(), Some(WORKER_TYP));
         assert_eq!(header.alg, b.worker.alg);
+        assert_eq!(header.kid.as_deref(), Some(b.worker.kid.as_str()));
         let verified = b.verifier.verify(&token, Route::Queue).await.unwrap();
         let claims = verified.claims();
         assert_eq!(claims["iss"], WORKER_ISS);
@@ -487,6 +627,7 @@ async fn a_minted_token_puts_the_tenant_where_its_issuer_reads_it() {
     let token = mint_worker_token(
         &issuer,
         &WorkerSigningKey::from_pem(&key.private_pem).unwrap(),
+        None,
         tenant,
         &Scope::new("support"),
         Duration::from_secs(60),
@@ -507,6 +648,7 @@ fn minting_refuses_a_user_issuer_a_wrong_key_and_a_long_lifetime() {
         mint_worker_token(
             issuer,
             &WorkerSigningKey::from_pem(&key.private_pem).unwrap(),
+            None,
             tenant,
             &scope,
             Duration::from_secs(seconds),
@@ -530,6 +672,51 @@ fn minting_refuses_a_user_issuer_a_wrong_key_and_a_long_lifetime() {
         );
     }
     mint(&worker_issuer(&ed), &ed, MAX_WORKER_TOKEN_SECONDS).unwrap();
+}
+
+/// During a rotation the issuer lists two keys, so minting is told which
+/// `kid` to sign under, and refuses a `kid` it does not list and a signing
+/// key that is not the public key listed under it.
+#[tokio::test]
+async fn minting_during_a_rotation_signs_under_the_kid_it_is_given() {
+    let old = WorkerKey::eddsa().with_kid("2026-11");
+    let new = WorkerKey::eddsa().with_kid("2026-12");
+    let entry = WorkerKey::entry_for(&[&old, &new]);
+    let issuer: IssuerConfig = serde_json::from_value(entry.clone()).unwrap();
+    let tenant = TenantId(Uuid::from_u128(7));
+    let mint = |key: &WorkerKey, kid: Option<&str>| {
+        mint_worker_token(
+            &issuer,
+            &WorkerSigningKey::from_pem(&key.private_pem).unwrap(),
+            kid,
+            tenant,
+            &Scope::new("support"),
+            Duration::from_secs(60),
+        )
+    };
+
+    let token = mint(&new, Some("2026-12")).unwrap();
+    let header = jsonwebtoken::decode_header(&token).unwrap();
+    assert_eq!(header.kid.as_deref(), Some("2026-12"));
+    verifier(json!([entry]))
+        .verify(&token, Route::Queue)
+        .await
+        .unwrap();
+
+    assert_eq!(mint(&new, None).unwrap_err(), MintError::KidNeeded);
+    assert_eq!(
+        mint(&new, Some("2027-01")).unwrap_err(),
+        MintError::UnknownKid
+    );
+    assert_eq!(
+        mint(&old, Some("2026-12")).unwrap_err(),
+        MintError::KeyMismatch
+    );
+    let p256 = WorkerKey::es256();
+    assert_eq!(
+        mint(&p256, Some("2026-12")).unwrap_err(),
+        MintError::KeyAlgorithm
+    );
 }
 
 #[test]

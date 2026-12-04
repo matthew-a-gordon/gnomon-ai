@@ -26,7 +26,9 @@
 //!   names an audience that route accepts ([`Route`]).
 //! - Its `typ` matches the issuer's `typ`, when the issuer names one.
 //! - For a JWKS issuer, its `kid` names a key that is of the key type its
-//!   `alg` uses, and the signature verifies under that key.
+//!   `alg` uses, and the signature verifies under that key. For a worker
+//!   issuer, its `kid` names one of the issuer's `public_keys`, whose
+//!   algorithm is its `alg`, and the signature verifies under that key.
 //! - It has `exp`, which has not passed by more than [`CLOCK_SKEW`], and an
 //!   `nbf`, when it has one, that is not further ahead than [`CLOCK_SKEW`].
 //!
@@ -82,7 +84,7 @@ pub use issuer::{
 use keys::Jwks;
 pub use worker::{
     DEFAULT_WORKER_TOKEN_SECONDS, MAX_WORKER_TOKEN_SECONDS, MintError, PublicKeyPem, WORKER_ROLE,
-    WorkerSigningKey, mint_worker_token,
+    WorkerPublicKey, WorkerSigningKey, mint_worker_token,
 };
 
 /// How far the clocks of the issuer and this server may differ, in either
@@ -255,7 +257,8 @@ fn now() -> u64 {
 enum Source {
     Jwks(Jwks),
     Secret(DecodingKey),
-    PublicKey(DecodingKey),
+    /// A worker issuer's keys, by `kid`, each with its one algorithm.
+    PublicKeys(HashMap<String, (SigningAlgorithm, DecodingKey)>),
 }
 
 struct Issuer {
@@ -314,12 +317,12 @@ impl Verifier {
         let mut built = HashMap::new();
         for (i, config) in issuers.iter().enumerate() {
             let source = match (&config.jwks_url, &config.hs256_secret_env) {
-                _ if config.public_key.is_some() => Source::PublicKey(
+                _ if config.worker => Source::PublicKeys(
                     config
-                        .public_key
-                        .as_ref()
-                        .expect("the guard saw it")
-                        .decoding_key(),
+                        .public_keys
+                        .iter()
+                        .map(|k| (k.kid.clone(), (k.pem.algorithm(), k.pem.decoding_key())))
+                        .collect(),
                 ),
                 (Some(url), _) => Source::Jwks(Jwks::new(
                     url.as_str().to_owned(),
@@ -376,7 +379,7 @@ impl Verifier {
     pub fn is_loaded(&self) -> bool {
         self.issuers.values().all(|issuer| match &issuer.source {
             Source::Jwks(jwks) => jwks.is_loaded(),
-            Source::Secret(_) | Source::PublicKey(_) => true,
+            Source::Secret(_) | Source::PublicKeys(_) => true,
         })
     }
 
@@ -430,8 +433,16 @@ impl Verifier {
             return Err(AuthError::TokenType);
         }
         let key = match &issuer.source {
-            // A worker issuer has one key, so its tokens need no `kid`.
-            Source::Secret(key) | Source::PublicKey(key) => key.clone(),
+            Source::Secret(key) => key.clone(),
+            // A worker token names its key by `kid`, and the key signs with
+            // one algorithm, which must be the token's.
+            Source::PublicKeys(keys) => {
+                let kid = header.kid.as_deref().ok_or(AuthError::UnknownKey)?;
+                match keys.get(kid) {
+                    Some((key_alg, key)) if *key_alg == alg => key.clone(),
+                    _ => return Err(AuthError::UnknownKey),
+                }
+            }
             Source::Jwks(jwks) => {
                 let kid = header.kid.as_deref().ok_or(AuthError::UnknownKey)?;
                 jwks.key(kid, alg).await?

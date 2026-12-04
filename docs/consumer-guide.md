@@ -24,7 +24,7 @@ Neither the bindings nor the HTTP API expose the Store's direct writes, such as 
 Beyond the calls, the bindings and the server differ in what they trust and what they bound:
 
 - A binding runs each call with the claims you give it and checks no token. The server verifies a bearer token against the issuers in its configuration before any call.
-- A binding's worker caller (`as_worker` in Python, `asWorker` in Node) needs no token. The server's queue routes, `run_queue` and `count_due`, accept only a worker token from a worker issuer (`gnomon token mint-worker`), and refuse a user token.
+- A binding's worker caller (`as_worker` in Python, `asWorker` in Node) needs no token. The server's queue routes, `run_queue` and `count_due`, accept only a worker token from a worker issuer (`gnomon token mint-worker`), and refuse a user token. A worker issuer lists its public keys in `public_keys`, each under a `kid`. To rotate a key, list the new one beside the old, mint with `--kid <new>`, and remove the old one once the last token it signed has expired, at most an hour later.
 - The server can refuse calls with a rate limiter, refuses a body over `server.max_body_bytes`, and runs at most `server.max_model_calls` model calls at once. A binding has none of these, so your application sets its own limits.
 
 ## Where each interface runs

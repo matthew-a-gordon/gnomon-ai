@@ -490,19 +490,24 @@ pub const WORKER_TYP: &str = "gnomon-worker+jwt";
 
 /// A worker issuer's key pair as a deployment holds it: the private key as
 /// PEM PKCS #8, which `gnomon token mint-worker` reads, and the public key
-/// as PEM, which the configuration holds.
+/// as PEM, which the configuration lists under its `kid`.
 pub struct WorkerKey {
     pub alg: Algorithm,
+    pub kid: String,
     pub private_pem: String,
     pub public_pem: String,
     encoding: EncodingKey,
 }
+
+/// The `kid` of a test worker key unless it is given another.
+pub const WORKER_KID: &str = "worker-1";
 
 impl WorkerKey {
     pub fn eddsa() -> WorkerKey {
         let pair = KeyPair::generate_for(&PKCS_ED25519).unwrap();
         WorkerKey {
             alg: Algorithm::EdDSA,
+            kid: WORKER_KID.into(),
             private_pem: pair.serialize_pem(),
             public_pem: pair.public_key_pem(),
             encoding: EncodingKey::from_ed_der(&pair.serialize_der()),
@@ -513,17 +518,25 @@ impl WorkerKey {
         let pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
         WorkerKey {
             alg: Algorithm::ES256,
+            kid: WORKER_KID.into(),
             private_pem: pair.serialize_pem(),
             public_pem: pair.public_key_pem(),
             encoding: EncodingKey::from_ec_der(&pair.serialize_der()),
         }
     }
 
-    /// The header a worker token has: this key's `alg`, the worker `typ`
-    /// and no `kid`.
+    /// The same key, listed under `kid`.
+    pub fn with_kid(mut self, kid: &str) -> WorkerKey {
+        self.kid = kid.into();
+        self
+    }
+
+    /// The header a worker token has: this key's `alg` and `kid`, and the
+    /// worker `typ`.
     pub fn header(&self) -> Header {
         let mut header = Header::new(self.alg);
         header.typ = Some(WORKER_TYP.into());
+        header.kid = Some(self.kid.clone());
         header
     }
 
@@ -531,21 +544,72 @@ impl WorkerKey {
         jsonwebtoken::encode(header, claims, &self.encoding).unwrap()
     }
 
+    /// This key's item in a worker issuer's `public_keys`.
+    pub fn listed(&self) -> Value {
+        json!({"kid": self.kid, "pem": self.public_pem})
+    }
+
     /// The `[[issuers]]` entry of a worker issuer with this key.
     pub fn entry(&self) -> Value {
-        let alg = match self.alg {
-            Algorithm::EdDSA => "EdDSA",
-            _ => "ES256",
-        };
+        WorkerKey::entry_for(&[self])
+    }
+
+    /// The `[[issuers]]` entry of a worker issuer that lists `keys`, as one
+    /// does during a key rotation.
+    pub fn entry_for(keys: &[&WorkerKey]) -> Value {
+        let mut algorithms: Vec<&str> = keys
+            .iter()
+            .map(|key| match key.alg {
+                Algorithm::EdDSA => "EdDSA",
+                _ => "ES256",
+            })
+            .collect();
+        algorithms.sort();
+        algorithms.dedup();
+        let listed: Vec<Value> = keys.iter().map(|key| key.listed()).collect();
         json!({
             "iss": WORKER_ISS,
             "worker": true,
-            "public_key": self.public_pem,
+            "public_keys": listed,
             "audiences": [WORKER_AUDIENCE],
-            "algorithms": [alg],
+            "algorithms": algorithms,
             "typ": WORKER_TYP,
         })
     }
+}
+
+/// The `[[issuers]]` tables of `entries`, in TOML, for a configuration
+/// file. A JSON string or number is TOML as it is, and an object is written
+/// as an inline table.
+pub fn issuers_toml(entries: &[Value]) -> String {
+    fn value(v: &Value) -> String {
+        match v {
+            Value::Object(map) => {
+                let pairs: Vec<String> = map
+                    .iter()
+                    .map(|(k, v)| format!("{k} = {}", value(v)))
+                    .collect();
+                format!("{{ {} }}", pairs.join(", "))
+            }
+            Value::Array(items) => {
+                let items: Vec<String> = items.iter().map(value).collect();
+                format!("[{}]", items.join(", "))
+            }
+            other => other.to_string(),
+        }
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let lines: Vec<String> = entry
+                .as_object()
+                .expect("an entry is an object")
+                .iter()
+                .map(|(k, v)| format!("{k} = {}", value(v)))
+                .collect();
+            format!("[[issuers]]\n{}\n\n", lines.join("\n"))
+        })
+        .collect()
 }
 
 /// Claims of a worker token for one Tenant and Scope, valid for 15 minutes,

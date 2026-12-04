@@ -19,30 +19,9 @@ const BINARY: &str = env!("CARGO_BIN_EXE_gnomon");
 const KEY_VARIABLE: &str = "GNOMON_WORKER_SIGNING_KEY";
 const TENANT: &str = "6f1d3a52-9c1e-4c0b-8f0e-2d5b7c9a1e44";
 
-/// A TOML value for `value`: JSON strings and arrays are TOML too.
-fn toml(value: &Value) -> String {
-    value.to_string()
-}
-
-/// The `[[issuers]]` tables of `entries`, in TOML.
-fn issuers(entries: &[Value]) -> String {
-    entries
-        .iter()
-        .map(|entry| {
-            let lines: Vec<String> = entry
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(k, v)| format!("{k} = {}", toml(v)))
-                .collect();
-            format!("[[issuers]]\n{}\n", lines.join("\n"))
-        })
-        .collect()
-}
-
 fn write_config(dir: &Path, entries: &[Value]) -> PathBuf {
     let file = dir.join("gnomon.toml");
-    std::fs::write(&file, issuers(entries)).unwrap();
+    std::fs::write(&file, issuer::issuers_toml(entries)).unwrap();
     file
 }
 
@@ -245,6 +224,39 @@ async fn with_two_worker_issuers_it_needs_the_one_to_use() {
         .unwrap();
 }
 
+/// During a key rotation the issuer lists two keys, so the command is told
+/// the `kid` of the key it signs with, and refuses a signing key that is
+/// not the one listed under that `kid`.
+#[tokio::test]
+async fn during_a_rotation_it_signs_under_the_kid_it_is_given() {
+    let issuer = TestIssuer::start().await;
+    let old = &issuer.worker;
+    let new = WorkerKey::eddsa().with_kid("worker-2");
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &[WorkerKey::entry_for(&[old, &new])]);
+    let args = ["--tenant", TENANT, "--scope", "support"];
+
+    let out = mint(&config, Some(&new.private_pem), &args);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("kid"), "{}", text(&out.stderr));
+
+    let with_kid = |kid: &'static str| [args.as_slice(), &["--kid", kid]].concat();
+    let out = mint(&config, Some(&old.private_pem), &with_kid("worker-2"));
+    assert!(!out.status.success(), "the old key under the new kid");
+    assert!(out.stdout.is_empty());
+    assert!(
+        text(&out.stderr).contains("private half"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    let out = mint(&config, Some(&new.private_pem), &with_kid("worker-2"));
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let token = text(&out.stdout);
+    let header = jsonwebtoken::decode_header(token.trim()).unwrap();
+    assert_eq!(header.kid.as_deref(), Some("worker-2"));
+}
+
 #[test]
 fn the_help_lists_its_flags() {
     let out = Command::new(BINARY)
@@ -257,6 +269,7 @@ fn the_help_lists_its_flags() {
         "--tenant",
         "--scope",
         "--issuer",
+        "--kid",
         "--expires-in",
         "GNOMON_WORKER_SIGNING_KEY",
     ] {
