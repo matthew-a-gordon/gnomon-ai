@@ -2753,6 +2753,13 @@
     "securitySchemes": {
       "bearer": {
         "bearerFormat": "JWT",
+        "description": "A user's access token from a configured issuer.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "worker": {
+        "bearerFormat": "JWT",
+        "description": "A worker token from the worker issuer, as `gnomon token mint-worker` mints it. Only the queue routes take one, and they take no user token.",
         "scheme": "bearer",
         "type": "http"
       }
@@ -2800,7 +2807,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/citations": {
@@ -2833,7 +2845,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/context": {
@@ -2866,7 +2883,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/count_due": {
@@ -2899,7 +2921,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "worker": []
+          }
+        ]
       }
     },
     "/v1/erase_edge": {
@@ -2932,7 +2959,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/erase_episode": {
@@ -2965,7 +2997,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/erase_node": {
@@ -2998,7 +3035,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/erase_scope": {
@@ -3031,7 +3073,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/get_as_of": {
@@ -3064,7 +3111,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/list_node_episodes": {
@@ -3097,7 +3149,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/maintain": {
@@ -3130,7 +3187,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/read_kind": {
@@ -3163,7 +3225,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/register_kind": {
@@ -3196,7 +3263,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/retract_episode": {
@@ -3229,7 +3301,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/run_queue": {
@@ -3262,7 +3339,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "worker": []
+          }
+        ]
       }
     },
     "/v1/search": {
@@ -3295,7 +3377,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/traverse": {
@@ -3328,7 +3415,12 @@
           "5XX": {
             "$ref": "#/components/responses/Problem"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     }
   },

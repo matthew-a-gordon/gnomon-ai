@@ -322,6 +322,9 @@ pub struct TestIssuer {
     /// The `[[issuers]]` entry for this issuer, as JSON, for a runner that
     /// builds its own verifier or writes a configuration file.
     pub entry: Value,
+    /// The worker issuer's key, whose tokens the queue routes accept.
+    pub worker: WorkerKey,
+    /// The verifier of both issuers' tokens.
     pub verifier: gnomon::auth::Verifier,
     server: JwksServer,
     first: SigningKey,
@@ -345,19 +348,27 @@ impl TestIssuer {
             // A rotation takes effect on the next token that needs it.
             "jwks_refresh_cooldown_seconds": 0,
         });
+        let worker = WorkerKey::eddsa();
         let issuers: Vec<gnomon::auth::IssuerConfig> =
-            serde_json::from_value(json!([entry.clone()])).unwrap();
+            serde_json::from_value(json!([entry.clone(), worker.entry()])).unwrap();
         TestIssuer {
             iss: iss.into(),
             audience: audience.into(),
             mcp_audience: mcp_audience.into(),
             entry,
+            worker,
             verifier: gnomon::auth::Verifier::with_env(&issuers, |_| None).unwrap(),
             server,
             first,
             second,
             rotated: false.into(),
         }
+    }
+
+    /// The `[[issuers]]` entries of the user issuer and the worker issuer,
+    /// as JSON.
+    pub fn entries(&self) -> Value {
+        json!([self.entry.clone(), self.worker.entry()])
     }
 
     /// The server that publishes the issuer's JWKS, for a test that breaks
@@ -429,7 +440,123 @@ impl TestIssuer {
                 "",
             ),
             "signed_with_public_key" => hs256(&current.public_bytes, Some(&current.kid), &claims),
+            "user_with_worker_role" => {
+                let mut claims = claims;
+                claims["role"] = json!("gnomon_worker");
+                current.sign(&claims)
+            }
+            worker if worker.starts_with("worker") => {
+                self.worker_token(worker, tenant, scopes.first().copied().unwrap_or(""))
+            }
             other => panic!("the conformance format has no token kind {other}"),
         }
     }
+
+    /// A worker token of one of the `worker` kinds of the conformance
+    /// format, for `tenant` and `scope`.
+    pub fn worker_token(&self, kind: &str, tenant: &str, scope: &str) -> String {
+        let mut claims = worker_claims(tenant, scope);
+        let header = self.worker.header();
+        match kind {
+            "worker" => {}
+            "worker_expired" => claims["exp"] = json!(at(-3600)),
+            "worker_too_long" => claims["exp"] = json!(at(24 * 3600)),
+            "worker_without_role" => claims["role"] = json!("authenticated"),
+            "worker_without_tenant" => {
+                claims["app_metadata"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("tenant_id");
+            }
+            "worker_wrong_type" => {
+                let mut header = header;
+                header.typ = Some("JWT".into());
+                return self.worker.sign_with(&header, &claims);
+            }
+            "worker_signed_by_user_key" => return self.sign(&claims),
+            other => panic!("the conformance format has no token kind {other}"),
+        }
+        self.worker.sign_with(&header, &claims)
+    }
+}
+
+/// The `iss` of the test worker issuer.
+pub const WORKER_ISS: &str = "https://gnomon.test/worker";
+/// The audience of the queue routes, which the test worker issuer's tokens
+/// name.
+pub const WORKER_AUDIENCE: &str = "gnomon-queue";
+/// The `typ` of the test worker issuer's tokens.
+pub const WORKER_TYP: &str = "gnomon-worker+jwt";
+
+/// A worker issuer's key pair as a deployment holds it: the private key as
+/// PEM PKCS #8, which `gnomon token mint-worker` reads, and the public key
+/// as PEM, which the configuration holds.
+pub struct WorkerKey {
+    pub alg: Algorithm,
+    pub private_pem: String,
+    pub public_pem: String,
+    encoding: EncodingKey,
+}
+
+impl WorkerKey {
+    pub fn eddsa() -> WorkerKey {
+        let pair = KeyPair::generate_for(&PKCS_ED25519).unwrap();
+        WorkerKey {
+            alg: Algorithm::EdDSA,
+            private_pem: pair.serialize_pem(),
+            public_pem: pair.public_key_pem(),
+            encoding: EncodingKey::from_ed_der(&pair.serialize_der()),
+        }
+    }
+
+    pub fn es256() -> WorkerKey {
+        let pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        WorkerKey {
+            alg: Algorithm::ES256,
+            private_pem: pair.serialize_pem(),
+            public_pem: pair.public_key_pem(),
+            encoding: EncodingKey::from_ec_der(&pair.serialize_der()),
+        }
+    }
+
+    /// The header a worker token has: this key's `alg`, the worker `typ`
+    /// and no `kid`.
+    pub fn header(&self) -> Header {
+        let mut header = Header::new(self.alg);
+        header.typ = Some(WORKER_TYP.into());
+        header
+    }
+
+    pub fn sign_with(&self, header: &Header, claims: &Value) -> String {
+        jsonwebtoken::encode(header, claims, &self.encoding).unwrap()
+    }
+
+    /// The `[[issuers]]` entry of a worker issuer with this key.
+    pub fn entry(&self) -> Value {
+        let alg = match self.alg {
+            Algorithm::EdDSA => "EdDSA",
+            _ => "ES256",
+        };
+        json!({
+            "iss": WORKER_ISS,
+            "worker": true,
+            "public_key": self.public_pem,
+            "audiences": [WORKER_AUDIENCE],
+            "algorithms": [alg],
+            "typ": WORKER_TYP,
+        })
+    }
+}
+
+/// Claims of a worker token for one Tenant and Scope, valid for 15 minutes,
+/// in the shape `Store::as_worker` gives a worker's claims.
+pub fn worker_claims(tenant: &str, scope: &str) -> Value {
+    json!({
+        "iss": WORKER_ISS,
+        "aud": WORKER_AUDIENCE,
+        "iat": at(0),
+        "exp": at(900),
+        "role": "gnomon_worker",
+        "app_metadata": {"tenant_id": tenant, "scopes": [scope]},
+    })
 }

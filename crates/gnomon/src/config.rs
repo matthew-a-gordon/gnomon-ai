@@ -65,7 +65,8 @@
 //! file does. Names that start with `GNOMON_TEST_` are the test suite's, and
 //! the overlay leaves them alone. Give a variable that holds a model's key a
 //! name that does not start with `GNOMON_`, or the overlay reads it as a
-//! setting. The overlay also leaves [`DATABASE_URL_VARIABLE`] alone.
+//! setting. The overlay also leaves [`DATABASE_URL_VARIABLE`] and
+//! [`WORKER_SIGNING_KEY_VARIABLE`] alone.
 //!
 //! A value that is JSON is read as JSON, such as `5`, `true` or
 //! `{"sentence": "main"}`. Any other is a string. Put double quotes around a
@@ -97,6 +98,11 @@ const TEST_PREFIX: &str = "GNOMON_TEST_";
 /// and the bindings. The string holds a password, so it is never a setting,
 /// and the overlay leaves this variable alone.
 pub const DATABASE_URL_VARIABLE: &str = "GNOMON_DATABASE_URL";
+
+/// The variable that holds a worker issuer's private key, as PEM, for
+/// `gnomon token mint-worker` (ADR-0018). The server never reads it, and the
+/// overlay leaves it alone.
+pub const WORKER_SIGNING_KEY_VARIABLE: &str = "GNOMON_WORKER_SIGNING_KEY";
 
 /// The configuration of one deployment.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -651,7 +657,10 @@ pub fn process_env() -> Result<Vec<(String, String)>, ConfigError> {
 /// The path part of a variable's name, or `None` when the overlay leaves the
 /// variable alone.
 fn overlay_path(name: &str) -> Option<&str> {
-    if name.starts_with(TEST_PREFIX) || name == DATABASE_URL_VARIABLE {
+    if name.starts_with(TEST_PREFIX)
+        || name == DATABASE_URL_VARIABLE
+        || name == WORKER_SIGNING_KEY_VARIABLE
+    {
         return None;
     }
     name.strip_prefix(PREFIX)

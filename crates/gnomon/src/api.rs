@@ -446,7 +446,10 @@ impl AuthError {
             | AuthError::Expired
             | AuthError::NotYetValid
             | AuthError::Audience
-            | AuthError::MissingClaim => ErrorCode::Unauthenticated,
+            | AuthError::MissingClaim
+            | AuthError::NotForRoute
+            | AuthError::Role
+            | AuthError::TooLong => ErrorCode::Unauthenticated,
         }
     }
 }

@@ -1,0 +1,47 @@
+{
+  "name": "a worker token is refused on the user routes, and so is a user token that claims a worker's role",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "get_as_of",
+      "token": "valid",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" },
+        "known_at": "not a time"
+      },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "get_as_of",
+      "token": "worker",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" },
+        "known_at": "not a time"
+      },
+      "expect": { "error": "unauthenticated" }
+    },
+    {
+      "operation": "add_episode",
+      "token": "worker",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Jo reported a billing problem.",
+        "reference_time": "not a time"
+      },
+      "expect": { "error": "unauthenticated" }
+    },
+    {
+      "operation": "get_as_of",
+      "token": "user_with_worker_role",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" },
+        "known_at": "not a time"
+      },
+      "expect": { "error": "unauthenticated" }
+    }
+  ]
+}

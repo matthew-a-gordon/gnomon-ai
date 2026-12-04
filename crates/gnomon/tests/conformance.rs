@@ -27,8 +27,8 @@ use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{Store, TenantId};
 use gnomon_conformance::script::scripted_reply;
 use gnomon_conformance::{
-    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, load_cases,
-    run_case, tokens_dir,
+    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, default_token,
+    is_queue_operation, load_cases, run_case, tokens_dir,
 };
 use issuer::TestIssuer;
 use serde::Serialize;
@@ -111,9 +111,16 @@ impl Surface for Rust {
                 self.issuer.rotate();
                 return Outcome::Ok(json!({}));
             }
-            let kind = caller.token.as_deref().unwrap_or("valid");
+            let kind = caller.token.as_deref().unwrap_or(default_token(&operation));
             let token = self.issuer.token(kind, &caller.tenant, &caller.scopes);
-            let verified = match self.issuer.verifier.verify(&token, Route::Api).await {
+            // A queue operation takes a worker token, and every other a user
+            // token (ADR-0018).
+            let route = if is_queue_operation(&operation) {
+                Route::Queue
+            } else {
+                Route::Api
+            };
+            let verified = match self.issuer.verifier.verify(&token, route).await {
                 Ok(verified) => verified,
                 Err(e) => return outcome::<Value>(Err(e.into())),
             };
@@ -125,7 +132,10 @@ impl Surface for Rust {
             if let Err(e) = verified.check_tenant(named) {
                 return outcome::<Value>(Err(e.into()));
             }
-            let claims = self.store.as_user(verified.into_claims());
+            let claims = match route {
+                Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
+                _ => self.store.as_user(verified.into_claims()),
+            };
             // A body the request type refuses is `invalid_request`, as the
             // server answers it.
             macro_rules! run {
@@ -177,12 +187,12 @@ async fn every_case_passes_on_the_rust_api() {
 }
 
 /// The token cases: an expired token, a wrong audience, `alg: none`, a
-/// shared secret, a Tenant the token does not carry and a key rotation. No
-/// database is started.
+/// shared secret, a Tenant the token does not carry, a key rotation, and
+/// each refusal between user and worker tokens. No database is started.
 #[tokio::test]
 async fn every_token_case_passes_on_the_rust_api() {
     let cases = load_cases(&tokens_dir()).unwrap();
-    assert!(cases.len() >= 5, "the token cases were lost");
+    assert!(cases.len() >= 8, "the token cases were lost");
     for (file, case) in cases {
         let surface = Rust::without_database().await;
         let tenant = support::tenant();
