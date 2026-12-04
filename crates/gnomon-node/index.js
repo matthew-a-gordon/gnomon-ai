@@ -137,4 +137,20 @@ class Client {
   }
 }
 
-module.exports = { Client, Caller, GnomonError, OPERATIONS, errorCodes: native.errorCodes }
+// The release, which the npm packages, the wheel, the server and the Rust
+// crate share.
+const version = native.version()
+
+// The oldest and newest gnomon.schema_version this release runs against, both
+// included. A database outside them fails each call with schema_version.
+const schemaVersions = Object.freeze(native.schemaVersions())
+
+module.exports = {
+  Client,
+  Caller,
+  GnomonError,
+  OPERATIONS,
+  errorCodes: native.errorCodes,
+  version,
+  schemaVersions,
+}

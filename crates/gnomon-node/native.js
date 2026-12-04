@@ -838,3 +838,5 @@ module.exports = nativeBinding
 module.exports.Caller = nativeBinding.Caller
 module.exports.Client = nativeBinding.Client
 module.exports.errorCodes = nativeBinding.errorCodes
+module.exports.schemaVersions = nativeBinding.schemaVersions
+module.exports.version = nativeBinding.version

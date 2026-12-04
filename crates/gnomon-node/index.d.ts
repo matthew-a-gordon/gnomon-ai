@@ -153,3 +153,13 @@ export declare const OPERATIONS: Readonly<Record<string, string>>
 
 /** The core's stable error codes, from the native addon. */
 export declare function errorCodes(): string[]
+
+/** The release, which the npm packages, the wheel, the server and the Rust crate share. */
+export declare const version: string
+
+/**
+ * The oldest and newest `gnomon.schema_version` this release runs against,
+ * both included. A database outside them fails each call with
+ * `schema_version`.
+ */
+export declare const schemaVersions: Readonly<{ oldest: number; newest: number }>

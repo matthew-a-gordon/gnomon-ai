@@ -84,6 +84,11 @@ pub use summary::{
 };
 pub use transaction::Transaction;
 
+/// The release this build belongs to. The crate, the wheels, the npm
+/// packages and the server binary share it, because the workspace sets one
+/// version (#69).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// The SQLSTATE Kind registration raises for a definition outside the
 /// profile or the Ontology's rules.
 pub const INVALID_KIND: &str = "GNK01";

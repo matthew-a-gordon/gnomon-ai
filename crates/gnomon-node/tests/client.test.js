@@ -11,7 +11,7 @@ const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 const { test } = require('node:test')
-const { Client, GnomonError, errorCodes } = require('gnomon-ai')
+const { Client, GnomonError, errorCodes, schemaVersions, version } = require('gnomon-ai')
 const { FakeModel } = require('./fake-model.js')
 
 const DATABASE_URL = process.env.GNOMON_TEST_NODE_DATABASE_URL
@@ -42,6 +42,16 @@ async function withModel(options, body) {
 
 test('the error codes are the core codes', () => {
   assert.deepEqual([...GnomonError.CODES], errorCodes())
+})
+
+test('the package states its release and the schema versions it accepts', () => {
+  // One version for the npm packages and the core they hold (#69).
+  assert.equal(version, require('gnomon-ai/package.json').version)
+  // The newest is the last migration file's number.
+  const migrations = path.join(__dirname, '..', '..', 'gnomon', 'migrations')
+  const files = fs.readdirSync(migrations).filter((f) => f.endsWith('.sql'))
+  assert.equal(schemaVersions.newest, Math.max(...files.map((f) => Number(f.slice(0, 4)))))
+  assert.ok(schemaVersions.oldest >= 1 && schemaVersions.oldest <= schemaVersions.newest)
 })
 
 test('creating a client opens no connection', async () => {

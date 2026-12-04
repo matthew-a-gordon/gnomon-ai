@@ -1,6 +1,6 @@
 [package]
 name = "gnomon"
-version = "0.0.0"
+version.workspace = true
 description = "A bi-temporal knowledge graph for agentic AI systems, stored in plain Postgres."
 edition.workspace = true
 rust-version.workspace = true

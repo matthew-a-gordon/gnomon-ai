@@ -179,6 +179,27 @@ fn the_help_lists_the_component_flags() {
     }
 }
 
+/// Each release embeds the range of `gnomon.schema_version` it accepts
+/// (#69), and the binary prints it beside the release's version.
+#[test]
+fn the_version_names_the_schema_versions_it_accepts() {
+    let out = std::process::Command::new(BINARY)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let range = &gnomon::migrations::ACCEPTED_SCHEMA_VERSIONS;
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "gnomon {} (gnomon.schema_version {} to {})\n",
+            gnomon::VERSION,
+            range.start(),
+            range.end()
+        )
+    );
+}
+
 #[test]
 fn without_a_database_url_it_refuses_to_start_and_says_why() {
     let out = std::process::Command::new(BINARY)

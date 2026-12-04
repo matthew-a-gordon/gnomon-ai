@@ -1,6 +1,6 @@
 [package]
 name = "gnomon-server"
-version = "0.0.0"
+version.workspace = true
 description = "The gnomon server: `gnomon serve` runs the HTTP API, MCP and the queue worker in one process."
 edition.workspace = true
 rust-version.workspace = true

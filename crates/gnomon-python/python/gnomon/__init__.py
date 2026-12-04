@@ -1,6 +1,6 @@
 """The Python binding of gnomon, which runs the core in your process."""
 
-from ._gnomon import Caller, Client
+from ._gnomon import Caller, Client, schema_versions, version
 from .errors import (
     BackgroundOtherScopeError,
     BackgroundUnreadableError,
@@ -26,6 +26,15 @@ from .errors import (
     UnavailableError,
 )
 
+#: The release, which the wheel, the npm packages, the server and the Rust
+#: crate share.
+__version__: str = version()
+
+#: The oldest and newest ``gnomon.schema_version`` this release runs against,
+#: both included. A database outside it fails each call with
+#: ``SchemaVersionError``.
+SCHEMA_VERSIONS: tuple[int, int] = schema_versions()
+
 __all__ = [
     "BackgroundOtherScopeError",
     "BackgroundUnreadableError",
@@ -44,6 +53,7 @@ __all__ = [
     "KindConflictError",
     "RateLimitedError",
     "RolledBackError",
+    "SCHEMA_VERSIONS",
     "SchemaVersionError",
     "StageClaimLostError",
     "TenantMismatchError",
