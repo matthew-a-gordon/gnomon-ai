@@ -1044,8 +1044,7 @@ fn the_jwks_timing_has_bounds_and_the_refusal_says_which() {
     // the same machine, as a test serves, may have it.
     read(with("jwks_refresh_cooldown_seconds", json!(1))).unwrap();
     let reason = read(with("jwks_refresh_cooldown_seconds", json!(0)))
-        .err()
-        .expect("a cooldown of 0 for a remote JWKS should be refused")
+        .expect_err("a cooldown of 0 for a remote JWKS should be refused")
         .to_string();
     assert!(
         reason.contains("`jwks_refresh_cooldown_seconds`"),
