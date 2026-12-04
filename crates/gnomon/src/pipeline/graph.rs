@@ -11,11 +11,13 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::resolve::{self, ResolutionSettings, Resolved};
 use super::{GraphWrite, Ontology, Timing};
 use crate::model::{Call, ChatRequest, ModelError, Models};
 use crate::{
-    Caller, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId, Patch, ROOT_EDGE_KIND,
-    ROOT_NODE_KIND, StageError, StageOutcome, StageRecord, StageWrite, TenantId, ValidTime,
+    AsOf, Caller, DIFFERENT_FROM_KIND, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId,
+    Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND, StageError, StageOutcome, StageRecord, StageWrite,
+    TenantId, ValidTime, WriteStatus,
 };
 
 pub(super) struct Context<'a> {
@@ -23,6 +25,7 @@ pub(super) struct Context<'a> {
     pub ontology: &'a Ontology,
     pub instructions: Option<&'a str>,
     pub timing: &'a Timing,
+    pub resolution: &'a ResolutionSettings,
 }
 
 /// Why a stage did not commit.
@@ -115,9 +118,9 @@ struct EdgeReply {
     kind: String,
 }
 
-struct Mention {
-    name: String,
-    kind: String,
+pub(super) struct Mention {
+    pub name: String,
+    pub kind: String,
 }
 
 struct ExtractedEdge {
@@ -152,6 +155,16 @@ pub(super) async fn run(
     let quoted = quote(&episode_row.content);
 
     let mentions = extract_mentions(&cx, &node_kinds, &quoted).await?;
+    let resolved = resolve::resolve(
+        &cx,
+        caller,
+        tenant,
+        &scope,
+        AsOf::current(episode_row.reference_time),
+        &mentions,
+        &quoted,
+    )
+    .await?;
     let edges = if mentions.len() >= 2 {
         extract_edges(&cx, &node_kinds, &edge_kinds, &mentions, &quoted).await?
     } else {
@@ -160,7 +173,17 @@ pub(super) async fn run(
 
     let mut rerun = 0;
     loop {
-        match write(caller, tenant, &scope, episode, claim, &mentions, &edges).await {
+        match write(
+            caller,
+            tenant,
+            &episode_row,
+            claim,
+            &mentions,
+            &resolved,
+            &edges,
+        )
+        .await
+        {
             Err(e) if e.is_conflict() && rerun < cx.timing.conflict_reruns => {
                 tokio::time::sleep(cx.timing.conflict_backoff * 2u32.pow(rerun)).await;
                 rerun += 1;
@@ -204,7 +227,7 @@ fn quote(content: &str) -> String {
     Value::String(content.to_owned()).to_string()
 }
 
-fn with_deployment(mut instructions: String, deployment: Option<&str>) -> String {
+pub(super) fn with_deployment(mut instructions: String, deployment: Option<&str>) -> String {
     if let Some(extra) = deployment.filter(|s| !s.trim().is_empty()) {
         instructions.push_str("\n\n");
         instructions.push_str(extra.trim());
@@ -418,32 +441,61 @@ async fn extract_edges(
 async fn write(
     caller: &Caller<'_>,
     tenant: TenantId,
-    scope: &crate::Scope,
-    episode: EpisodeId,
+    episode_row: &crate::Episode,
     claim: &StageRecord,
     mentions: &[Mention],
+    resolved: &[Resolved],
     edges: &[ExtractedEdge],
 ) -> Result<GraphWrite, Error> {
+    let episode = episode_row.id;
+    let scope = &episode_row.scope;
     let mut tx = caller.transaction(tenant).await?;
     let mut out = GraphWrite::default();
     let mut ids: Vec<NodeId> = Vec::new();
-    for m in mentions {
-        let mut values = Map::new();
-        values.insert("name".into(), Value::String(m.name.clone()));
-        let (id, outcome) = tx
-            .create_node(
-                &NewNode {
-                    tenant: Some(tenant),
-                    scope: scope.clone(),
-                    kind: m.kind.clone(),
-                },
-                &Patch::new(episode, ValidTime::UNKNOWN, values),
-            )
-            .await?;
-        ids.push(id);
-        out.nodes.push((id, outcome.status));
+    for (m, r) in mentions.iter().zip(resolved) {
+        match r {
+            Resolved::Existing { node, alias } => {
+                let status = match alias {
+                    Some(alias) => add_alias(&mut tx, *node, alias, episode_row).await?,
+                    None => WriteStatus::Unchanged,
+                };
+                ids.push(*node);
+                out.nodes.push((*node, status));
+            }
+            Resolved::New { distinct_from } => {
+                let mut values = Map::new();
+                values.insert("name".into(), Value::String(m.name.clone()));
+                let (id, outcome) = tx
+                    .create_node(
+                        &NewNode {
+                            tenant: Some(tenant),
+                            scope: scope.clone(),
+                            kind: m.kind.clone(),
+                        },
+                        &Patch::new(episode, ValidTime::UNKNOWN, values),
+                    )
+                    .await?;
+                ids.push(id);
+                out.nodes.push((id, outcome.status));
+                for other in distinct_from {
+                    let (edge, outcome) = tx
+                        .create_edge(
+                            &NewEdge {
+                                tenant: Some(tenant),
+                                scope: scope.clone(),
+                                kind: DIFFERENT_FROM_KIND.to_owned(),
+                                source: id,
+                                target: *other,
+                            },
+                            &Patch::new(episode, ValidTime::UNKNOWN, Map::new()),
+                        )
+                        .await?;
+                    out.edges.push((edge, outcome.status));
+                }
+            }
+        }
     }
-    for e in edges {
+    for e in edges.iter().filter(|e| ids[e.source] != ids[e.target]) {
         let (id, outcome) = tx
             .create_edge(
                 &NewEdge {
@@ -462,4 +514,34 @@ async fn write(
         .await?;
     tx.commit().await?;
     Ok(out)
+}
+
+/// Adds `alias` to the Node's Aliases, keeping those it has. A Node that
+/// already holds the text as its name or an Alias is left as it is.
+async fn add_alias(
+    tx: &mut crate::Transaction,
+    node: NodeId,
+    alias: &str,
+    episode: &crate::Episode,
+) -> Result<WriteStatus, Error> {
+    let current = tx
+        .read_node(node, AsOf::current(episode.reference_time))
+        .await?;
+    let mut aliases: Vec<Value> = current
+        .as_ref()
+        .and_then(|v| v.values.get("aliases"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let name = current.as_ref().and_then(|v| v.values.get("name"));
+    if name.and_then(Value::as_str) == Some(alias) || aliases.iter().any(|a| a == alias) {
+        return Ok(WriteStatus::Unchanged);
+    }
+    aliases.push(Value::String(alias.to_owned()));
+    let mut values = Map::new();
+    values.insert("aliases".into(), Value::Array(aliases));
+    let outcome = tx
+        .write_node(node, &Patch::new(episode.id, ValidTime::UNKNOWN, values))
+        .await?;
+    Ok(outcome.status)
 }
