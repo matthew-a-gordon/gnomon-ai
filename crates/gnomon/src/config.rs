@@ -111,7 +111,17 @@ pub struct Config {
     pub server: ServerConfig,
     /// The MCP endpoint of `gnomon serve` (ADR-0019). A binding ignores it.
     pub mcp: McpConfig,
+    /// The rate limits of `gnomon serve` (ADR-0017). Reserved: it takes no
+    /// key yet, so a file that sets one is refused until a limit exists.
+    pub limits: LimitsConfig,
 }
+
+/// The `[limits]` section, reserved for rate limits (ADR-0017). The first
+/// release has no policy, so it takes no key. A limit added later adds a key
+/// here and changes no other.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LimitsConfig {}
 
 /// The settings of the MCP endpoint, `/mcp` (ADR-0019).
 ///

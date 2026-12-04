@@ -10,7 +10,7 @@ use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
 use gnomon_conformance::script::scripted_reply;
-use gnomon_server::{App, Components};
+use gnomon_server::{App, Components, RateLimiter};
 use serde_json::{Value, json};
 
 use crate::issuer::TestIssuer;
@@ -58,12 +58,18 @@ impl Running {
 
     /// A server whose worker, when it is on, claims what `worker` says.
     pub async fn start_with(url: &str, components: Components, worker: WorkerConfig) -> Running {
-        Running::launch(url, components, worker, McpConfig::default()).await
+        Running::launch(url, components, worker, McpConfig::default(), None).await
+    }
+
+    /// A server with every component on that asks `limiter` before each call.
+    pub async fn start_with_limiter(url: &str, limiter: Arc<dyn RateLimiter>) -> Running {
+        let (worker, mcp) = (WorkerConfig::default(), McpConfig::default());
+        Running::launch(url, Components::all(), worker, mcp, Some(limiter)).await
     }
 
     /// A server with every component on and these MCP settings.
     pub async fn start_with_mcp(url: &str, mcp: McpConfig) -> Running {
-        Running::launch(url, Components::all(), WorkerConfig::default(), mcp).await
+        Running::launch(url, Components::all(), WorkerConfig::default(), mcp, None).await
     }
 
     async fn launch(
@@ -71,6 +77,7 @@ impl Running {
         components: Components,
         worker: WorkerConfig,
         mcp: McpConfig,
+        limiter: Option<Arc<dyn RateLimiter>>,
     ) -> Running {
         let issuer = TestIssuer::start().await;
         let issuers: Vec<IssuerConfig> =
@@ -81,11 +88,13 @@ impl Running {
             .unwrap();
         let models = Models::new(Arc::new(Scripted), Arc::new(Scripted));
         let pipeline = Pipeline::new(models, Ontology::default());
-        let app = Arc::new(
-            App::new(store, pipeline, verifier)
-                .with_worker(worker)
-                .with_mcp(mcp),
-        );
+        let mut app = App::new(store, pipeline, verifier)
+            .with_worker(worker)
+            .with_mcp(mcp);
+        if let Some(limiter) = limiter {
+            app = app.with_limiter(limiter);
+        }
+        let app = Arc::new(app);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {

@@ -212,8 +212,9 @@ fn json(body: Value) -> Response {
     response
 }
 
-/// Verifies the token, checks a named Tenant against it, reads the body and
-/// runs the call as the verified caller, in that order (ADR-0018).
+/// Verifies the token, asks the rate limiter, checks a named Tenant against
+/// the token, reads the body and runs the call as the verified caller, in that
+/// order (ADR-0017, ADR-0018).
 async fn call(
     app: &App,
     operation: &Operation,
@@ -231,6 +232,9 @@ async fn call(
         .verify(token, Route::Api)
         .await
         .map_err(refused)?;
+    app.admit(&verified, operation.name)
+        .await
+        .map_err(Problem::from)?;
     let body: Value = serde_json::from_slice(body).map_err(|e| {
         Problem::from(ApiError::InvalidRequest(format!(
             "the body is not JSON: {e}"

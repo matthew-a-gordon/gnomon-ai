@@ -275,6 +275,7 @@ impl ServerHandler for Tools {
 impl Tools {
     /// Context's text only: MCP returns no rows (ADR-0016).
     async fn context(&self, verified: &Verified, arguments: Value) -> Result<String, ApiError> {
+        self.app.admit(verified, api::CONTEXT).await?;
         let request: ContextRequest = read(arguments)?;
         verified.check_tenant(request.tenant.map(TenantId))?;
         let caller: Caller<'_> = self.app.store.as_user(verified.claims().clone());
