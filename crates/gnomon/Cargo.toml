@@ -13,11 +13,19 @@ publish = false
 # default, so a plain `cargo test` or `cargo nextest run` never builds or runs
 # it (ADR-0020, docs/testing.md).
 performance = []
+# Builds the on-demand prompt set, tests/prompt_set.rs. It calls live models and
+# needs a key, so it is off by default (#47, docs/testing/prompt-set.md).
+prompt-set = []
 
 [[test]]
 name = "performance"
 path = "tests/performance.rs"
 required-features = ["performance"]
+
+[[test]]
+name = "prompt_set"
+path = "tests/prompt_set.rs"
+required-features = ["prompt-set"]
 
 [dependencies]
 bytes = "1"

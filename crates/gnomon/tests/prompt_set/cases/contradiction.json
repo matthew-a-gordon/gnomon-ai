@@ -1,0 +1,841 @@
+[
+ {
+  "id": "con-01",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Jo Marsh",
+   "target": "Leeds",
+   "sentence": "Jo Marsh lives in Leeds.",
+   "from": {
+    "at": "2020-01-01T00:00:00Z",
+    "precision": "month"
+   },
+   "to": null
+  },
+  "text": "Jo Marsh moved to Bristol in March 2024.",
+  "expected_label": "contradicts_and_ended",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-02-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2024-04-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2024-04-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-02",
+  "reference_time": "2023-06-15T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Wen Zhao",
+   "target": "Boston",
+   "sentence": "Wen Zhao lives in Boston.",
+   "from": {
+    "at": "2019-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Wen Zhao moved to Chicago on 10 May 2023.",
+  "expected_label": "contradicts_and_ended",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2023-05-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2023-05-20T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2023-05-20T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-03",
+  "reference_time": "2024-09-15T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Alba Reyes",
+   "target": "Valencia",
+   "sentence": "Alba Reyes lives in Valencia.",
+   "from": {
+    "at": "2018-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Alba Reyes moved to Porto last June.",
+  "expected_label": "contradicts_and_ended",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2024-07-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2024-07-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-04",
+  "reference_time": "2022-03-01T12:00:00Z",
+  "seeded": {
+   "kind": "works_at",
+   "source": "Tariq Aziz",
+   "target": "Acme Ltd",
+   "sentence": "Tariq Aziz works at Acme Ltd.",
+   "from": {
+    "at": "2015-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Tariq Aziz moved from Acme Ltd to Beacon Systems on 1 February 2022.",
+  "expected_label": "contradicts_and_ended",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2022-01-15T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2022-02-15T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2022-02-15T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-05",
+  "reference_time": "2023-05-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Dana Cole",
+   "target": "Madrid",
+   "sentence": "Dana Cole lives in Madrid.",
+   "from": {
+    "at": "2021-01-01T00:00:00Z",
+    "precision": "month"
+   },
+   "to": null
+  },
+  "text": "Correction: Dana Cole has lived in Seville since January 2021, not in Madrid.",
+  "expected_label": "contradicts_and_wrong",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2022-01-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2022-01-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-06",
+  "reference_time": "2023-05-01T12:00:00Z",
+  "seeded": {
+   "kind": "works_at",
+   "source": "Omid Rahimi",
+   "target": "Zenco",
+   "sentence": "Omid Rahimi works at Zenco.",
+   "from": {
+    "at": "2020-06-01T00:00:00Z",
+    "precision": "month"
+   },
+   "to": null
+  },
+  "text": "Correction: Omid Rahimi has worked at Vantage Co since June 2020, not at Zenco.",
+  "expected_label": "contradicts_and_wrong",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2021-01-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2021-01-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-07",
+  "reference_time": "2020-01-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Pia Dahl",
+   "target": "Oslo",
+   "sentence": "Pia Dahl lives in Oslo.",
+   "from": {
+    "at": "2015-01-01T00:00:00Z",
+    "precision": "month"
+   },
+   "to": {
+    "at": "2019-01-01T00:00:00Z",
+    "precision": "month"
+   }
+  },
+  "text": "Correction: from 1 March 2016 to 30 June 2018 Pia Dahl lived in Bergen, not in Oslo.",
+  "expected_label": "contradicts_and_wrong",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2015-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2017-01-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "old",
+    "at": "2018-12-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2017-01-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": "shared-time"
+ },
+ {
+  "id": "con-08",
+  "reference_time": "2024-02-01T12:00:00Z",
+  "seeded": {
+   "kind": "works_at",
+   "source": "Lena Fox",
+   "target": "Zenco",
+   "sentence": "Lena Fox works at Zenco.",
+   "from": {
+    "at": "2023-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Lena Fox has never worked at Zenco. She works at Vantage Co, which the earlier report confused with Zenco.",
+  "expected_label": "retracted_by_source",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2023-06-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2023-06-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-09",
+  "reference_time": "2024-02-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Sam Boyd",
+   "target": "Cork",
+   "sentence": "Sam Boyd lives in Cork.",
+   "from": {
+    "at": "2022-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Sam Boyd has never lived in Cork. He has lived in Galway since 2022. The claim about Cork was false.",
+  "expected_label": "retracted_by_source",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2023-06-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2023-06-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-10",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "works_at",
+   "source": "Ivan Petrov",
+   "target": "Altus Corp",
+   "sentence": "Ivan Petrov works at Altus Corp.",
+   "from": {
+    "at": "2020-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Ivan Petrov also works part time at Boreal Cafe, since 1 May 2024.",
+  "expected_label": "unrelated",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2024-06-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-11",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "works_at",
+   "source": "Ana Ruiz",
+   "target": "Delta Press",
+   "sentence": "Ana Ruiz works at Delta Press.",
+   "from": {
+    "at": "2019-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Ana Ruiz holds a second job at Echo Studio, which she began in February 2024. She still works at Delta Press.",
+  "expected_label": "unrelated",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2024-06-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-12",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "works_at",
+   "source": "Tess Lowe",
+   "target": "Nimbus Ltd",
+   "sentence": "Tess Lowe works at Nimbus Ltd.",
+   "from": {
+    "at": "2018-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Rob Hale works at Nimbus Ltd since 1 February 2024.",
+  "expected_label": "unrelated",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2024-06-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-13",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Mei Tan",
+   "target": "Singapore",
+   "sentence": "Mei Tan lives in Singapore.",
+   "from": {
+    "at": "2017-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Carlos Vega lives in Singapore since March 2023.",
+  "expected_label": "unrelated",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2024-06-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-14",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "works_at",
+   "source": "Sue Park",
+   "target": "Kilo Ltd",
+   "sentence": "Sue Park works at Kilo Ltd.",
+   "from": {
+    "at": "2022-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Sue Park works at Kilo Ltd.",
+  "expected_label": "same",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-01-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2024-01-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": "same-ends"
+ },
+ {
+  "id": "con-15",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "works_at",
+   "source": "Bo Lind",
+   "target": "Kilo Ltd",
+   "sentence": "Bo Lind works at Kilo Ltd.",
+   "from": {
+    "at": "2022-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Bo Lind joined Kilo Ltd on 3 March 2022.",
+  "expected_label": "same",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2022-03-10T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2022-03-10T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": "same-ends"
+ },
+ {
+  "id": "con-16",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Jo Marsh",
+   "target": "Leeds",
+   "sentence": "Jo Marsh lives in Leeds.",
+   "from": {
+    "at": "2020-01-01T00:00:00Z",
+    "precision": "month"
+   },
+   "to": null
+  },
+  "text": "Jo Marsh lives in Bristol.",
+  "expected_label": "none",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": "unknown-start"
+ },
+ {
+  "id": "con-17",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "works_at",
+   "source": "Eli Stone",
+   "target": "Acme Ltd",
+   "sentence": "Eli Stone works at Acme Ltd.",
+   "from": {
+    "at": "2018-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Eli Stone works at Beacon Systems.",
+  "expected_label": "none",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": "unknown-start"
+ },
+ {
+  "id": "con-18",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Kai Lund",
+   "target": "Malmo",
+   "sentence": "Kai Lund lives in Malmo.",
+   "from": {
+    "at": "2022-01-01T00:00:00Z",
+    "precision": "day"
+   },
+   "to": null
+  },
+  "text": "Kai Lund lived in Gothenburg from 1 March 2019.",
+  "expected_label": "contradicts_and_ended",
+  "probes": [
+   {
+    "edge": "new",
+    "at": "2020-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2022-06-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "old",
+    "at": "2022-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2020-06-01T00:00:00Z",
+    "holds": false
+   }
+  ],
+  "rule": "starts-before"
+ },
+ {
+  "id": "con-19",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Ola Berg",
+   "target": "Tromso",
+   "sentence": "Ola Berg lives in Tromso.",
+   "from": {
+    "at": "2021-09-01T00:00:00Z",
+    "precision": "day"
+   },
+   "to": null
+  },
+  "text": "Ola Berg lived in Narvik from 15 January 2018.",
+  "expected_label": "contradicts_and_ended",
+  "probes": [
+   {
+    "edge": "new",
+    "at": "2019-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2022-01-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "old",
+    "at": "2022-01-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2020-01-01T00:00:00Z",
+    "holds": false
+   }
+  ],
+  "rule": "starts-before"
+ },
+ {
+  "id": "con-20",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Kai Lund",
+   "target": "Malmo",
+   "sentence": "Kai Lund lives in Malmo.",
+   "from": {
+    "at": "2022-01-01T00:00:00Z",
+    "precision": "day"
+   },
+   "to": null
+  },
+  "text": "Kai Lund lived in Gothenburg from 1 March 2019 to 1 June 2020.",
+  "expected_label": "unrelated",
+  "probes": [
+   {
+    "edge": "new",
+    "at": "2019-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2021-01-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "old",
+    "at": "2022-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2020-01-01T00:00:00Z",
+    "holds": false
+   }
+  ],
+  "rule": "starts-before-ends-before"
+ },
+ {
+  "id": "con-21",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Hal Moss",
+   "target": "Perth",
+   "sentence": "Hal Moss lives in Perth.",
+   "from": {
+    "at": "2020-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": {
+    "at": "2025-06-01T00:00:00Z",
+    "precision": "day"
+   }
+  },
+  "text": "Hal Moss moved to Cairns on 1 September 2025.",
+  "expected_label": "contradicts_and_ended",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2025-07-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2025-10-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": "start-at-or-after-end"
+ },
+ {
+  "id": "con-22",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Hal Moss",
+   "target": "Perth",
+   "sentence": "Hal Moss lives in Perth.",
+   "from": {
+    "at": "2020-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": {
+    "at": "2026-01-01T00:00:00Z",
+    "precision": "day"
+   }
+  },
+  "text": "Hal Moss moved to Cairns on 1 September 2025.",
+  "expected_label": "contradicts_and_ended",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2025-08-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2025-10-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2025-10-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": "start-inside-candidate"
+ },
+ {
+  "id": "con-23",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Nell Ash",
+   "target": "Dundee",
+   "sentence": "Nell Ash lives in Dundee.",
+   "from": {
+    "at": "2019-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Nell Ash moved to Perth, Scotland in the first week of 2023.",
+  "expected_label": "contradicts_and_ended",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2022-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2023-06-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2023-06-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-24",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "works_at",
+   "source": "Rey Cruz",
+   "target": "Orbit Telecom",
+   "sentence": "Rey Cruz works at Orbit Telecom.",
+   "from": {
+    "at": "2016-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Rey Cruz has worked at Quark Media since 2021, and has not worked at Orbit Telecom since then.",
+  "expected_label": "contradicts_and_ended",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2020-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2022-01-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "new",
+    "at": "2022-01-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": null
+ },
+ {
+  "id": "con-25",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "kind": "lives_in",
+   "source": "Pia Dahl",
+   "target": "Oslo",
+   "sentence": "Pia Dahl lives in Oslo.",
+   "from": {
+    "at": "2015-01-01T00:00:00Z",
+    "precision": "year"
+   },
+   "to": null
+  },
+  "text": "Correction: from 1 March 2016 to 30 June 2018 Pia Dahl lived in Bergen, not in Oslo.",
+  "expected_label": "contradicts_and_wrong",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2015-06-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2017-01-01T00:00:00Z",
+    "holds": false
+   },
+   {
+    "edge": "old",
+    "at": "2019-01-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "new",
+    "at": "2017-01-01T00:00:00Z",
+    "holds": true
+   }
+  ],
+  "rule": "shared-time"
+ }
+]
