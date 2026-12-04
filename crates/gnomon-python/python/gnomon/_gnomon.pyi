@@ -166,9 +166,9 @@ class Caller:
         Runs queued stages until the queue is empty, `deadline_ms` passes or
         `max_stages` have run. Call it on a caller from `Client.as_worker`.
         A stage still running at the deadline gets the `pipeline.queue_grace`
-        setting (30 seconds) to finish, then is abandoned, and another worker
-        finishes it once its lease ends. Set it to 0 for a call that returns
-        by its deadline.
+        setting to finish, then is abandoned, and another worker finishes it
+        once its lease ends. In a binding it is 0 unless set, so the call
+        returns by its deadline.
         """
     def run_queue_sync(self, /, *, tenant: str | None = None, deadline_ms: int | None = None, max_stages: int | None = None) -> dict[str, Any]:
         """

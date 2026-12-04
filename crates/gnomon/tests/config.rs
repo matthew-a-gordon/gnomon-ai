@@ -488,6 +488,12 @@ fn the_queue_timing_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
         .unwrap()
         .pipeline;
     assert_eq!(pipeline.queue_grace(), Duration::from_secs(2));
+    // A binding keeps a grace the configuration sets, and has 0 of its own
+    // when it sets none, so `run_queue` returns by its deadline.
+    assert_eq!(pipeline.binding().queue_grace(), Duration::from_secs(2));
+    let unset = Config::from_value(dict(), env([])).unwrap().pipeline;
+    assert_eq!(unset.binding().queue_grace(), Duration::ZERO);
+    assert_eq!(from_file.binding(), from_file);
 
     // A stage with no time to run could never finish.
     let mut d = dict();

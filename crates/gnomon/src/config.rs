@@ -523,10 +523,18 @@ pub struct PipelineConfig {
     /// How long a stage still running when a `run_queue` deadline passes may
     /// go on to finish, in seconds. After it the stage is abandoned to its
     /// lease. 0 abandons it at the deadline, so that `run_queue` returns by
-    /// its deadline, as a serverless function with a time limit needs. It
-    /// defaults to 30.
-    pub queue_grace: u64,
+    /// its deadline, as a serverless function with a time limit needs. Left
+    /// out, it is 30 in the server and [`BINDING_QUEUE_GRACE`] in a binding
+    /// ([`binding`](Self::binding)).
+    pub queue_grace: Option<u64>,
 }
+
+/// The `pipeline.queue_grace` of a binding when the configuration sets none:
+/// 0, so a binding's `run_queue` returns by its deadline, inside a
+/// function's time limit (#49, story 31). A stage cut off at the deadline
+/// is retried once its lease ends (story 34). The server keeps the
+/// Pipeline's own default of 30 seconds.
+pub const BINDING_QUEUE_GRACE: u64 = 0;
 
 impl PipelineConfig {
     /// [`stage_deadline`](Self::stage_deadline) as a duration.
@@ -539,9 +547,22 @@ impl PipelineConfig {
         Duration::from_secs(self.lease_margin)
     }
 
-    /// [`queue_grace`](Self::queue_grace) as a duration.
+    /// [`queue_grace`](Self::queue_grace) as a duration, or the Pipeline's
+    /// own default of 30 seconds when it is left out.
     pub fn queue_grace(&self) -> Duration {
-        Duration::from_secs(self.queue_grace)
+        self.queue_grace.map_or_else(
+            || crate::pipeline::QueueSettings::default().deadline_grace,
+            Duration::from_secs,
+        )
+    }
+
+    /// The settings of a binding: these, with [`BINDING_QUEUE_GRACE`] for a
+    /// `queue_grace` left out.
+    pub fn binding(&self) -> PipelineConfig {
+        PipelineConfig {
+            queue_grace: Some(self.queue_grace.unwrap_or(BINDING_QUEUE_GRACE)),
+            ..self.clone()
+        }
     }
 }
 
@@ -550,7 +571,6 @@ impl Default for PipelineConfig {
         // The timing defaults are the Pipeline's own, so that a Pipeline
         // built with and without the configuration behaves the same.
         let timing = crate::pipeline::Timing::default();
-        let queue = crate::pipeline::QueueSettings::default();
         PipelineConfig {
             instructions: None,
             max_background_episodes: 5,
@@ -561,7 +581,7 @@ impl Default for PipelineConfig {
             stage_deadline: std::num::NonZeroU64::new(timing.stage_deadline.as_secs())
                 .expect("the default stage deadline is at least a second"),
             lease_margin: timing.lease_margin.as_secs(),
-            queue_grace: queue.deadline_grace.as_secs(),
+            queue_grace: None,
         }
     }
 }

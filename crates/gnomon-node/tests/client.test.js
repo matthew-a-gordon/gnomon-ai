@@ -466,12 +466,13 @@ test('a process exits on its own once its calls return', async () => {
 })
 
 // The first model request is never answered, so the stage is still running
-// when the first call's deadline passes. With no grace period it is abandoned
-// there, and its lease of 1 second keeps every worker off it until it ends.
+// when the first call's deadline passes. A binding's queue_grace is 0 unless
+// set, so it is abandoned there, and its lease of 1 second keeps every worker
+// off it until it ends.
 test('a stage abandoned at the deadline is finished by another worker after its lease', async () => {
   const databaseUrl = needsDatabase()
   await withModel({ holdFirst: 1 }, async (model) => {
-    const config = { ...model.config(), pipeline: { stage_deadline: 1, lease_margin: 0, queue_grace: 0 } }
+    const config = { ...model.config(), pipeline: { stage_deadline: 1, lease_margin: 0 } }
     const tenant = crypto.randomUUID()
     const first = new Client(config, { databaseUrl, tls: 'plaintext' })
     const user = first.asUser(claims(tenant, ['support']))

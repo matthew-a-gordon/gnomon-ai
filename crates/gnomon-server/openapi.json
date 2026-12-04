@@ -2129,7 +2129,7 @@
         "description": "Claims due stage records, and `maintain` requests when none is due, in\nthe caller's writable Scopes, and runs them until the deadline passes,\nthe stage limit is reached or nothing is due.",
         "properties": {
           "deadline_ms": {
-            "description": "How long the call may claim new stages, in milliseconds. Left out, it\nis 25000; at most 120000. A stage running when it passes gets the\n`pipeline.queue_grace` setting (30 seconds unless set) to finish.",
+            "description": "How long the call may claim new stages, in milliseconds. Left out, it\nis 25000; at most 120000. A stage running when it passes gets the\n`pipeline.queue_grace` setting to finish: unless set, 30 seconds in\nthe server and 0 in a binding.",
             "format": "uint64",
             "minimum": 0,
             "type": [

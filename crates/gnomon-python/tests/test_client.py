@@ -527,13 +527,12 @@ def test_a_client_and_its_calls_leave_nothing_running_between_calls(model):
 @needs_database
 def test_a_stage_abandoned_at_the_deadline_is_finished_by_another_worker_after_its_lease():
     # The first model request hangs, so the stage is still running when the
-    # first call's deadline passes. With no grace period it is abandoned
-    # there, and its lease of 1 second keeps every worker off it until it ends.
+    # first call's deadline passes. A binding's `queue_grace` is 0 unless set,
+    # so it is abandoned there, and its lease of 1 second keeps every worker
+    # off it until it ends.
     hanging = FakeModel(hang_first=1)
     try:
-        config = hanging.config() | {
-            "pipeline": {"stage_deadline": 1, "lease_margin": 0, "queue_grace": 0}
-        }
+        config = hanging.config() | {"pipeline": {"stage_deadline": 1, "lease_margin": 0}}
         tenant = str(uuid.uuid4())
         first_client = gnomon.Client(config, database_url=DATABASE_URL, tls="plaintext")
         user = first_client.as_user(claims(tenant))

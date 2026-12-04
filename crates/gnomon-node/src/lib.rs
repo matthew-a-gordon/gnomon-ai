@@ -244,7 +244,8 @@ fn pipeline(config: &Config, roles: Roles) -> std::result::Result<Pipeline, Conf
         }
         None => Models::from_config(&config.models, key)?,
     };
-    let mut pipeline = Pipeline::new(models, Ontology::default()).with_config(&config.pipeline);
+    let mut pipeline =
+        Pipeline::new(models, Ontology::default()).with_config(&config.pipeline.binding());
     if let Some(embedder) = roles.embedder {
         pipeline = pipeline.with_embedder(Arc::new(CallbackEmbedder::new(
             embedder,

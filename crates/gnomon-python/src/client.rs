@@ -173,7 +173,8 @@ impl Client {
             }
             None => Models::from_config(&config.models, key).map_err(bad)?,
         };
-        let mut pipeline = Pipeline::new(models, Ontology::default()).with_config(&config.pipeline);
+        let mut pipeline =
+            Pipeline::new(models, Ontology::default()).with_config(&config.pipeline.binding());
         if let Some(embedder) = embedder {
             let callback = PyCallback::of(&embedder.0)?;
             pipeline = pipeline.with_embedder(Arc::new(CallbackEmbedder::new(
@@ -413,9 +414,9 @@ operations! {
     /// Runs queued stages until the queue is empty, `deadline_ms` passes or
     /// `max_stages` have run. Call it on a caller from `Client.as_worker`.
     /// A stage still running at the deadline gets the `pipeline.queue_grace`
-    /// setting (30 seconds) to finish, then is abandoned, and another worker
-    /// finishes it once its lease ends. Set it to 0 for a call that returns
-    /// by its deadline.
+    /// setting to finish, then is abandoned, and another worker finishes it
+    /// once its lease ends. In a binding it is 0 unless set, so the call
+    /// returns by its deadline.
     run_queue, run_queue_sync = api::RUN_QUEUE;
     required();
     optional(tenant: Text, deadline_ms: Count, max_stages: Count);
