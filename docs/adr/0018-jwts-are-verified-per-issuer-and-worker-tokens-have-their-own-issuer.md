@@ -28,3 +28,9 @@ A worker token is a token from one more issuer entry, with its own key that no u
 
 - A worker issuer's key source is `public_keys`, a list of public keys each under a `kid`, and a worker token names its key by `kid`. A token with no `kid`, or one the list does not hold, is refused, and so is a token whose `alg` is not that of the key its `kid` names.
 - Rotating a worker key is a configuration change: list the new key beside the old, restart, mint with the new one (`gnomon token mint-worker --kid`), and remove the old one once the last token it signed has expired, at most an hour later. `mint-worker` checks the token it signs against the listed public key, so a signing key that does not match its `kid` fails at once.
+
+## Amendment: the configuration bounds the user issuers' settings (#49)
+
+- A `tenant_claim` whose first key is `user_metadata` is refused when the configuration loads, so the documented rule above is also enforced.
+- `jwks_cache_seconds` is at most 3600 (`MAX_JWKS_CACHE_SECONDS`), so a key the issuer withdraws stops working within an hour. The default stays 600.
+- `jwks_refresh_cooldown_seconds` of 0 lets every invented `kid` make the server fetch the JWKS. It is refused unless `jwks_url` is on a loopback host, the case of a test's local JWKS, where a fetch costs the issuer nothing. The default stays 30, and any other value is at least 1.

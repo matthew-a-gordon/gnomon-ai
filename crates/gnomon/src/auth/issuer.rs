@@ -22,6 +22,12 @@ pub const DEFAULT_TENANT_CLAIM: &str = "app_metadata.tenant_id";
 /// it for longer (`docs/research/jwt.md`).
 pub const DEFAULT_JWKS_CACHE_SECONDS: u64 = 600;
 
+/// The longest `jwks_cache_seconds` an issuer may set (#49): an hour, so a
+/// key the issuer withdraws stops working within an hour whatever the
+/// configuration says. A longer setting is refused when the configuration
+/// loads.
+pub const MAX_JWKS_CACHE_SECONDS: u64 = 3600;
+
 /// The shortest time between two fetches of one issuer's JWKS when a token
 /// names a `kid` the cache lacks, so a caller who invents `kid`s cannot make
 /// the server fetch at will. jwtk's default is also 30 seconds.
@@ -95,6 +101,12 @@ pub struct JwksUrl(String);
 impl JwksUrl {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Whether the host is `localhost` or a loopback address: the JWKS is on
+    /// the same machine.
+    pub fn is_loopback(&self) -> bool {
+        reqwest::Url::parse(&self.0).is_ok_and(|url| is_loopback(&url))
     }
 }
 
@@ -226,12 +238,14 @@ pub struct IssuerConfig {
     /// (story 71).
     #[serde(default = "default_tenant_claim")]
     pub tenant_claim: String,
-    /// How long a fetched JWKS is used. Defaults to 600 seconds.
+    /// How long a fetched JWKS is used, in seconds. Defaults to 600, and is
+    /// at most [`MAX_JWKS_CACHE_SECONDS`].
     #[serde(default = "default_cache_seconds")]
     pub jwks_cache_seconds: u64,
-    /// The shortest time between two fetches that a missing `kid` causes.
-    /// Defaults to 30 seconds. `0` allows a fetch for every lookup that
-    /// misses, which a test uses and a deployment should not.
+    /// The shortest time between two fetches that a missing `kid` causes, in
+    /// seconds. Defaults to 30. `0` allows a fetch for every lookup that
+    /// misses, so it is refused unless `jwks_url` is on a loopback host, as
+    /// a test's JWKS is.
     #[serde(default = "default_cooldown_seconds")]
     pub jwks_refresh_cooldown_seconds: u64,
 }
@@ -308,7 +322,21 @@ impl IssuerConfig {
         if self.typ.as_deref().is_some_and(str::is_empty) {
             return fail("`typ` is empty");
         }
+        self.check_jwks_timing()?;
         self.check_tenant_claim()
+    }
+
+    fn check_jwks_timing(&self) -> Result<(), &'static str> {
+        if self.jwks_cache_seconds > MAX_JWKS_CACHE_SECONDS {
+            return Err("`jwks_cache_seconds` is at most 3600, an hour");
+        }
+        let local = self.jwks_url.as_ref().is_some_and(JwksUrl::is_loopback);
+        if self.jwks_refresh_cooldown_seconds == 0 && !local {
+            return Err(
+                "`jwks_refresh_cooldown_seconds` is at least 1, unless the JWKS is on a loopback host",
+            );
+        }
+        Ok(())
     }
 
     fn check_tenant_claim(&self) -> Result<(), &'static str> {

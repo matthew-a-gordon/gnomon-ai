@@ -79,7 +79,8 @@ use crate::model::http::client_builder;
 
 pub use issuer::{
     DEFAULT_JWKS_CACHE_SECONDS, DEFAULT_JWKS_REFRESH_COOLDOWN_SECONDS, DEFAULT_TENANT_CLAIM,
-    IssuerConfig, JwksUrl, MIN_SECRET_BYTES, SigningAlgorithm, validate_issuers,
+    IssuerConfig, JwksUrl, MAX_JWKS_CACHE_SECONDS, MIN_SECRET_BYTES, SigningAlgorithm,
+    validate_issuers,
 };
 use keys::Jwks;
 pub use worker::{
