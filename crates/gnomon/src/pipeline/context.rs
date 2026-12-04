@@ -20,8 +20,10 @@
 //! are one entry: the best ranked one, which lists the names of the others
 //! (ADR-0012). The `same_as` Edge itself is not a row.
 //!
-//! The text is the rows as a compact JSON array. Another format is a
-//! [`Formatter`](#42)'s job, built from the same rows.
+//! The text is the rows in the request's [`Format`], or the Pipeline's
+//! [`Formatter`] when the request names none (#42). A row is added only if
+//! the text of the rows so far and that row fits the budget, so the budget
+//! pays for the format's own headers and delimiters.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,6 +32,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use super::format::{Format, Formatter};
 use super::{Pipeline, PipelineError};
 use crate::embed::InputKind;
 use crate::{
@@ -84,6 +87,10 @@ pub struct ContextRequest {
     /// hits.
     pub center_nodes: Vec<NodeId>,
     pub include_citations: bool,
+    /// A built-in format for the text. `None` takes the Pipeline's
+    /// [`Formatter`], which is Markdown unless
+    /// [`Pipeline::with_formatter`] replaced it.
+    pub format: Option<Format>,
 }
 
 impl ContextRequest {
@@ -99,6 +106,7 @@ impl ContextRequest {
             max_tokens,
             center_nodes: Vec::new(),
             include_citations: false,
+            format: None,
         }
     }
 }
@@ -108,7 +116,8 @@ impl ContextRequest {
 pub struct Context {
     /// The rows that fit the budget, in rank order.
     pub rows: Vec<ContextRow>,
-    /// The rows as text, in the same order and holding no others.
+    /// The rows as text, holding no others. A flat format groups the rows
+    /// by Kind, and keeps rank order within each group.
     pub text: String,
     /// Whether the query was embedded. When it is not, because there is no
     /// embedder or its call failed, Search used the text alone.
@@ -526,14 +535,21 @@ impl Pipeline {
         request: ContextRequest,
     ) -> Result<Context, PipelineError> {
         let counter: &dyn TokenCounter = &*self.token_counter;
-        let empty = |embedded, reranked| Context {
-            rows: Vec::new(),
-            text: "[]".to_owned(),
-            embedded,
-            reranked,
+        let chosen: Arc<dyn Formatter>;
+        let formatter: &dyn Formatter = match request.format {
+            Some(format) => {
+                chosen = format.formatter();
+                &*chosen
+            }
+            None => &*self.formatter,
         };
         if request.limit == 0 {
-            return Ok(empty(false, false));
+            return Ok(Context {
+                rows: Vec::new(),
+                text: formatter.format(&[]),
+                embedded: false,
+                reranked: false,
+            });
         }
         let as_of = AsOf {
             valid_at: request.valid_at.unwrap_or_else(Timestamp::now),
@@ -574,22 +590,20 @@ impl Pipeline {
 
         let mut slots: Vec<Option<ContextRow>> =
             candidates.into_iter().map(|c| Some(c.row)).collect();
-        let mut rows = Vec::new();
-        // The brackets of the array.
-        let mut used = counter.count("[]");
+        let mut rows: Vec<ContextRow> = Vec::new();
+        let mut text = formatter.format(&rows);
         for index in order.into_iter().take(request.limit) {
             let Some(row) = slots[index].take() else {
                 continue;
             };
-            // The row and the comma that joins it.
-            let size = counter.count(&row_json(&row)) + 1;
-            if used + size > request.max_tokens {
+            rows.push(row);
+            let trial = formatter.format(&rows);
+            if counter.count(&trial) > request.max_tokens {
+                rows.pop();
                 continue;
             }
-            used += size;
-            rows.push(row);
+            text = trial;
         }
-        let text = rows_text(&rows);
         Ok(Context {
             rows,
             text,
@@ -597,12 +611,4 @@ impl Pipeline {
             reranked,
         })
     }
-}
-
-fn row_json(row: &ContextRow) -> String {
-    serde_json::to_string(row).expect("a row is plain JSON")
-}
-
-fn rows_text(rows: &[ContextRow]) -> String {
-    serde_json::to_string(rows).expect("rows are plain JSON")
 }

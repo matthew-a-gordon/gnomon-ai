@@ -26,6 +26,7 @@
 mod context;
 mod contradict;
 mod embeddings;
+mod format;
 mod graph;
 mod properties;
 mod resolve;
@@ -37,6 +38,9 @@ pub mod valid_time;
 pub use context::{
     BoundPrecision, BoundRow, BytesCounter, CitationRow, CommunityRow, Context, ContextRequest,
     ContextRow, EdgeRow, NodeRow, SummaryRow, TokenCounter,
+};
+pub use format::{
+    Format, Formatter, JsonFormatter, MarkdownFormatter, ToonFormatter, UnknownFormat,
 };
 pub use resolve::ResolutionSettings;
 pub use summaries::{SummaryOutcome, SummaryRefresh};
@@ -179,6 +183,7 @@ pub struct Pipeline {
     embedder: Option<Arc<dyn Embedder>>,
     reranker: Option<Arc<dyn Reranker>>,
     token_counter: Arc<dyn TokenCounter>,
+    formatter: Arc<dyn Formatter>,
     embed_budget: AttemptBudget,
     resolution: ResolutionSettings,
     scope_lock_timeout: Duration,
@@ -331,6 +336,7 @@ impl Pipeline {
             embedder: None,
             reranker: None,
             token_counter: Arc::new(BytesCounter),
+            formatter: Format::default().formatter(),
             embed_budget: AttemptBudget::default(),
             resolution: ResolutionSettings::default(),
             scope_lock_timeout: Duration::from_secs(5),
@@ -408,6 +414,13 @@ impl Pipeline {
     /// Replaces the bytes-based estimate `context` sizes rows with.
     pub fn with_token_counter(mut self, counter: Arc<dyn TokenCounter>) -> Pipeline {
         self.token_counter = counter;
+        self
+    }
+
+    /// Replaces the formatter `context` writes its text with, for a request
+    /// that names no built-in [`Format`]. The default is [`Format::default`].
+    pub fn with_formatter(mut self, formatter: Arc<dyn Formatter>) -> Pipeline {
+        self.formatter = formatter;
         self
     }
 

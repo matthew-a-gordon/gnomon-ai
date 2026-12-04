@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use gnomon::embed::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind};
 use gnomon::model::{ModelClient, ModelFuture, ModelRequest, Models};
 use gnomon::pipeline::{
-    BytesCounter, ContextRequest, ContextRow, KindBrief, Ontology, Pipeline, TokenCounter,
+    BytesCounter, ContextRequest, ContextRow, Format, Formatter, KindBrief, Ontology, Pipeline,
+    TokenCounter,
 };
 use gnomon::rerank::{Ranked, RerankError, RerankFuture, Reranker};
 use gnomon::{
@@ -241,14 +242,13 @@ async fn rows_are_added_in_rank_order_and_one_that_does_not_fit_is_skipped_whole
             7.0
         }
     }));
-    let size = |rows: &[ContextRow]| {
-        rows.iter()
-            .map(|r| BytesCounter.count(&serde_json::to_string(r).unwrap()) + 1)
-            .sum::<usize>()
+    let json = |r: ContextRequest| ContextRequest {
+        format: Some(Format::JsonCompact),
+        ..r
     };
     let all = pipeline()
         .with_reranker(reranker.clone())
-        .context(&w.caller(), request(&w, "alpha", 100_000))
+        .context(&w.caller(), json(request(&w, "alpha", 100_000)))
         .await
         .unwrap();
     assert_eq!(all.rows.len(), 3);
@@ -257,10 +257,10 @@ async fn rows_are_added_in_rank_order_and_one_that_does_not_fit_is_skipped_whole
     // A budget for the other two rows and the brackets, short of the long one.
     let small: Vec<ContextRow> = vec![all.rows[0].clone(), all.rows[2].clone()];
     assert!(names(&all.rows)[1].starts_with("alpha long"));
-    let budget = size(&small) + 2;
+    let budget = BytesCounter.count(&serde_json::to_string(&small).unwrap());
     let fitted = pipeline()
         .with_reranker(reranker)
-        .context(&w.caller(), request(&w, "alpha", budget))
+        .context(&w.caller(), json(request(&w, "alpha", budget)))
         .await
         .unwrap();
 
@@ -288,16 +288,18 @@ async fn a_token_counter_replaces_the_bytes_estimate() {
     account(&w, "omega").await;
     // The array "[]" is one word, and so is a row with no white space in it,
     // plus one for the comma.
+    let json = |max| {
+        let mut r = request(&w, "omega", max);
+        r.format = Some(Format::JsonCompact);
+        r
+    };
     let counted = pipeline()
         .with_token_counter(Arc::new(Words))
-        .context(&w.caller(), request(&w, "omega", 3))
+        .context(&w.caller(), json(3))
         .await
         .unwrap();
     assert_eq!(counted.rows.len(), 1);
-    let bytes = pipeline()
-        .context(&w.caller(), request(&w, "omega", 3))
-        .await
-        .unwrap();
+    let bytes = pipeline().context(&w.caller(), json(3)).await.unwrap();
     assert!(bytes.rows.is_empty());
     assert_eq!(bytes.text, "[]");
 }
@@ -513,4 +515,83 @@ async fn center_nodes_seed_the_neighbourhood_and_a_past_known_at_reads_the_past(
     before.known_at = Some(at(2000, 1, 1));
     let none = pipeline().context(&w.caller(), before).await.unwrap();
     assert!(none.rows.is_empty());
+}
+
+#[tokio::test]
+async fn the_default_text_is_markdown_and_a_request_can_name_another_built_in() {
+    let w = World::new().await;
+    let (a, e) = account(&w, "Jo").await;
+    let c = company(&w, "Acme", e).await;
+    owns(&w, a, c, e, ValidTime::UNKNOWN, "Jo owns Acme").await;
+    let mut r = request(&w, "owns", 10_000);
+
+    let default = pipeline().context(&w.caller(), r.clone()).await.unwrap();
+    assert!(
+        default.text.starts_with("### owns\n\n| edge |"),
+        "{}",
+        default.text
+    );
+    assert!(default.text.contains("Jo owns Acme"));
+
+    r.format = Some(Format::Toon);
+    let toon = pipeline().context(&w.caller(), r.clone()).await.unwrap();
+    assert!(toon.text.starts_with("owns[1]{edge,source,"));
+    assert_eq!(toon.rows, default.rows);
+
+    r.format = None;
+    let json = pipeline()
+        .with_formatter(Format::JsonPretty.formatter())
+        .context(&w.caller(), r)
+        .await
+        .unwrap();
+    assert!(json.text.starts_with("[\n  {"));
+}
+
+/// A formatter of one line for each row, with a header.
+struct Lines;
+
+impl Formatter for Lines {
+    fn format(&self, rows: &[ContextRow]) -> String {
+        let mut out = String::from("HEADER-OF-FIFTY-WORDS");
+        for row in rows {
+            if let ContextRow::Node(n) = row {
+                out.push_str(&format!("\nnode {}", n.name.clone().unwrap()));
+            }
+        }
+        out
+    }
+}
+
+#[tokio::test]
+async fn the_budget_is_spent_on_the_chosen_formatters_own_text() {
+    let w = World::new().await;
+    account(&w, "beta one").await;
+    account(&w, "beta two").await;
+    let header = Words.count("HEADER-OF-FIFTY-WORDS");
+    let pipeline = || {
+        pipeline()
+            .with_token_counter(Arc::new(Words))
+            .with_formatter(Arc::new(Lines))
+    };
+
+    // The header and one row, "node beta one", are four words.
+    let one = pipeline()
+        .context(&w.caller(), request(&w, "beta", header + 2 + 2))
+        .await
+        .unwrap();
+    assert_eq!(one.rows.len(), 1);
+    assert_eq!(one.text.lines().count(), 2);
+
+    let none = pipeline()
+        .context(&w.caller(), request(&w, "beta", header + 1))
+        .await
+        .unwrap();
+    assert!(none.rows.is_empty());
+    assert_eq!(none.text, "HEADER-OF-FIFTY-WORDS");
+
+    let both = pipeline()
+        .context(&w.caller(), request(&w, "beta", 100))
+        .await
+        .unwrap();
+    assert_eq!(both.rows.len(), 2);
 }
