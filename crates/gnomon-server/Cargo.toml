@@ -1,0 +1,47 @@
+[package]
+name = "gnomon-server"
+version = "0.0.0"
+description = "The gnomon server: `gnomon serve` runs the HTTP API, MCP and the queue worker in one process."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "gnomon"
+path = "src/main.rs"
+
+[dependencies]
+gnomon = { path = "../gnomon" }
+# A plain HTTP/1 server: axum brings in no TLS and no crypto provider (ADR-0021).
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+clap = { version = "4.6", features = ["derive"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+schemars = { version = "1", features = ["uuid1"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.22", default-features = false, features = ["fmt", "env-filter", "std"] }
+uuid = "1"
+
+[dev-dependencies]
+# The tests include gnomon's own database harness and test issuer with
+# `#[path]` (crates/gnomon/tests/support and tests/issuer), so they need the
+# crates those use.
+base64 = "0.23"
+bytes = "1"
+gnomon-conformance = { path = "../gnomon-conformance" }
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
+postgres-protocol = "0.6.12"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+tempfile = "3"
+testcontainers = { version = "0.28", default-features = false, features = ["aws-lc-rs", "reusable-containers"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "test-util"] }
+tokio-postgres = "0.7.18"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+uuid = { version = "1", features = ["v4"] }

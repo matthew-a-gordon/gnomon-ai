@@ -317,6 +317,9 @@ impl JwksServer {
 pub struct TestIssuer {
     pub iss: String,
     pub audience: String,
+    /// The `[[issuers]]` entry for this issuer, as JSON, for a runner that
+    /// builds its own verifier or writes a configuration file.
+    pub entry: Value,
     pub verifier: gnomon::auth::Verifier,
     server: JwksServer,
     first: SigningKey,
@@ -340,10 +343,11 @@ impl TestIssuer {
             "jwks_refresh_cooldown_seconds": 0,
         });
         let issuers: Vec<gnomon::auth::IssuerConfig> =
-            serde_json::from_value(json!([entry])).unwrap();
+            serde_json::from_value(json!([entry.clone()])).unwrap();
         TestIssuer {
             iss: iss.into(),
             audience: audience.into(),
+            entry,
             verifier: gnomon::auth::Verifier::with_env(&issuers, |_| None).unwrap(),
             server,
             first,
@@ -357,6 +361,16 @@ impl TestIssuer {
         self.server.serve_keys(&[&self.second]);
         self.rotated
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A token for `claims` as they are, signed with the key the JWKS
+    /// publishes now.
+    pub fn sign(&self, claims: &Value) -> String {
+        if self.rotated.load(std::sync::atomic::Ordering::SeqCst) {
+            self.second.sign(claims)
+        } else {
+            self.first.sign(claims)
+        }
     }
 
     /// A token of one of the kinds the conformance format lists

@@ -1,0 +1,167 @@
+//! The routes of the HTTP API: one `POST /v1/<operation>` for each entry of
+//! [`OPERATIONS`].
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use gnomon::api::{
+    self, AddEpisodeRequest, AddEpisodeResponse, ApiError, ErrorCode, GetAsOfRequest,
+    GetAsOfResponse,
+};
+use gnomon::auth::{AuthError, Route};
+use gnomon::{Caller, TenantId};
+use schemars::{JsonSchema, Schema, SchemaGenerator};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::App;
+use crate::problem::Problem;
+use crate::serve::Components;
+
+type Answer<'a> = Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send + 'a>>;
+
+/// One operation of the HTTP API. Its route is `POST /v1/<name>`, its body
+/// is the request type and its answer the response type. The OpenAPI
+/// document is built from this table and the two schemas (ADR-0017).
+pub struct Operation {
+    /// The operation's name, from [`gnomon::api`]: the route's last segment.
+    pub name: &'static str,
+    /// The JSON Schema of the request body.
+    pub request: fn(&mut SchemaGenerator) -> Schema,
+    /// The JSON Schema of a `200` answer's body.
+    pub response: fn(&mut SchemaGenerator) -> Schema,
+    /// Reads the body and runs the call as the verified caller.
+    run: for<'a> fn(&'a App, &'a Caller<'a>, Value) -> Answer<'a>,
+}
+
+fn schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
+    generator.subschema_for::<T>()
+}
+
+/// Every operation the HTTP API serves. Adding an operation adds an entry:
+/// its name, its two types and a function that runs it.
+pub static OPERATIONS: &[Operation] = &[
+    Operation {
+        name: api::ADD_EPISODE,
+        request: schema::<AddEpisodeRequest>,
+        response: schema::<AddEpisodeResponse>,
+        run: |app, caller, body| {
+            Box::pin(async move {
+                let request: AddEpisodeRequest = read(body)?;
+                answer(api::add_episode(&app.pipeline, caller, &request).await)
+            })
+        },
+    },
+    Operation {
+        name: api::GET_AS_OF,
+        request: schema::<GetAsOfRequest>,
+        response: schema::<GetAsOfResponse>,
+        run: |_, caller, body| {
+            Box::pin(async move {
+                let request: GetAsOfRequest = read(body)?;
+                answer(api::get_as_of(caller, &request).await)
+            })
+        },
+    },
+];
+
+/// The body as the operation's request type. A field it does not have, a
+/// missing one or a value of the wrong type is `invalid_request`.
+fn read<T: DeserializeOwned>(body: Value) -> Result<T, ApiError> {
+    serde_json::from_value(body).map_err(|e| ApiError::InvalidRequest(e.to_string()))
+}
+
+fn answer<T: Serialize>(result: Result<T, ApiError>) -> Result<Value, ApiError> {
+    Ok(serde_json::to_value(result?).expect("a response serializes"))
+}
+
+/// The router of the server: the API's routes when `components.api` is on,
+/// and a problem details `404` for any other path.
+pub fn router(app: Arc<App>, components: Components) -> Router {
+    let mut router = Router::new();
+    if components.api {
+        for operation in OPERATIONS {
+            let route = post(
+                move |State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes| async move {
+                    match call(&app, operation, &headers, &body).await {
+                        Ok(body) => json(body),
+                        Err(problem) => problem.into_response(),
+                    }
+                },
+            )
+            .fallback(|| async { Problem::method_not_allowed() });
+            router = router.route(&format!("/v1/{}", operation.name), route);
+        }
+    }
+    router
+        .fallback(|uri: Uri| async move { Problem::no_route(uri.path()) })
+        .with_state(app)
+}
+
+fn json(body: Value) -> Response {
+    let mut response = body.to_string().into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+/// Verifies the token, checks a named Tenant against it, reads the body and
+/// runs the call as the verified caller, in that order (ADR-0018).
+async fn call(
+    app: &App,
+    operation: &Operation,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Value, Problem> {
+    let token = bearer(headers).ok_or_else(|| {
+        Problem::new(
+            ErrorCode::Unauthenticated,
+            "the request has no bearer token in Authorization",
+        )
+    })?;
+    let verified = app
+        .verifier
+        .verify(token, Route::Api)
+        .await
+        .map_err(refused)?;
+    let body: Value = serde_json::from_slice(body).map_err(|e| {
+        Problem::from(ApiError::InvalidRequest(format!(
+            "the body is not JSON: {e}"
+        )))
+    })?;
+    // A `tenant` that is not a UUID string names no Tenant here, and reading
+    // the body refuses it next.
+    let named = body
+        .get("tenant")
+        .and_then(Value::as_str)
+        .and_then(|t| t.parse().ok())
+        .map(TenantId);
+    verified.check_tenant(named).map_err(refused)?;
+    let caller = app.store.as_user(verified.into_claims());
+    (operation.run)(app, &caller, body)
+        .await
+        .map_err(Problem::from)
+}
+
+fn refused(error: AuthError) -> Problem {
+    Problem::from(ApiError::Auth(error))
+}
+
+/// The token of an `Authorization: Bearer <token>` header. The scheme is
+/// case-insensitive (RFC 9110 section 11.1).
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
+}

@@ -311,3 +311,49 @@ fn each_role_reads_its_key_from_the_variable_it_names() {
     let error = failure(&no_small, Some("sk-Secret")).unwrap();
     assert!(error.contains("models.small"), "{error}");
 }
+
+/// The server's own settings (#54): where it listens, how it reaches the
+/// database and which Scopes its worker claims, each with a default.
+#[test]
+fn the_server_section_has_defaults_and_takes_the_overlay() {
+    use gnomon::config::DatabaseTls;
+    let config = Config::from_value(dict(), env([])).unwrap();
+    assert_eq!(config.server.listen.to_string(), "127.0.0.1:8080");
+    assert_eq!(config.server.database_tls, DatabaseTls::Verify);
+    assert!(config.server.worker.scopes.is_empty());
+    assert_eq!(config.server.worker.tenant, None);
+
+    let config = Config::from_toml(
+        &format!(
+            "{TOML}\n[server]\ndatabase_tls = \"plaintext\"\n[server.worker]\nscopes = [\"support\"]\n"
+        ),
+        env([("GNOMON_SERVER__LISTEN", "0.0.0.0:9000")]),
+    )
+    .unwrap();
+    assert_eq!(config.server.listen.to_string(), "0.0.0.0:9000");
+    assert_eq!(config.server.database_tls, DatabaseTls::Plaintext);
+    assert_eq!(config.server.worker.scopes, ["support"]);
+}
+
+/// The connection string holds a password, so it is never a setting: the
+/// overlay leaves `GNOMON_DATABASE_URL` alone for the server and the bindings
+/// to read.
+#[test]
+fn the_overlay_leaves_the_database_url_alone() {
+    let config = Config::from_value(
+        dict(),
+        env([("GNOMON_DATABASE_URL", "postgres://user:secret@db/gnomon")]),
+    )
+    .unwrap();
+    assert_eq!(config, Config::from_value(dict(), env([])).unwrap());
+    assert_eq!(gnomon::config::DATABASE_URL_VARIABLE, "GNOMON_DATABASE_URL");
+}
+
+#[test]
+fn a_listen_address_that_is_not_one_is_refused_without_its_value() {
+    let mut d = dict();
+    d["server"] = json!({"listen": "secret-host-name"});
+    let error = error_of(d, env([]));
+    assert!(error.contains("server.listen"), "{error}");
+    assert!(!error.contains("secret-host-name"), "{error}");
+}
