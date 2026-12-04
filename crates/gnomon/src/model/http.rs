@@ -16,7 +16,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(600);
 
 /// A request to a vendor, which is always a POST of JSON.
-pub(super) struct HttpRequest {
+pub(crate) struct HttpRequest {
     pub url: String,
     pub headers: Vec<(&'static str, HeaderValue)>,
     pub body: Value,
@@ -43,13 +43,13 @@ pub(super) struct HttpModelClient<A> {
 }
 
 /// An HTTP client for the adapters. It opens no connection.
-pub(super) fn client() -> Result<reqwest::Client, ConfigError> {
+pub(crate) fn client() -> Result<reqwest::Client, ConfigError> {
     client_builder()?
         .build()
         .map_err(|_| ConfigError::new("the HTTP client cannot be built"))
 }
 
-fn client_builder() -> Result<reqwest::ClientBuilder, ConfigError> {
+pub(crate) fn client_builder() -> Result<reqwest::ClientBuilder, ConfigError> {
     // reqwest's own config would take the process's default provider, which
     // can be another than aws-lc-rs (ADR-0021).
     let tls = crate::connect::http_tls_config()
@@ -89,7 +89,7 @@ impl<A: ChatApi> ModelClient for HttpModelClient<A> {
 }
 
 /// A header value that holds a key. Its `Debug` does not show it.
-pub(super) fn secret(value: &str) -> Result<HeaderValue, InvalidHeaderValue> {
+pub(crate) fn secret(value: &str) -> Result<HeaderValue, InvalidHeaderValue> {
     let mut value = HeaderValue::from_str(value)?;
     value.set_sensitive(true);
     Ok(value)
@@ -105,7 +105,7 @@ pub(super) fn messages(request: &ModelRequest) -> impl Iterator<Item = Value> {
 
 /// A failed exchange, with each cause in turn, such as a refused certificate.
 /// The URL is left out.
-fn network(error: reqwest::Error) -> ModelError {
+pub(crate) fn network_reason(error: reqwest::Error) -> String {
     let error = error.without_url();
     let mut reason = error.to_string();
     let mut source = error.source();
@@ -113,7 +113,13 @@ fn network(error: reqwest::Error) -> ModelError {
         reason.push_str(&format!(": {cause}"));
         source = cause.source();
     }
-    ModelError::Network { reason }
+    reason
+}
+
+fn network(error: reqwest::Error) -> ModelError {
+    ModelError::Network {
+        reason: network_reason(error),
+    }
 }
 
 /// The error for a vendor's `status`, with the first of `codes` that is an
@@ -124,6 +130,14 @@ pub(super) fn status_error<'a>(
     status: u16,
     codes: impl IntoIterator<Item = &'a Value>,
 ) -> ModelError {
+    ModelError::Status {
+        status,
+        code: status_code(codes),
+    }
+}
+
+/// The first of `codes` that is an identifier as a stage record takes one.
+pub(crate) fn status_code<'a>(codes: impl IntoIterator<Item = &'a Value>) -> Option<String> {
     let is_identifier = |code: &&str| {
         code.len() <= 63
             && code.starts_with(|c: char| c.is_ascii_lowercase())
@@ -131,14 +145,11 @@ pub(super) fn status_error<'a>(
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.'))
     };
-    ModelError::Status {
-        status,
-        code: codes
-            .into_iter()
-            .filter_map(Value::as_str)
-            .find(is_identifier)
-            .map(str::to_owned),
-    }
+    codes
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(is_identifier)
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

@@ -1,0 +1,3 @@
+# Vendor responses for the reranker contract tests
+
+These responses are written from the vendors' API documentation (`docs/research/pipeline.md`, sections 4 and 7), not captured from live calls. They show that an adapter reads the documented shape, and not that an endpoint sends it. The vLLM file follows vLLM's `protocol.py`, which says it conforms to Jina's API. The test that reads it with the Jina adapter is what lets `vllm` be a configuration name for that adapter. The Voyage file puts its results under `data`, as Voyage's reference does, where the research note says `results`, and the adapter reads either. Replace a file with a captured response when a live check records it (#47, #48). Remove any key or account ID first.
