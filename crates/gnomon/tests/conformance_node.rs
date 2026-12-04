@@ -87,10 +87,14 @@ async fn every_case_passes_on_the_node_binding() {
 #[ignore = "needs the npm package: run scripts/test-node.sh"]
 async fn the_node_tests_pass() {
     let db = TestDb::migrated().await;
+    // The callback tests' model function asks the scripted model (#59).
+    let endpoint = ScriptedEndpoint::start().unwrap();
     let mut command = node();
     command
         .args(["--expose-gc", "--test", "--test-concurrency=1"])
         .arg(tests_dir().join("client.test.js"))
-        .env("GNOMON_TEST_NODE_DATABASE_URL", db.login_url());
+        .arg(tests_dir().join("callbacks.test.js"))
+        .env("GNOMON_TEST_NODE_DATABASE_URL", db.login_url())
+        .env("GNOMON_TEST_SCRIPTED_MODEL_URL", endpoint.base_url());
     succeeds(command).await;
 }

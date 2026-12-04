@@ -45,7 +45,10 @@ export declare class Client {
   asWorker(tenant: string | undefined | null, scope: string): Caller
 }
 
-/** How the Client connects, beside its configuration. */
+/**
+ * How the Client connects, beside its configuration, and the roles that
+ * are JS functions.
+ */
 export interface ClientOptions {
   /** The connection string. Left out, it is `GNOMON_DATABASE_URL`. */
   databaseUrl?: string
@@ -54,6 +57,28 @@ export interface ClientOptions {
    * platform's roots; `"unverified"` and `"plaintext"` are for tests.
    */
   tls?: string
+  /**
+   * The chat model, for both roles, in place of `models.main` and
+   * `models.small`. Its arguments are `[request]`.
+   */
+  model?: (args: any[]) => Promise<any>
+  /**
+   * The embedder, in place of `models.embedder`. Its arguments are
+   * `[texts, kind]`.
+   */
+  embedder?: (args: any[]) => Promise<any>
+  /**
+   * The reranker, in place of `models.reranker`. Its arguments are
+   * `[query, documents]`.
+   */
+  reranker?: (args: any[]) => Promise<any>
+  /** The most texts one embedder call gets. Left out, it is 64. */
+  embedderMaxBatch?: number
+  /**
+   * How long a role's function may take before it is cut off, in
+   * milliseconds. Left out, it is 120000.
+   */
+  callbackDeadlineMs?: number
 }
 
 /**

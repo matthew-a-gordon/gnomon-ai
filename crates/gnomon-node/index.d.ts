@@ -6,9 +6,66 @@
 // are typed here; the other operations take and return plain JSON until the
 // generated types land.
 
-import type { ClientOptions } from './native'
+/** A chat request, as a model function gets it. */
+export interface ModelRequest {
+  role: 'main' | 'small'
+  /** The system prompt. */
+  instructions: string
+  messages: { author: 'user' | 'assistant'; text: string }[]
+  /** The JSON Schema the reply must have. */
+  schema: { [key: string]: Json }
+}
 
-export type { ClientOptions }
+/** What a model function returns: the reply's JSON text, or it with usage. */
+export type ModelReply =
+  | string
+  | {
+      text: string
+      usage?: {
+        model: string | null
+        input_tokens: number
+        output_tokens: number
+        cost_usd: number | null
+      } | null
+    }
+
+/**
+ * How the Client connects, and the roles that are your own async functions
+ * (#59). A function that throws `ModelRefused` fails the stage without a
+ * retry. An error with an HTTP `status` (or `statusCode`) is retried after
+ * 429 or 5xx only. Any other error is retried as a network error. Each call
+ * is cut off at `callbackDeadlineMs`. Dropping a call's Promise does not
+ * stop the call, or a function it is waiting on.
+ */
+export interface ClientOptions {
+  /** The connection string. Left out, it is GNOMON_DATABASE_URL. */
+  databaseUrl?: string
+  /** "verify" (the default), "unverified" or "plaintext". */
+  tls?: 'verify' | 'unverified' | 'plaintext'
+  /** The chat model, for both roles, in place of models.main and models.small. */
+  model?: (request: ModelRequest) => ModelReply | Promise<ModelReply>
+  /** The embedder: one vector for each text. */
+  embedder?: (
+    texts: string[],
+    kind: 'document' | 'query',
+  ) => ArrayLike<number>[] | Promise<ArrayLike<number>[]>
+  /** The reranker: each document's index in `documents` and its score. */
+  reranker?: (
+    query: string,
+    documents: string[],
+  ) => { index: number; score: number }[] | Promise<{ index: number; score: number }[]>
+  /** The most texts one embedder call gets. Left out, it is 64. */
+  embedderMaxBatch?: number
+  /** How long a role's function may take, in milliseconds. Left out, it is 120000. */
+  callbackDeadlineMs?: number
+}
+
+/** Throw it in a model function to say the model refused. It is not retried. */
+export declare class ModelRefused extends Error {
+  constructor(reason?: string)
+  readonly name: 'ModelRefused'
+  readonly reason: string
+}
 
 /** A JSON value, as a request body or a result holds it. */
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
