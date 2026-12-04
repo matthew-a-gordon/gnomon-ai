@@ -20,6 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::auth::AuthError;
 use crate::pipeline::{AddEpisode, Pipeline, PipelineError, StageReport};
 use crate::{Caller, Episode, EpisodeId, Error, Scope, TenantId};
 
@@ -182,11 +183,17 @@ pub enum ErrorCode {
     InvalidRequest,
     /// Reserved for a rate limiter; HTTP maps it to 429 (ADR-0017).
     RateLimited,
+    /// The token is missing or refused: expired, for another audience, signed
+    /// with a key or algorithm the issuer does not allow, or from an issuer
+    /// that is not configured. HTTP maps it to 401 (ADR-0018). One code
+    /// covers every reason, so the response does not tell a caller which
+    /// check to get around.
+    Unauthenticated,
 }
 
 impl ErrorCode {
     /// Every code, in declaration order.
-    pub const ALL: [ErrorCode; 20] = [
+    pub const ALL: [ErrorCode; 21] = [
         ErrorCode::SchemaVersion,
         ErrorCode::InvalidEmbeddingDimension,
         ErrorCode::InvalidKind,
@@ -207,6 +214,7 @@ impl ErrorCode {
         ErrorCode::TooMuchBackground,
         ErrorCode::InvalidRequest,
         ErrorCode::RateLimited,
+        ErrorCode::Unauthenticated,
     ];
 
     /// The code as it travels.
@@ -232,6 +240,7 @@ impl ErrorCode {
             ErrorCode::TooMuchBackground => "too_much_background",
             ErrorCode::InvalidRequest => "invalid_request",
             ErrorCode::RateLimited => "rate_limited",
+            ErrorCode::Unauthenticated => "unauthenticated",
         }
     }
 }
@@ -262,6 +271,10 @@ pub enum ApiError {
     /// changes no error.
     #[error("rate limited: retry after {retry_after:?}")]
     RateLimited { retry_after: std::time::Duration },
+    /// The verifier refused the token, or refused a Tenant the token does
+    /// not carry (ADR-0018).
+    #[error(transparent)]
+    Auth(#[from] AuthError),
 }
 
 impl From<PipelineError> for ApiError {
@@ -290,6 +303,31 @@ impl ApiError {
             ApiError::TooMuchBackground { .. } => ErrorCode::TooMuchBackground,
             ApiError::InvalidRequest(_) => ErrorCode::InvalidRequest,
             ApiError::RateLimited { .. } => ErrorCode::RateLimited,
+            ApiError::Auth(e) => e.code(),
+        }
+    }
+}
+
+impl AuthError {
+    /// The stable code of this refusal. A token that cannot be trusted is
+    /// `unauthenticated` whatever the reason. A Tenant the token does not
+    /// carry has the code the Store gives the same refusal. Keys that cannot
+    /// be fetched are the server's trouble, not the caller's, and are
+    /// `unavailable`, which a caller may try again.
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            AuthError::TenantMismatch => ErrorCode::TenantMismatch,
+            AuthError::KeysUnavailable => ErrorCode::Unavailable,
+            AuthError::Malformed
+            | AuthError::Algorithm
+            | AuthError::UnknownIssuer
+            | AuthError::TokenType
+            | AuthError::UnknownKey
+            | AuthError::Signature
+            | AuthError::Expired
+            | AuthError::NotYetValid
+            | AuthError::Audience
+            | AuthError::MissingClaim => ErrorCode::Unauthenticated,
         }
     }
 }
@@ -436,6 +474,7 @@ mod tests {
                 "too_much_background",
                 "invalid_request",
                 "rate_limited",
+                "unauthenticated",
             ]
         );
     }
@@ -460,6 +499,31 @@ mod tests {
         assert_eq!(reused.code().as_str(), "episode_id_reused");
         let store: ApiError = Error::RolledBack.into();
         assert_eq!(store.code().as_str(), "rolled_back");
+    }
+
+    /// Every refusal of a token is `unauthenticated`, so a caller learns
+    /// nothing about which check it failed. A Tenant the token does not carry
+    /// keeps the Store's code, and keys that cannot be fetched are
+    /// `unavailable`.
+    #[test]
+    fn a_refused_token_is_unauthenticated_whatever_the_reason() {
+        let code = |e: AuthError| ApiError::from(e).code().as_str();
+        for refusal in [
+            AuthError::Malformed,
+            AuthError::Algorithm,
+            AuthError::UnknownIssuer,
+            AuthError::TokenType,
+            AuthError::UnknownKey,
+            AuthError::Signature,
+            AuthError::Expired,
+            AuthError::NotYetValid,
+            AuthError::Audience,
+            AuthError::MissingClaim,
+        ] {
+            assert_eq!(code(refusal), "unauthenticated", "{refusal}");
+        }
+        assert_eq!(code(AuthError::TenantMismatch), "tenant_mismatch");
+        assert_eq!(code(AuthError::KeysUnavailable), "unavailable");
     }
 
     #[test]

@@ -3,18 +3,28 @@
 //! database with the migration files applied. The model is a scripted client
 //! that extracts nothing, so the cases need no network and no key.
 //!
+//! Every call carries a JWT, as a request to the server does. The runner mints
+//! it from a test issuer, verifies it with `gnomon::auth::Verifier`, checks a
+//! Tenant the call names against the token's (ADR-0018), and runs the call
+//! as `Store::as_user` with the verified claims. The cases in `cases/tokens`
+//! need no database: they only reach it when a token is accepted and the
+//! request is valid, and their requests are not.
+//!
 //! A runner for another surface implements `gnomon_conformance::Surface`
 //! the same way and replays the same files; see `docs/testing/conformance.md`.
 
+mod issuer;
 mod support;
 
 use std::future::Future;
 
 use gnomon::api::{self, AddEpisodeRequest, ApiError, GetAsOfRequest};
+use gnomon::auth::Route;
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{Store, TenantId};
-use gnomon_conformance::{Caller, Outcome, Surface, cases_dir, load_cases, run_case};
+use gnomon_conformance::{Caller, Outcome, Surface, cases_dir, load_cases, run_case, tokens_dir};
+use issuer::TestIssuer;
 use serde::Serialize;
 use serde_json::{Value, json};
 use support::TestDb;
@@ -34,22 +44,36 @@ impl ModelClient for Nothing {
     }
 }
 
-/// The Rust API as a surface: `gnomon::api` called on a Store.
+/// The Rust API as a surface: a token verified, then `gnomon::api` called on
+/// a Store as the verified caller.
 struct Rust {
     store: Store,
     pipeline: Pipeline,
+    issuer: TestIssuer,
 }
 
 impl Rust {
-    async fn on(db: &TestDb) -> Rust {
-        let store = Store::connect(&db.login_url(), &support::connect_options())
+    async fn on(url: &str) -> Rust {
+        let store = Store::connect(url, &support::connect_options())
             .await
             .unwrap();
         let models = Models::new(std::sync::Arc::new(Nothing), std::sync::Arc::new(Nothing));
         Rust {
             store,
             pipeline: Pipeline::new(models, Ontology::default()),
+            issuer: TestIssuer::start().await,
         }
+    }
+
+    /// A surface with a database behind it.
+    async fn with_database(db: &TestDb) -> Rust {
+        Rust::on(&db.login_url()).await
+    }
+
+    /// A surface whose Store points at nothing. A call that reaches the
+    /// database fails, which the cases that use this never expect.
+    async fn without_database() -> Rust {
+        Rust::on("postgres://nobody@127.0.0.1:1/none").await
     }
 }
 
@@ -67,11 +91,28 @@ impl Surface for Rust {
         operation: &str,
         input: Value,
     ) -> impl Future<Output = Outcome> {
-        let tenant = TenantId(caller.tenant.parse().unwrap());
-        let scopes: Vec<&str> = caller.scopes.iter().map(String::as_str).collect();
-        let claims = self.store.as_user(support::user(tenant, &scopes));
+        let operation = operation.to_owned();
         async move {
-            match operation {
+            if operation == "rotate_keys" {
+                self.issuer.rotate();
+                return Outcome::Ok(json!({}));
+            }
+            let kind = caller.token.as_deref().unwrap_or("valid");
+            let token = self.issuer.token(kind, &caller.tenant, &caller.scopes);
+            let verified = match self.issuer.verifier.verify(&token, Route::Api).await {
+                Ok(verified) => verified,
+                Err(e) => return outcome::<Value>(Err(e.into())),
+            };
+            let named = input
+                .get("tenant")
+                .and_then(Value::as_str)
+                .and_then(|t| t.parse().ok())
+                .map(TenantId);
+            if let Err(e) = verified.check_tenant(named) {
+                return outcome::<Value>(Err(e.into()));
+            }
+            let claims = self.store.as_user(verified.into_claims());
+            match operation.as_str() {
                 api::ADD_EPISODE => {
                     let request: AddEpisodeRequest = serde_json::from_value(input).unwrap();
                     outcome(api::add_episode(&self.pipeline, &claims, &request).await)
@@ -92,10 +133,26 @@ async fn every_case_passes_on_the_rust_api() {
     assert!(cases.len() >= 2, "the suite lost its cases");
     for (file, case) in cases {
         let db = TestDb::migrated().await;
-        let surface = Rust::on(&db).await;
+        let surface = Rust::with_database(&db).await;
         let tenant = support::tenant();
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
             panic!("{file}: {e}");
+        }
+    }
+}
+
+/// The token cases: an expired token, a wrong audience, `alg: none`, a
+/// shared secret, a Tenant the token does not carry and a key rotation. No
+/// database is started.
+#[tokio::test]
+async fn every_token_case_passes_on_the_rust_api() {
+    let cases = load_cases(&tokens_dir()).unwrap();
+    assert!(cases.len() >= 5, "the token cases were lost");
+    for (file, case) in cases {
+        let surface = Rust::without_database().await;
+        let tenant = support::tenant();
+        if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
+            panic!("tokens/{file}: {e}");
         }
     }
 }

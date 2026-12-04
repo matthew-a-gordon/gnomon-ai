@@ -1,0 +1,51 @@
+{
+  "name": "a key rotation in the JWKS takes effect without a restart",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "get_as_of",
+      "token": "retired_key",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" },
+        "known_at": "not a time"
+      },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "get_as_of",
+      "token": "rotated_key",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" },
+        "known_at": "not a time"
+      },
+      "expect": { "error": "unauthenticated" }
+    },
+    {
+      "operation": "rotate_keys",
+      "input": {},
+      "expect": { "ok": {} }
+    },
+    {
+      "operation": "get_as_of",
+      "token": "rotated_key",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" },
+        "known_at": "not a time"
+      },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "get_as_of",
+      "token": "retired_key",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" },
+        "known_at": "not a time"
+      },
+      "expect": { "error": "unauthenticated" }
+    }
+  ]
+}

@@ -51,6 +51,8 @@ tokio-postgres = { version = "0.7.18", features = ["with-uuid-1", "with-serde_js
 tokio-postgres-rustls = { version = "0.14", features = ["aws-lc-rs"] }
 uuid = { version = "1", features = ["serde"] }
 schemars = { version = "1", features = ["uuid1"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+base64 = "0.23"
 
 [dev-dependencies]
 gnomon-conformance = { path = "../gnomon-conformance" }

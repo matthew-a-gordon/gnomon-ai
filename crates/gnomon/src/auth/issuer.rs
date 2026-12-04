@@ -1,0 +1,278 @@
+//! One accepted issuer, as the configuration lists it (ADR-0018).
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use jsonwebtoken::Algorithm;
+use serde::Deserialize;
+
+use crate::config::{ConfigError, KeyVariable};
+
+/// The shortest shared secret an HS256 issuer may have, in bytes. RFC 8725
+/// section 3.5 says a human-memorable password must not be a MAC key, and
+/// PostgREST asks for 32 characters, so 32 bytes is the floor here too.
+pub const MIN_SECRET_BYTES: usize = 32;
+
+/// The default claim path the Tenant is read from (ADR-0018, ADR-0005).
+pub const DEFAULT_TENANT_CLAIM: &str = "app_metadata.tenant_id";
+
+/// How long a fetched JWKS is used before the next lookup fetches it again.
+/// Supabase serves its JWKS with a 10-minute `max-age` and says not to cache
+/// it for longer (`docs/research/jwt.md`).
+pub const DEFAULT_JWKS_CACHE_SECONDS: u64 = 600;
+
+/// The shortest time between two fetches of one issuer's JWKS when a token
+/// names a `kid` the cache lacks, so a caller who invents `kid`s cannot make
+/// the server fetch at will. jwtk's default is also 30 seconds.
+pub const DEFAULT_JWKS_REFRESH_COOLDOWN_SECONDS: u64 = 30;
+
+/// A signature algorithm an issuer may allow. `none` is not one, and the
+/// HMAC family has only HS256, which only an issuer with a shared secret
+/// may list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub enum SigningAlgorithm {
+    ES256,
+    ES384,
+    EdDSA,
+    RS256,
+    RS384,
+    RS512,
+    PS256,
+    PS384,
+    PS512,
+    HS256,
+}
+
+impl SigningAlgorithm {
+    /// The algorithm named by a token's `alg` header, exactly as written:
+    /// `none`, `None` and `hs256` are not algorithms.
+    pub(crate) fn from_header(alg: &str) -> Option<SigningAlgorithm> {
+        Some(match alg {
+            "ES256" => SigningAlgorithm::ES256,
+            "ES384" => SigningAlgorithm::ES384,
+            "EdDSA" => SigningAlgorithm::EdDSA,
+            "RS256" => SigningAlgorithm::RS256,
+            "RS384" => SigningAlgorithm::RS384,
+            "RS512" => SigningAlgorithm::RS512,
+            "PS256" => SigningAlgorithm::PS256,
+            "PS384" => SigningAlgorithm::PS384,
+            "PS512" => SigningAlgorithm::PS512,
+            "HS256" => SigningAlgorithm::HS256,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn jwt(self) -> Algorithm {
+        match self {
+            SigningAlgorithm::ES256 => Algorithm::ES256,
+            SigningAlgorithm::ES384 => Algorithm::ES384,
+            SigningAlgorithm::EdDSA => Algorithm::EdDSA,
+            SigningAlgorithm::RS256 => Algorithm::RS256,
+            SigningAlgorithm::RS384 => Algorithm::RS384,
+            SigningAlgorithm::RS512 => Algorithm::RS512,
+            SigningAlgorithm::PS256 => Algorithm::PS256,
+            SigningAlgorithm::PS384 => Algorithm::PS384,
+            SigningAlgorithm::PS512 => Algorithm::PS512,
+            SigningAlgorithm::HS256 => Algorithm::HS256,
+        }
+    }
+
+    pub(crate) fn is_symmetric(self) -> bool {
+        self == SigningAlgorithm::HS256
+    }
+}
+
+/// An `https` URL, or an `http` one for a loopback host (a JWKS served on
+/// the same machine, as a test does), with no user name, password, query or
+/// fragment. A key set fetched over plain `http` from another host could be
+/// replaced on the way, and RFC 7517 section 9.1 says to trust a key no more
+/// than the way it was obtained.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct JwksUrl(String);
+
+impl JwksUrl {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for JwksUrl {
+    type Error = &'static str;
+
+    fn try_from(url: String) -> Result<JwksUrl, &'static str> {
+        let parsed = reqwest::Url::parse(&url).map_err(|_| "it must be a URL")?;
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err("it must have no user name, password, query or fragment");
+        }
+        match parsed.scheme() {
+            "https" => Ok(JwksUrl(url)),
+            "http" if is_loopback(&parsed) => Ok(JwksUrl(url)),
+            "http" => Err("it must be an https URL, or an http URL for a loopback host"),
+            _ => Err("it must be an https URL"),
+        }
+    }
+}
+
+fn is_loopback(url: &reqwest::Url) -> bool {
+    use std::net::IpAddr;
+    match url.host_str() {
+        Some("localhost") => true,
+        Some(host) => host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    }
+}
+
+/// One entry of the configuration's `issuers` list.
+///
+/// ```toml
+/// [[issuers]]
+/// iss = "https://project.example/auth/v1"
+/// jwks_url = "https://project.example/auth/v1/.well-known/jwks.json"
+/// audiences = ["authenticated"]
+/// mcp_audience = "https://gnomon.example/mcp"
+/// algorithms = ["ES256"]
+/// ```
+///
+/// An entry names exactly one key source. `jwks_url` is the default: the
+/// keys are asymmetric, the server holds no signing secret, and a key
+/// rotation is a change to the JWKS. `hs256_secret_env` is the opt-in to a
+/// shared secret, for a deployment that has nothing else. It names the
+/// environment variable that holds the secret, never the secret, and an
+/// entry that has it allows HS256 and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssuerConfig {
+    /// The `iss` claim of the tokens this entry accepts, matched exactly.
+    pub iss: String,
+    /// Where the issuer publishes its public keys, fetched by URL and looked
+    /// up by `kid`.
+    #[serde(default)]
+    pub jwks_url: Option<JwksUrl>,
+    /// The variable that holds a shared secret of at least
+    /// [`MIN_SECRET_BYTES`] bytes. Setting it is the opt-in to HS256.
+    #[serde(default)]
+    pub hs256_secret_env: Option<KeyVariable>,
+    /// The `aud` values an API route accepts. A token must name one.
+    pub audiences: Vec<String>,
+    /// The `aud` value the MCP route accepts, the server's own resource
+    /// identifier (ADR-0019). It is not in `audiences`, so a token issued
+    /// for one is not accepted on the other's routes.
+    pub mcp_audience: String,
+    /// The algorithms the issuer's tokens may use. Each key is used with one
+    /// algorithm family (RFC 8725 section 3.1): a JWKS issuer lists
+    /// asymmetric algorithms, a secret issuer lists `HS256`.
+    pub algorithms: Vec<SigningAlgorithm>,
+    /// The `typ` header every token must carry, compared without regard to
+    /// case. Left out, the header's `typ` is not checked.
+    #[serde(default)]
+    pub typ: Option<String>,
+    /// The claim path the Tenant is read from when a call names a Tenant
+    /// explicitly, with a dot between keys. It defaults to
+    /// `app_metadata.tenant_id`, never to `user_metadata`, which the user can
+    /// edit.
+    #[serde(default = "default_tenant_claim")]
+    pub tenant_claim: String,
+    /// How long a fetched JWKS is used. Defaults to 600 seconds.
+    #[serde(default = "default_cache_seconds")]
+    pub jwks_cache_seconds: u64,
+    /// The shortest time between two fetches that a missing `kid` causes.
+    /// Defaults to 30 seconds. `0` allows a fetch for every lookup that
+    /// misses, which a test uses and a deployment should not.
+    #[serde(default = "default_cooldown_seconds")]
+    pub jwks_refresh_cooldown_seconds: u64,
+}
+
+fn default_tenant_claim() -> String {
+    DEFAULT_TENANT_CLAIM.to_owned()
+}
+
+fn default_cache_seconds() -> u64 {
+    DEFAULT_JWKS_CACHE_SECONDS
+}
+
+fn default_cooldown_seconds() -> u64 {
+    DEFAULT_JWKS_REFRESH_COOLDOWN_SECONDS
+}
+
+impl IssuerConfig {
+    pub(crate) fn cache_ttl(&self) -> Duration {
+        Duration::from_secs(self.jwks_cache_seconds)
+    }
+
+    pub(crate) fn cooldown(&self) -> Duration {
+        Duration::from_secs(self.jwks_refresh_cooldown_seconds)
+    }
+
+    /// Checks the entry holds together. A reason repeats no value, because a
+    /// value can be a key put in the wrong place.
+    fn check(&self) -> Result<(), &'static str> {
+        let fail = Err;
+        if self.iss.trim().is_empty() {
+            return fail("`iss` is empty");
+        }
+        match (&self.jwks_url, &self.hs256_secret_env) {
+            (Some(_), Some(_)) => {
+                return fail("name one key source, `jwks_url` or `hs256_secret_env`, not both");
+            }
+            (None, None) => {
+                return fail("name a key source, `jwks_url` or `hs256_secret_env`");
+            }
+            _ => {}
+        }
+        if self.algorithms.is_empty() {
+            return fail("`algorithms` is empty");
+        }
+        let distinct: BTreeSet<_> = self.algorithms.iter().collect();
+        if distinct.len() != self.algorithms.len() {
+            return fail("`algorithms` lists one twice");
+        }
+        let symmetric = self.algorithms.iter().filter(|a| a.is_symmetric()).count();
+        if self.hs256_secret_env.is_some() && symmetric != self.algorithms.len() {
+            return fail("an issuer with a shared secret allows HS256 and no other algorithm");
+        }
+        if self.jwks_url.is_some() && symmetric != 0 {
+            return fail("HS256 is for an issuer with `hs256_secret_env`, not a JWKS");
+        }
+        if self.audiences.is_empty() || self.audiences.iter().any(|a| a.is_empty()) {
+            return fail("`audiences` needs at least one non-empty audience");
+        }
+        if self.mcp_audience.is_empty() {
+            return fail("`mcp_audience` is empty");
+        }
+        if self.audiences.contains(&self.mcp_audience) {
+            return fail("`mcp_audience` is also in `audiences`, so one token would serve both");
+        }
+        if self.typ.as_deref().is_some_and(str::is_empty) {
+            return fail("`typ` is empty");
+        }
+        if self.tenant_claim.is_empty() || self.tenant_claim.split('.').any(str::is_empty) {
+            return fail("`tenant_claim` is a path of keys joined by dots");
+        }
+        Ok(())
+    }
+}
+
+/// Checks every entry, and that no two accept the same `iss`.
+pub fn validate_issuers(issuers: &[IssuerConfig]) -> Result<(), ConfigError> {
+    let mut seen = BTreeSet::new();
+    for (i, issuer) in issuers.iter().enumerate() {
+        issuer
+            .check()
+            .map_err(|reason| ConfigError::new(format_args!("issuers[{i}]: {reason}")))?;
+        if !seen.insert(issuer.iss.as_str()) {
+            return Err(ConfigError::new(format_args!(
+                "issuers[{i}]: its `iss` is the same as an earlier issuer's"
+            )));
+        }
+    }
+    Ok(())
+}
