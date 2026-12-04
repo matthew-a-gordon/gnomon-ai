@@ -351,6 +351,17 @@ impl Caller<'_> {
         single!(self, episode.tenant, tx => tx.record_episode(episode))
     }
 
+    /// Records an Episode under the ID given, which should be a UUID v7. It
+    /// fails with [`Error::Database`] (SQLSTATE 23505) when the Tenant has an
+    /// Episode of that ID, so a caller that retries reads the Episode first.
+    pub async fn record_episode_with_id(
+        &self,
+        id: EpisodeId,
+        episode: &NewEpisode,
+    ) -> Result<EpisodeId, Error> {
+        single!(self, episode.tenant, tx => tx.record_episode_with_id(id, episode))
+    }
+
     /// Reads an Episode, or `None` if this caller cannot see it.
     pub async fn read_episode(
         &self,

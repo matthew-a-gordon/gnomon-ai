@@ -395,6 +395,33 @@ create function gnomon.record_episode(
   end
   $$;
 
+-- Records an Episode under an ID the caller chose, so that a retry of a
+-- Pipeline call can find the Episode again. It fails with a unique violation
+-- when the Tenant has an Episode of that ID already. The caller reads the
+-- Episode and compares it before it records again.
+create function gnomon.record_episode_with_id(
+  p_tenant_id uuid,
+  p_scope text,
+  p_id uuid,
+  p_content text,
+  p_reference_time timestamptz,
+  p_authority integer
+) returns uuid
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    v_id uuid;
+  begin
+    perform gnomon.require_read_committed();
+    perform gnomon.refuse_read_only_scope(p_scope);
+    insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
+      values (p_tenant_id, p_scope, coalesce(p_id, gnomon.uuid_v7()), p_content,
+              p_reference_time, p_authority)
+      returning id into v_id;
+    return v_id;
+  end
+  $$;
+
 -- Reads an Episode, with who recorded it and, once it is retracted, when its
 -- Retraction was recorded and by whom.
 create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)

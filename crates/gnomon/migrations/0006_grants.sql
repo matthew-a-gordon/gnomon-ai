@@ -234,6 +234,8 @@ grant execute on function gnomon.running_as_eraser()
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.record_episode(uuid, text, text, timestamptz, integer)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.record_episode_with_id(uuid, text, uuid, text, timestamptz, integer)
+  to authenticated, gnomon_worker;
 grant execute on function gnomon.read_episode(uuid, uuid)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.check_node_value(uuid, text, text, jsonb)
@@ -433,7 +435,7 @@ begin
     select p.oid::regprocedure from pg_catalog.pg_proc p
     where p.pronamespace = 'gnomon'::regnamespace
       and p.proname = any(array[
-        'record_episode', 'create_node', 'create_edge', 'write_node', 'write_edge',
+        'record_episode', 'record_episode_with_id', 'create_node', 'create_edge', 'write_node', 'write_edge',
         'correct_node', 'correct_edge', 'state_bound', 'state_edge_bound', 'end_validity',
         'retract_version', 'retract_episode', 'stage_pending', 'claim_stage', 'finish_stage',
         'add_stage_usage', 'write_summary', 'write_community', 'store_embedding',

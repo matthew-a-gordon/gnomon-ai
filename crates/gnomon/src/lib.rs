@@ -30,6 +30,7 @@ mod kind;
 pub mod migrations;
 pub mod model;
 mod node;
+pub mod pipeline;
 mod resolution;
 mod search;
 mod stage;

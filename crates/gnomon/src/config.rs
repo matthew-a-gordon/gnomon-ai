@@ -63,6 +63,16 @@ const TEST_PREFIX: &str = "GNOMON_TEST_";
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub models: ModelsConfig,
+    pub pipeline: PipelineConfig,
+}
+
+/// The Pipeline's settings.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PipelineConfig {
+    /// One string appended to the prompt of each stage, to add rules without
+    /// replacing the Pipeline's prompts.
+    pub instructions: Option<String>,
 }
 
 /// The chat models, and the calls that do not use their default role.

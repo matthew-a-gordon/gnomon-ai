@@ -539,6 +539,7 @@ const HISTORY_TABLES: &[&str] = &[
 /// `gnomon_writer` (#81).
 const WRITERS: &[&str] = &[
     "gnomon.record_episode(uuid,text,text,timestamp with time zone,integer)",
+    "gnomon.record_episode_with_id(uuid,text,uuid,text,timestamp with time zone,integer)",
     "gnomon.create_node(uuid,text,text)",
     "gnomon.create_edge(uuid,text,text,uuid,uuid)",
     "gnomon.write_node(uuid,uuid,uuid,timestamp with time zone,text,timestamp with time zone,text,jsonb,jsonb)",
