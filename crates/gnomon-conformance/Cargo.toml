@@ -1,0 +1,13 @@
+[package]
+name = "gnomon-conformance"
+version = "0.0.0"
+description = "The conformance cases, as data, and the loop every surface's runner shares."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

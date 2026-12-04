@@ -1,0 +1,43 @@
+{
+  "name": "a reused Episode ID with different content returns its code",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000001",
+        "content": "Jo reported a billing problem.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": { "episode_id": "0192e5a0-0000-7000-8000-000000000001", "complete": true }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000001",
+        "content": "Jo reported a different problem.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "error": "episode_id_reused" }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000001",
+        "content": "Jo reported a billing problem.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": { "episode_id": "0192e5a0-0000-7000-8000-000000000001", "complete": true }
+      }
+    }
+  ]
+}

@@ -23,6 +23,7 @@
 //! any time after [`jiff::Timestamp::MAX`], 9999-12-30T22:00 UTC. A call that
 //! reads one fails with [`Error::Database`].
 
+pub mod api;
 pub mod config;
 mod connect;
 mod edge;

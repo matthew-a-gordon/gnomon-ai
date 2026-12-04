@@ -1,0 +1,21 @@
+# The conformance suite
+
+One set of cases, written as data, replays through every surface: the Rust API, both bindings, the
+HTTP API and the MCP tools. The results must match (#49, ADR-0017).
+
+- `crates/gnomon-conformance/cases/*.json` holds one case per file. The format is documented in
+  `crates/gnomon-conformance/src/lib.rs`: a case names a caller, and each step names an operation,
+  its input and the result or error code it must return.
+- `crates/gnomon-conformance` also holds `Surface`, the one trait a runner implements, and
+  `run_case`, the loop that substitutes `${name}` values, compares results and saves values for later
+  steps. It knows no database and no request type.
+- `crates/gnomon/src/api.rs` holds the shared request and response types, `ErrorCode` (the stable
+  string of every error) and `ApiError`. The types derive `schemars::JsonSchema` at schemars 1, the
+  version rmcp uses, and no type derives `utoipa::ToSchema`.
+- `crates/gnomon/tests/conformance.rs` is the Rust runner. Each case gets a fresh database with the
+  migration files applied and a Pipeline whose model extracts nothing.
+
+To add a runner for another surface, implement `Surface::call` (send the operation and input as the
+caller, return `Outcome::Ok(body)` or `Outcome::Error(code)`), then call `load_cases(&cases_dir())`
+and `run_case` for each case. A runner in another language reads the same files and applies the same
+rules. A new case needs no runner change unless it uses a new operation.

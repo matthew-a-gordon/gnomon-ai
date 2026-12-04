@@ -1,0 +1,47 @@
+{
+  "name": "an Episode is recorded and read As-of",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Jo reported a billing problem.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "authority": 3
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "episode": "/episode_id" }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "${episode}" }
+      },
+      "expect": {
+        "ok": {
+          "episode": {
+            "id": "${episode}",
+            "tenant": "${tenant}",
+            "scope": "support",
+            "content": "Jo reported a billing problem.",
+            "reference_time": "2026-03-01T09:00:00Z",
+            "authority": 3,
+            "retracted": null
+          }
+        }
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "${episode}" },
+        "known_at": "2000-01-01T00:00:00Z"
+      },
+      "expect": { "ok": { "episode": null } }
+    }
+  ]
+}
