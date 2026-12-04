@@ -163,6 +163,235 @@ async fn the_flags_turn_the_http_api_off() {
     assert_eq!(status, 404, "{problem}");
 }
 
+#[tokio::test]
+async fn it_refuses_to_start_against_a_schema_version_it_does_not_accept() {
+    let db = TestDb::migrated().await;
+    let next = gnomon::migrations::SCHEMA_VERSION + 1;
+    db.operator()
+        .await
+        .batch_execute(&format!(
+            "insert into gnomon.schema_version (version, name) values ({next}, 'later')"
+        ))
+        .await
+        .unwrap();
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    std::fs::write(&file, config(&issuer)).unwrap();
+    let out = tokio::time::timeout(
+        Duration::from_secs(30),
+        Command::new(BINARY)
+            .arg("serve")
+            .arg("--config")
+            .arg(&file)
+            .env("GNOMON_DATABASE_URL", db.login_url())
+            .env("NO_COLOR", "1")
+            .output(),
+    )
+    .await
+    .expect("it exits within 30 s")
+    .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("schema"), "{error}");
+    assert!(!error.contains("listening on"), "{error}");
+}
+
+/// The log holds no key, no token and no Episode text, even with every
+/// target at `trace` (#49, story 49).
+#[tokio::test]
+async fn the_log_holds_no_key_token_or_episode_text_at_trace() {
+    let db = TestDb::migrated().await;
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    let with_key = config(&issuer).replace(
+        "model = \"unused\"\n",
+        "model = \"unused\"\napi_key_env = \"GNOMON_TEST_MODEL_KEY\"\n",
+    );
+    std::fs::write(&file, with_key).unwrap();
+    let key = "sk-test-key-that-must-not-be-logged";
+    let mut child = Command::new(BINARY)
+        .arg("serve")
+        .arg("--config")
+        .arg(&file)
+        .env("GNOMON_DATABASE_URL", db.login_url())
+        .env("GNOMON_TEST_MODEL_KEY", key)
+        .env("RUST_LOG", "trace")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut log = Vec::new();
+    let base = loop {
+        let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
+            .await
+            .expect("the server listens within 30 s")
+            .unwrap()
+            .expect("the server ended before it listened");
+        let address = line
+            .split_once("listening on ")
+            .map(|(_, rest)| rest.split_whitespace().next().unwrap().to_owned());
+        log.push(line);
+        if let Some(address) = address {
+            break address;
+        }
+    };
+    let reader = tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            log.push(line);
+        }
+        log
+    });
+
+    let tenant = db.default_tenant().await.to_string();
+    let token = issuer.token("valid", &tenant, &["support".to_owned()]);
+    let text = "Episode text that must not be logged";
+    let (status, added) = post(
+        &base,
+        "add_episode",
+        &token,
+        &json!({
+            "scope": "support",
+            "content": text,
+            "reference_time": "2026-03-01T09:00:00Z",
+            "wait": false
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{added}");
+    let (status, _) = post(
+        &base,
+        "get_as_of",
+        &token,
+        &json!({"target": {"type": "episode", "id": added["episode_id"]}}),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    // A tool call over MCP, whose library logs each request at `debug`.
+    let mcp_token = issuer.mcp_token("valid", &tenant, &["support".to_owned()]);
+    let query = "Query text that must not be logged";
+    {
+        use rmcp::model::{CallToolRequestParams, ProtocolVersion};
+        use rmcp::transport::StreamableHttpClientTransport;
+        use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+        use rmcp::{ClientLifecycleMode, ClientServiceExt};
+        let transport = StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp"))
+            .auth_header(mcp_token.clone());
+        let client = ()
+            .serve_with_lifecycle(
+                StreamableHttpClientTransport::from_config(transport),
+                ClientLifecycleMode::Discover {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                },
+            )
+            .await
+            .unwrap();
+        let arguments = json!({"query": query});
+        let Value::Object(arguments) = arguments else {
+            unreachable!()
+        };
+        client
+            .call_tool(CallToolRequestParams::new("context").with_arguments(arguments))
+            .await
+            .unwrap();
+    }
+
+    let pid = child.id().unwrap().to_string();
+    std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let log = reader.await.unwrap().join("\n");
+    assert!(log.contains("listening on"), "{log}");
+    let signature = token.rsplit('.').next().unwrap();
+    for secret in [key, text, query, &token, signature, &mcp_token] {
+        assert!(!log.contains(secret), "the log holds {secret:?}:\n{log}");
+    }
+}
+
+#[cfg(not(feature = "otlp"))]
+#[test]
+fn without_the_otlp_feature_it_refuses_an_export_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    std::fs::write(
+        &file,
+        "[server.otlp]\nendpoint = \"http://127.0.0.1:4318\"\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(BINARY)
+        .args(["serve", "--config"])
+        .arg(&file)
+        .env("GNOMON_DATABASE_URL", "postgres://nobody@127.0.0.1:1/none")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("otlp feature"), "{error}");
+}
+
+/// With the feature and `server.otlp`, the spans of a request reach the
+/// collector by the time the server has stopped.
+#[cfg(feature = "otlp")]
+#[tokio::test]
+async fn with_the_otlp_feature_it_exports_the_spans_of_a_request() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let collector = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", collector.local_addr().unwrap());
+    let received = tokio::spawn(async move {
+        let (mut stream, _) = collector.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 4096];
+        // The head is enough to see where it posted.
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buffer).await.unwrap();
+            assert!(n > 0, "the exporter closed the connection");
+            request.extend_from_slice(&buffer[..n]);
+        }
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+            .await;
+        String::from_utf8_lossy(&request).into_owned()
+    });
+
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    let with_otlp = format!(
+        "{}\n[server.otlp]\nendpoint = \"{endpoint}\"\n",
+        config(&issuer)
+    );
+    std::fs::write(&file, with_otlp).unwrap();
+    let (mut child, base) = start(&file, "postgres://nobody@127.0.0.1:1/none", &[]).await;
+    let token = issuer.token("expired", &support::tenant().to_string(), &[]);
+    let (status, _) = post(&base, "get_as_of", &token, &json!({})).await;
+    assert_eq!(status, 401);
+
+    let pid = child.id().unwrap().to_string();
+    std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let head = tokio::time::timeout(Duration::from_secs(10), received)
+        .await
+        .expect("the collector got the spans")
+        .unwrap();
+    assert!(head.starts_with("POST /v1/traces "), "{head}");
+}
+
 #[test]
 fn the_help_lists_the_component_flags() {
     let out = std::process::Command::new(BINARY)

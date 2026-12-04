@@ -28,7 +28,7 @@ use gnomon::auth::{
 };
 use gnomon::config::{Config, DATABASE_URL_VARIABLE, WORKER_SIGNING_KEY_VARIABLE, process_env};
 use gnomon::{Scope, TenantId};
-use gnomon_server::{App, Components, StartError, serve};
+use gnomon_server::{App, Components, StartError, serve, telemetry};
 
 #[derive(Parser)]
 #[command(
@@ -101,28 +101,14 @@ fn main() -> ExitCode {
     // which nothing has done this early.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _ = jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER.install_default();
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
 
     let cli = Cli::parse();
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(e) => {
-            eprintln!("gnomon: the runtime cannot start: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
     let result: Result<(), Box<dyn Error>> = match cli.command {
-        Command::Serve(args) => runtime.block_on(run_serve(args)).map_err(Into::into),
-        Command::Token(TokenCommand::MintWorker(args)) => mint_worker(args),
+        Command::Serve(args) => serve_command(args),
+        Command::Token(TokenCommand::MintWorker(args)) => match telemetry::init(None) {
+            Ok(_) => mint_worker(args),
+            Err(e) => Err(e.into()),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -186,10 +172,27 @@ fn worker_issuer<'a>(
     }
 }
 
-async fn run_serve(args: ServeArgs) -> Result<(), StartError> {
+/// Reads the configuration, sets up logs and traces, and serves until
+/// SIGTERM. The traces left are exported after the runtime has stopped.
+fn serve_command(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     let config = load_config(args.config.as_deref())?;
+    let telemetry = telemetry::init(config.server.otlp.as_ref())?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("the runtime cannot start: {e}"))?;
+    let served = runtime.block_on(run_serve(args, config));
+    drop(runtime);
+    telemetry.shutdown();
+    Ok(served?)
+}
+
+async fn run_serve(args: ServeArgs, config: Config) -> Result<(), StartError> {
     let url = std::env::var(DATABASE_URL_VARIABLE).map_err(|_| StartError::NoDatabase)?;
     let app = Arc::new(App::from_config(&config, &url, |name| std::env::var(name).ok()).await?);
+    // A database that answers with a schema this build does not accept
+    // stops the start (#49, story 50).
+    app.check_schema().await.map_err(StartError::Schema)?;
     let components = Components {
         api: !args.no_api,
         mcp: !args.no_mcp,

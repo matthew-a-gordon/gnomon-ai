@@ -349,6 +349,45 @@ fn the_overlay_leaves_the_database_url_alone() {
     assert_eq!(gnomon::config::DATABASE_URL_VARIABLE, "GNOMON_DATABASE_URL");
 }
 
+/// The operator's settings of #67: the drain after SIGTERM, the body size
+/// limit, the cap on concurrent model calls and OTLP export.
+#[test]
+fn the_server_has_a_grace_period_a_body_limit_a_model_call_cap_and_no_export_by_default() {
+    let config = Config::from_value(dict(), env([])).unwrap();
+    assert_eq!(config.server.shutdown_grace_seconds, 20);
+    assert_eq!(config.server.max_body_bytes.get(), 2 * 1024 * 1024);
+    assert_eq!(config.server.max_model_calls.get(), 16);
+    assert_eq!(config.server.otlp, None);
+
+    let config = Config::from_toml(
+        &format!(
+            "{TOML}\n[server]\nshutdown_grace_seconds = 5\nmax_model_calls = 4\n\
+             [server.otlp]\nendpoint = \"http://collector:4318\"\n"
+        ),
+        env([("GNOMON_SERVER__MAX_BODY_BYTES", "1024")]),
+    )
+    .unwrap();
+    assert_eq!(config.server.shutdown_grace_seconds, 5);
+    assert_eq!(config.server.max_model_calls.get(), 4);
+    assert_eq!(config.server.max_body_bytes.get(), 1024);
+    assert_eq!(
+        config.server.otlp.unwrap().traces_url(),
+        "http://collector:4318/v1/traces"
+    );
+
+    for zero in ["max_body_bytes", "max_model_calls"] {
+        let mut d = dict();
+        d["server"] = json!({ zero: 0 });
+        let error = error_of(d, env([]));
+        assert!(error.contains(&format!("server.{zero}")), "{error}");
+    }
+    let mut d = dict();
+    d["server"] = json!({"otlp": {"endpoint": "http://user:secret@collector:4318"}});
+    let error = error_of(d, env([]));
+    assert!(error.contains("server.otlp.endpoint"), "{error}");
+    assert!(!error.contains("secret"), "{error}");
+}
+
 #[test]
 fn a_listen_address_that_is_not_one_is_refused_without_its_value() {
     let mut d = dict();

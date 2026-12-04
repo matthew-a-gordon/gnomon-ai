@@ -187,6 +187,18 @@ impl Models {
         self
     }
 
+    /// Replaces each role's client with what `wrap` makes of it, such as a
+    /// client that waits for a free slot before each call. A client that is
+    /// both roles is wrapped once for each.
+    pub fn map_clients(
+        mut self,
+        wrap: impl Fn(Arc<dyn ModelClient>) -> Arc<dyn ModelClient>,
+    ) -> Models {
+        self.main = wrap(self.main);
+        self.small = wrap(self.small);
+        self
+    }
+
     /// Sets the budget each call starts with.
     pub fn with_budget(mut self, budget: AttemptBudget) -> Models {
         self.budget = budget;

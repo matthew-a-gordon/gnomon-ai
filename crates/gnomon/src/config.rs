@@ -272,15 +272,66 @@ pub struct ServerConfig {
     pub database_tls: DatabaseTls,
     /// What the queue worker claims, when `gnomon serve` runs it.
     pub worker: WorkerConfig,
+    /// How long, after SIGTERM, the server waits for requests in flight and
+    /// the stage it is running before it exits. A stage still running then
+    /// is abandoned, and its lease running out lets another worker retry it
+    /// (ADR-0011). The default, 20, ends the drain inside the 30 seconds an
+    /// orchestrator such as Kubernetes waits before it kills the process.
+    pub shutdown_grace_seconds: u64,
+    /// The largest request body the server reads, in bytes, on the HTTP API
+    /// and on MCP. A larger one is refused with 413. The default, 2 MiB,
+    /// holds an Episode of a long document.
+    pub max_body_bytes: std::num::NonZeroUsize,
+    /// The most model, embedder and reranker calls the process makes at
+    /// once. A call over it waits for one to end. The default is 16.
+    pub max_model_calls: std::num::NonZeroUsize,
+    /// OpenTelemetry export over OTLP/HTTP. Left out, nothing is exported.
+    /// A binary built without the `otlp` feature refuses to start with it
+    /// set (ADR-0016).
+    pub otlp: Option<OtlpConfig>,
+}
+
+impl ServerConfig {
+    /// The default of [`shutdown_grace_seconds`](Self::shutdown_grace_seconds).
+    pub const DEFAULT_SHUTDOWN_GRACE_SECONDS: u64 = 20;
+    /// The default of [`max_body_bytes`](Self::max_body_bytes).
+    pub const DEFAULT_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+    /// The default of [`max_model_calls`](Self::max_model_calls).
+    pub const DEFAULT_MAX_MODEL_CALLS: usize = 16;
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
+        let nonzero = |n| std::num::NonZeroUsize::new(n).expect("not zero");
         ServerConfig {
             listen: std::net::SocketAddr::from(([127, 0, 0, 1], 8080)),
             database_tls: DatabaseTls::default(),
             worker: WorkerConfig::default(),
+            shutdown_grace_seconds: Self::DEFAULT_SHUTDOWN_GRACE_SECONDS,
+            max_body_bytes: nonzero(Self::DEFAULT_MAX_BODY_BYTES),
+            max_model_calls: nonzero(Self::DEFAULT_MAX_MODEL_CALLS),
+            otlp: None,
         }
+    }
+}
+
+/// Where `gnomon serve` sends its traces over OTLP/HTTP.
+///
+/// ```toml
+/// [server.otlp]
+/// endpoint = "http://collector:4318"
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OtlpConfig {
+    /// The collector's base URL. Traces go to `<endpoint>/v1/traces`.
+    pub endpoint: BaseUrl,
+}
+
+impl OtlpConfig {
+    /// The URL traces are posted to.
+    pub fn traces_url(&self) -> String {
+        self.endpoint.join("v1/traces")
     }
 }
 

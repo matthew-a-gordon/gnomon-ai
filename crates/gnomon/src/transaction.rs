@@ -1397,6 +1397,20 @@ impl Transaction {
         self.done(call, u64::try_from(count).unwrap_or(0))
     }
 
+    /// Fails unless the caller may write `scope`: [`Error::Forbidden`] for a
+    /// Scope it may only read, and [`Error::InvalidWrite`] for one it cannot
+    /// see. It runs the Scope check every write function runs first
+    /// (`gnomon.check_write_scope`, ADR-0005), through
+    /// `gnomon.reset_gap_failures` for a gap that names no row, so it changes
+    /// nothing. A call that makes model calls before its first write runs
+    /// this first, so a caller that cannot write spends none.
+    pub(crate) async fn check_writable(&mut self, scope: &Scope) -> Result<(), Error> {
+        let nothing = GapKey::Summary(NodeId(uuid::Uuid::nil()));
+        let deleted = self.reset_gap_failures(scope, Some(&nothing)).await?;
+        debug_assert_eq!(deleted, 0, "no gap failure names the nil Node");
+        Ok(())
+    }
+
     /// As [`Caller::read_gap_failures`](crate::Caller::read_gap_failures), in
     /// this transaction.
     pub async fn read_gap_failures(&mut self, scope: &Scope) -> Result<Vec<GapFailure>, Error> {

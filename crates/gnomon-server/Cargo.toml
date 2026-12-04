@@ -12,8 +12,21 @@ publish = false
 name = "gnomon"
 path = "src/main.rs"
 
+[features]
+# OpenTelemetry export over OTLP/HTTP (ADR-0016). Off by default. The
+# release binary builds with it, and `server.otlp` turns export on at run
+# time. The wheels and npm packages do not depend on this crate, so they
+# build without it.
+otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
+
 [dependencies]
 gnomon = { path = "../gnomon" }
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"], optional = true }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"], optional = true }
+# The blocking client runs on the batch exporter's own thread. Its TLS is
+# reqwest's rustls, on the aws-lc-rs provider `main` installs (ADR-0021).
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "trace", "reqwest-blocking-client"], optional = true }
+tracing-opentelemetry = { version = "0.34", default-features = false, optional = true }
 # A plain HTTP/1 server: axum brings in no TLS and no crypto provider (ADR-0021).
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4.6", features = ["derive"] }
