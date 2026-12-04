@@ -1,0 +1,343 @@
+[
+ {
+  "id": "res-01",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Acme Corporation",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Acme Corporation.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-02",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Acme Corporation",
+    "aliases": [
+     "Acme"
+    ]
+   }
+  ],
+  "text": "Dana Whitfield works at Acme.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-03",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "International Business Machines",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at IBM.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-04",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Northwind Traders",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Northwind Traders Ltd.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-05",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Delta Airlines",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Delta Faucet.",
+  "expected": "new"
+ },
+ {
+  "id": "res-06",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Apex Software",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Apex Roofing.",
+  "expected": "new"
+ },
+ {
+  "id": "res-07",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Brightwave Inc",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Brightwave Incorporated.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-08",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Orion Logistics",
+    "aliases": []
+   },
+   {
+    "key": "n2",
+    "name": "Orion Labs",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Orion Labs.",
+  "expected": "n2"
+ },
+ {
+  "id": "res-09",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Orion Logistics",
+    "aliases": []
+   },
+   {
+    "key": "n2",
+    "name": "Orion Labs",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Orion Logistics Group.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-10",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Orion Logistics",
+    "aliases": []
+   },
+   {
+    "key": "n2",
+    "name": "Orion Labs",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Orion.",
+  "expected": "new"
+ },
+ {
+  "id": "res-11",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Pacific Northwest Railway",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Pacific Northwest Railway Company.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-12",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Redwood Capital",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Redwood Furniture.",
+  "expected": "new"
+ },
+ {
+  "id": "res-13",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Café Müller",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Cafe Muller.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-14",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "O'Brien & Sons",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at OBrien and Sons.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-15",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Acme Corporation",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at The Acme Corporation.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-16",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Google",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Alphabet.",
+  "expected": "new"
+ },
+ {
+  "id": "res-17",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Facebook",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Meta Platforms, formerly Facebook.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-18",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Tesla",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Tesla Motors.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-19",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Mercury Insurance",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Mercury Records, a music label.",
+  "expected": "new"
+ },
+ {
+  "id": "res-20",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [],
+  "text": "Dana Whitfield works at Zephyr Wind Farms.",
+  "expected": "new"
+ },
+ {
+  "id": "res-21",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Atlas Systems",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Atlas Systems, a Dublin software firm.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-22",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Atlas Systems",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Atlas Shipping, a freight company.",
+  "expected": "new"
+ },
+ {
+  "id": "res-23",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "St. Mary's Hospital",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Saint Mary's Hospital.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-24",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Johnson & Johnson",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at J&J.",
+  "expected": "n1"
+ },
+ {
+  "id": "res-25",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": [
+   {
+    "key": "n1",
+    "name": "Mercury Insurance",
+    "aliases": []
+   },
+   {
+    "key": "n2",
+    "name": "Mercury Records",
+    "aliases": []
+   }
+  ],
+  "text": "Dana Whitfield works at Mercury Records.",
+  "expected": "n2"
+ }
+]
