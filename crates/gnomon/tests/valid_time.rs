@@ -72,11 +72,7 @@ impl ModelClient for Recorded {
                 .extend(self.edge_reply.as_object().unwrap().clone());
             json!({ "edges": [edge] })
         };
-        Box::pin(async move {
-            Ok(ModelReply {
-                text: text.to_string(),
-            })
-        })
+        Box::pin(async move { Ok(ModelReply::new(text.to_string())) })
     }
 }
 
@@ -207,7 +203,7 @@ async fn each_recorded_reply_is_stored_as_the_start_of_its_period_in_utc() {
             .lock()
             .unwrap()
             .iter()
-            .filter(|e| e.contains(&result.episode.to_string()))
+            .filter(|e| e.contains(&result.episode.to_string()) && !e.contains("stage usage"))
             .cloned()
             .collect();
         assert_eq!(

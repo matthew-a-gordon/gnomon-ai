@@ -25,11 +25,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::graph::{Failure, with_deployment};
+use super::usage::{self, Metered};
 use super::{Ontology, SentenceWrite, Timing};
-use crate::model::{Call, ChatRequest, ModelError, Models};
+use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
     AsOf, Bound, Caller, EdgeVersion, EpisodeId, Error, Gap, GapCursor, NodeId, StageOutcome,
-    StageRecord, StageWrite, TenantId, VersionId,
+    StageRecord, StageUsage, StageWrite, TenantId, VersionId,
 };
 
 /// The most Versions one run of the stage writes. Any beyond are left for
@@ -40,7 +41,7 @@ const MAX_VERSIONS: usize = 200;
 const PAGE: i32 = 200;
 
 pub(super) struct Context<'a> {
-    pub models: &'a Models,
+    pub models: &'a Metered<'a>,
     pub ontology: &'a Ontology,
     pub instructions: Option<&'a str>,
     pub timing: &'a Timing,
@@ -77,7 +78,16 @@ pub(super) async fn run(
     let mut out = SentenceWrite::default();
     let batches: Vec<&[Item]> = items.chunks(cx.batch.max(1)).collect();
     if batches.is_empty() {
-        commit(caller, tenant, claim, &[], &mut out, cx.timing, true).await?;
+        commit(
+            caller,
+            tenant,
+            claim,
+            &[],
+            &mut out,
+            cx.timing,
+            Some(&cx.models.usage()[..]),
+        )
+        .await?;
         return Ok(out);
     }
     let last = batches.len() - 1;
@@ -87,7 +97,20 @@ pub(super) async fn run(
         let sentences = write_batch(&cx, batch).await?;
         missing += batch.len() - sentences.len();
         let done = i == last && missing == 0;
-        commit(caller, tenant, claim, &sentences, &mut out, cx.timing, done).await?;
+        let usage = if done { cx.models.usage() } else { Vec::new() };
+        commit(
+            caller,
+            tenant,
+            claim,
+            &sentences,
+            &mut out,
+            cx.timing,
+            done.then_some(&usage[..]),
+        )
+        .await?;
+        if done {
+            usage::trace(episode, &claim.stage, &usage);
+        }
     }
     if missing > 0 {
         return Err(Failure::Model(ModelError::InvalidReply {
@@ -266,11 +289,15 @@ async fn commit(
     sentences: &[(VersionId, String)],
     out: &mut SentenceWrite,
     timing: &Timing,
-    done: bool,
+    mut done: Option<&[StageUsage]>,
 ) -> Result<(), Failure> {
     let mut rerun = 0;
     loop {
         match store(caller, tenant, claim, sentences, done).await {
+            // The Store refused the usage counts. Write the record without them.
+            Err(Error::InvalidWrite(_)) if done.is_some_and(|u| !u.is_empty()) => {
+                done = Some(&[]);
+            }
             Err(e) if e.is_conflict() && rerun < timing.conflict_reruns => {
                 tokio::time::sleep(timing.conflict_backoff * 2u32.pow(rerun)).await;
                 rerun += 1;
@@ -289,15 +316,19 @@ async fn store(
     tenant: TenantId,
     claim: &StageRecord,
     sentences: &[(VersionId, String)],
-    done: bool,
+    done: Option<&[StageUsage]>,
 ) -> Result<(), Error> {
     let mut tx = caller.transaction(tenant).await?;
     for (version, sentence) in sentences {
         tx.store_sentence(*version, sentence).await?;
     }
-    if done {
-        tx.write_stages(&[StageWrite::finish(claim, StageOutcome::Succeeded, vec![])])
-            .await?;
+    if let Some(usage) = done {
+        tx.write_stages(&[StageWrite::finish(
+            claim,
+            StageOutcome::Succeeded,
+            usage.to_vec(),
+        )])
+        .await?;
     }
     tx.commit().await
 }

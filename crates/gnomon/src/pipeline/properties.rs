@@ -11,7 +11,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::graph::{Described, Failure, with_deployment};
-use crate::model::{Call, ChatRequest, Models};
+use super::usage::Metered;
+use crate::model::{Call, ChatRequest};
 
 /// The properties every Node has. The mention supplies `name`, and
 /// Resolution maintains `aliases`, so extraction never asks for them.
@@ -51,7 +52,7 @@ fn schema_of(kind: &Described) -> Option<Map<String, Value>> {
 /// The values stated for each subject, by its index. A subject the Episode
 /// states nothing for has no entry.
 pub(super) async fn extract(
-    models: &Models,
+    models: &Metered<'_>,
     deployment: Option<&str>,
     quoted: &str,
     subjects: &[Subject<'_>],
@@ -90,7 +91,7 @@ pub(super) async fn extract(
 }
 
 async fn call(
-    models: &Models,
+    models: &Metered<'_>,
     deployment: Option<&str>,
     quoted: &str,
     kind: &Described,

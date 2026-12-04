@@ -17,7 +17,7 @@ use std::pin::Pin;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use call::{AttemptBudget, Call, ChatRequest, Models};
+pub use call::{AttemptBudget, Call, ChatRequest, Models, UsageMeter};
 pub use recorded::{RECORD_FLAG, RecordedClient};
 
 /// A chat model role. A deployment configures a model for each.
@@ -82,10 +82,35 @@ pub struct ModelRequest {
 }
 
 /// A chat model's reply.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelReply {
     /// The JSON the model wrote, in the shape of [`ModelRequest::schema`].
     pub text: String,
+    /// What the vendor reported the call used, when it reported anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ReplyUsage>,
+}
+
+impl ModelReply {
+    /// A reply with no usage reported.
+    pub fn new(text: impl Into<String>) -> ModelReply {
+        ModelReply {
+            text: text.into(),
+            usage: None,
+        }
+    }
+}
+
+/// What a vendor reported one call used (ADR-0011, #44). It holds counts and
+/// names, never text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplyUsage {
+    /// The model's name as the vendor gave it, or `None` when it gave none.
+    pub model: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// The cost in US dollars the vendor reported, as OpenRouter does.
+    pub cost_usd: Option<f64>,
 }
 
 /// Why a call to a chat model failed.

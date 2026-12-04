@@ -74,7 +74,7 @@ impl ModelClient for Script {
             }] })
         }
         .to_string();
-        Box::pin(async move { Ok(ModelReply { text }) })
+        Box::pin(async move { Ok(ModelReply::new(text)) })
     }
 }
 

@@ -130,9 +130,7 @@ fn canned(request: &ModelRequest) -> ModelReply {
             .collect();
         json!({ "sentences": sentences })
     };
-    ModelReply {
-        text: text.to_string(),
-    }
+    ModelReply::new(text.to_string())
 }
 
 const TEXT: &str = "Jo's account owns Acme Ltd.";

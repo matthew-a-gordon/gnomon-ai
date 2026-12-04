@@ -46,7 +46,7 @@ impl ModelClient for Script {
     fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
         self.requests.lock().unwrap().push(request.clone());
         let text = (self.handler)(request).to_string();
-        Box::pin(async move { Ok(ModelReply { text }) })
+        Box::pin(async move { Ok(ModelReply::new(text)) })
     }
 }
 

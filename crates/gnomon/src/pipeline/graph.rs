@@ -13,17 +13,18 @@ use serde_json::{Map, Value, json};
 
 use super::properties::{self, Subject};
 use super::resolve::{self, ResolutionSettings, Resolved};
+use super::usage::{self, Metered};
 use super::valid_time::{self, StatedBound};
 use super::{GraphWrite, Ontology, Timing};
-use crate::model::{Call, ChatRequest, ModelError, Models};
+use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
     AsOf, Caller, DIFFERENT_FROM_KIND, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId,
-    Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND, StageError, StageOutcome, StageRecord, StageWrite,
-    TenantId, ValidTime, WriteStatus,
+    Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND, StageError, StageOutcome, StageRecord, StageUsage,
+    StageWrite, TenantId, ValidTime, WriteStatus,
 };
 
 pub(super) struct Context<'a> {
-    pub models: &'a Models,
+    pub models: &'a Metered<'a>,
     pub ontology: &'a Ontology,
     pub instructions: Option<&'a str>,
     pub timing: &'a Timing,
@@ -215,24 +216,31 @@ pub(super) async fn run(
         mentions[i].values = values;
     }
 
+    let spent = cx.models.usage();
+    let mut extracted = Extracted {
+        mentions: &mentions,
+        resolved: &resolved,
+        edges: &edges,
+        usage: &spent,
+    };
     let mut rerun = 0;
     loop {
-        match write(
-            caller,
-            tenant,
-            &episode_row,
-            claim,
-            &mentions,
-            &resolved,
-            &edges,
-        )
-        .await
-        {
+        match write(caller, tenant, &episode_row, claim, &extracted).await {
+            // The Store refused the usage counts. They are not worth the
+            // stage, so write it without them.
+            Err(Error::InvalidWrite(_)) if !extracted.usage.is_empty() => {
+                extracted.usage = &[];
+            }
             Err(e) if e.is_conflict() && rerun < cx.timing.conflict_reruns => {
                 tokio::time::sleep(cx.timing.conflict_backoff * 2u32.pow(rerun)).await;
                 rerun += 1;
             }
-            done => return done.map_err(Failure::from),
+            done => {
+                if done.is_ok() {
+                    usage::trace(episode, &claim.stage, extracted.usage);
+                }
+                return done.map_err(Failure::from);
+            }
         }
     }
 }
@@ -537,16 +545,29 @@ async fn extract_edges(
         .collect())
 }
 
+/// What the model calls produced, and what they used.
+#[derive(Clone, Copy)]
+struct Extracted<'a> {
+    mentions: &'a [Mention],
+    resolved: &'a [Resolved],
+    edges: &'a [ExtractedEdge],
+    usage: &'a [StageUsage],
+}
+
 /// The graph write: one transaction with the stage record.
 async fn write(
     caller: &Caller<'_>,
     tenant: TenantId,
     episode_row: &crate::Episode,
     claim: &StageRecord,
-    mentions: &[Mention],
-    resolved: &[Resolved],
-    edges: &[ExtractedEdge],
+    extracted: &Extracted<'_>,
 ) -> Result<GraphWrite, Error> {
+    let Extracted {
+        mentions,
+        resolved,
+        edges,
+        usage,
+    } = *extracted;
     let episode = episode_row.id;
     let scope = &episode_row.scope;
     let mut tx = caller.transaction(tenant).await?;
@@ -622,7 +643,7 @@ async fn write(
         out.edges.push((id, outcome.status));
     }
     tx.write_stages(&[
-        StageWrite::finish(claim, StageOutcome::Succeeded, vec![]),
+        StageWrite::finish(claim, StageOutcome::Succeeded, usage.to_vec()),
         StageWrite::pending(episode, super::SENTENCE_STAGE),
     ])
     .await?;

@@ -22,6 +22,7 @@ mod graph;
 mod properties;
 mod resolve;
 mod sentences;
+mod usage;
 pub mod valid_time;
 
 pub use resolve::ResolutionSettings;
@@ -329,9 +330,10 @@ impl Pipeline {
                 }
                 return Ok(wrote);
             };
+            let metered = usage::Metered::new(&self.models);
             let run = tokio::time::timeout(
                 self.timing.stage_deadline,
-                self.run_stage(caller, tenant, episode, &claim),
+                self.run_stage(caller, tenant, episode, &claim, &metered),
             )
             .await;
             let failure = match run {
@@ -352,11 +354,28 @@ impl Pipeline {
                     after: Duration::ZERO,
                 }
             };
-            match caller
-                .write_stages(tenant, &[StageWrite::finish(&claim, outcome, vec![])])
-                .await
-            {
-                Ok(()) => return Ok(wrote),
+            // A failed attempt's calls cost money too.
+            let spent = metered.usage();
+            let mut written = caller
+                .write_stages(
+                    tenant,
+                    &[StageWrite::finish(&claim, outcome.clone(), spent.clone())],
+                )
+                .await;
+            let mut spent = spent;
+            if matches!(written, Err(Error::InvalidWrite(_))) && !spent.is_empty() {
+                // The Store refused the usage counts. The record matters
+                // more, so write it without them.
+                spent.clear();
+                written = caller
+                    .write_stages(tenant, &[StageWrite::finish(&claim, outcome, vec![])])
+                    .await;
+            }
+            match written {
+                Ok(()) => {
+                    usage::trace(episode, &claim.stage, &spent);
+                    return Ok(wrote);
+                }
                 // Another call took the stage after our lease ended.
                 Err(Error::StageClaimLost(_)) => continue,
                 Err(e) => return Err(e.into()),
@@ -370,11 +389,12 @@ impl Pipeline {
         tenant: TenantId,
         episode: EpisodeId,
         claim: &StageRecord,
+        models: &usage::Metered<'_>,
     ) -> Result<Written, graph::Failure> {
         match claim.stage.as_str() {
             GRAPH_STAGE => graph::run(
                 graph::Context {
-                    models: &self.models,
+                    models,
                     ontology: &self.ontology,
                     instructions: self.instructions.as_deref(),
                     timing: &self.timing,
@@ -389,7 +409,7 @@ impl Pipeline {
             .map(Written::Graph),
             SENTENCE_STAGE => sentences::run(
                 sentences::Context {
-                    models: &self.models,
+                    models,
                     ontology: &self.ontology,
                     instructions: self.instructions.as_deref(),
                     timing: &self.timing,

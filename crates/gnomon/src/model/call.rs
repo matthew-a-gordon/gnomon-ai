@@ -1,8 +1,8 @@
 //! The calls the Pipeline makes, and how each reaches a model and is retried
 //! and repaired.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -13,8 +13,10 @@ use super::anthropic::Anthropic;
 use super::http::{self, HttpModelClient};
 use super::openai::OpenAi;
 use super::{
-    Author, Message, ModelClient, ModelError, ModelFuture, ModelRequest, ModelRole, schema,
+    Author, Message, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, ModelRole,
+    schema,
 };
+use crate::StageUsage;
 use crate::config::{ChatAdapter, ChatModelConfig, ConfigError, ModelsConfig};
 
 /// A call the Pipeline makes to a chat model. The configuration names each
@@ -101,6 +103,9 @@ pub struct Models {
     small: Arc<dyn ModelClient>,
     roles: BTreeMap<Call, ModelRole>,
     budget: AttemptBudget,
+    /// The configured model of each role, to name usage whose reply names
+    /// none.
+    names: BTreeMap<ModelRole, String>,
 }
 
 impl Models {
@@ -111,6 +116,7 @@ impl Models {
             small,
             roles: BTreeMap::new(),
             budget: AttemptBudget::default(),
+            names: BTreeMap::new(),
         }
     }
 
@@ -162,7 +168,16 @@ impl Models {
         };
         let main = client(ModelRole::Main, &config.main)?;
         let small = client(ModelRole::Small, &config.small)?;
-        Ok(Models::new(main, small).with_call_roles(config.calls.clone()))
+        let mut models = Models::new(main, small).with_call_roles(config.calls.clone());
+        for (role, config) in [
+            (ModelRole::Main, &config.main),
+            (ModelRole::Small, &config.small),
+        ] {
+            if let Some(config) = config {
+                models.names.insert(role, config.model.clone());
+            }
+        }
+        Ok(models)
     }
 
     /// Sends each call in `roles` to the role beside it, in place of its
@@ -176,6 +191,13 @@ impl Models {
     pub fn with_budget(mut self, budget: AttemptBudget) -> Models {
         self.budget = budget;
         self
+    }
+
+    fn model_name(&self, role: ModelRole) -> String {
+        self.names
+            .get(&role)
+            .cloned()
+            .unwrap_or_else(|| role.to_string())
     }
 
     fn client(&self, role: ModelRole) -> &dyn ModelClient {
@@ -204,6 +226,19 @@ impl Models {
         call: Call,
         request: ChatRequest,
     ) -> Result<T, ModelError> {
+        self.call_metered(&UsageMeter::default(), call, request)
+            .await
+    }
+
+    /// [`call`](Self::call), adding the usage of each reply it receives,
+    /// the repair's too, to `meter`. A call that fails keeps the usage of
+    /// the replies it received before.
+    pub async fn call_metered<T: DeserializeOwned>(
+        &self,
+        meter: &UsageMeter,
+        call: Call,
+        request: ChatRequest,
+    ) -> Result<T, ModelError> {
         let role = self
             .roles
             .get(&call)
@@ -222,6 +257,8 @@ impl Models {
         let mut retries = Retries::new(self.budget);
 
         let reply = retries.complete(client, &request).await?;
+        meter.add(self.model_name(role), &reply);
+        let reply = reply.text;
         let violation = match read(&reply, &request.schema) {
             Ok(value) => return Ok(value),
             Err(violation) => violation,
@@ -242,7 +279,9 @@ impl Models {
             ),
         });
         let reply = retries.complete(client, &request).await?;
-        read(&reply, &request.schema).map_err(|violation| ModelError::InvalidReply { violation })
+        meter.add(self.model_name(role), &reply);
+        read(&reply.text, &request.schema)
+            .map_err(|violation| ModelError::InvalidReply { violation })
     }
 }
 
@@ -271,16 +310,15 @@ impl Retries {
         }
     }
 
-    /// Sends `request` until it succeeds, fails for good or no retry is left,
-    /// and returns the reply's text.
+    /// Sends `request` until it succeeds, fails for good or no retry is left.
     async fn complete(
         &mut self,
         client: &dyn ModelClient,
         request: &ModelRequest,
-    ) -> Result<String, ModelError> {
+    ) -> Result<ModelReply, ModelError> {
         loop {
             match client.complete(request).await {
-                Ok(reply) => return Ok(reply.text),
+                Ok(reply) => return Ok(reply),
                 Err(error) if error.is_transient() && self.left > 0 => {
                     tokio::time::sleep(self.wait.min(self.longest_wait)).await;
                     self.left -= 1;
@@ -300,4 +338,94 @@ fn read<T: DeserializeOwned>(reply: &str, schema: &Value) -> Result<T, String> {
     schema::check(schema, &value)?;
     serde_json::from_value(value)
         .map_err(|_| "the reply does not fit the type the call returns".to_owned())
+}
+
+/// The usage of the calls made through one [`Models::call_metered`] meter,
+/// by model. It holds names and counts, never text (ADR-0011).
+#[derive(Debug, Default)]
+pub struct UsageMeter {
+    by_model: Mutex<BTreeMap<String, StageUsage>>,
+    /// The models whose cost total overflowed.
+    dropped: Mutex<BTreeSet<String>>,
+}
+
+impl UsageMeter {
+    /// Adds one reply. `configured` names the model when the reply names
+    /// none the Store would accept.
+    fn add(&self, configured: String, reply: &ModelReply) {
+        let reported = reply.usage.as_ref();
+        let model = reported
+            .and_then(|u| u.model.clone())
+            .filter(|name| is_model_name(name))
+            .unwrap_or_else(|| {
+                if is_model_name(&configured) {
+                    configured
+                } else {
+                    "unknown".into()
+                }
+            });
+        let mut by_model = self.by_model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut dropped = self.dropped.lock().unwrap_or_else(|e| e.into_inner());
+        let total = by_model.entry(model.clone()).or_insert_with(|| StageUsage {
+            model,
+            calls: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: None,
+        });
+        total.calls = total.calls.saturating_add(1).min(MAX_CALLS);
+        if let Some(u) = reported {
+            total.input_tokens = add_tokens(total.input_tokens, u.input_tokens);
+            total.output_tokens = add_tokens(total.output_tokens, u.output_tokens);
+            // A cost the database could not hold is not a cost. Once a
+            // total is dropped, it stays dropped.
+            let cost = u.cost_usd.filter(|c| (0.0..MAX_CALL_COST).contains(c));
+            if let Some(cost) = cost
+                && !dropped.contains(&total.model)
+            {
+                let sum = total.cost_usd.unwrap_or(0.0) + cost;
+                if sum < MAX_TOTAL_COST {
+                    total.cost_usd = Some(sum);
+                } else {
+                    total.cost_usd = None;
+                    dropped.insert(total.model.clone());
+                }
+            }
+        }
+    }
+
+    /// The usage so far, by model in order of name.
+    pub fn usage(&self) -> Vec<StageUsage> {
+        let by_model = self.by_model.lock().unwrap_or_else(|e| e.into_inner());
+        by_model.values().cloned().collect()
+    }
+}
+
+/// The most calls, and the most tokens of one kind, a total holds. Far below
+/// `i32::MAX` and `i64::MAX`, so the Store's addition of an attempt's total to
+/// the stored one cannot overflow.
+const MAX_CALLS: i32 = 1_000_000;
+const MAX_TOKENS: i64 = 1_000_000_000_000_000;
+
+/// A cost of one call at or above this is dropped. `cost_usd` is
+/// `numeric(20, 10)`, which holds less than 1e10.
+const MAX_CALL_COST: f64 = 1e10;
+
+/// A total at or above this is dropped, so that adding it to a stored total
+/// cannot overflow either.
+const MAX_TOTAL_COST: f64 = 1e9;
+
+fn add_tokens(total: i64, reported: u64) -> i64 {
+    let reported = i64::try_from(reported)
+        .unwrap_or(MAX_TOKENS)
+        .min(MAX_TOKENS);
+    total.saturating_add(reported).min(MAX_TOKENS)
+}
+
+/// Whether the Store accepts `name` (`gnomon.stage_usage`).
+fn is_model_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= 128
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || "._:/@-".contains(c))
 }
