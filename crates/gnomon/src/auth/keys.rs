@@ -244,7 +244,11 @@ impl Jwks {
         let state = self.snapshot();
         match state.fetched {
             None => Err(AuthError::KeysUnavailable),
-            Some(at) if at.elapsed() > self.ttl + MAX_STALE => Err(AuthError::KeysUnavailable),
+            // The configuration takes any cache time, so the sum saturates
+            // rather than panic on a token with an invented `kid`.
+            Some(at) if at.elapsed() > self.ttl.saturating_add(MAX_STALE) => {
+                Err(AuthError::KeysUnavailable)
+            }
             Some(_) => state
                 .keys
                 .get(kid, alg)

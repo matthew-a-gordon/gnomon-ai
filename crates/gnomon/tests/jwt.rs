@@ -665,6 +665,28 @@ async fn a_withdrawn_key_stops_working_when_the_cache_time_ends() {
 }
 
 #[tokio::test]
+async fn the_longest_cache_time_the_configuration_takes_does_not_panic_a_lookup() {
+    // The configuration takes any whole number of seconds. A lookup that
+    // misses adds the grace period for a failed refresh to the cache time,
+    // and a token with an invented `kid` must not make that sum overflow.
+    let key = SigningKey::es256("k1");
+    let server = JwksServer::start(&[&key]).await;
+    let mut forever = entry(&server.url, &["ES256"]);
+    forever["jwks_cache_seconds"] = json!(u64::MAX);
+    let v = verifier(vec![forever]);
+    verify(&v, &key.sign(&access_token())).await.unwrap();
+
+    let stranger = SigningKey::es256("never-published");
+    assert_eq!(
+        verify(&v, &stranger.sign(&access_token()))
+            .await
+            .unwrap_err(),
+        AuthError::UnknownKey
+    );
+    verify(&v, &key.sign(&access_token())).await.unwrap();
+}
+
+#[tokio::test]
 async fn unknown_kids_fetch_the_jwks_at_most_once_for_each_cooldown() {
     let key = SigningKey::es256("k1");
     let server = JwksServer::start(&[&key]).await;
