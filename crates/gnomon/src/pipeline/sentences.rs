@@ -46,6 +46,9 @@ pub(super) struct Context<'a> {
     pub instructions: Option<&'a str>,
     pub timing: &'a Timing,
     pub batch: usize,
+    /// The stage whose pending record the last commit writes, if the
+    /// Pipeline has one after this.
+    pub then: Option<&'a str>,
 }
 
 /// An Edge Version with what the model is told about it.
@@ -85,6 +88,7 @@ pub(super) async fn run(
             &[],
             &mut out,
             cx.timing,
+            cx.then,
             Some(&cx.models.usage()[..]),
         )
         .await?;
@@ -105,6 +109,7 @@ pub(super) async fn run(
             &sentences,
             &mut out,
             cx.timing,
+            cx.then,
             done.then_some(&usage[..]),
         )
         .await?;
@@ -282,6 +287,7 @@ async fn write_batch(
 
 /// Stores a batch's Sentences, and with `done` the stage record, in one
 /// transaction. A conflict runs it again.
+#[allow(clippy::too_many_arguments)]
 async fn commit(
     caller: &Caller<'_>,
     tenant: TenantId,
@@ -289,11 +295,12 @@ async fn commit(
     sentences: &[(VersionId, String)],
     out: &mut SentenceWrite,
     timing: &Timing,
+    then: Option<&str>,
     mut done: Option<&[StageUsage]>,
 ) -> Result<(), Failure> {
     let mut rerun = 0;
     loop {
-        match store(caller, tenant, claim, sentences, done).await {
+        match store(caller, tenant, claim, sentences, then, done).await {
             // The Store refused the usage counts. Write the record without them.
             Err(Error::InvalidWrite(_)) if done.is_some_and(|u| !u.is_empty()) => {
                 done = Some(&[]);
@@ -316,6 +323,7 @@ async fn store(
     tenant: TenantId,
     claim: &StageRecord,
     sentences: &[(VersionId, String)],
+    then: Option<&str>,
     done: Option<&[StageUsage]>,
 ) -> Result<(), Error> {
     let mut tx = caller.transaction(tenant).await?;
@@ -323,12 +331,15 @@ async fn store(
         tx.store_sentence(*version, sentence).await?;
     }
     if let Some(usage) = done {
-        tx.write_stages(&[StageWrite::finish(
+        let mut writes = vec![StageWrite::finish(
             claim,
             StageOutcome::Succeeded,
             usage.to_vec(),
-        )])
-        .await?;
+        )];
+        if let Some(next) = then {
+            writes.push(StageWrite::pending(claim.episode, next));
+        }
+        tx.write_stages(&writes).await?;
     }
     tx.commit().await
 }

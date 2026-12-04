@@ -28,6 +28,15 @@
 //! api_key_env = "OPENROUTER_API_KEY"
 //! max_documents = 100
 //! max_input_tokens = 4096
+//!
+//! [models.embedder]
+//! adapter = "openai"
+//! base_url = "https://openrouter.ai/api/v1"
+//! model = "openai/text-embedding-3-small"
+//! api_key_env = "OPENROUTER_API_KEY"
+//! dimensions = 1536
+//! max_batch = 256
+//! max_input_tokens = 8192
 //! ```
 //!
 //! # The environment overlay
@@ -114,6 +123,66 @@ pub struct ModelsConfig {
     /// The reranker, or `None` when Search results are used in their fused
     /// order.
     pub reranker: Option<RerankerConfig>,
+    /// The embedder, or `None` when gnomon stores no embeddings.
+    pub embedder: Option<EmbedderConfig>,
+}
+
+/// The embedder, where it is reached and what one call to it may hold.
+///
+/// OpenRouter states no limits and the vendors' differ by model, so the
+/// configuration gives them.
+///
+/// A text is embedded as a document or as a query. A model that takes an
+/// input type needs `document_input_type` and `query_input_type`, the
+/// strings it knows: Cohere's are `search_document` and `search_query`,
+/// Voyage's `document` and `query`. A model that takes a text prefix, such as
+/// `gemini-embedding-2`, needs `document_prefix` and `query_prefix`. A value
+/// that is not set is not sent, so the endpoint gets no `input_type` at all
+/// from a configuration that sets none.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmbedderConfig {
+    pub adapter: EmbedAdapter,
+    /// The URL that `embeddings` is added to, such as
+    /// `https://api.openai.com/v1` or `https://openrouter.ai/api/v1`.
+    pub base_url: BaseUrl,
+    /// The model's name, as the endpoint knows it.
+    pub model: String,
+    /// The environment variable that holds the key, or `None` for an
+    /// endpoint that needs none.
+    #[serde(default)]
+    pub api_key_env: Option<KeyVariable>,
+    /// The length of the vectors to ask for, for a model that can give
+    /// several. It must be the Store's embedding dimension. `None` leaves it
+    /// to the model.
+    #[serde(default)]
+    pub dimensions: Option<std::num::NonZeroUsize>,
+    /// The most texts one call to the endpoint may hold.
+    pub max_batch: std::num::NonZeroUsize,
+    /// The most tokens one text may hold, with its prefix.
+    pub max_input_tokens: std::num::NonZeroUsize,
+    /// The `input_type` of a document, or `None` to send none.
+    #[serde(default)]
+    pub document_input_type: Option<String>,
+    /// The `input_type` of a query, or `None` to send none.
+    #[serde(default)]
+    pub query_input_type: Option<String>,
+    /// Text put before each document, or `None` to put none.
+    #[serde(default)]
+    pub document_prefix: Option<String>,
+    /// Text put before each query, or `None` to put none.
+    #[serde(default)]
+    pub query_prefix: Option<String>,
+}
+
+/// The API an embedder endpoint has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbedAdapter {
+    /// OpenAI's Embeddings, which OpenRouter and most local servers also
+    /// have. It posts to `<base_url>/embeddings`, so the base URL ends in the
+    /// version, such as `https://openrouter.ai/api/v1`.
+    Openai,
 }
 
 /// The reranker, where it is reached and what one call to it may hold.

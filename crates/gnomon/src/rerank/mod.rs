@@ -104,9 +104,9 @@ pub struct Limits {
 /// Bytes of UTF-8 that count as one token. English takes four or more, and
 /// Chinese, Japanese and Korean about three, so this keeps a document inside
 /// its limit in every script, and trims English text early.
-const BYTES_PER_TOKEN: usize = 3;
+pub(crate) const BYTES_PER_TOKEN: usize = 3;
 
-fn tokens(text: &str) -> usize {
+pub(crate) fn tokens(text: &str) -> usize {
     text.len().div_ceil(BYTES_PER_TOKEN)
 }
 
@@ -130,7 +130,7 @@ impl<R> Limited<R> {
 }
 
 /// `text` cut to at most `bytes` bytes, at a character's end.
-fn trimmed(text: &str, bytes: usize) -> &str {
+pub(crate) fn trimmed(text: &str, bytes: usize) -> &str {
     let mut end = bytes.min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;

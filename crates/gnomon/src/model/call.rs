@@ -14,7 +14,7 @@ use super::http::{self, HttpModelClient};
 use super::openai::OpenAi;
 use super::{
     Author, Message, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, ModelRole,
-    schema,
+    ReplyUsage, schema,
 };
 use crate::StageUsage;
 use crate::config::{ChatAdapter, ChatModelConfig, ConfigError, ModelsConfig};
@@ -353,7 +353,12 @@ impl UsageMeter {
     /// Adds one reply. `configured` names the model when the reply names
     /// none the Store would accept.
     fn add(&self, configured: String, reply: &ModelReply) {
-        let reported = reply.usage.as_ref();
+        self.add_usage(configured, reply.usage.as_ref());
+    }
+
+    /// Adds one call's reported usage, or the call alone when `reported` is
+    /// `None`.
+    pub(crate) fn add_usage(&self, configured: String, reported: Option<&ReplyUsage>) {
         let model = reported
             .and_then(|u| u.model.clone())
             .filter(|name| is_model_name(name))

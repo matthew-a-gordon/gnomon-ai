@@ -8,7 +8,7 @@
 
 use serde::de::DeserializeOwned;
 
-use crate::model::{Call, ChatRequest, ModelError, Models, UsageMeter};
+use crate::model::{Call, ChatRequest, ModelError, Models, ReplyUsage, UsageMeter};
 use crate::{EpisodeId, StageUsage};
 
 /// The models of one stage run, with the usage of the calls made so far.
@@ -32,6 +32,13 @@ impl<'a> Metered<'a> {
         request: ChatRequest,
     ) -> Result<T, ModelError> {
         self.models.call_metered(&self.meter, call, request).await
+    }
+
+    /// Counts one call to the embedder. `configured` is the model's name in
+    /// the configuration, which the count takes when the endpoint reported
+    /// none.
+    pub(super) fn embedded(&self, configured: &str, usage: Option<&ReplyUsage>) {
+        self.meter.add_usage(configured.to_owned(), usage);
     }
 
     /// The usage so far, by model.

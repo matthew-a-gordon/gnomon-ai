@@ -10,8 +10,8 @@
 //! expects, which a consumer copies into its own migration chain.
 //!
 //! [`config`] is a deployment's configuration. [`model`] holds the
-//! Pipeline's chat model roles and their adapters, and [`rerank`] its
-//! reranker. Its
+//! Pipeline's chat model roles and their adapters, [`embed`] its embedder
+//! and [`rerank`] its reranker. Its
 //! [`RecordedClient`](model::RecordedClient) replays stored replies in
 //! tests, and its documentation says how to record them.
 //!
@@ -26,6 +26,7 @@
 pub mod config;
 mod connect;
 mod edge;
+pub mod embed;
 mod gap;
 mod kind;
 pub mod migrations;
