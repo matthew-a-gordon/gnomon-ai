@@ -4,7 +4,7 @@ This guide helps you pick the way your application reaches gnomon and use it saf
 
 ## The interfaces
 
-gnomon is one Rust core with five ways in.
+gnomon is one Rust library with five ways in.
 
 | Interface | Runs | Who verifies the caller's token | What it exposes |
 |---|---|---|---|
@@ -17,7 +17,7 @@ gnomon is one Rust core with five ways in.
 The bindings and the HTTP API share one list of operations, one set of request and response bodies, and one set of stable error codes, so a request that works on one works on the others.
 
 - The Pipeline calls are the entry point: `add_episode`, `maintain`, `context`, and, for the queue, `run_queue` and `count_due`.
-- The Store calls sit beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls (`erase_episode`, `erase_node`, `erase_edge`, `erase_scope`) Kind registration (`register_kind`, `read_kind`), and `kind_schemas`, which gives one flattened JSON Schema per Kind for generating your own types.
+- The Store calls sit beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls (`erase_episode`, `erase_node`, `erase_edge`, `erase_scope`), Kind registration (`register_kind`, `read_kind`), and `kind_schemas`, which gives one flattened JSON Schema per Kind for generating your own types.
 
 Neither the bindings nor the HTTP API expose the Store's direct writes, such as `create_node`, `write_edge` or `correct_node`, or `set_merge_rule`. Every Node and Edge they write comes from an Episode through the Pipeline. A deployment that needs the direct writes or merge rules uses the Rust crate.
 
