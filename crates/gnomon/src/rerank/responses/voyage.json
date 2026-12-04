@@ -1,0 +1,10 @@
+{
+  "object": "list",
+  "data": [
+    {"relevance_score": 0.4, "index": 0},
+    {"relevance_score": 0.9, "index": 2},
+    {"relevance_score": 0.1, "index": 1}
+  ],
+  "model": "rerank-2.5",
+  "usage": {"total_tokens": 150}
+}

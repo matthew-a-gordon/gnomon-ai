@@ -1,0 +1,11 @@
+{
+  "id": "gen-rerank-1",
+  "model": "cohere/rerank-v3.5",
+  "provider": "Cohere",
+  "results": [
+    {"index": 1, "relevance_score": 0.88, "document": {"text": "b"}},
+    {"index": 2, "relevance_score": 0.51, "document": {"text": "c"}},
+    {"index": 0, "relevance_score": 0.04, "document": {"text": "a"}}
+  ],
+  "usage": {"search_units": 1, "total_tokens": 120, "cost": 0.002}
+}

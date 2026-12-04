@@ -1,0 +1,9 @@
+{
+  "model": "jina-reranker-v3",
+  "usage": {"total_tokens": 98},
+  "results": [
+    {"index": 0, "relevance_score": 0.2, "document": {"text": "a"}},
+    {"index": 1, "relevance_score": 0.7, "document": {"text": "b"}},
+    {"index": 2, "relevance_score": 0.45, "document": {"text": "c"}}
+  ]
+}

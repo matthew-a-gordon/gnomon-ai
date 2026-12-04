@@ -20,6 +20,14 @@
 //!
 //! [models.calls]
 //! sentence = "main"
+//!
+//! [models.reranker]
+//! adapter = "cohere"
+//! base_url = "https://openrouter.ai/api/v1"
+//! model = "cohere/rerank-v3.5"
+//! api_key_env = "OPENROUTER_API_KEY"
+//! max_documents = 100
+//! max_input_tokens = 4096
 //! ```
 //!
 //! # The environment overlay
@@ -86,6 +94,49 @@ pub struct ModelsConfig {
     /// The role each call named here uses, in place of its
     /// [`default_role`](Call::default_role).
     pub calls: BTreeMap<Call, ModelRole>,
+    /// The reranker, or `None` when Search results are used in their fused
+    /// order.
+    pub reranker: Option<RerankerConfig>,
+}
+
+/// The reranker, where it is reached and what one call to it may hold.
+///
+/// OpenRouter states no limits and the vendors' differ by model, so the
+/// configuration gives them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RerankerConfig {
+    pub adapter: RerankAdapter,
+    /// The URL that `rerank` is added to, such as `https://api.cohere.com/v2`
+    /// or `https://openrouter.ai/api/v1`.
+    pub base_url: BaseUrl,
+    /// The model's name, as the endpoint knows it. A TEI server serves one
+    /// model and takes none. Every other adapter needs it.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The environment variable that holds the key, or `None` for an
+    /// endpoint that needs none.
+    #[serde(default)]
+    pub api_key_env: Option<KeyVariable>,
+    /// The most documents one call to the endpoint may hold.
+    pub max_documents: std::num::NonZeroUsize,
+    /// The most tokens the query and one document may hold together.
+    pub max_input_tokens: std::num::NonZeroUsize,
+}
+
+/// The API a reranker endpoint has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RerankAdapter {
+    /// Cohere's Rerank v2, which OpenRouter also has: set the base URL.
+    Cohere,
+    Voyage,
+    Jina,
+    /// Hugging Face's text-embeddings-inference.
+    Tei,
+    /// vLLM's `/rerank`, which conforms to Jina's API, so it is the Jina
+    /// adapter with another base URL.
+    Vllm,
 }
 
 /// The model of one chat role, and where it is reached.

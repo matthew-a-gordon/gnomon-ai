@@ -1,0 +1,10 @@
+{
+  "id": "rerank-9b1d",
+  "model": "BAAI/bge-reranker-v2-m3",
+  "usage": {"prompt_tokens": 40, "total_tokens": 40},
+  "results": [
+    {"index": 1, "document": {"text": "b"}, "relevance_score": 0.97},
+    {"index": 0, "document": {"text": "a"}, "relevance_score": 0.5},
+    {"index": 2, "document": {"text": "c"}, "relevance_score": 0.0003}
+  ]
+}
