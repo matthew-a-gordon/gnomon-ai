@@ -61,4 +61,5 @@
   bystander checks that its transactions see no claims and no role but the login role's. On a server
   reached directly, the test shows Tenant isolation under concurrency. In lane 4, 30 clients share a
   pool of 20 server connections. There the test also shows that no role or claims outlive the call
-  that set them.
+  that set them. The conformance suite's isolation runs check the same on every other surface; see
+  [Lane 4: the poolers](lane-4.md).

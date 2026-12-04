@@ -12,11 +12,11 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gnomon::{Caller, EpisodeId, Error, NewEpisode, Scope, Store, TenantId};
-use support::{LOGIN_ROLE, TestDb};
+use support::TestDb;
+use support::bystanders::Bystanders;
 use tokio::sync::Barrier;
 
 /// More clients than the poolers' default pool of 20 server connections,
@@ -129,40 +129,6 @@ async fn run_caller(
     Ok(checks)
 }
 
-/// Checks, until `done`, that a transaction as the login role sees no
-/// claims and no role but the login role's own.
-async fn run_bystander(
-    mut client: tokio_postgres::Client,
-    done: Arc<AtomicBool>,
-    start: Arc<Barrier>,
-) -> Result<usize, String> {
-    start.wait().await;
-    let mut checks = 0;
-    // At least a few checks, however fast the callers finish.
-    while !done.load(Ordering::Relaxed) || checks < 20 {
-        let tx = client.transaction().await.map_err(|e| support::chain(&e))?;
-        let row = tx
-            .query_typed(
-                "select current_user::text, \
-                        coalesce(current_setting('request.jwt.claims', true), ''), \
-                        current_setting('role')",
-                &[],
-            )
-            .await
-            .map_err(|e| support::chain(&e))?
-            .remove(0);
-        tx.commit().await.map_err(|e| support::chain(&e))?;
-        let (user, claims, role): (String, String, String) = (row.get(0), row.get(1), row.get(2));
-        if user != LOGIN_ROLE || !claims.is_empty() || role != "none" {
-            return Err(format!(
-                "a bystander's transaction ran as {user} with role {role} and claims {claims:?}"
-            ));
-        }
-        checks += 1;
-    }
-    Ok(checks)
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_callers_never_see_another_callers_tenant_or_claims() {
     let db = TestDb::migrated().await;
@@ -180,8 +146,8 @@ async fn concurrent_callers_never_see_another_callers_tenant_or_claims() {
         stores.push(db.store().await);
     }
     let latest: Latest = Arc::new(Mutex::new(vec![None; STORES]));
-    let start = Arc::new(Barrier::new(STORES + BYSTANDERS));
-    let done = Arc::new(AtomicBool::new(false));
+    let bystanders = Bystanders::start(&db, BYSTANDERS).await;
+    let start = Arc::new(Barrier::new(STORES));
 
     let callers: Vec<_> = stores
         .into_iter()
@@ -196,40 +162,27 @@ async fn concurrent_callers_never_see_another_callers_tenant_or_claims() {
             ))
         })
         .collect();
-    let mut bystanders = Vec::new();
-    for _ in 0..BYSTANDERS {
-        let client = db.login().await;
-        bystanders.push(tokio::spawn(run_bystander(
-            client,
-            done.clone(),
-            start.clone(),
-        )));
-    }
-
     let mut caller_results = Vec::new();
     for c in callers {
         caller_results.push(c.await.expect("a caller task panicked"));
     }
-    done.store(true, Ordering::Relaxed);
-    let mut bystander_results = Vec::new();
-    for b in bystanders {
-        bystander_results.push(b.await.expect("a bystander task panicked"));
-    }
+    let bystander_results = bystanders.stop().await;
 
     let mut failures = Vec::new();
-    let (mut caller_checks, mut bystander_checks) = (0, 0);
+    let mut caller_checks = 0;
     for r in caller_results {
         match r {
             Ok(n) => caller_checks += n,
             Err(e) => failures.push(e),
         }
     }
-    for r in bystander_results {
-        match r {
-            Ok(n) => bystander_checks += n,
-            Err(e) => failures.push(e),
+    let bystander_checks = match bystander_results {
+        Ok(n) => n,
+        Err(e) => {
+            failures.extend(e);
+            0
         }
-    }
+    };
     println!(
         "{STORES} callers on {} Tenants, {ROUNDS} rounds: {caller_checks} caller checks, \
          {bystander_checks} bystander checks",

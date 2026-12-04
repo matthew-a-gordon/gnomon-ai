@@ -1,0 +1,3528 @@
+{
+  "components": {
+    "responses": {
+      "Problem": {
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "description": "RFC 9457 problem details. `code` is the stable error code."
+      }
+    },
+    "schemas": {
+      "AddEpisodeRequest": {
+        "additionalProperties": false,
+        "description": "Stores an Episode and runs the Pipeline's stages on it (ADR-0011).",
+        "properties": {
+          "authority": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "background": {
+            "description": "Earlier Episodes the model reads as background.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "content": {
+            "type": "string"
+          },
+          "episode_id": {
+            "description": "The Episode's ID, a UUID. Left out, the call makes one. An ID that\nexists with the same content, Scope, Reference time and Authority\nresumes at the first unfinished stage, and with other values it fails\nwith the code `episode_id_reused`.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reference_time": {
+            "description": "When the source was produced, as an RFC 3339 time.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "tenant": {
+            "description": "The Tenant to write in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait": {
+            "default": true,
+            "description": "`false` stores the Episode and returns its ID without running the\nstages. Left out, it is `true`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scope",
+          "content",
+          "reference_time"
+        ],
+        "type": "object"
+      },
+      "AddEpisodeResponse": {
+        "description": "The Episode `add_episode` stored, and how each stage stands.",
+        "properties": {
+          "complete": {
+            "description": "Whether every stage is committed.",
+            "type": "boolean"
+          },
+          "episode_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "stages": {
+            "description": "One entry for each stage, in order.",
+            "items": {
+              "$ref": "#/components/schemas/StageView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "episode_id",
+          "complete",
+          "stages"
+        ],
+        "type": "object"
+      },
+      "AsOfTarget": {
+        "description": "What an As-of read reads.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "An Episode, by ID. `valid_at` does not apply to it.",
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": {
+                "const": "episode",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A Node, by ID: the Version that held at `valid_at`.",
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": {
+                "const": "node",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An Edge, by ID: the Version that held at `valid_at`.",
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": {
+                "const": "edge",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "BoundPrecision": {
+        "description": "How exactly a bound of a Valid time is known.",
+        "enum": [
+          "unknown",
+          "year",
+          "month",
+          "day",
+          "instant"
+        ],
+        "type": "string"
+      },
+      "BoundRow": {
+        "description": "One bound of a row's Valid time.",
+        "properties": {
+          "at": {
+            "description": "The bound's instant in RFC 3339, or `None` when it is unknown.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "precision": {
+            "$ref": "#/components/schemas/BoundPrecision"
+          }
+        },
+        "required": [
+          "precision"
+        ],
+        "type": "object"
+      },
+      "BoundView": {
+        "description": "One bound of a Valid time (ADR-0008).",
+        "properties": {
+          "at": {
+            "description": "The bound's instant, the start of its period, as an RFC 3339 time.\n`null` for an unknown bound.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "precision": {
+            "$ref": "#/components/schemas/PrecisionView"
+          }
+        },
+        "required": [
+          "precision"
+        ],
+        "type": "object"
+      },
+      "BranchRankView_double": {
+        "description": "Where a branch ranked a result: its own measure and its place, from 1.",
+        "properties": {
+          "rank": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "rank"
+        ],
+        "type": "object"
+      },
+      "BranchRankView_int32": {
+        "description": "Where a branch ranked a result: its own measure and its place, from 1.",
+        "properties": {
+          "rank": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "value",
+          "rank"
+        ],
+        "type": "object"
+      },
+      "CitationRow": {
+        "description": "An Episode a row was derived from. Its text is never in a row.",
+        "properties": {
+          "episode": {
+            "type": "string"
+          },
+          "place": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "property": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "episode"
+        ],
+        "type": "object"
+      },
+      "CitationView": {
+        "description": "The link from a Version to an Episode it was derived from.",
+        "properties": {
+          "episode": {
+            "description": "The Episode's ID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "episode_recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "place": {
+            "description": "Where in the Episode, if the write said.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "property": {
+            "description": "The property whose value the Episode stated.",
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "episode",
+          "property",
+          "recorded_at",
+          "episode_recorded_at"
+        ],
+        "type": "object"
+      },
+      "CitationsRequest": {
+        "additionalProperties": false,
+        "description": "Lists the Citations of a Version.",
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version_id": {
+            "description": "The Version's ID, of a Node or an Edge.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version_id"
+        ],
+        "type": "object"
+      },
+      "CitationsResponse": {
+        "description": "One page of a Version's Citations, by property, then by when the\nEpisode was recorded.",
+        "properties": {
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "citations"
+        ],
+        "type": "object"
+      },
+      "CommunityRow": {
+        "description": "A Community and its Summary.",
+        "properties": {
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "community": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "members": {
+            "description": "The names of the members that have one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "community",
+          "members",
+          "content"
+        ],
+        "type": "object"
+      },
+      "CommunityView": {
+        "description": "What the run did for one Community, by its members.",
+        "oneOf": [
+          {
+            "description": "A new one was written, with this ID.",
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "outcome": {
+                "const": "written",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The stored one is up to date.",
+            "properties": {
+              "outcome": {
+                "const": "fresh",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The stored one is stale, and fewer changes than the minimum have\ncome since it was written.",
+            "properties": {
+              "changes": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "const": "deferred",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome",
+              "changes",
+              "minimum"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Nothing that still exists cites an Episode of the Scope, so none was\nwritten.",
+            "properties": {
+              "outcome": {
+                "const": "missing",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An Edge it needs has no Sentence yet.",
+            "properties": {
+              "outcome": {
+                "const": "sentences_pending",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The model call failed, with the code and status a stage records.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "outcome": {
+                "const": "failed",
+                "type": "string"
+              },
+              "status": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "outcome",
+              "code"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "members": {
+            "description": "The member Nodes, in order of ID.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "members"
+        ],
+        "type": "object"
+      },
+      "ContextFormat": {
+        "description": "A built-in format of Context's text.",
+        "oneOf": [
+          {
+            "const": "toon",
+            "description": "One flat TOON table per Kind.",
+            "type": "string"
+          },
+          {
+            "const": "json_compact",
+            "description": "The rows as a compact JSON array.",
+            "type": "string"
+          },
+          {
+            "const": "markdown",
+            "description": "One Markdown table per Kind.",
+            "type": "string"
+          },
+          {
+            "const": "json_pretty",
+            "description": "The rows as an indented JSON array.",
+            "type": "string"
+          }
+        ]
+      },
+      "ContextRequest": {
+        "additionalProperties": false,
+        "description": "Asks for Context: the rows the caller may read that answer a query,\nwithin a token budget, as of a valid time and a known time.",
+        "properties": {
+          "center_nodes": {
+            "description": "The Nodes the neighbourhood expands from, by ID. Left out, it expands\nfrom the best Node hits.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextFormat"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The format of the text. Left out, it is the server's formatter,\nwhich is Markdown unless the deployment replaced it."
+          },
+          "include_citations": {
+            "default": false,
+            "description": "Whether each row lists the Episodes it was derived from.",
+            "type": "boolean"
+          },
+          "known_at": {
+            "description": "According to what gnomon believed at this RFC 3339 time. Left out, it\nis the current belief.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "default": 10,
+            "description": "The most rows to return. Left out, it is 10.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_tokens": {
+            "default": 2000,
+            "description": "The budget for the text, in tokens. Left out, it is 2000.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query": {
+            "description": "What the rows should answer, in words.",
+            "type": "string"
+          },
+          "tenant": {
+            "description": "The Tenant to read in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_at": {
+            "description": "When in the world, as an RFC 3339 time. Left out, it is now.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "ContextResponse": {
+        "description": "Context: the rows in rank order, and the same rows as text. MCP returns\nonly the text (ADR-0016).",
+        "properties": {
+          "embedded": {
+            "description": "Whether the query was embedded. When it was not, Search used the text\nalone.",
+            "type": "boolean"
+          },
+          "reranked": {
+            "description": "Whether a reranker ordered the rows.",
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ContextRow"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rows",
+          "text",
+          "embedded",
+          "reranked"
+        ],
+        "type": "object"
+      },
+      "ContextRow": {
+        "description": "One row of Context. Its type is fixed, and its properties are plain JSON.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/NodeRow",
+            "properties": {
+              "type": {
+                "const": "node",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/EdgeRow",
+            "properties": {
+              "type": {
+                "const": "edge",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/SummaryRow",
+            "properties": {
+              "type": {
+                "const": "summary",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/CommunityRow",
+            "properties": {
+              "type": {
+                "const": "community",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "CountDueRequest": {
+        "additionalProperties": false,
+        "description": "Asks how much queued work is due in the caller's writable Scopes.",
+        "properties": {
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "DirectionView": {
+        "description": "Which Edges of a Node a traversal follows.",
+        "oneOf": [
+          {
+            "const": "outgoing",
+            "description": "Edges whose source is the Node.",
+            "type": "string"
+          },
+          {
+            "const": "incoming",
+            "description": "Edges whose target is the Node.",
+            "type": "string"
+          },
+          {
+            "const": "both",
+            "description": "Both. An Edge from the Node to itself is followed once, outgoing.",
+            "type": "string"
+          }
+        ]
+      },
+      "DueView": {
+        "description": "How much a claim would take now in the caller's writable Scopes.",
+        "properties": {
+          "maintains": {
+            "description": "Scopes with a `maintain` request that is due.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stages": {
+            "description": "Stage records that are pending, due for a retry or running with an\nexpired lease.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stages",
+          "maintains"
+        ],
+        "type": "object"
+      },
+      "EdgeRow": {
+        "description": "An Edge's Version, with its endpoints' names.",
+        "properties": {
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "edge": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "properties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "sentence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "type": "string"
+          },
+          "target_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "valid_from": {
+            "$ref": "#/components/schemas/BoundRow"
+          },
+          "valid_to": {
+            "$ref": "#/components/schemas/BoundRow"
+          }
+        },
+        "required": [
+          "edge",
+          "kind",
+          "source",
+          "target",
+          "properties",
+          "valid_from",
+          "valid_to",
+          "uncertain"
+        ],
+        "type": "object"
+      },
+      "EdgeVersionView": {
+        "description": "An Edge's Version As-of the read's instants.",
+        "properties": {
+          "edge": {
+            "description": "The Edge's ID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "description": "The Version's ID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "merge_rule": {
+            "$ref": "#/components/schemas/MergeRuleView"
+          },
+          "recorded_from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "recorded_to": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "type": "string"
+          },
+          "sentence": {
+            "description": "What the Version says in plain language, or `null` until the\nPipeline stores it (ADR-0013).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "The source Node's ID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "target": {
+            "description": "The target Node's ID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "valid_time": {
+            "$ref": "#/components/schemas/ValidTimeView"
+          },
+          "values": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "edge",
+          "scope",
+          "kind",
+          "source",
+          "target",
+          "values",
+          "valid_time",
+          "recorded_from",
+          "uncertain",
+          "merge_rule"
+        ],
+        "type": "object"
+      },
+      "EpisodeView": {
+        "description": "An Episode as the surfaces show it.",
+        "properties": {
+          "authority": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "content": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "recorded_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reference_time": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "retracted": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetractedView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set once the Episode is retracted, as of the read."
+          },
+          "scope": {
+            "type": "string"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenant",
+          "scope",
+          "content",
+          "reference_time",
+          "recorded_at"
+        ],
+        "type": "object"
+      },
+      "EraseEdgeRequest": {
+        "additionalProperties": false,
+        "description": "Erases an Edge and its rows. It needs the deployment's EXECUTE grant on\n`gnomon.erase_edge`.",
+        "properties": {
+          "edge_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "edge_id"
+        ],
+        "type": "object"
+      },
+      "EraseEpisodeRequest": {
+        "additionalProperties": false,
+        "description": "Erases an Episode and everything derived from it alone (ADR-0003). It\nneeds the deployment's EXECUTE grant on `gnomon.erase_episode`.",
+        "properties": {
+          "episode_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "episode_id"
+        ],
+        "type": "object"
+      },
+      "EraseEpisodeResponse": {
+        "description": "What Erase Episode removed and recomputed, each list in order of ID.",
+        "properties": {
+          "erased_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "erased_edges": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "erased_nodes": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recomputed_edges": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recomputed_nodes": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "erased_at",
+          "recomputed_nodes",
+          "recomputed_edges",
+          "erased_nodes",
+          "erased_edges"
+        ],
+        "type": "object"
+      },
+      "EraseNodeRequest": {
+        "additionalProperties": false,
+        "description": "Erases a Node, every Edge that joins it, and their rows (ADR-0003). It\nneeds the deployment's EXECUTE grant on `gnomon.erase_node`.",
+        "properties": {
+          "node_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "node_id"
+        ],
+        "type": "object"
+      },
+      "EraseScopeRequest": {
+        "additionalProperties": false,
+        "description": "Erases every row of a Scope, its Episodes among them. It needs the\ndeployment's EXECUTE grant on `gnomon.erase_scope`.",
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "scope"
+        ],
+        "type": "object"
+      },
+      "ErrorCode": {
+        "description": "The stable string code of every [`ApiError`]. HTTP puts it in the `code`\nmember of the problem details, and a binding puts it on its exception.\nA code is never renamed or reused: a new error adds one.",
+        "oneOf": [
+          {
+            "enum": [
+              "schema_version",
+              "invalid_embedding_dimension",
+              "invalid_kind",
+              "kind_conflict",
+              "invalid_write",
+              "tenant_required",
+              "tenant_mismatch",
+              "invalid_connection",
+              "stage_claim_lost",
+              "conflict",
+              "unavailable",
+              "rolled_back",
+              "database",
+              "background_unreadable",
+              "background_other_scope",
+              "too_much_background",
+              "invalid_request"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "forbidden",
+            "description": "Row-level security or a missing grant refused the call, or the MCP\nendpoint refused the request's Origin (ADR-0019).",
+            "type": "string"
+          },
+          {
+            "const": "episode_id_reused",
+            "description": "An Episode ID that exists with other content, Scope, Reference time\nor Authority.",
+            "type": "string"
+          },
+          {
+            "const": "rate_limited",
+            "description": "Reserved for a rate limiter; HTTP maps it to 429 (ADR-0017).",
+            "type": "string"
+          },
+          {
+            "const": "unauthenticated",
+            "description": "The token is missing or refused: expired, for another audience, signed\nwith a key or algorithm the issuer does not allow, or from an issuer\nthat is not configured. HTTP maps it to 401 (ADR-0018). One code\ncovers every reason, so the response does not tell a caller which\ncheck to get around.",
+            "type": "string"
+          }
+        ]
+      },
+      "GapFailureView": {
+        "description": "A gap that got a failure record, and the error code recorded.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "gap": {
+            "$ref": "#/components/schemas/GapView"
+          }
+        },
+        "required": [
+          "gap",
+          "code"
+        ],
+        "type": "object"
+      },
+      "GapView": {
+        "description": "A gap: what is missing, and of what.",
+        "oneOf": [
+          {
+            "description": "The Edge Version with no Sentence.",
+            "properties": {
+              "type": {
+                "const": "sentence",
+                "type": "string"
+              },
+              "version": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "version"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The hash of the text with no embedding.",
+            "properties": {
+              "hash": {
+                "type": "string"
+              },
+              "type": {
+                "const": "embedding",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "hash"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The Node with no current Summary.",
+            "properties": {
+              "node": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": {
+                "const": "summary",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "node"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The closed Community that lost its replacement.",
+            "properties": {
+              "community": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": {
+                "const": "community",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "community"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "GetAsOfRequest": {
+        "additionalProperties": false,
+        "description": "Reads an Episode, a Node or an Edge As-of a valid-at and a known-at\ninstant.",
+        "properties": {
+          "known_at": {
+            "description": "According to what gnomon believed at this RFC 3339 time. Left out, it\nreads the current belief. An Episode recorded after it is not found,\nand one retracted after it is not yet retracted.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/AsOfTarget"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_at": {
+            "description": "When in the world, as an RFC 3339 time, for a Node or an Edge. Left\nout, it is now.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "GetAsOfResponse": {
+        "description": "The answer of an As-of read. The member that names the target's type is\nset, or `null` when it did not exist then, held no Version then, or the\ncaller cannot see it. The other two are always `null`.",
+        "properties": {
+          "edge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EdgeVersionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "episode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EpisodeView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "node": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeVersionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "GraphErasureResponse": {
+        "description": "What the Erasure of a Node, an Edge or a Scope removed, each list in\norder of ID. Only what the caller can read is named.",
+        "properties": {
+          "erased_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "erased_edges": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "erased_episodes": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "erased_nodes": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "erased_at",
+          "erased_episodes",
+          "erased_nodes",
+          "erased_edges"
+        ],
+        "type": "object"
+      },
+      "HitView": {
+        "description": "What a Search result is.",
+        "oneOf": [
+          {
+            "description": "A Version of a Node or an Edge. `id` is the Node's or the Edge's ID.",
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "of": {
+                "$ref": "#/components/schemas/VersionOf"
+              },
+              "type": {
+                "const": "version",
+                "type": "string"
+              },
+              "version": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "version",
+              "of",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A Summary, and the Node it describes.",
+            "properties": {
+              "node": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "summary": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": {
+                "const": "summary",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "summary",
+              "node"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A Community row, and the ID that lasts across its rows.",
+            "properties": {
+              "community": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "lasting": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "community",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "community"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "KindOfView": {
+        "description": "Whether a Kind classes Nodes or Edges, and for an Edge Kind, the Node\nKinds it may join.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "node",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "When registering, an empty list inherits the parent's.",
+            "properties": {
+              "source": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "target": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "edge",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "KindSchemaView": {
+        "description": "One Kind's schema.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "of": {
+            "$ref": "#/components/schemas/KindOfView"
+          },
+          "schema": {
+            "description": "A JSON Schema 2020-12 document for the `values` of a Node or Edge of\nthis Kind, flattened with its ancestors' properties: a `$schema`, the\nKind's name as `title`, `type: \"object\"`, `properties` and `required`.\nIt uses only the profile of ADR-0002, so it has no `$ref`."
+          }
+        },
+        "required": [
+          "name",
+          "of",
+          "schema"
+        ],
+        "type": "object"
+      },
+      "KindSchemasRequest": {
+        "additionalProperties": false,
+        "description": "Asks for the JSON Schema of every Kind the Tenant registered, so that a\nconsumer generates its own types from them (ADR-0016). Kind properties\ncross every surface as plain JSON, and these schemas describe that JSON.",
+        "properties": {
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "KindSchemasResponse": {
+        "description": "The schemas of every registered Kind, by name. A Tenant with no Kind gets\nan empty list: the root Kinds and the reserved Edge Kinds declare no\nproperty.",
+        "properties": {
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/KindSchemaView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kinds"
+        ],
+        "type": "object"
+      },
+      "KindView": {
+        "description": "A Kind as the Ontology holds it, flattened with its ancestors.",
+        "properties": {
+          "ancestors": {
+            "description": "Every ancestor, the root first and the parent last.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "of": {
+            "$ref": "#/components/schemas/KindOfView"
+          },
+          "parent": {
+            "description": "`null` only for a root Kind.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "properties": {
+            "description": "The flattened property schema."
+          },
+          "search": {
+            "description": "Everything that feeds Search, inherited marks first.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "symmetric": {
+            "description": "Whether an Edge of this Kind joins its Nodes in no direction.",
+            "type": "boolean"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant",
+          "name",
+          "of",
+          "ancestors",
+          "properties",
+          "search",
+          "symmetric"
+        ],
+        "type": "object"
+      },
+      "ListNodeEpisodesRequest": {
+        "additionalProperties": false,
+        "description": "Lists the Episodes behind a Node that the caller can read.",
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "node_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "node_id"
+        ],
+        "type": "object"
+      },
+      "ListNodeEpisodesResponse": {
+        "description": "One page of the Episodes behind a Node, in order of ID.",
+        "properties": {
+          "episodes": {
+            "items": {
+              "$ref": "#/components/schemas/NodeEpisodeView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "episodes"
+        ],
+        "type": "object"
+      },
+      "MaintainFailureView": {
+        "description": "A step that ended early.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "status": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "step": {
+            "$ref": "#/components/schemas/MaintainStepView"
+          }
+        },
+        "required": [
+          "step",
+          "code"
+        ],
+        "type": "object"
+      },
+      "MaintainRequest": {
+        "additionalProperties": false,
+        "description": "Finds and repairs the gaps of one Scope (ADR-0025): missing Sentences,\nmissing embeddings, and missing or stale Node Summaries and Communities.",
+        "properties": {
+          "deadline_ms": {
+            "description": "How long the run may take, in milliseconds. Left out, it is 25000; at\nmost 120000. A run still going then ends with `unavailable`. What it\nrepaired before is kept, and the next run repairs the rest.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "scope": {
+            "description": "The Scope to repair. The caller must see and write it.",
+            "type": "string"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_at": {
+            "description": "The valid time Summaries are read and written as of, in RFC 3339.\nLeft out, it is now.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "scope"
+        ],
+        "type": "object"
+      },
+      "MaintainResponse": {
+        "description": "What a `maintain` run did. It holds no text a model wrote.",
+        "properties": {
+          "communities": {
+            "description": "Each Community of the new partition, and what the run did for it.",
+            "items": {
+              "$ref": "#/components/schemas/CommunityView"
+            },
+            "type": "array"
+          },
+          "embeddings": {
+            "description": "The hash of each text that gained a vector.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ended_communities": {
+            "description": "The stored Communities the run closed.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "failed_permanently": {
+            "description": "The gaps that got a failure record in this run. Later runs skip them\nuntil the record is reset.",
+            "items": {
+              "$ref": "#/components/schemas/GapFailureView"
+            },
+            "type": "array"
+          },
+          "failures": {
+            "description": "The steps that ended early. Their gaps are left for the next run.",
+            "items": {
+              "$ref": "#/components/schemas/MaintainFailureView"
+            },
+            "type": "array"
+          },
+          "sentences": {
+            "description": "The Edge Versions that gained a Sentence.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "summaries": {
+            "description": "What the Node Summary step did for each Node it looked at.",
+            "items": {
+              "$ref": "#/components/schemas/SummaryView"
+            },
+            "type": "array"
+          },
+          "usage": {
+            "description": "What the model and embedder calls used, by model.",
+            "items": {
+              "$ref": "#/components/schemas/UsageView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sentences",
+          "embeddings",
+          "summaries",
+          "communities",
+          "ended_communities",
+          "failed_permanently",
+          "failures",
+          "usage"
+        ],
+        "type": "object"
+      },
+      "MaintainStepView": {
+        "description": "A step of `maintain` that can end early.",
+        "enum": [
+          "sentences",
+          "embeddings"
+        ],
+        "type": "string"
+      },
+      "MergeRuleView": {
+        "description": "The rule that chose a Version's values (ADR-0007).",
+        "enum": [
+          "recency",
+          "ranked"
+        ],
+        "type": "string"
+      },
+      "NodeEpisodeView": {
+        "description": "An Episode behind a Node, and its Scope.",
+        "properties": {
+          "episode": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "episode",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "NodeRow": {
+        "description": "A Node's Version.",
+        "properties": {
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "type": "string"
+          },
+          "properties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "same_as": {
+            "description": "The names of the Nodes a current `same_as` Edge joins to this one\nthat Search found too, which this entry stands for.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "valid_from": {
+            "$ref": "#/components/schemas/BoundRow"
+          },
+          "valid_to": {
+            "$ref": "#/components/schemas/BoundRow"
+          }
+        },
+        "required": [
+          "node",
+          "kind",
+          "properties",
+          "valid_from",
+          "valid_to",
+          "uncertain"
+        ],
+        "type": "object"
+      },
+      "NodeVersionView": {
+        "description": "A Node's Version As-of the read's instants.",
+        "properties": {
+          "id": {
+            "description": "The Version's ID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "merge_rule": {
+            "$ref": "#/components/schemas/MergeRuleView"
+          },
+          "node": {
+            "description": "The Node's ID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "recorded_from": {
+            "description": "When gnomon began to hold this Version as its belief.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "recorded_to": {
+            "description": "When it stopped, or `null` while it is current.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "type": "string"
+          },
+          "uncertain": {
+            "description": "Whether the read's valid-at instant falls inside an imprecise bound.",
+            "type": "boolean"
+          },
+          "valid_time": {
+            "$ref": "#/components/schemas/ValidTimeView"
+          },
+          "values": {
+            "additionalProperties": true,
+            "description": "`{property: value}`, with no nulls.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "node",
+          "scope",
+          "kind",
+          "values",
+          "valid_time",
+          "recorded_from",
+          "uncertain",
+          "merge_rule"
+        ],
+        "type": "object"
+      },
+      "PrecisionView": {
+        "description": "A bound's precision. `unknown` is a bound the source did not state, and\nhas no `at`.",
+        "enum": [
+          "unknown",
+          "year",
+          "month",
+          "day",
+          "instant"
+        ],
+        "type": "string"
+      },
+      "Problem": {
+        "description": "The body of every error: RFC 9457 problem details with gnomon's stable\ncode. Only the document uses this type: [`crate::problem::Problem`]\nwrites the same members.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode",
+            "description": "The stable code a client matches on."
+          },
+          "detail": {
+            "description": "For a person. It may change between releases.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": {
+            "description": "The HTTP status's reason phrase.",
+            "type": "string"
+          },
+          "type": {
+            "description": "Always `about:blank`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "QueueStopView": {
+        "description": "Why `run_queue` returned.",
+        "oneOf": [
+          {
+            "const": "empty",
+            "description": "Nothing was due.",
+            "type": "string"
+          },
+          {
+            "const": "deadline",
+            "description": "The deadline passed.",
+            "type": "string"
+          },
+          {
+            "const": "stage_limit",
+            "description": "The call ran as many stages as it was allowed.",
+            "type": "string"
+          }
+        ]
+      },
+      "ReadKindRequest": {
+        "additionalProperties": false,
+        "description": "Reads a Kind of the Tenant's Ontology, a root Kind included.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ReadKindResponse": {
+        "description": "The answer of a Kind read: `null` when the Tenant has no such Kind.",
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KindView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "RegisterKindRequest": {
+        "additionalProperties": false,
+        "description": "Registers a Kind in the Tenant's Ontology. It needs the deployment's\nEXECUTE grant on `gnomon.register_kind`. Registering the same Kind again\nchanges nothing and returns it.",
+        "properties": {
+          "name": {
+            "description": "A letter followed by at most 62 letters, digits or underscores.",
+            "type": "string"
+          },
+          "of": {
+            "$ref": "#/components/schemas/KindOfView"
+          },
+          "parent": {
+            "description": "The Kind this one specializes. Left out, the root Kind.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "properties": {
+            "default": {
+              "properties": {},
+              "type": "object"
+            },
+            "description": "The Kind's own properties, as a JSON Schema object in the profile of\nADR-0002. Left out, the Kind adds no property."
+          },
+          "search": {
+            "description": "The properties this Kind adds to Search.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "of"
+        ],
+        "type": "object"
+      },
+      "RetractEpisodeRequest": {
+        "additionalProperties": false,
+        "description": "Retracts an Episode: ends what it alone stated, and keeps the history.",
+        "properties": {
+          "episode_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "episode_id"
+        ],
+        "type": "object"
+      },
+      "RetractEpisodeResponse": {
+        "description": "What Retract Episode retracted.",
+        "properties": {
+          "recorded_at": {
+            "description": "When the Retractions were recorded.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "retracted": {
+            "description": "The Versions retracted, each cited only by the Episode.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "recorded_at",
+          "retracted"
+        ],
+        "type": "object"
+      },
+      "RetractedView": {
+        "description": "When an Episode was retracted, and by whom.",
+        "properties": {
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "recorded_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "recorded_at"
+        ],
+        "type": "object"
+      },
+      "RunQueueRequest": {
+        "additionalProperties": false,
+        "description": "Claims due stage records, and `maintain` requests when none is due, in\nthe caller's writable Scopes, and runs them until the deadline passes,\nthe stage limit is reached or nothing is due.",
+        "properties": {
+          "deadline_ms": {
+            "description": "How long the call may claim new stages, in milliseconds. Left out, it\nis 25000; at most 120000. A stage running when it passes gets the\n`pipeline.queue_grace` setting to finish: unless set, 30 seconds in\nthe server and 0 in a binding.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_stages": {
+            "description": "The most stages and `maintain` runs to make. Left out, it is 100; at\nmost 1000.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "RunQueueResponse": {
+        "description": "What a `run_queue` call did.",
+        "properties": {
+          "abandoned": {
+            "description": "The stages and `maintain` runs it gave up on at the deadline. Another\nworker claims them when their lease ends.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Of those, how many failed for the last time.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "left_due": {
+            "$ref": "#/components/schemas/DueView",
+            "description": "What a claim would take after the call."
+          },
+          "maintained": {
+            "description": "The `maintain` runs it made.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retried": {
+            "description": "Of those, how many failed and are due again after a backoff.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stages": {
+            "description": "The stages it ran to the end of an attempt.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stopped": {
+            "$ref": "#/components/schemas/QueueStopView"
+          },
+          "succeeded": {
+            "description": "Of those, how many committed.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stages",
+          "succeeded",
+          "retried",
+          "failed",
+          "maintained",
+          "abandoned",
+          "left_due",
+          "stopped"
+        ],
+        "type": "object"
+      },
+      "SearchRequest": {
+        "additionalProperties": false,
+        "description": "A Search by text, an embedding or both, As-of a valid-at and a known-at\ninstant (ADR-0010).",
+        "properties": {
+          "depth": {
+            "description": "How far the neighbourhood branch expands: 1 or 2. Left out, it is 1.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "embedding": {
+            "description": "Searched by vector, of the deployment's embedding dimension. Left\nout, no vector branch runs.",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "known_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "The most results, at most 200. Left out, it is 10.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "seeds": {
+            "description": "The Nodes the neighbourhood branch expands from. Empty takes the\nNodes the other branches rank best.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "default": "",
+            "description": "Searched by full text. Empty text matches nothing.",
+            "type": "string"
+          },
+          "valid_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "weights": {
+            "$ref": "#/components/schemas/SearchWeightsView",
+            "default": {}
+          }
+        },
+        "type": "object"
+      },
+      "SearchResponse": {
+        "description": "A Search's results, best first.",
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchResultView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "type": "object"
+      },
+      "SearchResultView": {
+        "description": "One result of a Search.",
+        "properties": {
+          "connectedness": {
+            "$ref": "#/components/schemas/SignalRankView"
+          },
+          "full_text": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BranchRankView_double"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The BM25 score and rank of the full-text branch."
+          },
+          "hit": {
+            "$ref": "#/components/schemas/HitView"
+          },
+          "mentions": {
+            "$ref": "#/components/schemas/SignalRankView"
+          },
+          "neighbourhood": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BranchRankView_int32"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The depth and rank of the neighbourhood branch."
+          },
+          "rank": {
+            "description": "The place in the fused list, from 1.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "score": {
+            "description": "The reciprocal rank fusion score, with k = 60.",
+            "format": "double",
+            "type": "number"
+          },
+          "vector": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BranchRankView_double"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The cosine distance and rank of the vector branch."
+          }
+        },
+        "required": [
+          "hit",
+          "scope",
+          "score",
+          "rank",
+          "mentions",
+          "connectedness"
+        ],
+        "type": "object"
+      },
+      "SearchWeightsView": {
+        "additionalProperties": false,
+        "description": "The weights of reciprocal rank fusion. A weight left out keeps its\ndefault: 1 for each branch and 0.5 for each graph signal.",
+        "properties": {
+          "connectedness": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "full_text": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mentions": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "neighbourhood": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "vector": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SignalRankView": {
+        "description": "What a graph signal counted for a result, and its place, or `null` for\na count of 0.",
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rank": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object"
+      },
+      "StageState": {
+        "description": "How a stage stands after the call.",
+        "oneOf": [
+          {
+            "const": "written",
+            "description": "This call ran the stage and committed it.",
+            "type": "string"
+          },
+          {
+            "const": "unchanged",
+            "description": "An earlier call committed the stage.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The stage failed.",
+            "type": "string"
+          },
+          {
+            "const": "pending",
+            "description": "The stage has not finished: the call did not wait, or another call\nholds it.",
+            "type": "string"
+          }
+        ]
+      },
+      "StageView": {
+        "description": "One stage's name and standing.",
+        "properties": {
+          "stage": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StageState"
+          }
+        },
+        "required": [
+          "stage",
+          "status"
+        ],
+        "type": "object"
+      },
+      "StepView": {
+        "description": "One Edge a traversal followed, with the Node at its other end.",
+        "properties": {
+          "direction": {
+            "$ref": "#/components/schemas/DirectionView",
+            "description": "`outgoing` or `incoming`: how the Edge was followed from the Node."
+          },
+          "edge": {
+            "$ref": "#/components/schemas/EdgeVersionView"
+          },
+          "neighbour": {
+            "description": "The ID of the Node at the Edge's other end.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "neighbour_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeVersionView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The neighbour's Version at the same instants, or `null` where it held\nnone."
+          }
+        },
+        "required": [
+          "direction",
+          "edge",
+          "neighbour"
+        ],
+        "type": "object"
+      },
+      "SummaryRow": {
+        "description": "A Node's Summary.",
+        "properties": {
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "content": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "node_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "node",
+          "content"
+        ],
+        "type": "object"
+      },
+      "SummaryView": {
+        "description": "What the run did for one Node's Summary.",
+        "oneOf": [
+          {
+            "description": "A new one was written, with this ID.",
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "outcome": {
+                "const": "written",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The stored one is up to date.",
+            "properties": {
+              "outcome": {
+                "const": "fresh",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The stored one is stale, and fewer changes than the minimum have\ncome since it was written.",
+            "properties": {
+              "changes": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "const": "deferred",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome",
+              "changes",
+              "minimum"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Nothing that still exists cites an Episode of the Scope, so none was\nwritten.",
+            "properties": {
+              "outcome": {
+                "const": "missing",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An Edge it needs has no Sentence yet.",
+            "properties": {
+              "outcome": {
+                "const": "sentences_pending",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The model call failed, with the code and status a stage records.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "outcome": {
+                "const": "failed",
+                "type": "string"
+              },
+              "status": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "outcome",
+              "code"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "node": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node"
+        ],
+        "type": "object"
+      },
+      "TraverseRequest": {
+        "additionalProperties": false,
+        "description": "Traverses the Edges of a Node As-of a valid-at and a known-at instant.",
+        "properties": {
+          "cursor": {
+            "description": "The `next_cursor` of the page before. A page after the first reads\nat the first page's instants.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "direction": {
+            "$ref": "#/components/schemas/DirectionView",
+            "default": "both",
+            "description": "Left out, it is `both`."
+          },
+          "kinds": {
+            "description": "Only Edges of these Edge Kinds or Kinds below them. Empty follows\nevery Edge.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "known_at": {
+            "description": "According to what gnomon believed at this RFC 3339 time. Left out, it\nreads the current belief.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "The most steps to return, at most 200. Left out, it is 50.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "node_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "tenant": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_at": {
+            "description": "When in the world, as an RFC 3339 time. Left out, it is now.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "node_id"
+        ],
+        "type": "object"
+      },
+      "TraverseResponse": {
+        "description": "One page of a traversal's steps, in Edge ID order.",
+        "properties": {
+          "next_cursor": {
+            "description": "The cursor of the next page, or `null` on the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/StepView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "type": "object"
+      },
+      "UsageView": {
+        "description": "One model's usage.",
+        "properties": {
+          "calls": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "cost_usd": {
+            "description": "The cost in US dollars the provider reported, or `null` when it\nreported none.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "input_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "output_tokens": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "calls",
+          "input_tokens",
+          "output_tokens"
+        ],
+        "type": "object"
+      },
+      "ValidTimeView": {
+        "description": "When a Version was true in the world, half-open: `[from, to)`.",
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/BoundView"
+          },
+          "to": {
+            "$ref": "#/components/schemas/BoundView"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "VersionOf": {
+        "description": "What a Version is a Version of.",
+        "enum": [
+          "node",
+          "edge"
+        ],
+        "type": "string"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "bearerFormat": "JWT",
+        "description": "A user's access token from a configured issuer.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "worker": {
+        "bearerFormat": "JWT",
+        "description": "A worker token from the worker issuer, as `gnomon token mint-worker` mints it. Only the queue routes take one, and they take no user token.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Every operation is `POST /v1/<operation>` with a JSON body, reads included. Every call runs as the caller its bearer token names, under row-level security.",
+    "license": {
+      "identifier": "Apache-2.0",
+      "name": "Apache-2.0"
+    },
+    "title": "gnomon",
+    "version": "0.0.0"
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/add_episode": {
+      "post": {
+        "operationId": "add_episode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddEpisodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddEpisodeResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/citations": {
+      "post": {
+        "operationId": "citations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CitationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CitationsResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/context": {
+      "post": {
+        "operationId": "context",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/count_due": {
+      "post": {
+        "operationId": "count_due",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CountDueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DueView"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "worker": []
+          }
+        ]
+      }
+    },
+    "/v1/erase_edge": {
+      "post": {
+        "operationId": "erase_edge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EraseEdgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphErasureResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/erase_episode": {
+      "post": {
+        "operationId": "erase_episode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EraseEpisodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EraseEpisodeResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/erase_node": {
+      "post": {
+        "operationId": "erase_node",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EraseNodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphErasureResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/erase_scope": {
+      "post": {
+        "operationId": "erase_scope",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EraseScopeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphErasureResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/get_as_of": {
+      "post": {
+        "operationId": "get_as_of",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GetAsOfRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetAsOfResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/kind_schemas": {
+      "post": {
+        "operationId": "kind_schemas",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KindSchemasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KindSchemasResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/list_node_episodes": {
+      "post": {
+        "operationId": "list_node_episodes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListNodeEpisodesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListNodeEpisodesResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/maintain": {
+      "post": {
+        "operationId": "maintain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaintainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintainResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/read_kind": {
+      "post": {
+        "operationId": "read_kind",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadKindRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadKindResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/register_kind": {
+      "post": {
+        "operationId": "register_kind",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterKindRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KindView"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/retract_episode": {
+      "post": {
+        "operationId": "retract_episode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetractEpisodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetractEpisodeResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/run_queue": {
+      "post": {
+        "operationId": "run_queue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunQueueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunQueueResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "worker": []
+          }
+        ]
+      }
+    },
+    "/v1/search": {
+      "post": {
+        "operationId": "search",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/traverse": {
+      "post": {
+        "operationId": "traverse",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TraverseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraverseResponse"
+                }
+              }
+            },
+            "description": "The operation's answer."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ]
+}

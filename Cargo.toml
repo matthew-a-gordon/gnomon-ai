@@ -1,8 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/gnomon"]
+members = ["crates/gnomon", "crates/gnomon-conformance", "crates/gnomon-node", "crates/gnomon-python", "crates/gnomon-server"]
 
 [workspace.package]
+# One version for every crate, the wheel, the npm packages and the server
+# binary (#69). scripts/set-version.sh changes it everywhere, and a release
+# tag must name it.
+version = "0.0.0"
 edition = "2024"
 rust-version = "1.93.1"
 license = "Apache-2.0"

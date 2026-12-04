@@ -16,7 +16,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
 use crate::connect::ConnectOptions;
-use crate::migrations::{EmbeddingDimension, SCHEMA_VERSION};
+use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::{CLAIMS, Conn, Transaction};
 use crate::{
     AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, EdgeId,
@@ -180,11 +180,34 @@ impl Store {
         }
     }
 
+    /// Acts as the worker a verified worker token describes, under
+    /// `gnomon_worker` as [`as_worker`](Self::as_worker) does. `claims` are
+    /// the token's claims, which a worker issuer writes in the shape
+    /// `as_worker` gives (`gnomon::auth::mint_worker_token`); they go to
+    /// `request.jwt.claims` unchanged.
+    ///
+    /// Only a server's queue route calls this, with the claims of a token
+    /// that `Verifier::verify` accepted for `Route::Queue`. A binding or the
+    /// server's own worker holds no token and calls `as_worker` (ADR-0018).
+    pub fn as_worker_with_claims(&self, claims: Map<String, Value>) -> Caller<'_> {
+        Caller {
+            store: self,
+            role: CallerRole::Worker,
+            claims: Value::Object(claims).to_string(),
+        }
+    }
+
     /// Takes a free connection from the pool, or opens one.
     async fn connection(&self) -> Result<Conn, Error> {
-        use deadpool_postgres::PoolError;
+        use deadpool_postgres::{PoolError, TimeoutType};
         match self.pool.get().await {
             Ok(object) => Ok(Conn::new(object)),
+            // The connect timeout expired while a new connection was being
+            // opened: the server could not be reached in time.
+            Err(PoolError::Timeout(TimeoutType::Create)) => Err(Error::Unavailable {
+                reason: UnavailableReason::Connect,
+                source: Box::new(PoolError::Timeout(TimeoutType::Create)),
+            }),
             Err(PoolError::Timeout(t)) => Err(Error::Unavailable {
                 reason: UnavailableReason::PoolTimeout,
                 source: Box::new(PoolError::Timeout(t)),
@@ -211,8 +234,8 @@ impl Store {
 }
 
 /// Reads the ledger and the embedding dimension on `conn`, as an end user
-/// would, in a transaction of its own, and refuses any version but the one
-/// this build expects.
+/// would, in a transaction of its own, and refuses any version outside the
+/// range this build accepts.
 async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
     conn.begin(CallerRole::User.name()).await?;
     let row = match conn
@@ -235,7 +258,7 @@ async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
     conn.commit().await?;
 
     let found: Option<i32> = row.get(0);
-    if found != Some(SCHEMA_VERSION) {
+    if !found.is_some_and(|v| ACCEPTED_SCHEMA_VERSIONS.contains(&v)) {
         return Err(Error::SchemaVersion {
             expected: SCHEMA_VERSION,
             found,
@@ -291,6 +314,23 @@ macro_rules! single {
 }
 
 impl Caller<'_> {
+    /// The Tenant this caller's claims bind at `app_metadata.tenant_id`,
+    /// where the reference `gnomon.tenant_id()` reads it and where
+    /// [`Store::as_worker`] writes it, or `None` when they bind none there.
+    /// `gnomon::api::call` fills a left-out Tenant with it. A deployment
+    /// whose `gnomon.tenant_id()` reads another claim gets `None`, and its
+    /// calls name their Tenant.
+    pub fn claimed_tenant(&self) -> Option<TenantId> {
+        let claims: Value = serde_json::from_str(&self.claims).ok()?;
+        claims
+            .get("app_metadata")?
+            .get("tenant_id")?
+            .as_str()?
+            .parse()
+            .ok()
+            .map(TenantId)
+    }
+
     /// Starts a transaction of this caller in one Tenant, `None` naming the
     /// default Tenant of a single-tenant deployment. Every Store call is a
     /// method on it, and nothing it writes is saved until
@@ -417,6 +457,16 @@ impl Caller<'_> {
         name: &str,
     ) -> Result<Option<Kind>, Error> {
         single!(self, tenant.into(), tx => tx.read_kind(name))
+    }
+
+    /// Every Kind the Tenant registered, by name, each flattened with its
+    /// ancestors. The root Kinds and the reserved Edge Kinds every Ontology
+    /// has are not listed: they declare no property.
+    pub async fn list_kinds(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+    ) -> Result<Vec<Kind>, Error> {
+        single!(self, tenant.into(), tx => tx.list_kinds())
     }
 
     /// Creates a Node and writes its first patch, in one transaction.

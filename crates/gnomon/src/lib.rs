@@ -23,6 +23,9 @@
 //! any time after [`jiff::Timestamp::MAX`], 9999-12-30T22:00 UTC. A call that
 //! reads one fails with [`Error::Database`].
 
+pub mod api;
+pub mod auth;
+pub mod callback;
 pub mod config;
 mod connect;
 mod edge;
@@ -50,7 +53,9 @@ use jiff::Timestamp;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
-pub use connect::{ConnectOptions, DEFAULT_MAX_CONNECTIONS, DEFAULT_WAIT_TIMEOUT, Tls};
+pub use connect::{
+    ConnectOptions, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_CONNECTIONS, DEFAULT_WAIT_TIMEOUT, Tls,
+};
 pub use edge::{
     Direction, EdgeId, EdgeVersion, EpisodeErasure, GraphErasure, NewEdge, ScopeEdge, Step,
     Traversal,
@@ -79,6 +84,11 @@ pub use summary::{
     SummaryId,
 };
 pub use transaction::Transaction;
+
+/// The release this build belongs to. The crate, the wheels, the npm
+/// packages and the server binary share it, because the workspace sets one
+/// version (#69).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The SQLSTATE Kind registration raises for a definition outside the
 /// profile or the Ontology's rules.
@@ -320,8 +330,9 @@ pub enum UnavailableReason {
     /// ([`ConnectOptions::wait_timeout`]). Nothing was sent.
     PoolTimeout,
     /// A new connection could not be opened: the server could not be
-    /// reached, refused the login, or failed the TLS handshake. Nothing was
-    /// sent.
+    /// reached, refused the login, failed the TLS handshake, or did not
+    /// finish all of that within [`ConnectOptions::connect_timeout`].
+    /// Nothing was sent.
     Connect,
     /// The connection was lost before COMMIT was sent. The transaction did
     /// not commit, so nothing was saved.

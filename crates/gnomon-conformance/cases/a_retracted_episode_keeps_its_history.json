@@ -1,0 +1,54 @@
+{
+  "name": "Retract Episode ends what the Episode alone stated and keeps the history",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ann] met [Bo].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "episode": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Ann", "weights": { "neighbourhood": 0 } },
+      "expect": { "ok": { "results": [{ "hit": { "type": "version", "of": "node" } }] } },
+      "save": { "ann": "/results/0/hit/id", "ann_version": "/results/0/hit/version" }
+    },
+    {
+      "operation": "retract_episode",
+      "input": { "tenant": "${tenant}", "episode_id": "${episode}" },
+      "expect": { "ok": {} },
+      "save": { "retracted_at": "/recorded_at" }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "episode", "id": "${episode}" } },
+      "expect": { "ok": { "episode": { "retracted": { "recorded_at": "${retracted_at}" } } } }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "node", "id": "${ann}" } },
+      "expect": { "ok": { "node": null } }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${ann}" },
+      "expect": { "ok": { "steps": [] } }
+    },
+    {
+      "operation": "citations",
+      "input": { "tenant": "${tenant}", "version_id": "${ann_version}" },
+      "expect": { "ok": { "citations": [{ "episode": "${episode}", "property": "name" }] } }
+    },
+    {
+      "operation": "retract_episode",
+      "input": { "tenant": "${tenant}", "episode_id": "${episode}" },
+      "expect": { "ok": { "retracted": [] } }
+    }
+  ]
+}

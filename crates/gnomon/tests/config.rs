@@ -184,9 +184,8 @@ fn a_gnomon_variable_replaces_the_value_at_its_path() {
 
 #[test]
 fn a_gnomon_variable_that_names_no_key_fails_and_other_variables_are_left_alone() {
-    // `GNOMON_POOL__MAX` is `pool.max`, a key that #62 adds.
-    let error = error_of(dict(), env([("GNOMON_POOL__MAX", "5")]));
-    assert!(error.contains("unknown field `pool`"), "{error}");
+    let error = error_of(dict(), env([("GNOMON_POOL__KEEPALIVE", "5")]));
+    assert!(error.contains("unknown field `keepalive`"), "{error}");
 
     for name in [
         "GNOMON_",
@@ -310,4 +309,194 @@ fn each_role_reads_its_key_from_the_variable_it_names() {
     no_small.small = None;
     let error = failure(&no_small, Some("sk-Secret")).unwrap();
     assert!(error.contains("models.small"), "{error}");
+}
+
+/// The server's own settings (#54): where it listens, how it reaches the
+/// database and which Scopes its worker claims, each with a default.
+#[test]
+fn the_server_section_has_defaults_and_takes_the_overlay() {
+    use gnomon::config::DatabaseTls;
+    let config = Config::from_value(dict(), env([])).unwrap();
+    assert_eq!(config.server.listen.to_string(), "127.0.0.1:8080");
+    assert_eq!(config.server.database_tls, DatabaseTls::Verify);
+    assert!(config.server.worker.scopes.is_empty());
+    assert_eq!(config.server.worker.tenant, None);
+
+    let config = Config::from_toml(
+        &format!(
+            "{TOML}\n[server]\ndatabase_tls = \"plaintext\"\n[server.worker]\nscopes = [\"support\"]\n"
+        ),
+        env([("GNOMON_SERVER__LISTEN", "0.0.0.0:9000")]),
+    )
+    .unwrap();
+    assert_eq!(config.server.listen.to_string(), "0.0.0.0:9000");
+    assert_eq!(config.server.database_tls, DatabaseTls::Plaintext);
+    assert_eq!(config.server.worker.scopes, ["support"]);
+}
+
+/// The connection string holds a password, so it is never a setting: the
+/// overlay leaves `GNOMON_DATABASE_URL` alone for the server and the bindings
+/// to read.
+#[test]
+fn the_overlay_leaves_the_database_url_alone() {
+    let config = Config::from_value(
+        dict(),
+        env([("GNOMON_DATABASE_URL", "postgres://user:secret@db/gnomon")]),
+    )
+    .unwrap();
+    assert_eq!(config, Config::from_value(dict(), env([])).unwrap());
+    assert_eq!(gnomon::config::DATABASE_URL_VARIABLE, "GNOMON_DATABASE_URL");
+}
+
+/// The operator's settings of #67: the drain after SIGTERM, the body size
+/// limit, the cap on concurrent model calls and OTLP export.
+#[test]
+fn the_server_has_a_grace_period_a_body_limit_a_model_call_cap_and_no_export_by_default() {
+    let config = Config::from_value(dict(), env([])).unwrap();
+    assert_eq!(config.server.shutdown_grace_seconds, 20);
+    assert_eq!(config.server.max_body_bytes.get(), 2 * 1024 * 1024);
+    assert_eq!(config.server.max_model_calls.get(), 16);
+    assert_eq!(config.server.otlp, None);
+
+    let config = Config::from_toml(
+        &format!(
+            "{TOML}\n[server]\nshutdown_grace_seconds = 5\nmax_model_calls = 4\n\
+             [server.otlp]\nendpoint = \"http://collector:4318\"\n"
+        ),
+        env([("GNOMON_SERVER__MAX_BODY_BYTES", "1024")]),
+    )
+    .unwrap();
+    assert_eq!(config.server.shutdown_grace_seconds, 5);
+    assert_eq!(config.server.max_model_calls.get(), 4);
+    assert_eq!(config.server.max_body_bytes.get(), 1024);
+    assert_eq!(
+        config.server.otlp.unwrap().traces_url(),
+        "http://collector:4318/v1/traces"
+    );
+
+    for zero in ["max_body_bytes", "max_model_calls"] {
+        let mut d = dict();
+        d["server"] = json!({ zero: 0 });
+        let error = error_of(d, env([]));
+        assert!(error.contains(&format!("server.{zero}")), "{error}");
+    }
+    let mut d = dict();
+    d["server"] = json!({"otlp": {"endpoint": "http://user:secret@collector:4318"}});
+    let error = error_of(d, env([]));
+    assert!(error.contains("server.otlp.endpoint"), "{error}");
+    assert!(!error.contains("secret"), "{error}");
+}
+
+#[test]
+fn a_listen_address_that_is_not_one_is_refused_without_its_value() {
+    let mut d = dict();
+    d["server"] = json!({"listen": "secret-host-name"});
+    let error = error_of(d, env([]));
+    assert!(error.contains("server.listen"), "{error}");
+    assert!(!error.contains("secret-host-name"), "{error}");
+}
+
+/// The pool's settings (#62, ADR-0016): `pool.max`, `pool.idle_timeout`,
+/// `pool.wait_timeout` and `pool.connect_timeout`, in seconds, each with a
+/// default, from a file, a dict or the overlay.
+#[test]
+fn the_pool_section_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
+    use std::num::NonZeroUsize;
+    use std::time::Duration;
+
+    let pool = Config::from_value(dict(), env([])).unwrap().pool;
+    // No maximum: the binding's 2 or the server's 10 applies.
+    assert_eq!(pool.max, None);
+    assert_eq!(pool.idle_timeout(), Some(Duration::from_secs(300)));
+    assert_eq!(pool.wait_timeout(), Duration::from_secs(30));
+    assert_eq!(pool.connect_timeout(), Duration::from_secs(10));
+
+    let from_file = Config::from_toml(
+        &format!(
+            "{TOML}\n[pool]\nmax = 4\nidle_timeout = 60\nwait_timeout = 5\nconnect_timeout = 3\n"
+        ),
+        env([]),
+    )
+    .unwrap()
+    .pool;
+    let mut d = dict();
+    d["pool"] = json!({"max": 4, "idle_timeout": 60, "wait_timeout": 5, "connect_timeout": 3});
+    assert_eq!(Config::from_value(d, env([])).unwrap().pool, from_file);
+    assert_eq!(from_file.max, NonZeroUsize::new(4));
+    assert_eq!(from_file.idle_timeout(), Some(Duration::from_secs(60)));
+    assert_eq!(from_file.wait_timeout(), Duration::from_secs(5));
+    assert_eq!(from_file.connect_timeout(), Duration::from_secs(3));
+
+    // 0 closes no connection for being idle.
+    let pool = Config::from_value(
+        dict(),
+        env([
+            ("GNOMON_POOL__MAX", "1"),
+            ("GNOMON_POOL__IDLE_TIMEOUT", "0"),
+        ]),
+    )
+    .unwrap()
+    .pool;
+    assert_eq!(pool.max, NonZeroUsize::new(1));
+    assert_eq!(pool.idle_timeout(), None);
+}
+
+#[test]
+fn a_pool_setting_out_of_range_is_refused_and_the_error_says_where() {
+    for (key, value) in [
+        ("max", json!(0)),
+        ("connect_timeout", json!(0)),
+        ("wait_timeout", json!(-1)),
+        ("idle_timeout", json!("soon")),
+        ("keepalive", json!(30)),
+    ] {
+        let mut d = dict();
+        d["pool"] = json!({ key: value });
+        let error = error_of(d, env([]));
+        assert!(error.contains("pool"), "{key}: {error}");
+    }
+}
+
+/// The queue's timing (#61): `pipeline.stage_deadline`,
+/// `pipeline.lease_margin` and `pipeline.queue_grace`, in seconds. A
+/// serverless consumer sets them so that `run_queue` returns before its
+/// function's time limit.
+#[test]
+fn the_queue_timing_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
+    use std::time::Duration;
+
+    let pipeline = Config::from_value(dict(), env([])).unwrap().pipeline;
+    assert_eq!(pipeline.stage_deadline(), Duration::from_secs(300));
+    assert_eq!(pipeline.lease_margin(), Duration::from_secs(60));
+    assert_eq!(pipeline.queue_grace(), Duration::from_secs(30));
+
+    let from_file = Config::from_toml(
+        &format!("{TOML}\n[pipeline]\nstage_deadline = 20\nlease_margin = 5\nqueue_grace = 0\n"),
+        env([]),
+    )
+    .unwrap()
+    .pipeline;
+    let mut d = dict();
+    d["pipeline"] = json!({"stage_deadline": 20, "lease_margin": 5, "queue_grace": 0});
+    assert_eq!(Config::from_value(d, env([])).unwrap().pipeline, from_file);
+    assert_eq!(from_file.stage_deadline(), Duration::from_secs(20));
+    assert_eq!(from_file.lease_margin(), Duration::from_secs(5));
+    // 0 abandons a running stage at the deadline itself.
+    assert_eq!(from_file.queue_grace(), Duration::ZERO);
+
+    let pipeline = Config::from_value(dict(), env([("GNOMON_PIPELINE__QUEUE_GRACE", "2")]))
+        .unwrap()
+        .pipeline;
+    assert_eq!(pipeline.queue_grace(), Duration::from_secs(2));
+    // A binding keeps a grace the configuration sets, and has 0 of its own
+    // when it sets none, so `run_queue` returns by its deadline.
+    assert_eq!(pipeline.binding().queue_grace(), Duration::from_secs(2));
+    let unset = Config::from_value(dict(), env([])).unwrap().pipeline;
+    assert_eq!(unset.binding().queue_grace(), Duration::ZERO);
+    assert_eq!(from_file.binding(), from_file);
+
+    // A stage with no time to run could never finish.
+    let mut d = dict();
+    d["pipeline"] = json!({"stage_deadline": 0});
+    assert!(error_of(d, env([])).contains("pipeline"));
 }

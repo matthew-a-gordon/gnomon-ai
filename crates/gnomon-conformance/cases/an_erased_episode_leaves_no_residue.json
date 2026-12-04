@@ -1,0 +1,113 @@
+{
+  "name": "Erase Episode leaves nothing any read can find",
+  "caller": { "scopes": ["support"] },
+  "grants": ["erasure"],
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ada] met [Babbage].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "episode": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Ada", "weights": { "neighbourhood": 0 } },
+      "expect": { "ok": { "results": [{ "hit": { "type": "version", "of": "node" } }] } },
+      "save": { "ada": "/results/0/hit/id" }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${ada}" },
+      "expect": {
+        "ok": {
+          "steps": [{
+            "direction": "outgoing",
+            "edge": { "source": "${ada}", "sentence": "The two are joined." },
+            "neighbour_version": { "values": { "name": "Babbage" } }
+          }]
+        }
+      },
+      "save": {
+        "edge": "/steps/0/edge/edge",
+        "edge_version": "/steps/0/edge/id",
+        "babbage": "/steps/0/neighbour"
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "edge", "id": "${edge}" } },
+      "expect": {
+        "ok": {
+          "edge": {
+            "edge": "${edge}", "source": "${ada}", "target": "${babbage}",
+            "valid_time": { "from": { "at": null, "precision": "unknown" } },
+            "recorded_to": null, "merge_rule": "recency"
+          },
+          "node": null,
+          "episode": null
+        }
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "node", "id": "${ada}" },
+        "known_at": "2000-01-01T00:00:00Z"
+      },
+      "expect": { "ok": { "node": null } }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "joined" },
+      "expect": { "ok": { "results": [{ "hit": { "type": "version", "of": "edge", "id": "${edge}" } }] } }
+    },
+    {
+      "operation": "erase_episode",
+      "input": { "tenant": "${tenant}", "episode_id": "${episode}" },
+      "expect": {
+        "ok": { "recomputed_nodes": [], "recomputed_edges": [], "erased_edges": ["${edge}"] }
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "episode", "id": "${episode}" } },
+      "expect": { "ok": { "episode": null } }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "node", "id": "${ada}" } },
+      "expect": { "ok": { "node": null } }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "edge", "id": "${edge}" } },
+      "expect": { "ok": { "edge": null } }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Ada Babbage joined" },
+      "expect": { "ok": { "results": [] } }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${babbage}" },
+      "expect": { "ok": { "steps": [], "next_cursor": null } }
+    },
+    {
+      "operation": "citations",
+      "input": { "tenant": "${tenant}", "version_id": "${edge_version}" },
+      "expect": { "ok": { "citations": [], "next_cursor": null } }
+    },
+    {
+      "operation": "list_node_episodes",
+      "input": { "tenant": "${tenant}", "node_id": "${ada}" },
+      "expect": { "ok": { "episodes": [], "next_cursor": null } }
+    }
+  ]
+}

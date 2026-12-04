@@ -28,18 +28,20 @@ A consumer creates one client object per process, at module scope, and creating 
 
 ## Types
 
-Property values cross the bindings as plain JSON (a Python dict or a JS object), and the Store validates them on every write (ADR-0002). `gnomon kinds export --format json-schema` writes one flattened schema per Kind from a deployment's registry, and a consumer runs its own generator in its build. The bindings generate no Kind-specific classes. The Python package ships `.pyi` stubs and a `py.typed` marker, and the Node package ships `.d.ts` files. Both are generated, checked into the repository, and a CI test fails when the checked-in files differ from the build. napi-rs generates the `.d.ts` files. PyO3's `experimental-inspect` feature and `maturin generate-stubs` generate the `.pyi` stubs, from the oldest Python version the wheels support (`abi3-py310`).
+Property values cross the bindings as plain JSON (a Python dict or a JS object), and the Store validates them on every write (ADR-0002). `gnomon kinds export --format json-schema` writes one flattened schema per Kind from a deployment's registry, and a consumer runs its own generator in its build. The bindings generate no Kind-specific classes. The Python package ships `.pyi` stubs and a `py.typed` marker, and the Node package ships `.d.ts` files. Both are generated, checked into the repository, and a CI test fails when the checked-in files differ from the build. napi-rs generates the `.d.ts` files. PyO3's `experimental-inspect` feature and `maturin generate-stubs` generate the `.pyi` stubs, from the oldest Python version the wheels support (`abi3-py312`).
 
 - An async method is built with `pyo3_async_runtimes::tokio::future_into_py`, which returns `Bound<PyAny>`, so its `#[pyo3(signature = ...)]` states its Python return type, such as `collections.abc.Coroutine[typing.Any, typing.Any, Context]`. Plain JSON values are annotated the same way.
 - Each exception is a `#[pyclass(extends = PyException)]`, because PyO3 does not introspect `create_exception!` yet.
 - The module is an inline `#[pymodule] mod` with no `#[pymodule_init]` function that takes the module, so the stubs are complete.
 - CI also runs mypy `stubtest` against the built module, and a test fails when a public function or method in the stubs returns `typing.Any` or `Incomplete`. That catches a missing annotation.
+- A `FromPyObject` or `IntoPyObject` wrapper names an argument's or a result's Python type through `INPUT_TYPE` and `OUTPUT_TYPE`, where a `Bound<PyAny>` would say `Incomplete`. A string in `#[pyo3(signature = ...)]` is copied into the stub without its import, so it is not used for a type that needs one.
+- The Node request and response types in `api.d.ts` are generated from the server's OpenAPI document (`npm run types`), which is built from the same Rust types, and a CI test fails when the checked-in file differs.
 
 ## Packaging
 
 The crate, the wheels, the npm packages and the server binary release together under one version number. Each release embeds the range of `gnomon.schema_version` it accepts, and the core refuses to run outside it (ADR-0006). CI builds on a version tag and publishes through PyPI trusted publishing and npm provenance, so no registry token is stored.
 
-- Python: abi3 wheels with `abi3-py310` as the floor, for manylinux_2_28 and musllinux on x86_64 and arm64, macOS arm64 and Windows x64.
+- Python: abi3 wheels with `abi3-py312` as the floor (the first stable ABI that lets a Rust class extend `Exception`, which the exceptions above need), for manylinux_2_28 and musllinux on x86_64 and arm64, macOS arm64 and Windows x64.
 - Node: one package per platform in `optionalDependencies`, for the same targets.
 - Server: a static musl binary for linux x64 and arm64, and a container image built from it.
 

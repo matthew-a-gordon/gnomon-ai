@@ -1,0 +1,83 @@
+{
+  "name": "Erase Edge, Erase Node and Erase Scope remove what they name",
+  "caller": { "scopes": ["support"] },
+  "grants": ["erasure"],
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Pat] met [Quinn] and [Rae].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "episode": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Pat", "weights": { "neighbourhood": 0 } },
+      "expect": { "ok": { "results": [{ "hit": { "type": "version", "of": "node" } }] } },
+      "save": { "pat": "/results/0/hit/id" }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${pat}" },
+      "expect": { "ok": { "steps": [{}, {}] } },
+      "save": {
+        "first_edge": "/steps/0/edge/edge",
+        "first": "/steps/0/neighbour",
+        "second_edge": "/steps/1/edge/edge",
+        "second": "/steps/1/neighbour"
+      }
+    },
+    {
+      "operation": "erase_edge",
+      "input": { "tenant": "${tenant}", "edge_id": "${first_edge}" },
+      "expect": {
+        "ok": { "erased_episodes": [], "erased_nodes": [], "erased_edges": ["${first_edge}"] }
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${pat}" },
+      "expect": { "ok": { "steps": [{ "neighbour": "${second}" }] } }
+    },
+    {
+      "operation": "erase_node",
+      "input": { "tenant": "${tenant}", "node_id": "${second}" },
+      "expect": {
+        "ok": {
+          "erased_episodes": [],
+          "erased_nodes": ["${second}"],
+          "erased_edges": ["${second_edge}"]
+        }
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "node", "id": "${second}" } },
+      "expect": { "ok": { "node": null } }
+    },
+    {
+      "operation": "list_node_episodes",
+      "input": { "tenant": "${tenant}", "node_id": "${pat}" },
+      "expect": { "ok": { "episodes": [{ "episode": "${episode}" }] } }
+    },
+    {
+      "operation": "erase_scope",
+      "input": { "tenant": "${tenant}", "scope": "support" },
+      "expect": { "ok": { "erased_episodes": ["${episode}"], "erased_edges": [] } }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "node", "id": "${pat}" } },
+      "expect": { "ok": { "node": null } }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "episode", "id": "${episode}" } },
+      "expect": { "ok": { "episode": null } }
+    }
+  ]
+}

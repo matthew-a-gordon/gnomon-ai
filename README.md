@@ -17,6 +17,10 @@ The name fits on both counts. A gnomon tells the time by the shadow it casts, an
 
 Early design. The data model, packaging and client languages are still being decided, and nothing is released yet.
 
+## Using gnomon
+
+An application reaches gnomon through the Rust crate, the Python package `gnomon-ai`, the npm package `gnomon-ai`, or the server's HTTP API and MCP endpoint. `docs/consumer-guide.md` helps you choose one and use it safely: which hosts run the packages, how to pass a verified caller, cancellation and deadlines, running the queue, and the pool settings.
+
 ## Installing the schema
 
 gnomon never changes your schema itself. Its schema is six plain SQL files in `crates/gnomon/migrations`, `0001_schema.sql` to `0006_grants.sql`. Copy them into your own migration chain, and your tooling applies them like any other migration, in order, each in one transaction. Every gnomon object lives in the `gnomon` schema. Keep that schema out of PostgREST's exposed schemas, so clients reach the Store only through gnomon.
@@ -218,7 +222,7 @@ let store = Store::connect(&url, &ConnectOptions::default()).await?;
 store.check().await?; // optional: fail at startup if the schema is not the one this build expects
 ```
 
-`Store::connect` opens no connection. The Store keeps a small pool: it opens a connection when a call needs one and none is free, keeps at most 10 by default (`ConnectOptions::max_connections`), and runs no background task. A call waits at most 30 seconds for a free connection (`wait_timeout`) and then fails with `Error::Unavailable`. `idle_timeout` closes a connection that sat idle longer than it, when a call would take it next. The first connection checks the schema version and the embedding dimension, and `Store::check` runs that check on its own.
+`Store::connect` opens no connection. The Store keeps a small pool: it opens a connection when a call needs one and none is free, keeps at most 10 by default (`ConnectOptions::max_connections`), and runs no background task. A call waits at most 30 seconds for a free connection (`wait_timeout`) and then fails with `Error::Unavailable`. `connect_timeout` (10 seconds by default) bounds opening a connection, from the DNS lookup to the login, and fails the call with `Error::Unavailable` and reason `Connect` when it expires. `idle_timeout` closes a connection that sat idle longer than it, when a call would take it next. The server and the bindings take these from the configuration's `[pool]` section (`max`, `idle_timeout`, `wait_timeout` and `connect_timeout`, in seconds), where `max` defaults to 10 in the server and 2 in a binding and `idle_timeout` defaults to 300 seconds. The first connection checks the schema version and the embedding dimension, and `Store::check` runs that check on its own.
 
 By default the Store connects with TLS and verifies the server's certificate and host name against the platform's trusted roots. The connection string's `sslmode` cannot turn that off, and `sslmode=verify-full` asks for what the Store does already. A managed Postgres often signs its servers with a CA of its own. Trust that CA with `ConnectOptions::default().tls(Tls::trust_pem(ca_pem)?)`. `Tls::unverified()` encrypts without verifying the certificate, and `Tls::plaintext()` turns TLS off. Use either only where you have decided you need it.
 

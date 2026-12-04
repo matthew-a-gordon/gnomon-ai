@@ -1,0 +1,71 @@
+{
+  "name": "a caller the deployment lets register Kinds registers and reads them",
+  "caller": { "scopes": ["support"] },
+  "grants": ["kind_registration"],
+  "steps": [
+    {
+      "operation": "register_kind",
+      "input": {
+        "tenant": "${tenant}",
+        "name": "person",
+        "of": { "type": "node" },
+        "properties": {
+          "type": "object",
+          "properties": { "email": { "type": "string" } }
+        }
+      },
+      "expect": {
+        "ok": {
+          "tenant": "${tenant}",
+          "name": "person",
+          "of": { "type": "node" },
+          "parent": "node",
+          "ancestors": ["node"],
+          "symmetric": false
+        }
+      }
+    },
+    {
+      "operation": "register_kind",
+      "input": {
+        "tenant": "${tenant}",
+        "name": "knows",
+        "of": { "type": "edge", "source": ["person"], "target": ["person"] }
+      },
+      "expect": {
+        "ok": {
+          "name": "knows",
+          "of": { "type": "edge", "source": ["person"], "target": ["person"] },
+          "ancestors": ["edge"]
+        }
+      }
+    },
+    {
+      "operation": "read_kind",
+      "input": { "tenant": "${tenant}", "name": "person" },
+      "expect": {
+        "ok": { "kind": { "name": "person", "properties": { "properties": { "email": { "type": "string" } } } } }
+      }
+    },
+    {
+      "operation": "register_kind",
+      "input": {
+        "tenant": "${tenant}",
+        "name": "person",
+        "of": { "type": "node" },
+        "properties": { "type": "object", "properties": { "phone": { "type": "string" } } }
+      },
+      "expect": { "error": "kind_conflict" }
+    },
+    {
+      "operation": "register_kind",
+      "input": { "tenant": "${tenant}", "name": "9bad", "of": { "type": "node" } },
+      "expect": { "error": "invalid_kind" }
+    },
+    {
+      "operation": "read_kind",
+      "input": { "tenant": "${tenant}", "name": "nothing_here" },
+      "expect": { "ok": { "kind": null } }
+    }
+  ]
+}
