@@ -25,6 +25,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod callback;
 pub mod config;
 mod connect;
 mod edge;
