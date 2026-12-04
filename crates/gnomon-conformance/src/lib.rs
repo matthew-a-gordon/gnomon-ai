@@ -48,6 +48,20 @@
 //!   the Tenant bound to `${tenant}`. Each surface turns it into what it
 //!   authenticates with: claims, or a token.
 //!
+//! - `grants`, optional, lists what the deployment grants the caller's role
+//!   before the case runs: `erasure` (EXECUTE on the four Erasures) and
+//!   `kind_registration` (EXECUTE on Kind registration and the merge-rule
+//!   setter). The migrations grant neither to anyone (ADR-0009), so a case
+//!   that leaves it out runs as a caller that can do neither.
+//!
+//! # The scripted model
+//!
+//! Every runner's Pipeline answers its model calls with the rules of
+//! [`script`]: a name in square brackets in an Episode is a Node, and the
+//! first Node mentioned gets an Edge to each of the others. So a case can
+//! assert on the graph an Episode writes, and every surface writes the same
+//! one.
+//!
 //! A new optional field on a case or a step is not a change of format: a
 //! runner that does not know it fails the case it appears in, and the files
 //! of other cases still run.
@@ -87,6 +101,8 @@
 //! database in reach, can send a request that is then refused for its own
 //! reason, and expect `invalid_request`.
 
+pub mod script;
+
 use std::future::Future;
 use std::path::Path;
 
@@ -99,8 +115,19 @@ use serde_json::{Map, Value};
 pub struct Case {
     pub name: String,
     pub caller: CallerSpec,
+    /// What the deployment grants the caller's role before the case:
+    /// [`GRANT_ERASURE`] and [`GRANT_KIND_REGISTRATION`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<String>,
     pub steps: Vec<Step>,
 }
+
+/// The grant of EXECUTE on the four Erasures, in a case's `grants`.
+pub const GRANT_ERASURE: &str = "erasure";
+
+/// The grant of EXECUTE on Kind registration and the merge-rule setter, in a
+/// case's `grants`.
+pub const GRANT_KIND_REGISTRATION: &str = "kind_registration";
 
 /// Who a case's steps run as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

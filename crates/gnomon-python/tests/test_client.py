@@ -189,7 +189,7 @@ def test_add_episode_and_get_as_of_work_in_async_form(model):
             tenant=tenant,
             known_at="2000-01-01T00:00:00Z",
         )
-        assert before == {"episode": None}
+        assert before == {"episode": None, "node": None, "edge": None}
 
     asyncio.run(scenario())
     assert model.requests > 0

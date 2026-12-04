@@ -1,0 +1,93 @@
+{
+  "name": "a traversal returns a page and a cursor to the next",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Hub] called [Ann], [Bob] and [Cy].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "episode": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Hub",
+        "weights": { "neighbourhood": 0 }
+      },
+      "expect": {
+        "ok": { "results": [{ "hit": { "type": "version", "of": "node" }, "scope": "support" }] }
+      },
+      "save": { "hub": "/results/0/hit/id" }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${hub}", "limit": 2 },
+      "expect": {
+        "ok": {
+          "steps": [
+            { "direction": "outgoing", "edge": { "source": "${hub}", "kind": "edge", "scope": "support" } },
+            { "direction": "outgoing", "edge": { "source": "${hub}", "kind": "edge" } }
+          ]
+        }
+      },
+      "save": { "next": "/next_cursor", "edge": "/steps/0/edge/id" }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${hub}", "limit": 2, "cursor": "${next}" },
+      "expect": {
+        "ok": {
+          "steps": [{ "direction": "outgoing", "edge": { "source": "${hub}" } }],
+          "next_cursor": null
+        }
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${hub}", "direction": "incoming" },
+      "expect": { "ok": { "steps": [], "next_cursor": null } }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${hub}", "limit": 0 },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${hub}", "cursor": "not a cursor" },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "citations",
+      "input": { "tenant": "${tenant}", "version_id": "${edge}" },
+      "expect": {
+        "ok": {
+          "citations": [{ "episode": "${episode}", "property": "holds", "place": null }],
+          "next_cursor": null
+        }
+      }
+    },
+    {
+      "operation": "list_node_episodes",
+      "input": { "tenant": "${tenant}", "node_id": "${hub}", "limit": 1 },
+      "expect": {
+        "ok": { "episodes": [{ "episode": "${episode}", "scope": "support" }], "next_cursor": null }
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${hub}",
+        "known_at": "2000-01-01T00:00:00Z"
+      },
+      "expect": { "ok": { "steps": [] } }
+    }
+  ]
+}

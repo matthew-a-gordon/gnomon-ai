@@ -46,6 +46,24 @@ fn schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
     generator.subschema_for::<T>()
 }
 
+/// The entry of a Store operation: `api::<NAME>`, its two types from
+/// `gnomon::api`, and `api::<function>(caller, &request)`.
+macro_rules! store_operation {
+    ($name:ident, $request:ident, $response:ident, $function:ident) => {
+        Operation {
+            name: api::$name,
+            request: schema::<api::$request>,
+            response: schema::<api::$response>,
+            run: |_, caller, body| {
+                Box::pin(async move {
+                    let request: api::$request = read(body)?;
+                    answer(api::$function(caller, &request).await)
+                })
+            },
+        }
+    };
+}
+
 /// Every operation the HTTP API serves. Adding an operation adds an entry:
 /// its name, its two types and a function that runs it.
 pub static OPERATIONS: &[Operation] = &[
@@ -71,6 +89,50 @@ pub static OPERATIONS: &[Operation] = &[
             })
         },
     },
+    store_operation!(TRAVERSE, TraverseRequest, TraverseResponse, traverse),
+    store_operation!(SEARCH, SearchRequest, SearchResponse, search),
+    store_operation!(CITATIONS, CitationsRequest, CitationsResponse, citations),
+    store_operation!(
+        LIST_NODE_EPISODES,
+        ListNodeEpisodesRequest,
+        ListNodeEpisodesResponse,
+        list_node_episodes
+    ),
+    store_operation!(
+        RETRACT_EPISODE,
+        RetractEpisodeRequest,
+        RetractEpisodeResponse,
+        retract_episode
+    ),
+    // The Erasures and Kind registration run for any verified caller: the
+    // database refuses them with `forbidden` unless the deployment granted
+    // EXECUTE on them to the caller's role (ADR-0009).
+    store_operation!(
+        ERASE_EPISODE,
+        EraseEpisodeRequest,
+        EraseEpisodeResponse,
+        erase_episode
+    ),
+    store_operation!(
+        ERASE_NODE,
+        EraseNodeRequest,
+        GraphErasureResponse,
+        erase_node
+    ),
+    store_operation!(
+        ERASE_EDGE,
+        EraseEdgeRequest,
+        GraphErasureResponse,
+        erase_edge
+    ),
+    store_operation!(
+        ERASE_SCOPE,
+        EraseScopeRequest,
+        GraphErasureResponse,
+        erase_scope
+    ),
+    store_operation!(REGISTER_KIND, RegisterKindRequest, KindView, register_kind),
+    store_operation!(READ_KIND, ReadKindRequest, ReadKindResponse, read_kind),
 ];
 
 /// The body as the operation's request type. A field it does not have, a
