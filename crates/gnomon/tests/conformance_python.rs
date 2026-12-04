@@ -84,10 +84,13 @@ async fn every_case_passes_on_the_python_binding() {
 #[ignore = "needs the wheel: run scripts/test-python.sh"]
 async fn the_python_tests_pass() {
     let db = TestDb::migrated().await;
+    // The callback tests' model function asks the scripted model (#59).
+    let endpoint = ScriptedEndpoint::start().unwrap();
     let mut command = Command::new(python());
     command
         .args(["-m", "pytest", "-q", "-p", "no:cacheprovider"])
         .arg(tests_dir())
-        .env("GNOMON_TEST_PYTHON_DATABASE_URL", db.login_url());
+        .env("GNOMON_TEST_PYTHON_DATABASE_URL", db.login_url())
+        .env("GNOMON_TEST_SCRIPTED_MODEL_URL", endpoint.base_url());
     succeeds(command).await;
 }

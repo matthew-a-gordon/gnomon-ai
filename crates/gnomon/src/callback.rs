@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 
 use crate::embed::{EmbedFuture, Embedded, Embedder, InputKind};
 use crate::model::{HttpError, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest};
-use crate::rerank::{RerankError, RerankFuture, Ranked, Reranker};
+use crate::rerank::{Ranked, RerankError, RerankFuture, Reranker};
 
 /// How long a callback may take before it is cut off, unless the binding is
 /// given another deadline. Two minutes is longer than a chat model takes to
@@ -128,7 +128,9 @@ fn model_error(failure: Failure) -> ModelError {
         Failure::Raised(CallbackError::NotJson) => ModelError::UnexpectedResponse(NOT_JSON),
         Failure::Shape(what) => ModelError::UnexpectedResponse(what),
         f @ (Failure::Raised(CallbackError::Raised(_)) | Failure::Deadline(_)) => {
-            ModelError::Network { reason: network(&f) }
+            ModelError::Network {
+                reason: network(&f),
+            }
         }
     }
 }
@@ -143,7 +145,9 @@ fn http_error(failure: Failure) -> HttpError {
         Failure::Raised(CallbackError::NotJson) => HttpError::UnexpectedResponse(NOT_JSON),
         Failure::Shape(what) => HttpError::UnexpectedResponse(what),
         f @ (Failure::Raised(CallbackError::Raised(_)) | Failure::Deadline(_)) => {
-            HttpError::Network { reason: network(&f) }
+            HttpError::Network {
+                reason: network(&f),
+            }
         }
     }
 }

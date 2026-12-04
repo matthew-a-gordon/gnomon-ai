@@ -38,9 +38,7 @@ where
     }
 }
 
-fn callback(
-    f: impl Fn(Vec<Value>) -> CallbackFuture + Send + Sync + 'static,
-) -> Arc<dyn Callback> {
+fn callback(f: impl Fn(Vec<Value>) -> CallbackFuture + Send + Sync + 'static) -> Arc<dyn Callback> {
     Arc::new(Function(f))
 }
 
@@ -160,10 +158,7 @@ async fn a_model_callback_that_replays_the_recording_returns_the_recorded_reply(
         }),
     );
 
-    let reply: Mentions = models
-        .call(Call::MentionExtraction, request)
-        .await
-        .unwrap();
+    let reply: Mentions = models.call(Call::MentionExtraction, request).await.unwrap();
 
     assert_eq!(
         reply.mentions,
@@ -251,7 +246,11 @@ async fn an_error_raised_in_a_model_callback_reaches_the_pipeline_as_a_typed_err
 
         assert_eq!(failed, Err(expected.clone()));
         assert!(!expected.is_transient());
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "{expected:?} is not retried");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "{expected:?} is not retried"
+        );
     }
 
     // An error with no status is transient, and names only the error's
