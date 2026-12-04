@@ -20,6 +20,16 @@ HTTP API and the MCP tools. The results must match (#49, ADR-0017).
   Node or an Edge. A list call returns at most `limit` items (default 50, at most 200) and an opaque
   `next_cursor`.
 
+## Tenant isolation under concurrency
+
+`crates/gnomon-conformance/src/isolation.rs` describes a run that the cases cannot express: 24
+callers in 12 Tenants at once on one database, each writing in its own Scope and reading its own,
+its sibling's and a stranger's Episodes (#63). `run_isolation` runs it on any `Surface`, and the
+Node and Python runners (`isolation.js`, `isolation.py`) follow the same steps. Every runner has a
+test named `tenants_stay_apart_under_concurrency_*`, which also watches the login role's
+connections with `support::bystanders`. Lane 4 runs them behind both poolers; see
+[Lane 4: the poolers](lane-4.md).
+
 ## The scripted model
 
 A case that asserts on the graph needs every surface to write the same graph, so every runner's

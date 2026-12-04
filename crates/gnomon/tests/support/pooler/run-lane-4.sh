@@ -11,6 +11,12 @@
 #   supavisor         The Supabase CLI local stack with only the database and
 #                     Supavisor running.
 #
+# Each run is the workspace suite (the Rust API, the HTTP API and MCP), then
+# the bindings' tests: scripts/test-node.sh and scripts/test-python.sh, which
+# build and install the package and replay the conformance cases and the
+# Tenant isolation run through it. LANE4_BINDINGS picks those (default:
+# "node python"; set it empty to skip both).
+#
 # The Store sends every statement unnamed, so both run at their defaults.
 #
 # In every run GNOMON_TEST_DATABASE_URL points at the pooler, so the Store and
@@ -39,6 +45,7 @@ pgbouncer_image=edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92
 cli=(npx --yes supabase@3.2.0)
 password=gnomon-test
 poolers=${LANE4_POOLERS:-pgbouncer supavisor}
+bindings=${LANE4_BINDINGS-node python}
 
 stop_pgbouncer() {
   docker rm -f "$name-pgbouncer" "$name-postgres" >/dev/null 2>&1 || true
@@ -148,12 +155,32 @@ start_supavisor() {
   export GNOMON_TEST_SUPAVISOR_TENANT=pooler-dev
 }
 
+# The bindings' tests, through the pooler the run started, with the same
+# nextest arguments as the suite.
+run_bindings() {
+  local pooler=$1
+  shift
+  for binding in $bindings; do
+    case $binding in
+      node | python)
+        echo "== lane 4: the $binding binding through $pooler"
+        "scripts/test-$binding.sh" "$@"
+        ;;
+      *)
+        echo "LANE4_BINDINGS: unknown binding $binding; use node or python" >&2
+        exit 2
+        ;;
+    esac
+  done
+}
+
 for run in $poolers; do
   case $run in
     pgbouncer)
       start_pgbouncer
       echo "== lane 4: the suite through PgBouncer"
       cargo nextest run --workspace "$@"
+      run_bindings PgBouncer "$@"
       ;;
     supavisor)
       stop_pgbouncer
@@ -167,6 +194,7 @@ for run in $poolers; do
       # at a time stays near 60. Supavisor's settings stay at their defaults.
       cargo nextest run --workspace \
         --test-threads "${LANE4_SUPAVISOR_TEST_THREADS:-8}" "$@"
+      run_bindings Supavisor --test-threads "${LANE4_SUPAVISOR_TEST_THREADS:-8}" "$@"
       stop_supavisor
       ;;
     *)
