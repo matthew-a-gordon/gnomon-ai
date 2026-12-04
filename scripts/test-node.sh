@@ -5,13 +5,16 @@
 # tests against the test database: the conformance cases through the
 # installed package, and the binding's own `node --test` suite.
 #
-#   scripts/test-node.sh [extra cargo nextest arguments]
+#   scripts/test-node.sh [types | extra cargo nextest arguments]
 #
 # Needs Node, npm, the napi-rs CLI (`napi`, or set NAPI to another command
 # such as "npx --yes -p @napi-rs/cli@3.11.1 napi") and Docker. Set
 # GNOMON_TEST_CONTAINER_PREFIX to name the container, as scripts/test.sh
-# does. It also fails when the checked-in native.js or native.d.ts differ
-# from what napi-rs generates.
+# does. It also fails when a checked-in type file differs from what
+# generates it (ADR-0016): native.js and native.d.ts from napi-rs, and
+# api.d.ts from the server's OpenAPI document (scripts/api-types.js).
+#
+# `types` stops after those checks, so it needs no Docker.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 napi=${NAPI:-napi}
@@ -19,9 +22,20 @@ crate=crates/gnomon-node
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+mode=${1:-}
+[[ $mode == types ]] && shift
+
+# The request and response types come from the OpenAPI document, which
+# gnomon-server checks against the Rust types.
+node "$crate/scripts/api-types.js" crates/gnomon-server/openapi.json "$work/api.d.ts"
+if ! diff -u "$crate/api.d.ts" "$work/api.d.ts"; then
+  echo "$crate/api.d.ts is out of date: run 'npm run types' in $crate and commit it" >&2
+  exit 1
+fi
+
 pkg="$work/pkg"
 mkdir -p "$pkg" "$work/tgz" "$work/app"
-cp "$crate/package.json" "$crate/index.js" "$crate/index.d.ts" "$pkg/"
+cp "$crate/package.json" "$crate/index.js" "$crate/index.d.ts" "$crate/api.d.ts" "$pkg/"
 $napi build --platform --release \
   --manifest-path "$crate/Cargo.toml" \
   --package-json-path "$pkg/package.json" \
@@ -32,6 +46,8 @@ for generated in native.js native.d.ts; do
     exit 1
   fi
 done
+
+[[ $mode == types ]] && exit 0
 
 # One package per platform, as `napi pre-publish` lays them out, with the
 # main package naming each in optionalDependencies.

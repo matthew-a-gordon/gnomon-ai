@@ -105,6 +105,7 @@ const OPERATIONS = Object.freeze({
   eraseScope: 'erase_scope',
   registerKind: 'register_kind',
   readKind: 'read_kind',
+  kindSchemas: 'kind_schemas',
 })
 
 // A Client acting as one user, or as the worker of one Scope. Every method

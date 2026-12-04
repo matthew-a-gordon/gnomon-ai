@@ -55,7 +55,7 @@ from ._gnomon import (
     UnavailableError,
 )
 
-BY_CODE: dict[str, type[GnomonError]] = {cls.code: cls for cls in _gnomon.exception_classes()}
+BY_CODE: dict[str, type[GnomonError]] = dict(zip(_gnomon.error_codes(), _gnomon.exception_classes()))
 """The exception class of each stable error code, in the core's order. Every
 class is a subclass of `GnomonError` and carries its code as `code`."""
 

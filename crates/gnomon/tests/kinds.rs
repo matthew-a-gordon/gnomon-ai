@@ -1197,3 +1197,55 @@ async fn a_schema_that_would_compile_to_an_unbounded_rule_is_refused() {
         .await
         .expect("four nested arrays register");
 }
+
+#[tokio::test]
+async fn a_tenant_lists_the_kinds_it_registered_flattened_and_no_one_elses() {
+    let db = registering_db().await;
+    let store = store(&db).await;
+    let (a, b) = (tenant(), tenant());
+    let caller = store.as_user(claims(a, &["support"]));
+    assert_eq!(caller.list_kinds(a).await.unwrap(), vec![], "none yet");
+
+    let person = json!({
+        "type": "object",
+        "properties": { "email": { "type": "string" } },
+        "required": ["email"],
+    });
+    caller
+        .register_kind(&node_kind(a, "person", person))
+        .await
+        .unwrap();
+    let mut employee = node_kind(
+        a,
+        "employee",
+        json!({ "type": "object", "properties": { "badge": { "type": "integer" } } }),
+    );
+    employee.parent = Some("person".to_owned());
+    caller.register_kind(&employee).await.unwrap();
+    caller
+        .register_kind(&edge_kind(a, "manages", &["employee"], &["employee"]))
+        .await
+        .unwrap();
+
+    let kinds = caller.list_kinds(a).await.unwrap();
+    let names: Vec<&str> = kinds.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(names, ["employee", "manages", "person"], "by name");
+    let employee = &kinds[0];
+    assert_eq!(
+        employee,
+        &caller.read_kind(a, "employee").await.unwrap().unwrap()
+    );
+    assert_eq!(
+        employee.properties["properties"],
+        json!({ "email": { "type": "string" }, "badge": { "type": "integer" } }),
+        "flattened with its ancestor"
+    );
+    assert_eq!(employee.properties["required"], json!(["email"]));
+
+    let other = store.as_user(claims(b, &["support"]));
+    assert_eq!(other.list_kinds(b).await.unwrap(), vec![]);
+    assert!(matches!(
+        other.list_kinds(a).await,
+        Err(Error::TenantMismatch(_))
+    ));
+}

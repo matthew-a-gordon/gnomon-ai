@@ -34,6 +34,8 @@ Property values cross the bindings as plain JSON (a Python dict or a JS object),
 - Each exception is a `#[pyclass(extends = PyException)]`, because PyO3 does not introspect `create_exception!` yet.
 - The module is an inline `#[pymodule] mod` with no `#[pymodule_init]` function that takes the module, so the stubs are complete.
 - CI also runs mypy `stubtest` against the built module, and a test fails when a public function or method in the stubs returns `typing.Any` or `Incomplete`. That catches a missing annotation.
+- A `FromPyObject` or `IntoPyObject` wrapper names an argument's or a result's Python type through `INPUT_TYPE` and `OUTPUT_TYPE`, where a `Bound<PyAny>` would say `Incomplete`. A string in `#[pyo3(signature = ...)]` is copied into the stub without its import, so it is not used for a type that needs one.
+- The Node request and response types in `api.d.ts` are generated from the server's OpenAPI document (`npm run types`), which is built from the same Rust types, and a CI test fails when the checked-in file differs.
 
 ## Packaging
 

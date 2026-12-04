@@ -1,6 +1,6 @@
 //! The Store operations the surfaces share (#55): traversal, Search,
 //! Citations, the Episodes behind a Node, Retract Episode, the four
-//! Erasures, Kind registration and the Kind read. The As-of read of a Node,
+//! Erasures, Kind registration, the Kind read and the Kind schemas. The As-of read of a Node,
 //! an Edge or an Episode is [`get_as_of`](super::get_as_of).
 //!
 //! # Pages
@@ -65,6 +65,8 @@ pub const ERASE_SCOPE: &str = "erase_scope";
 pub const REGISTER_KIND: &str = "register_kind";
 /// The operation name of [`ReadKindRequest`].
 pub const READ_KIND: &str = "read_kind";
+/// The operation name of [`KindSchemasRequest`].
+pub const KIND_SCHEMAS: &str = "kind_schemas";
 
 /// The page size of a list call that names no `limit`.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -1041,9 +1043,111 @@ pub async fn read_kind(
     })
 }
 
+/// The JSON Schema dialect of every document [`kind_schemas`] returns.
+pub const KIND_SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
+
+/// Asks for the JSON Schema of every Kind the Tenant registered, so that a
+/// consumer generates its own types from them (ADR-0016). Kind properties
+/// cross every surface as plain JSON, and these schemas describe that JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KindSchemasRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<Uuid>,
+}
+
+/// One Kind's schema.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct KindSchemaView {
+    pub name: String,
+    pub of: KindOfView,
+    /// A JSON Schema 2020-12 document for the `values` of a Node or Edge of
+    /// this Kind, flattened with its ancestors' properties: a `$schema`, the
+    /// Kind's name as `title`, `type: "object"`, `properties` and `required`.
+    /// It uses only the profile of ADR-0002, so it has no `$ref`.
+    pub schema: Value,
+}
+
+/// The schemas of every registered Kind, by name. A Tenant with no Kind gets
+/// an empty list: the root Kinds and the reserved Edge Kinds declare no
+/// property.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct KindSchemasResponse {
+    pub kinds: Vec<KindSchemaView>,
+}
+
+/// The JSON Schema document of `kind`: its flattened properties under a
+/// `$schema` and a `title`.
+pub fn kind_schema(kind: &Kind) -> Value {
+    let mut schema = Map::new();
+    schema.insert("$schema".into(), json!(KIND_SCHEMA_DIALECT));
+    schema.insert("title".into(), json!(kind.name));
+    schema.insert("type".into(), json!("object"));
+    let flattened = kind.properties.as_object();
+    let part =
+        |key: &str, empty: Value| flattened.and_then(|f| f.get(key)).cloned().unwrap_or(empty);
+    schema.insert("properties".into(), part("properties", json!({})));
+    schema.insert("required".into(), part("required", json!([])));
+    Value::Object(schema)
+}
+
+/// The schema of every Kind the Tenant registered.
+pub async fn kind_schemas(
+    caller: &Caller<'_>,
+    request: &KindSchemasRequest,
+) -> Result<KindSchemasResponse, ApiError> {
+    let kinds = caller.list_kinds(request.tenant.map(TenantId)).await?;
+    Ok(KindSchemasResponse {
+        kinds: kinds
+            .iter()
+            .map(|kind| KindSchemaView {
+                name: kind.name.clone(),
+                of: kind_view(kind.clone()).of,
+                schema: kind_schema(kind),
+            })
+            .collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kind_schema_is_a_json_schema_document_of_the_flattened_properties() {
+        let kind = Kind {
+            tenant: TenantId(Uuid::nil()),
+            name: "person".into(),
+            of: KindOf::Node,
+            parent: Some("node".into()),
+            ancestors: vec!["node".into()],
+            properties: json!({
+                "type": "object",
+                "properties": { "name": { "type": "string" } },
+                "required": ["name"],
+            }),
+            rules: Default::default(),
+            search: vec![],
+            symmetric: false,
+        };
+        assert_eq!(
+            kind_schema(&kind),
+            json!({
+                "$schema": KIND_SCHEMA_DIALECT,
+                "title": "person",
+                "type": "object",
+                "properties": { "name": { "type": "string" } },
+                "required": ["name"],
+            })
+        );
+        let bare = Kind {
+            properties: json!({}),
+            ..kind
+        };
+        let schema = kind_schema(&bare);
+        assert_eq!(schema["properties"], json!({}));
+        assert_eq!(schema["required"], json!([]));
+    }
 
     fn cursor_at(offset: usize) -> Cursor {
         Cursor {

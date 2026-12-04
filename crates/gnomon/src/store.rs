@@ -442,6 +442,16 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.read_kind(name))
     }
 
+    /// Every Kind the Tenant registered, by name, each flattened with its
+    /// ancestors. The root Kinds and the reserved Edge Kinds every Ontology
+    /// has are not listed: they declare no property.
+    pub async fn list_kinds(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+    ) -> Result<Vec<Kind>, Error> {
+        single!(self, tenant.into(), tx => tx.list_kinds())
+    }
+
     /// Creates a Node and writes its first patch, in one transaction.
     pub async fn create_node(
         &self,

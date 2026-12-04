@@ -3,6 +3,8 @@
 //! ```text
 //! gnomon serve [--config <file>] [--no-api] [--no-mcp] [--no-worker]
 //! gnomon mcp [--config <file>]
+//! gnomon kinds export [--config <file>] [--tenant <uuid>] [--format json-schema]
+//!     [--out <dir>]
 //! gnomon token mint-worker [--config <file>] --tenant <uuid> --scope <scope>
 //!     [--issuer <iss>] [--expires-in <seconds>]
 //! ```
@@ -16,6 +18,11 @@
 //! database's connection string is in `GNOMON_DATABASE_URL`, never in the
 //! file or on the command line, because it holds a password. Logs go to
 //! standard error, filtered by `RUST_LOG` (default `info`).
+//!
+//! `kinds export` reads the Kinds a Tenant registered and prints one JSON
+//! object on standard output that holds the flattened JSON Schema of each
+//! under its name, or writes `<kind>.schema.json` for each into `--out`
+//! (ADR-0016). It reads the database, so it needs `GNOMON_DATABASE_URL`.
 //!
 //! `token mint-worker` prints a worker token on standard output and nothing
 //! else (ADR-0018). It signs with the worker issuer's private key, PEM in
@@ -35,7 +42,7 @@ use gnomon::config::{
     Config, DATABASE_URL_VARIABLE, MCP_TOKEN_VARIABLE, WORKER_SIGNING_KEY_VARIABLE, process_env,
 };
 use gnomon::{Scope, TenantId};
-use gnomon_server::{App, Components, StartError, serve, serve_stdio, telemetry};
+use gnomon_server::{App, Components, StartError, kinds, serve, serve_stdio, telemetry};
 
 /// What `gnomon --version` prints after the name: the release, and the
 /// range of `gnomon.schema_version` it runs against (#69), so an operator
@@ -71,6 +78,40 @@ enum Command {
     /// Makes tokens.
     #[command(subcommand)]
     Token(TokenCommand),
+    /// Works with the Kinds a deployment registered.
+    #[command(subcommand)]
+    Kinds(KindsCommand),
+}
+
+#[derive(Subcommand)]
+enum KindsCommand {
+    /// Writes the flattened JSON Schema of every Kind a Tenant registered,
+    /// for a consumer's own type generator.
+    Export(ExportArgs),
+}
+
+/// How `kinds export` writes the Kinds.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ExportFormat {
+    /// One JSON Schema 2020-12 document per Kind.
+    JsonSchema,
+}
+
+#[derive(clap::Args)]
+struct ExportArgs {
+    /// The configuration file, in TOML.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// The Tenant whose Kinds to export, a UUID. A single-tenant deployment
+    /// needs none.
+    #[arg(long, value_name = "UUID")]
+    tenant: Option<uuid::Uuid>,
+    #[arg(long, value_enum, default_value_t = ExportFormat::JsonSchema)]
+    format: ExportFormat,
+    /// Writes one `<kind>.schema.json` file per Kind into this directory
+    /// instead of one JSON object on standard output.
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -136,6 +177,10 @@ fn main() -> ExitCode {
     let result: Result<(), Box<dyn Error>> = match cli.command {
         Command::Serve(args) => serve_command(args),
         Command::Mcp(args) => mcp_command(args),
+        Command::Kinds(KindsCommand::Export(args)) => match telemetry::init(None) {
+            Ok(_) => export_kinds(args),
+            Err(e) => Err(e.into()),
+        },
         Command::Token(TokenCommand::MintWorker(args)) => match telemetry::init(None) {
             Ok(_) => mint_worker(args),
             Err(e) => Err(e.into()),
@@ -174,6 +219,37 @@ fn mint_worker(args: MintWorkerArgs) -> Result<(), Box<dyn Error>> {
         Duration::from_secs(args.expires_in),
     )?;
     println!("{token}");
+    Ok(())
+}
+
+/// `kinds export`: connects with the pool and TLS settings the server uses,
+/// reads the Tenant's Kinds and writes their schemas.
+fn export_kinds(args: ExportArgs) -> Result<(), Box<dyn Error>> {
+    let ExportFormat::JsonSchema = args.format;
+    let config = load_config(args.config.as_deref())?;
+    let url = std::env::var(DATABASE_URL_VARIABLE).map_err(|_| StartError::NoDatabase)?;
+    let tenant = args.tenant.map(TenantId);
+    let schemas = runtime()?.block_on(async {
+        let options = config
+            .pool
+            .server_options()
+            .tls(config.server.database_tls.tls());
+        let store = gnomon::Store::connect(&url, &options).await?;
+        kinds::read(&store, tenant)
+            .await
+            .map_err(Box::<dyn Error>::from)
+    })?;
+    match args.out {
+        Some(directory) => {
+            for file in kinds::write_files(&schemas, &directory)? {
+                eprintln!("wrote {}", file.display());
+            }
+        }
+        None => println!(
+            "{}",
+            serde_json::to_string_pretty(&kinds::document(&schemas))?
+        ),
+    }
     Ok(())
 }
 
