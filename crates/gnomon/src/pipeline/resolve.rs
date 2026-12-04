@@ -309,6 +309,17 @@ async fn embed_names(cx: &Context<'_>, mentions: &[Mention]) -> Option<Vec<Vec<f
     (embedded.vectors.len() == names.len()).then_some(embedded.vectors)
 }
 
+/// What [`recheck`] found.
+pub(super) struct Rechecked {
+    /// Mentions whose lookup offers a Node the first decision never saw,
+    /// with their candidates, to go back through the judgement.
+    pub again: Vec<(usize, Vec<Candidate>)>,
+    /// Whether any mention now resolves to an existing Node that resolved to
+    /// a new one before. Whatever was planned from the old resolution, such
+    /// as the contradiction labels, is then out of date.
+    pub changed: bool,
+}
+
 /// Repeats the lookup for each mention that resolved to a new Node, in the
 /// transaction that holds the Scope's lock. A mention that now matches one
 /// Node exactly resolves to it. A mention whose lookup offers a Node the
@@ -321,8 +332,9 @@ pub(super) async fn recheck(
     as_of: AsOf,
     mentions: &[Mention],
     resolution: &mut Resolution,
-) -> Result<Vec<(usize, Vec<Candidate>)>, Failure> {
+) -> Result<Rechecked, Failure> {
     let mut again = Vec::new();
+    let mut changed = false;
     let mut ancestors = HashMap::new();
     for (i, m) in mentions.iter().enumerate() {
         if !matches!(resolution.resolved[i], Resolved::New { .. }) {
@@ -342,6 +354,7 @@ pub(super) async fn recheck(
         match found.lookup {
             Lookup::Done(Resolved::Existing { node, alias }) => {
                 resolution.resolved[i] = Resolved::Existing { node, alias };
+                changed = true;
             }
             Lookup::Done(Resolved::New { .. }) => {}
             Lookup::Judge(candidates) => {
@@ -351,7 +364,7 @@ pub(super) async fn recheck(
             }
         }
     }
-    Ok(again)
+    Ok(Rechecked { again, changed })
 }
 
 /// Judges the mentions [`recheck`] returned, and records what was seen.
@@ -362,6 +375,9 @@ pub(super) async fn rejudge(
     quoted: &str,
     resolution: &mut Resolution,
 ) -> Result<(), Failure> {
+    if pending.is_empty() {
+        return Ok(());
+    }
     for (i, r) in judge_all(cx, mentions, pending, quoted).await? {
         resolution.resolved[i] = r;
     }

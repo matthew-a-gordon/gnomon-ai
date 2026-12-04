@@ -58,6 +58,12 @@ pub(super) enum Failure {
     /// A text the embeddings stage listed is gone from the Store, so the
     /// stage lists again.
     Stale,
+    /// Under the Scope's lock, on the last pass the write allows itself, a
+    /// mention resolved to an existing Node it had not matched before. The
+    /// contradiction plan was made for the old resolution and no pass is
+    /// left to make it again, so nothing is written. A retry looks the
+    /// mention up afresh.
+    StalePlan,
 }
 
 impl Failure {
@@ -83,6 +89,7 @@ impl Failure {
                 ("embedder.unexpected_response", None, false)
             }
             Failure::Stale => ("embedding.stale", None, false),
+            Failure::StalePlan => ("graph.stale_plan", None, false),
             Failure::Store(Error::Conflict(_)) => ("store.conflict", None, false),
             Failure::Store(Error::Unavailable { .. }) => ("store.unavailable", None, false),
             Failure::Store(Error::Forbidden(_)) => ("store.forbidden", None, true),
@@ -695,7 +702,7 @@ async fn write(
         Err(_) => cx.scope_lock_timeout,
     });
     waited?;
-    let again = resolve::recheck(
+    let rechecked = resolve::recheck(
         cx,
         &mut tx,
         scope,
@@ -704,9 +711,17 @@ async fn write(
         resolution,
     )
     .await?;
-    if !again.is_empty() && may_rejudge {
+    if may_rejudge && (!rechecked.again.is_empty() || rechecked.changed) {
+        // Mentions that gained candidates go back through the judgement, and
+        // every pass that changed a resolution plans the contradictions again.
         tx.rollback().await?;
-        return Ok(Written::Rejudge(again));
+        return Ok(Written::Rejudge(rechecked.again));
+    }
+    if rechecked.changed {
+        // The last pass: the plan is for the old resolution, and there is no
+        // pass left to plan again.
+        tx.rollback().await?;
+        return Err(Failure::StalePlan);
     }
     let resolved = &resolution.resolved;
     let mut out = GraphWrite::default();
