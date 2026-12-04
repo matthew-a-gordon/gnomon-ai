@@ -12,7 +12,9 @@
 # GNOMON_TEST_CONTAINER_PREFIX to name the container, as scripts/test.sh
 # does. It also fails when a checked-in type file differs from what
 # generates it (ADR-0016): native.js and native.d.ts from napi-rs, and
-# api.d.ts from the server's OpenAPI document (scripts/api-types.js).
+# api.d.ts from the server's OpenAPI document (scripts/api-types.js). Then
+# `tsc --noEmit` compiles the type files and tests/types.ts, with the
+# TypeScript that crates/gnomon-node/package-lock.json pins.
 #
 # `types` stops after those checks, so it needs no Docker.
 set -euo pipefail
@@ -46,6 +48,12 @@ for generated in native.js native.d.ts; do
     exit 1
   fi
 done
+
+# The type files compile under strict TypeScript, and tests/types.ts checks
+# what they allow and refuse. TypeScript is the package's one dev
+# dependency, installed from the lockfile at the version it pins.
+(cd "$crate" && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
+(cd "$crate" && ./node_modules/.bin/tsc -p tsconfig.json)
 
 [[ $mode == types ]] && exit 0
 
