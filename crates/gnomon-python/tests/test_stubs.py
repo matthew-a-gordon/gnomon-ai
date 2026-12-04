@@ -8,12 +8,15 @@ These read the stub as text and need neither a database nor the built wheel.
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 import pytest
 
-PACKAGE = Path(__file__).resolve().parent.parent / "python" / "gnomon"
+CRATE = Path(__file__).resolve().parent.parent
+PACKAGE = CRATE / "python" / "gnomon"
 STUB = PACKAGE / "_gnomon.pyi"
+OPENAPI = CRATE.parent / "gnomon-server" / "openapi.json"
 
 # A return type that tells a caller nothing. `Incomplete` is what PyO3's
 # generator writes for a type it cannot see.
@@ -86,13 +89,46 @@ def test_no_argument_is_typed_any_or_incomplete(tree: ast.Module):
     assert untyped == []
 
 
-def test_every_call_returns_a_dict_and_every_async_call_a_coroutine(tree: ast.Module):
+def responses() -> dict[str, str]:
+    """Each operation's response type, as the server's OpenAPI document names
+    it."""
+    document = json.loads(OPENAPI.read_text())
+    named = {}
+    for path in document["paths"].values():
+        post = path["post"]
+        ref = post["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+        named[post["operationId"]] = ref.rsplit("/", 1)[1]
+    return named
+
+
+def test_every_call_returns_its_operations_response_type(tree: ast.Module):
     caller = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Caller")
     calls = {m.name: m for m in caller.body if isinstance(m, ast.FunctionDef)}
-    assert calls, "the stub has no Caller methods"
-    for name, function in calls.items():
-        returned = ast.unparse(function.returns)
-        if name.endswith("_sync"):
-            assert returned == "dict[str, Any]", name
-        else:
-            assert returned == "Coroutine[Any, Any, dict[str, Any]]", name
+    expected = responses()
+    assert set(calls) == {*expected, *(f"{name}_sync" for name in expected)}
+    for operation, response in expected.items():
+        assert ast.unparse(calls[f"{operation}_sync"].returns) == response, operation
+        assert (
+            ast.unparse(calls[operation].returns) == f"Coroutine[Any, Any, {response}]"
+        ), operation
+
+
+def test_each_response_type_is_a_typed_dict_of_gnomon_api():
+    # The stub imports each type from `gnomon.api`, which the server's
+    # OpenAPI document generates (scripts/api_types.py).
+    stub = ast.parse(STUB.read_text())
+    imported = {
+        alias.name
+        for node in stub.body
+        if isinstance(node, ast.ImportFrom) and node.module == "gnomon.api"
+        for alias in node.names
+    }
+    assert set(responses().values()) <= imported
+    api = ast.parse((PACKAGE / "api.py").read_text())
+    typed_dicts = {
+        node.name
+        for node in api.body
+        if isinstance(node, ast.ClassDef)
+        and any(ast.unparse(base) == "TypedDict" for base in node.bases)
+    }
+    assert set(responses().values()) <= typed_dicts

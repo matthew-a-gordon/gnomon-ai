@@ -67,7 +67,7 @@ Each call is a method of a `Caller`, with an async form and a sync form whose na
 - The Store calls beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls, Kind registration, and `kind_schemas` for generating your own types from the Kinds.
 - The queue: `client.as_worker(tenant, scope)` gives a caller for `run_queue` and `count_due`.
 
-The arguments are the fields of the matching HTTP request body, and the result is the response body as a dict. `gnomon.OPERATIONS` lists every call. A failed call raises a subclass of `gnomon.GnomonError` whose `code` is the stable error code.
+The arguments are the fields of the matching HTTP request body, and the result is the response body as a dict, typed by its TypedDict in `gnomon.api` (`gnomon.api.AddEpisodeResponse`, for example). `gnomon.OPERATIONS` lists every call. A failed call raises a subclass of `gnomon.GnomonError` whose `code` is the stable error code.
 
 ## Before you deploy
 

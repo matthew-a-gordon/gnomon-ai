@@ -20,8 +20,9 @@ use serde_json::{Map, Value, json};
 use crate::callbacks::PyCallback;
 use crate::errors::to_py_err;
 use crate::hints::{
-    Awaitable, ConfigSource, ContextFormat, Count, Direction, EmbedderFunction, Flag, JSON_OBJECT,
-    JsonObject, ModelFunction, NumberMap, Numbers, RerankerFunction, Text, TextMap, Texts, TlsMode,
+    self, Awaitable, ConfigSource, ContextFormat, Count, Direction, EmbedderFunction, Flag,
+    JSON_OBJECT, JsonObject, ModelFunction, NumberMap, Numbers, RerankerFunction, Response, Text,
+    TextMap, Texts, TlsMode,
 };
 
 /// What a call needs: the Store and the Pipeline. A `Client` and every
@@ -334,7 +335,7 @@ fn finish(
 macro_rules! operations {
     ($(
         $(#[doc = $doc:expr])*
-        $method:ident, $sync:ident = $operation:path;
+        $method:ident, $sync:ident = $operation:path => $response:ident;
         required($($required:ident: $rty:ident),*);
         optional($($optional:ident: $oty:ident),*);
     )*) => {
@@ -349,12 +350,12 @@ macro_rules! operations {
                     py: Python<'py>,
                     $($required: $rty<'py>,)*
                     $($optional: Option<$oty<'py>>,)*
-                ) -> PyResult<Awaitable<'py>> {
+                ) -> PyResult<Awaitable<'py, hints::$response>> {
                     let body = request(&[
                         $((stringify!($required), Some(&$required.0)),)*
                         $((stringify!($optional), $optional.as_ref().map(|a| &a.0)),)*
                     ])?;
-                    start(py, self, $operation, body).map(Awaitable)
+                    start(py, self, $operation, body).map(Awaitable::new)
                 }
 
                 #[doc = concat!("The sync form of `", stringify!($method), "`, for a plain script.")]
@@ -365,12 +366,12 @@ macro_rules! operations {
                     py: Python<'py>,
                     $($required: $rty<'py>,)*
                     $($optional: Option<$oty<'py>>,)*
-                ) -> PyResult<Json> {
+                ) -> PyResult<Response<hints::$response>> {
                     let body = request(&[
                         $((stringify!($required), Some(&$required.0)),)*
                         $((stringify!($optional), $optional.as_ref().map(|a| &a.0)),)*
                     ])?;
-                    finish(py, self, $operation, body)
+                    finish(py, self, $operation, body).map(Response::new)
                 }
             )*
         }
@@ -383,21 +384,21 @@ operations! {
     /// Stores an Episode and runs its stages. `wait` defaults to true: the
     /// call returns when every stage has run. With `wait=False` it returns
     /// once the Episode is stored and `run_queue` runs the stages.
-    add_episode, add_episode_sync = api::ADD_EPISODE;
+    add_episode, add_episode_sync = api::ADD_EPISODE => AddEpisodeResponse;
     required(scope: Text, content: Text, reference_time: Text);
     optional(tenant: Text, authority: Count, episode_id: Text, wait: Flag, background: Texts);
 
     /// Repairs a Scope: fills the Sentences, embeddings, Node summaries and
     /// Communities that are missing or stale, as of `valid_at` (default now).
     /// It stops with `UnavailableError` once `deadline_ms` passes.
-    maintain, maintain_sync = api::MAINTAIN;
+    maintain, maintain_sync = api::MAINTAIN => MaintainResponse;
     required(scope: Text);
     optional(tenant: Text, valid_at: Text, deadline_ms: Count);
 
     /// The rows the caller may read that answer `query`, within a token
     /// budget, as of a valid time and a known time, with the rows rendered as
     /// `text` for a model's context.
-    context, context_sync = api::CONTEXT;
+    context, context_sync = api::CONTEXT => ContextResponse;
     required(query: Text);
     optional(tenant: Text, valid_at: Text, known_at: Text, limit: Count, max_tokens: Count, center_nodes: Texts, include_citations: Flag, format: ContextFormat);
 
@@ -407,86 +408,86 @@ operations! {
     /// setting to finish, then is abandoned, and another worker finishes it
     /// once its lease ends. In a binding it is 0 unless set, so the call
     /// returns by its deadline.
-    run_queue, run_queue_sync = api::RUN_QUEUE;
+    run_queue, run_queue_sync = api::RUN_QUEUE => RunQueueResponse;
     required();
     optional(tenant: Text, deadline_ms: Count, max_stages: Count);
 
     /// How many stages and Maintain runs are due in the worker's Scope.
-    count_due, count_due_sync = api::COUNT_DUE;
+    count_due, count_due_sync = api::COUNT_DUE => DueView;
     required();
     optional(tenant: Text);
 
     /// Reads an Episode, a Node or an Edge as of a valid time and a known
     /// time. `target` is `{"type": "episode" | "node" | "edge", "id": ...}`.
-    get_as_of, get_as_of_sync = api::GET_AS_OF;
+    get_as_of, get_as_of_sync = api::GET_AS_OF => GetAsOfResponse;
     required(target: TextMap);
     optional(tenant: Text, valid_at: Text, known_at: Text);
 
     /// The Edges from and to a Node, a page at a time: pass the
     /// `next_cursor` of one page as the `cursor` of the next.
-    traverse, traverse_sync = api::TRAVERSE;
+    traverse, traverse_sync = api::TRAVERSE => TraverseResponse;
     required(node_id: Text);
     optional(tenant: Text, direction: Direction, kinds: Texts, valid_at: Text, known_at: Text, limit: Count, cursor: Text);
 
     /// Searches the graph by `text`, an `embedding`, or `seeds` and their
     /// neighbourhood, with the signals weighted by `weights`.
-    search, search_sync = api::SEARCH;
+    search, search_sync = api::SEARCH => SearchResponse;
     required();
     optional(tenant: Text, text: Text, embedding: Numbers, valid_at: Text, known_at: Text, seeds: Texts, depth: Count, weights: NumberMap, limit: Count);
 
     /// The Episodes a Node or Edge Version cites, a page at a time.
-    citations, citations_sync = api::CITATIONS;
+    citations, citations_sync = api::CITATIONS => CitationsResponse;
     required(version_id: Text);
     optional(tenant: Text, limit: Count, cursor: Text);
 
     /// The Episodes that mention a Node, a page at a time.
-    list_node_episodes, list_node_episodes_sync = api::LIST_NODE_EPISODES;
+    list_node_episodes, list_node_episodes_sync = api::LIST_NODE_EPISODES => ListNodeEpisodesResponse;
     required(node_id: Text);
     optional(tenant: Text, limit: Count, cursor: Text);
 
     /// Retracts an Episode: it stays in history, and what only it supported
     /// stops being believed from now on.
-    retract_episode, retract_episode_sync = api::RETRACT_EPISODE;
+    retract_episode, retract_episode_sync = api::RETRACT_EPISODE => RetractEpisodeResponse;
     required(episode_id: Text);
     optional(tenant: Text);
 
     /// Erases an Episode and everything only it supported. Fails with
     /// `ForbiddenError` unless the deployment granted Erasure.
-    erase_episode, erase_episode_sync = api::ERASE_EPISODE;
+    erase_episode, erase_episode_sync = api::ERASE_EPISODE => EraseEpisodeResponse;
     required(episode_id: Text);
     optional(tenant: Text);
 
     /// Erases a Node, its Versions and its Edges. Needs the Erasure grant.
-    erase_node, erase_node_sync = api::ERASE_NODE;
+    erase_node, erase_node_sync = api::ERASE_NODE => GraphErasureResponse;
     required(node_id: Text);
     optional(tenant: Text);
 
     /// Erases an Edge and its Versions. Needs the Erasure grant.
-    erase_edge, erase_edge_sync = api::ERASE_EDGE;
+    erase_edge, erase_edge_sync = api::ERASE_EDGE => GraphErasureResponse;
     required(edge_id: Text);
     optional(tenant: Text);
 
     /// Erases a whole Scope. Needs the Erasure grant.
-    erase_scope, erase_scope_sync = api::ERASE_SCOPE;
+    erase_scope, erase_scope_sync = api::ERASE_SCOPE => GraphErasureResponse;
     required(scope: Text);
     optional(tenant: Text);
 
     /// Registers a Node or Edge Kind. `of` is `{"type": "node"}`, or
     /// `{"type": "edge", "source": [...], "target": [...]}`. Fails with
     /// `ForbiddenError` unless the deployment granted Kind registration.
-    register_kind, register_kind_sync = api::REGISTER_KIND;
+    register_kind, register_kind_sync = api::REGISTER_KIND => KindView;
     required(name: Text, of: JsonObject);
     optional(tenant: Text, parent: Text, properties: JsonObject, search: Texts);
 
     /// Reads a Kind by name.
-    read_kind, read_kind_sync = api::READ_KIND;
+    read_kind, read_kind_sync = api::READ_KIND => ReadKindResponse;
     required(name: Text);
     optional(tenant: Text);
 
     /// The JSON Schema of every Kind the Tenant registered, flattened with
     /// its ancestors: `{"kinds": [{"name", "of", "schema"}, ...]}`. A
     /// consumer runs its own generator over the schemas.
-    kind_schemas, kind_schemas_sync = api::KIND_SCHEMAS;
+    kind_schemas, kind_schemas_sync = api::KIND_SCHEMAS => KindSchemasResponse;
     required();
     optional(tenant: Text);
 }
