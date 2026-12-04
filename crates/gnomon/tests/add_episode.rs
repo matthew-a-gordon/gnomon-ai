@@ -167,6 +167,7 @@ async fn a_new_episode_becomes_nodes_an_edge_and_a_result_that_lists_them() {
     let pipeline = Pipeline::new(model.models(), ontology())
         .with_config(&PipelineConfig {
             instructions: Some("Prefer legal names.".into()),
+            ..PipelineConfig::default()
         })
         .with_timing(fast());
 

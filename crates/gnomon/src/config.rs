@@ -75,12 +75,25 @@ pub struct Config {
 }
 
 /// The Pipeline's settings.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PipelineConfig {
     /// One string appended to the prompt of each stage, to add rules without
     /// replacing the Pipeline's prompts.
     pub instructions: Option<String>,
+    /// Whether the Pipeline may write a Retraction because the model labelled
+    /// a current Edge `retracted_by_source`. A deployment with sources it does
+    /// not trust sets it to false. It defaults to true.
+    pub allow_source_retractions: bool,
+}
+
+impl Default for PipelineConfig {
+    fn default() -> Self {
+        PipelineConfig {
+            instructions: None,
+            allow_source_retractions: true,
+        }
+    }
 }
 
 /// The chat models, and the calls that do not use their default role.

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::contradict::{self, EdgePlan};
 use super::properties::{self, Subject};
 use super::resolve::{self, ResolutionSettings, Resolved};
 use super::valid_time::{self, StatedBound};
@@ -28,6 +29,8 @@ pub(super) struct Context<'a> {
     pub instructions: Option<&'a str>,
     pub timing: &'a Timing,
     pub resolution: &'a ResolutionSettings,
+    /// Whether a `retracted_by_source` label may be written.
+    pub allow_source_retractions: bool,
 }
 
 /// Why a stage did not commit.
@@ -142,11 +145,11 @@ pub(super) struct Mention {
     pub values: Map<String, Value>,
 }
 
-struct ExtractedEdge {
-    source: usize,
-    target: usize,
-    kind: String,
-    valid_time: ValidTime,
+pub(super) struct ExtractedEdge {
+    pub source: usize,
+    pub target: usize,
+    pub kind: String,
+    pub valid_time: ValidTime,
 }
 
 pub(super) async fn run(
@@ -215,6 +218,18 @@ pub(super) async fn run(
         mentions[i].values = values;
     }
 
+    let plans = contradict::plan(
+        &cx,
+        caller,
+        tenant,
+        &episode_row,
+        &quoted,
+        &mentions,
+        &resolved,
+        &edges,
+    )
+    .await?;
+
     let mut rerun = 0;
     loop {
         match write(
@@ -225,6 +240,8 @@ pub(super) async fn run(
             &mentions,
             &resolved,
             &edges,
+            &plans,
+            cx.allow_source_retractions,
         )
         .await
         {
@@ -538,6 +555,7 @@ async fn extract_edges(
 }
 
 /// The graph write: one transaction with the stage record.
+#[allow(clippy::too_many_arguments)]
 async fn write(
     caller: &Caller<'_>,
     tenant: TenantId,
@@ -546,6 +564,8 @@ async fn write(
     mentions: &[Mention],
     resolved: &[Resolved],
     edges: &[ExtractedEdge],
+    plans: &[EdgePlan],
+    allow_source_retractions: bool,
 ) -> Result<GraphWrite, Error> {
     let episode = episode_row.id;
     let scope = &episode_row.scope;
@@ -606,7 +626,24 @@ async fn write(
             }
         }
     }
-    for e in edges.iter().filter(|e| ids[e.source] != ids[e.target]) {
+    for (e, plan) in edges.iter().zip(plans) {
+        if ids[e.source] == ids[e.target] {
+            continue;
+        }
+        let mut valid_time = e.valid_time;
+        contradict::apply(
+            &mut tx,
+            plan,
+            &mut valid_time,
+            episode_row,
+            allow_source_retractions,
+        )
+        .await?;
+        if let Some(matched) = plan.same {
+            let status = contradict::restate(&mut tx, matched, valid_time, episode_row).await?;
+            out.edges.push((matched, status));
+            continue;
+        }
         let (id, outcome) = tx
             .create_edge(
                 &NewEdge {
@@ -616,7 +653,7 @@ async fn write(
                     source: ids[e.source],
                     target: ids[e.target],
                 },
-                &Patch::new(episode, e.valid_time, Map::new()),
+                &Patch::new(episode, valid_time, Map::new()),
             )
             .await?;
         out.edges.push((id, outcome.status));

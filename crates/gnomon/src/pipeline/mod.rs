@@ -13,9 +13,13 @@
 //! Valid time: the model states each Edge bound as a string and a precision,
 //! and [`valid_time`] checks and converts it (ADR-0008, #29).
 //!
+//! Contradiction between Edges: the rules are in the module doc of
+//! `contradict.rs` (#33).
+//!
 //! Stages so far: `graph`, which extracts mentions, resolves each to an
 //! existing Node or a new one, extracts Edges and writes them.
 
+mod contradict;
 mod graph;
 mod properties;
 mod resolve;
@@ -123,6 +127,7 @@ pub struct Pipeline {
     instructions: Option<String>,
     timing: Timing,
     resolution: ResolutionSettings,
+    allow_source_retractions: bool,
 }
 
 /// One Episode to add.
@@ -221,12 +226,14 @@ impl Pipeline {
             instructions: None,
             timing: Timing::default(),
             resolution: ResolutionSettings::default(),
+            allow_source_retractions: true,
         }
     }
 
     /// Appends the deployment's `instructions` to each stage's prompt.
     pub fn with_config(mut self, config: &PipelineConfig) -> Pipeline {
         self.instructions = config.instructions.clone();
+        self.allow_source_retractions = config.allow_source_retractions;
         self
     }
 
@@ -343,6 +350,7 @@ impl Pipeline {
                         instructions: self.instructions.as_deref(),
                         timing: &self.timing,
                         resolution: &self.resolution,
+                        allow_source_retractions: self.allow_source_retractions,
                     },
                     caller,
                     tenant,
