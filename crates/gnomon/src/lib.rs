@@ -29,6 +29,7 @@ mod edge;
 pub mod embed;
 mod gap;
 mod kind;
+mod leiden;
 pub mod migrations;
 pub mod model;
 mod node;
@@ -50,7 +51,8 @@ use uuid::Uuid;
 
 pub use connect::{ConnectOptions, DEFAULT_MAX_CONNECTIONS, DEFAULT_WAIT_TIMEOUT, Tls};
 pub use edge::{
-    Direction, EdgeId, EdgeVersion, EpisodeErasure, GraphErasure, NewEdge, Step, Traversal,
+    Direction, EdgeId, EdgeVersion, EpisodeErasure, GraphErasure, NewEdge, ScopeEdge, Step,
+    Traversal,
 };
 pub use gap::{Gap, GapCursor, GapPage};
 pub use kind::{
@@ -69,7 +71,8 @@ pub use search::{
 pub use stage::{StageError, StageOutcome, StageRecord, StageStatus, StageUsage, StageWrite};
 pub use store::{Caller, Store};
 pub use summary::{
-    Community, CommunityId, DerivedCitation, NewCommunity, NewSummary, Summary, SummaryId,
+    Community, CommunityId, DerivedCitation, LastingCommunityId, NewCommunity, NewSummary, Summary,
+    SummaryId,
 };
 pub use transaction::Transaction;
 

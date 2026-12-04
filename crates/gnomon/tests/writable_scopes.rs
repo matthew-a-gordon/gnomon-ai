@@ -126,6 +126,7 @@ async fn read_only() -> ReadOnly {
             &NewCommunity {
                 scope: Scope::new(READ_ONLY),
                 replaces: vec![],
+                inherits: None,
                 members: vec![account, company],
                 content: "Acme and its account.".into(),
                 as_of_valid: at(2024, 6, 1),
@@ -432,6 +433,7 @@ async fn every_write_function_refuses_a_scope_the_caller_may_only_read() {
                 &NewCommunity {
                     scope: Scope::new(READ_ONLY),
                     replaces: vec![r.community],
+                    inherits: None,
                     members: vec![r.account],
                     content: "A regenerated Community.".into(),
                     as_of_valid: at(2024, 6, 1),

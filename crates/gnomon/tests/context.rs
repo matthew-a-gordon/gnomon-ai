@@ -425,6 +425,7 @@ async fn the_reranker_reads_a_name_with_the_opening_of_its_summary_and_a_summary
             &NewCommunity {
                 scope: Scope::new(SCOPE),
                 replaces: vec![],
+                inherits: None,
                 members: vec![a],
                 content: "Quasar community prose".into(),
                 as_of_valid: at(2024, 6, 1),

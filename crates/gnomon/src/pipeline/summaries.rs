@@ -427,12 +427,12 @@ fn changes(before: &Snapshot, now: &Snapshot) -> usize {
 /// The Scope of each Episode looked up, or `None` for one that no longer
 /// exists or that the caller cannot read.
 #[derive(Default)]
-struct EpisodeScopes {
+pub(super) struct EpisodeScopes {
     seen: HashMap<EpisodeId, Option<Scope>>,
 }
 
 impl EpisodeScopes {
-    async fn scope_of(
+    pub(super) async fn scope_of(
         &mut self,
         tx: &mut crate::Transaction,
         episode: EpisodeId,

@@ -16,6 +16,7 @@ only on demand: see [The performance suite](testing/performance.md).
 | [Kinds, Nodes, Edges and statements](testing/graph.md) | `kinds.rs`, `nodes.rs`, `precision.rs`, `ranked_merge.rs`, `edges.rs`, `reserved_edge_kinds.rs`, `statements.rs`, `retract_episode.rs` and `node_oracle.rs`. |
 | [Erasure](testing/erasure.md) | `erase_episode.rs`, `erase_graph.rs`, `erase_oracle.rs`, Erasure's locks and `max_locks_per_transaction`. |
 | [Stage records, derived text and the gap listing](testing/stages-and-derived-text.md) | `stages.rs`, `summaries.rs`, `sentences.rs` and `gaps.rs`. |
+| [Communities](testing/stages-and-derived-text.md) | `communities.rs`, the Pipeline's Community refresh against a scripted model (#38). |
 | [Full-text Search](testing/full-text-search.md) | `full_text_search.rs`, the BM25 counts and how tests store Sentences. |
 | [Vector Search](testing/vector-search.md) | `vector_search.rs`, embeddings and how tests load many of them. |
 | [Resolution](testing/resolution.md) | `resolution.rs`, name rows and how tests load many of them. |

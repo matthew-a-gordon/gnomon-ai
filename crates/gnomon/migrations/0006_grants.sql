@@ -157,8 +157,8 @@ grant insert (tenant_id, scope, summary_id, episode_id, property, place, episode
 
 grant select on gnomon.community to authenticated, gnomon_worker, gnomon_definer;
 grant select, delete on gnomon.community to gnomon_writer, gnomon_eraser;
-grant insert (tenant_id, scope, content, as_of_valid) on gnomon.community to gnomon_writer;
-grant update (recorded_to) on gnomon.community to gnomon_writer;
+grant insert (tenant_id, scope, lasting_id, content, as_of_valid) on gnomon.community to gnomon_writer;
+grant update (recorded_to, ended_on_purpose) on gnomon.community to gnomon_writer;
 
 grant select on gnomon.community_member to authenticated, gnomon_worker;
 grant select, delete on gnomon.community_member to gnomon_writer, gnomon_eraser;
@@ -326,7 +326,15 @@ grant execute on function gnomon.check_write_scope(uuid, text)
   to gnomon_writer;
 grant execute on function gnomon.write_summary(uuid, text, uuid, text, timestamptz, uuid[], text[], text[])
   to authenticated, gnomon_worker;
-grant execute on function gnomon.write_community(uuid, text, uuid[], uuid[], text, timestamptz, uuid[], text[], text[])
+grant execute on function gnomon.write_community(uuid, text, uuid[], uuid, uuid[], text, timestamptz, uuid[], text[], text[])
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.end_community(uuid, text, uuid)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.read_scope_communities(uuid, text)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.read_scope_summaries(uuid, text, timestamptz, timestamptz)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.read_scope_edges(uuid, text, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_summaries(uuid, uuid, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
@@ -442,7 +450,8 @@ begin
         'record_episode', 'record_episode_with_id', 'create_node', 'create_edge', 'write_node', 'write_edge',
         'correct_node', 'correct_edge', 'state_bound', 'state_edge_bound', 'end_validity',
         'retract_version', 'retract_episode', 'stage_pending', 'claim_stage', 'finish_stage',
-        'add_stage_usage', 'write_summary', 'write_community', 'store_embedding',
+        'add_stage_usage', 'write_summary', 'write_community', 'end_community',
+        'store_embedding',
         'store_sentence'])
   loop
     execute format('alter function %s owner to gnomon_writer', f);
