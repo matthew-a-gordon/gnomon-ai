@@ -243,7 +243,8 @@ pub struct McpConfig {
     /// names as the resource (RFC 9728 section 3.3). Left out, it is
     /// `http://<listen address>/mcp`, which fits a server on a loopback
     /// address and nothing else: a deployment behind a proxy or on a public
-    /// name sets it.
+    /// name sets it. Set, it is every user issuer's `mcp_audience` too, and
+    /// the configuration is refused when one differs.
     pub resource: Option<ResourceUrl>,
     /// The browser origins whose requests the endpoint takes. A request
     /// that carries any other `Origin` is refused with 403, before its
@@ -261,6 +262,33 @@ pub struct McpConfig {
     /// it (ADR-0003). The deployment must also grant EXECUTE on the Erasure
     /// to the caller's role (ADR-0009). The list changes only on a restart.
     pub erasure: bool,
+}
+
+impl McpConfig {
+    /// When `resource` is set, every user issuer's `mcp_audience` must be
+    /// it (#49). A client asks for a token for the resource the metadata
+    /// names (RFC 8707), so its token's `aud` is that resource, and an
+    /// issuer whose `mcp_audience` differs would refuse every such token.
+    /// Left out, the resource is the listen address's, which only a server
+    /// on a loopback address uses, and no audience is checked against it.
+    fn check_audiences(&self, issuers: &[IssuerConfig]) -> Result<(), ConfigError> {
+        let Some(resource) = &self.resource else {
+            return Ok(());
+        };
+        for (i, issuer) in issuers.iter().enumerate() {
+            if issuer
+                .mcp_audience
+                .as_ref()
+                .is_some_and(|audience| audience != resource.as_str())
+            {
+                return Err(ConfigError::new(format_args!(
+                    "issuers[{i}]: its `mcp_audience` is not `mcp.resource`, the URL the \
+                     server advertises to MCP clients"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The URL of the MCP endpoint: `http` or `https`, with a host, and no user
@@ -861,6 +889,7 @@ impl Config {
             ))
         })?;
         validate_issuers(&config.issuers)?;
+        config.mcp.check_audiences(&config.issuers)?;
         Ok(config)
     }
 }

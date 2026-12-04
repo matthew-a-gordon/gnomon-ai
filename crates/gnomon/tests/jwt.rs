@@ -961,6 +961,55 @@ fn a_tenant_path_into_user_metadata_is_refused_for_that_reason() {
 }
 
 #[test]
+fn an_mcp_audience_must_be_the_resource_the_server_advertises() {
+    fn read(
+        audiences: &[&str],
+        resource: Option<&str>,
+    ) -> Result<Config, gnomon::config::ConfigError> {
+        let issuers: Vec<Value> = audiences
+            .iter()
+            .enumerate()
+            .map(|(i, audience)| {
+                json!({
+                    "iss": format!("https://idp{i}.test/auth/v1"),
+                    "jwks_url": format!("https://idp{i}.test/jwks.json"),
+                    "audiences": [AUD],
+                    "mcp_audience": audience,
+                    "algorithms": ["ES256"],
+                })
+            })
+            .collect();
+        let mut config = json!({"issuers": issuers});
+        if let Some(resource) = resource {
+            config["mcp"] = json!({"resource": resource});
+        }
+        Config::from_value(config, [])
+    }
+    let resource = "https://gnomon.example/mcp";
+
+    // A client asks for a token for the resource the metadata names (RFC
+    // 8707), so that is the audience its token carries.
+    read(&[resource, resource], Some(resource)).unwrap();
+    for audiences in [
+        &["https://other.example/mcp"][..],
+        &[resource, "https://gnomon.example/mcp/"],
+    ] {
+        let reason = read(audiences, Some(resource))
+            .err()
+            .unwrap_or_else(|| panic!("{audiences:?} should be refused"))
+            .to_string();
+        assert!(
+            reason.contains("`mcp_audience`") && reason.contains("`mcp.resource`"),
+            "{reason}"
+        );
+        assert!(!reason.contains("other.example"), "{reason}");
+    }
+    // Left out, the resource is the listen address's, which only a loopback
+    // server uses, and no audience is checked against it.
+    read(&["https://other.example/mcp"], None).unwrap();
+}
+
+#[test]
 fn the_jwks_timing_has_bounds_and_the_refusal_says_which() {
     fn read(entry: Value) -> Result<Config, gnomon::config::ConfigError> {
         Config::from_value(json!({"issuers": [entry]}), [])

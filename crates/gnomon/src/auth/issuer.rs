@@ -220,7 +220,8 @@ pub struct IssuerConfig {
     /// The `aud` value the MCP route accepts, the server's own resource
     /// identifier (ADR-0019). A user issuer needs one, and it is not in
     /// `audiences`, so a token issued for one is not accepted on the other's
-    /// routes. A worker issuer has none.
+    /// routes. When `mcp.resource` is set, it must be that URL. A worker
+    /// issuer has none.
     #[serde(default)]
     pub mcp_audience: Option<String>,
     /// The algorithms the issuer's tokens may use. Each key is used with one
