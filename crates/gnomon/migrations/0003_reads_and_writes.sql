@@ -3572,4 +3572,58 @@ create function gnomon.read_scope_edges(
   end
   $$;
 
+-- One Community by ID, As-of `p_valid_at` and `p_known_at`, with the columns
+-- of `gnomon.read_communities`: no row when the caller cannot see it or it
+-- was not held then. It lets a caller read the Community a Search found.
+create function gnomon.read_community(
+  p_tenant_id uuid,
+  p_community_id uuid,
+  p_valid_at timestamptz,
+  p_known_at timestamptz
+) returns table (
+    id uuid,
+    lasting_id uuid,
+    scope text,
+    members uuid[],
+    content text,
+    as_of_valid timestamptz,
+    recorded_from timestamptz,
+    recorded_to timestamptz,
+    cited_episodes uuid[],
+    cited_properties text[],
+    cited_places text[]
+  )
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if not pg_catalog.isfinite(p_valid_at) then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a read of a Community needs a finite valid-at instant, not %s',
+                                    p_valid_at);
+    end if;
+    return query
+      select k.id, k.lasting_id, k.scope,
+             array(select m.node_id from gnomon.community_member m
+                   where m.tenant_id = k.tenant_id and m.scope = k.scope and m.community_id = k.id
+                   order by m.node_id),
+             k.content, k.as_of_valid, k.recorded_from, nullif(k.recorded_to, 'infinity'),
+             coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
+      from gnomon.community k
+      cross join lateral (
+        select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
+               pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
+               pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
+        from gnomon.community_citation x
+        where x.tenant_id = k.tenant_id and x.scope = k.scope and x.community_id = k.id
+        offset 0
+      ) c
+      where k.tenant_id = p_tenant_id and k.id = p_community_id
+        and k.as_of_valid <= p_valid_at
+        and case
+              when p_known_at is null then k.recorded_to = 'infinity'
+              else k.recorded_from <= p_known_at and k.recorded_to > p_known_at
+            end;
+  end
+  $$;
+
 insert into gnomon.schema_version (version, name) values (3, '0003_reads_and_writes');

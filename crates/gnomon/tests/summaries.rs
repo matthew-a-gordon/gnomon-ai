@@ -302,7 +302,7 @@ async fn another_tenant_and_another_scope_read_no_summary_or_community() {
         )
         .await;
     write_summary(&w, &summary(SCOPE, a, "support's", &[f])).await;
-    write_community(
+    let support_community = write_community(
         &w,
         &community(SCOPE, &[a], "support's Community", &[f], &[]),
     )
@@ -326,8 +326,30 @@ async fn another_tenant_and_another_scope_read_no_summary_or_community() {
             .unwrap()
             .is_empty()
     );
+    // One Community by its ID is read only by a caller who sees its Scope.
+    let own = w
+        .seeing(&[SCOPE])
+        .read_community(w.tenant, support_community, as_of)
+        .await
+        .unwrap()
+        .expect("the Community is readable in its own Scope");
+    assert_eq!(own.members, vec![a]);
+    assert!(
+        billing
+            .read_community(w.tenant, support_community, as_of)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let other = support::tenant();
     let stranger = w.store.as_worker(other, Scope::new(SCOPE), None);
+    assert!(
+        stranger
+            .read_community(other, support_community, as_of)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         stranger
             .read_summaries(other, a, as_of)

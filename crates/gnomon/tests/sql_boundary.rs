@@ -585,6 +585,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.read_scope_communities(uuid,text)",
     "gnomon.read_scope_edges(uuid,text,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_scope_summaries(uuid,text,timestamp with time zone,timestamp with time zone)",
+    "gnomon.read_community(uuid,uuid,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_edge(uuid,uuid,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_edge_version(uuid,uuid)",
     "gnomon.read_episode(uuid,uuid)",

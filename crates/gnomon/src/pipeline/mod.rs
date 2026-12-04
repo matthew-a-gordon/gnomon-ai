@@ -24,8 +24,10 @@
 //! none, when the Pipeline has an embedder (ADR-0010, #36).
 
 mod communities;
+mod context;
 mod contradict;
 mod embeddings;
+mod format;
 mod graph;
 mod properties;
 mod resolve;
@@ -38,6 +40,13 @@ pub use communities::{
     CommunityDetector, CommunityGraph, CommunityOutcome, CommunityRefresh, CommunityReport,
     DEFAULT_COMMUNITY_SIZE_CAP, GraphEdge, LeidenDetector,
 };
+pub use context::{
+    BoundPrecision, BoundRow, BytesCounter, CitationRow, CommunityRow, Context, ContextRequest,
+    ContextRow, EdgeRow, NodeRow, SummaryRow, TokenCounter,
+};
+pub use format::{
+    Format, Formatter, JsonFormatter, MarkdownFormatter, ToonFormatter, UnknownFormat,
+};
 pub use resolve::ResolutionSettings;
 pub use summaries::{SummaryOutcome, SummaryRefresh};
 
@@ -49,6 +58,7 @@ use jiff::Timestamp;
 use crate::config::PipelineConfig;
 use crate::embed::Embedder;
 use crate::model::{AttemptBudget, Models};
+use crate::rerank::Reranker;
 use crate::{
     Caller, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError, StageOutcome,
     StageRecord, StageStatus, StageWrite, TenantId, VersionId, WriteStatus,
@@ -176,6 +186,9 @@ pub struct Pipeline {
     timing: Timing,
     sentence_batch: usize,
     embedder: Option<Arc<dyn Embedder>>,
+    reranker: Option<Arc<dyn Reranker>>,
+    token_counter: Arc<dyn TokenCounter>,
+    formatter: Arc<dyn Formatter>,
     embed_budget: AttemptBudget,
     resolution: ResolutionSettings,
     scope_lock_timeout: Duration,
@@ -329,6 +342,9 @@ impl Pipeline {
             timing: Timing::default(),
             sentence_batch: DEFAULT_SENTENCE_BATCH,
             embedder: None,
+            reranker: None,
+            token_counter: Arc::new(BytesCounter),
+            formatter: Format::default().formatter(),
             embed_budget: AttemptBudget::default(),
             resolution: ResolutionSettings::default(),
             scope_lock_timeout: Duration::from_secs(5),
@@ -418,6 +434,26 @@ impl Pipeline {
     /// until `maintain` runs with one.
     pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Pipeline {
         self.embedder = Some(embedder);
+        self
+    }
+
+    /// Gives `context` a reranker. Without one it returns Search's fused
+    /// order.
+    pub fn with_reranker(mut self, reranker: Arc<dyn Reranker>) -> Pipeline {
+        self.reranker = Some(reranker);
+        self
+    }
+
+    /// Replaces the bytes-based estimate `context` sizes rows with.
+    pub fn with_token_counter(mut self, counter: Arc<dyn TokenCounter>) -> Pipeline {
+        self.token_counter = counter;
+        self
+    }
+
+    /// Replaces the formatter `context` writes its text with, for a request
+    /// that names no built-in [`Format`]. The default is [`Format::default`].
+    pub fn with_formatter(mut self, formatter: Arc<dyn Formatter>) -> Pipeline {
+        self.formatter = formatter;
         self
     }
 

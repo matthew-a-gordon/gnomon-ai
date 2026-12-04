@@ -1639,6 +1639,32 @@ impl Transaction {
             .collect::<Result<_, Error>>()?;
         self.done(call, edges)
     }
+
+    /// As [`Caller::read_community`](crate::Caller::read_community), in
+    /// this transaction.
+    pub async fn read_community(
+        &mut self,
+        id: CommunityId,
+        as_of: AsOf,
+    ) -> Result<Option<Community>, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select id, scope, members, content, as_of_valid, recorded_from, recorded_to,
+                        cited_episodes, cited_properties, cited_places, lasting_id
+                 from gnomon.read_community($1, $2, $3, $4)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&id.0, Type::UUID),
+                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
+                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                ],
+            )
+            .await?;
+        let communities: Vec<Community> =
+            rows.iter().map(community).collect::<Result<_, Error>>()?;
+        self.done(call, communities.into_iter().next())
+    }
 }
 
 /// A Community from a row of `gnomon.read_communities` or
