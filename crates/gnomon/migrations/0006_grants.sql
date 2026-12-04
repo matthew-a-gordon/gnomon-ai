@@ -206,12 +206,15 @@ grant execute on function gnomon.tenant_id()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.allowed_scopes()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
+-- Callers run `gnomon.writable_scopes()` and `refuse_read_only_scope` as
+-- the invoker only through `gnomon.check_write_scope`, the write check
+-- `maintain` runs before its first model call.
 grant execute on function gnomon.writable_scopes()
-  to gnomon_writer, gnomon_eraser;
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.user_id()
   to gnomon_writer;
 grant execute on function gnomon.refuse_read_only_scope(text)
-  to gnomon_writer, gnomon_eraser;
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.default_tenant()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.call_tenant(uuid)
@@ -336,8 +339,11 @@ grant execute on function gnomon.read_stage_usage(uuid, uuid)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.derived_citations(uuid, text, uuid[], text[], text[])
   to gnomon_writer;
+-- Every write function runs this check first. A call that makes model calls
+-- before its first write, such as `maintain`, runs it as the caller first,
+-- so a caller that may not write the Scope spends no model call.
 grant execute on function gnomon.check_write_scope(uuid, text)
-  to gnomon_writer;
+  to authenticated, gnomon_worker, gnomon_writer;
 grant execute on function gnomon.write_summary(uuid, text, uuid, text, timestamptz, uuid[], text[], text[])
   to authenticated, gnomon_worker;
 grant execute on function gnomon.write_community(uuid, text, uuid[], uuid, uuid[], text, timestamptz, uuid[], text[], text[])
