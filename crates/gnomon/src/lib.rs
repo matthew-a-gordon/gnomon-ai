@@ -52,7 +52,9 @@ use jiff::Timestamp;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
-pub use connect::{ConnectOptions, DEFAULT_MAX_CONNECTIONS, DEFAULT_WAIT_TIMEOUT, Tls};
+pub use connect::{
+    ConnectOptions, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_CONNECTIONS, DEFAULT_WAIT_TIMEOUT, Tls,
+};
 pub use edge::{
     Direction, EdgeId, EdgeVersion, EpisodeErasure, GraphErasure, NewEdge, ScopeEdge, Step,
     Traversal,
@@ -322,8 +324,9 @@ pub enum UnavailableReason {
     /// ([`ConnectOptions::wait_timeout`]). Nothing was sent.
     PoolTimeout,
     /// A new connection could not be opened: the server could not be
-    /// reached, refused the login, or failed the TLS handshake. Nothing was
-    /// sent.
+    /// reached, refused the login, failed the TLS handshake, or did not
+    /// finish all of that within [`ConnectOptions::connect_timeout`].
+    /// Nothing was sent.
     Connect,
     /// The connection was lost before COMMIT was sent. The transaction did
     /// not commit, so nothing was saved.

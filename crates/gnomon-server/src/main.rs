@@ -223,6 +223,7 @@ async fn run_mcp(args: McpArgs) -> Result<(), StartError> {
 
 async fn run_serve(args: ServeArgs) -> Result<(), StartError> {
     let (config, app) = load(args.config.as_deref()).await?;
+    app.check().await?;
     let components = Components {
         api: !args.no_api,
         mcp: !args.no_mcp,

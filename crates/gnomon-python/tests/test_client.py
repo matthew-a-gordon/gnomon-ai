@@ -13,6 +13,7 @@ import json
 import os
 import socket
 import threading
+import time
 import uuid
 
 import pytest
@@ -123,6 +124,29 @@ def test_creating_a_client_opens_no_connection(model):
         caller.add_episode_sync(**EPISODE, wait=False)
     assert hung_up.wait(5)
     listener.close()
+
+
+def test_the_pool_section_sets_the_connect_timeout(model):
+    # A server that accepts and never answers: the login waits until
+    # `pool.connect_timeout` ends the call, well before the wait timeout.
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    held = []
+    thread = threading.Thread(target=lambda: held.append(listener.accept()), daemon=True)
+    thread.start()
+    url = f"host=127.0.0.1 port={listener.getsockname()[1]} dbname=x user=x"
+    config = model.config() | {"pool": {"max": 1, "connect_timeout": 1, "wait_timeout": 60}}
+    client = gnomon.Client(config, database_url=url, tls="plaintext")
+    caller = client.as_user(claims(str(uuid.uuid4())))
+    started = time.monotonic()
+    with pytest.raises(gnomon.UnavailableError):
+        caller.add_episode_sync(**EPISODE, wait=False)
+    assert 1 <= time.monotonic() - started < 10
+    listener.close()
+
+    with pytest.raises(ValueError, match="pool"):
+        gnomon.Client(model.config() | {"pool": {"max": 0}}, database_url=url)
 
 
 def test_a_client_needs_a_database_and_models(model, monkeypatch):

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gnomon::api::{self, ApiError};
 use gnomon::config::{Config, process_env};
 use gnomon::pipeline::{Ontology, Pipeline};
-use gnomon::{ConnectOptions, Store, Tls};
+use gnomon::{Store, Tls};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -20,10 +20,6 @@ use crate::errors::to_py_err;
 /// given. The configuration's environment overlay would read it as a setting,
 /// so [`settings`] leaves it out of the overlay.
 const DATABASE_URL_VAR: &str = "GNOMON_DATABASE_URL";
-
-/// The bindings keep at most 2 connections by default (ADR-0016), so many
-/// concurrent function instances do not exhaust a pooler.
-const DEFAULT_MAX_CONNECTIONS: usize = 2;
 
 /// What a call needs: the Store and the Pipeline. A `Client` and every
 /// `Caller` made from it share one.
@@ -108,12 +104,14 @@ impl Client {
     /// `config` is the path of a TOML file, a dict, or `None` for the
     /// environment alone; `GNOMON_*` variables are laid over a file or dict.
     /// The connection string is `database_url`, else `GNOMON_DATABASE_URL`.
+    /// The pool's settings are the configuration's `pool` section, and it
+    /// keeps at most 2 connections unless `pool.max` says otherwise
+    /// (ADR-0016).
     #[new]
-    #[pyo3(signature = (config = None, *, database_url = None, max_connections = DEFAULT_MAX_CONNECTIONS, tls = "verify"))]
+    #[pyo3(signature = (config = None, *, database_url = None, tls = "verify"))]
     fn new(
         config: Option<&Bound<'_, PyAny>>,
         database_url: Option<String>,
-        max_connections: usize,
         tls: &str,
     ) -> PyResult<Client> {
         let config = settings(config)?;
@@ -135,9 +133,7 @@ impl Client {
             pipeline =
                 pipeline.with_reranker(gnomon::rerank::reranker(reranker, key).map_err(bad)?);
         }
-        let options = ConnectOptions::default()
-            .tls(self::tls(tls)?)
-            .max_connections(max_connections);
+        let options = config.pool.binding_options().tls(self::tls(tls)?);
         // `Store::connect` opens no connection: the pool is lazy.
         let store = get_runtime()
             .block_on(Store::connect(&url, &options))

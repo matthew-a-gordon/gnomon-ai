@@ -184,9 +184,8 @@ fn a_gnomon_variable_replaces_the_value_at_its_path() {
 
 #[test]
 fn a_gnomon_variable_that_names_no_key_fails_and_other_variables_are_left_alone() {
-    // `GNOMON_POOL__MAX` is `pool.max`, a key that #62 adds.
-    let error = error_of(dict(), env([("GNOMON_POOL__MAX", "5")]));
-    assert!(error.contains("unknown field `pool`"), "{error}");
+    let error = error_of(dict(), env([("GNOMON_POOL__KEEPALIVE", "5")]));
+    assert!(error.contains("unknown field `keepalive`"), "{error}");
 
     for name in [
         "GNOMON_",
@@ -356,4 +355,65 @@ fn a_listen_address_that_is_not_one_is_refused_without_its_value() {
     let error = error_of(d, env([]));
     assert!(error.contains("server.listen"), "{error}");
     assert!(!error.contains("secret-host-name"), "{error}");
+}
+
+/// The pool's settings (#62, ADR-0016): `pool.max`, `pool.idle_timeout`,
+/// `pool.wait_timeout` and `pool.connect_timeout`, in seconds, each with a
+/// default, from a file, a dict or the overlay.
+#[test]
+fn the_pool_section_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
+    use std::num::NonZeroUsize;
+    use std::time::Duration;
+
+    let pool = Config::from_value(dict(), env([])).unwrap().pool;
+    // No maximum: the binding's 2 or the server's 10 applies.
+    assert_eq!(pool.max, None);
+    assert_eq!(pool.idle_timeout(), Some(Duration::from_secs(300)));
+    assert_eq!(pool.wait_timeout(), Duration::from_secs(30));
+    assert_eq!(pool.connect_timeout(), Duration::from_secs(10));
+
+    let from_file = Config::from_toml(
+        &format!(
+            "{TOML}\n[pool]\nmax = 4\nidle_timeout = 60\nwait_timeout = 5\nconnect_timeout = 3\n"
+        ),
+        env([]),
+    )
+    .unwrap()
+    .pool;
+    let mut d = dict();
+    d["pool"] = json!({"max": 4, "idle_timeout": 60, "wait_timeout": 5, "connect_timeout": 3});
+    assert_eq!(Config::from_value(d, env([])).unwrap().pool, from_file);
+    assert_eq!(from_file.max, NonZeroUsize::new(4));
+    assert_eq!(from_file.idle_timeout(), Some(Duration::from_secs(60)));
+    assert_eq!(from_file.wait_timeout(), Duration::from_secs(5));
+    assert_eq!(from_file.connect_timeout(), Duration::from_secs(3));
+
+    // 0 closes no connection for being idle.
+    let pool = Config::from_value(
+        dict(),
+        env([
+            ("GNOMON_POOL__MAX", "1"),
+            ("GNOMON_POOL__IDLE_TIMEOUT", "0"),
+        ]),
+    )
+    .unwrap()
+    .pool;
+    assert_eq!(pool.max, NonZeroUsize::new(1));
+    assert_eq!(pool.idle_timeout(), None);
+}
+
+#[test]
+fn a_pool_setting_out_of_range_is_refused_and_the_error_says_where() {
+    for (key, value) in [
+        ("max", json!(0)),
+        ("connect_timeout", json!(0)),
+        ("wait_timeout", json!(-1)),
+        ("idle_timeout", json!("soon")),
+        ("keepalive", json!(30)),
+    ] {
+        let mut d = dict();
+        d["pool"] = json!({ key: value });
+        let error = error_of(d, env([]));
+        assert!(error.contains("pool"), "{key}: {error}");
+    }
 }
