@@ -1021,19 +1021,82 @@ async fn the_full_text_branch_looks_up_scored_texts_by_key_best_first_and_stops_
 }
 
 #[tokio::test]
-async fn the_full_text_branch_reads_only_the_token_rows_of_the_query_words() {
+async fn the_full_text_branch_reads_a_commoner_words_token_rows_only_by_key_for_its_best_texts() {
     // `alpha3` has 400 token rows, 200 of Versions and 200 of Summaries,
-    // `beta7` 10 of Versions and `gamma7` 10 of Summaries, among 24,000.
+    // `beta7` 10 of Versions and `gamma7` 10 of Summaries, among 24,000, and
+    // no text holds `alpha3` with either. Max-score (#87) scores the rarer
+    // word from its 10 token rows. Its 10 texts, fewer than the 40 it scores
+    // whole at a limit of 10, are visible, and their lowest score, `beta7`'s
+    // idf of ln 761.05 = 6.635, is above `alpha3`'s bound, ln 19.98 * 2.2 =
+    // 6.588. So the branch looks
+    // up `alpha3` by key in each of those 10 texts, finds it in none, and
+    // reads no other token row.
     let w = World::new().await;
     support::texts::load_plan_texts(&w).await;
     for query in ["alpha3 beta7", "alpha3 gamma7"] {
         for (setting, r, found) in branch_reads(&w, "gnomon.search_token", query).await {
             assert_eq!(found, 10, "with {setting:?}");
-            assert!(
-                r.sequential_scans == 0 && r.index_entries == 410 && r.rows_fetched <= 410,
+            assert_eq!(
+                (r.sequential_scans, r.index_scans, r.index_entries),
+                (0, 11, 10),
                 "with {setting:?}, the branch read gnomon.search_token for {query:?} by {r:?}, \
-                 where the 410 token rows of its two words, read by key, are the plan"
+                 where one lookup of the rarer word's 10 token rows and one lookup by key of \
+                 the commoner word in each of its 10 texts are the plan"
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_full_text_branch_reads_only_the_token_rows_of_the_query_words() {
+    // `alpha3` and `alpha4` have 400 token rows each, among 24,000, and no
+    // text holds both. The best 40 texts of `alpha3`, four times the limit,
+    // score its idf, ln 19.98 = 2.995, below `alpha4`'s bound, 6.588, so
+    // max-score (#87) cannot leave `alpha4`'s rows unread. It looks `alpha4`
+    // up in those 40 texts, and then reads both words' 800 token rows by
+    // key. It reads no row of another word.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    for (setting, r, found) in branch_reads(&w, "gnomon.search_token", "alpha3 alpha4").await {
+        assert_eq!(found, 10, "with {setting:?}");
+        assert_eq!(
+            (r.sequential_scans, r.index_scans, r.index_entries),
+            (0, 43, 1_200),
+            "with {setting:?}, the branch read gnomon.search_token by {r:?}, where `alpha3`'s \
+             400 token rows, 40 lookups by key of `alpha4`, and then the 800 rows of both are \
+             the plan"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_query_of_two_words_reads_search_texts_and_sources_only_by_key() {
+    // For `alpha3 beta7`, max-score (#87) looks up the 10 texts of `beta7`,
+    // fewer than the 40 it scores whole, and they are the result, so the
+    // texts are read once each. For `alpha3 alpha4` it looks up the best 40
+    // texts of `alpha3`, cannot prune, scores both words from their token
+    // rows, and then looks up the best texts until 10 are visible: 50
+    // lookups in all. Either way, the source of each result is read by key.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    for (query, lookups) in [("alpha3 beta7", 10), ("alpha3 alpha4", 50)] {
+        for (setting, r, found) in branch_reads(&w, "gnomon.search_text", query).await {
+            assert_eq!(found, 10, "with {setting:?}");
+            assert_eq!(
+                (r.sequential_scans, r.index_scans, r.rows_fetched),
+                (0, lookups, lookups),
+                "with {setting:?}, the branch read gnomon.search_text for {query:?} by {r:?}, \
+                 where {lookups} lookups by key of one row each are the plan"
+            );
+        }
+        for table in ["gnomon.version", "gnomon.summary"] {
+            for (setting, r, _) in branch_reads(&w, table, query).await {
+                assert!(
+                    r.sequential_scans == 0 && r.index_entries <= 10 && r.rows_fetched <= 10,
+                    "with {setting:?}, the branch read {table} for {query:?} by {r:?}, where at \
+                     most 10 lookups by key of one row each are the plan"
+                );
+            }
         }
     }
 }
@@ -1138,4 +1201,298 @@ async fn the_full_text_branch_reads_only_the_counts_of_the_query_words() {
              the counts of the two query words, read by key, are the plan"
         );
     }
+}
+
+// ---- max-score and the cutoff (#87) ----
+//
+// The branch is compared with unpruned BM25, `support::bm25`, kept for tests
+// only. The calls go straight to the branch's SQL function, at limits of 10,
+// as the performance suite's branch-alone calls ask, and 100, the least
+// `gnomon.search` asks the branch for.
+
+/// A raw transaction as an end user of the Tenant who sees `scopes`.
+async fn seeing_raw<'c>(
+    w: &World,
+    client: &'c mut Client,
+    scopes: &[&str],
+) -> tokio_postgres::Transaction<'c> {
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute("set local role authenticated")
+        .await
+        .unwrap();
+    let claims = json!({
+        "role": "authenticated",
+        "app_metadata": { "tenant_id": w.tenant.0.to_string(), "scopes": scopes }
+    });
+    tx.query_typed(
+        "select set_config('request.jwt.claims', $1, true)",
+        &[(&claims.to_string(), Type::TEXT)],
+    )
+    .await
+    .unwrap();
+    tx
+}
+
+/// A word of a vocabulary of 300, drawn with weight 1/rank: `v1`, the
+/// commonest, is in about three texts of four of 8 words, and most words
+/// are in a few texts.
+fn zipf_word(rng: &mut support::vectors::Rng) -> String {
+    const WORDS: usize = 300;
+    let total: f64 = (1..=WORDS).map(|r| 1.0 / r as f64).sum();
+    let mut u = rng.uniform() * total;
+    for r in 1..=WORDS {
+        u -= 1.0 / r as f64;
+        if u <= 0.0 {
+            return format!("v{r}");
+        }
+    }
+    format!("v{WORDS}")
+}
+
+/// `n` distinct words of that vocabulary.
+fn zipf_text(rng: &mut support::vectors::Rng, n: usize) -> String {
+    let mut words: Vec<String> = vec![];
+    while words.len() < n {
+        let w = zipf_word(rng);
+        if !words.contains(&w) {
+            words.push(w);
+        }
+    }
+    words.join(" ")
+}
+
+/// The known-at instant of the past reads below: every third Version and
+/// Summary is recorded only after it.
+fn before_some() -> jiff::Timestamp {
+    at(2024, 6, 1)
+}
+
+#[tokio::test]
+async fn the_branch_matches_unpruned_bm25_in_ids_scores_and_order() {
+    // 3,000 Nodes whose names hold 4 to 12 words of the vocabulary above,
+    // and a Summary of every third Node, of 6 to 20. Every third Version and
+    // Summary is recorded in 2025, so a read known at 2024-06-01 cannot see
+    // it, and some of the best texts of a word are not visible then. The
+    // queries mix rare words (`v150` to `v300`), mid words (`v20` to `v60`)
+    // and common ones (`v1` to `v8`), as the performance suite's classes do.
+    let w = World::new().await;
+    let mut rng = support::vectors::Rng::new(87);
+    let names: Vec<String> = (0..3_000)
+        .map(|_| {
+            let n = 4 + rng.below(9);
+            zipf_text(&mut rng, n)
+        })
+        .collect();
+    let summaries: Vec<Option<String>> = (0..3_000)
+        .map(|i| {
+            let n = 6 + rng.below(15);
+            (i % 3 == 0).then(|| zipf_text(&mut rng, n))
+        })
+        .collect();
+    let loaded = support::texts::load(&w.db, w.tenant, SCOPE, &names, &summaries).await;
+    let admin = w.db.admin().await;
+    support::bm25::install(&admin).await;
+    let late: Vec<uuid::Uuid> = loaded.iter().step_by(3).map(|l| l.version).collect();
+    admin
+        .batch_execute("set session_replication_role = replica")
+        .await
+        .unwrap();
+    for table in ["gnomon.version", "gnomon.search_text"] {
+        admin
+            .execute_typed(
+                &format!("update {table} set recorded_from = '2025-01-01' where id = any($1)"),
+                &[(&late, Type::UUID_ARRAY)],
+            )
+            .await
+            .unwrap();
+    }
+    admin
+        .batch_execute(
+            "update gnomon.summary set recorded_from = '2025-01-01'
+             where id in (select id from gnomon.summary order by id limit 334);
+             update gnomon.search_text t set recorded_from = s.recorded_from
+             from gnomon.summary s
+             where t.summary_id = s.id and s.recorded_from = '2025-01-01';
+             set session_replication_role = origin",
+        )
+        .await
+        .unwrap();
+
+    let word = |rng: &mut support::vectors::Rng, from: usize, to: usize| {
+        format!("v{}", from + rng.below(to - from + 1))
+    };
+    let mut queries = vec![];
+    for _ in 0..12 {
+        let r = &mut rng;
+        let (rare, mid) = (word(r, 150, 300), word(r, 20, 60));
+        let (c1, c2, c3) = (word(r, 1, 8), word(r, 1, 8), word(r, 1, 8));
+        queries.extend([
+            format!("{rare} {c1} {c2}"),
+            format!("{mid} {c1}"),
+            format!("{c1} {mid} {c2} {c3} {rare}"),
+            format!("{c1} {c2} {c3}"),
+            format!("{mid} {} {c1}", word(r, 20, 60)),
+            format!("{mid} {}", word(r, 9, 19)),
+        ]);
+    }
+
+    let mut client = w.db.login().await;
+    let tx = w.raw(&mut client).await;
+    let mut compared = 0;
+    for query in &queries {
+        for limit in [10, 100] {
+            for known_at in [None, Some(before_some())] {
+                let valid_at = at(2024, 6, 1);
+                let got = support::bm25::ranked(
+                    &tx,
+                    support::bm25::BRANCH,
+                    w.tenant,
+                    query,
+                    valid_at,
+                    known_at,
+                    limit,
+                )
+                .await;
+                let expected = support::bm25::ranked(
+                    &tx,
+                    support::bm25::UNPRUNED,
+                    w.tenant,
+                    query,
+                    valid_at,
+                    known_at,
+                    limit,
+                )
+                .await;
+                assert!(!expected.is_empty(), "{query:?} finds nothing");
+                assert_eq!(
+                    got, expected,
+                    "{query:?} at a limit of {limit}, known at {known_at:?}: the branch's IDs, \
+                     scores and order are unpruned BM25's"
+                );
+                compared += 1;
+            }
+        }
+    }
+    assert_eq!(compared, 288);
+}
+
+/// Loads the cutoff tests' texts. In `w`'s Scope: 5 Nodes named `r c a<i>`
+/// and 35 named `c a<i>`. In `billing`, which the Scope's worker cannot
+/// read: 20,500 Nodes, the first 15,000 named `c e b<i>` and the others
+/// `c b<i>`. So `c` has 20,540 token rows for a caller who sees both Scopes,
+/// more than the branch reads before the cutoff (M), and 40 for one who sees
+/// only the first.
+async fn load_cutoff_texts(w: &World) {
+    let names: Vec<String> = (0..40)
+        .map(|i| {
+            if i < 5 {
+                format!("r c a{i}")
+            } else {
+                format!("c a{i}")
+            }
+        })
+        .collect();
+    let none = vec![None; names.len()];
+    support::texts::load(&w.db, w.tenant, SCOPE, &names, &none).await;
+    let names: Vec<String> = (0..20_500)
+        .map(|i| {
+            if i < 15_000 {
+                format!("c e b{i}")
+            } else {
+                format!("c b{i}")
+            }
+        })
+        .collect();
+    let none = vec![None; names.len()];
+    support::texts::load(&w.db, w.tenant, "billing", &names, &none).await;
+    support::bm25::install(&w.db.admin().await).await;
+}
+
+/// The IDs of ranked texts.
+fn ids(ranked: &[support::bm25::Ranked]) -> Vec<uuid::Uuid> {
+    ranked.iter().map(|r| r.id).collect()
+}
+
+#[tokio::test]
+async fn the_cutoff_leaves_out_a_word_in_more_than_x_of_the_texts_and_counts_only_the_callers_scopes()
+ {
+    let w = World::new().await;
+    load_cutoff_texts(&w).await;
+    let mut client = w.db.login().await;
+    let valid_at = at(2024, 6, 1);
+    let ranked = async |tx: &tokio_postgres::Transaction<'_>, function, query| {
+        support::bm25::ranked(tx, function, w.tenant, query, valid_at, None, 10).await
+    };
+    use support::bm25::{BRANCH, UNPRUNED};
+
+    // A caller who sees only the first Scope: `r` is in 5 texts, fewer than
+    // the limit, so max-score has no threshold, and both words' 45 token
+    // rows are read. That is unpruned BM25, whatever `billing` holds.
+    let tx = seeing_raw(&w, &mut client, &[SCOPE]).await;
+    let got = ranked(&tx, BRANCH, "r c").await;
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, ranked(&tx, UNPRUNED, "r c").await);
+    tx.rollback().await.unwrap();
+
+    // A caller who sees both: reading `c` too would take 20,545 token rows,
+    // more than M, and `c` is in all 20,540 texts, more than X (10%). So it
+    // is left out, and `r` alone is scored.
+    let tx = seeing_raw(&w, &mut client, &[SCOPE, "billing"]).await;
+    let got = ranked(&tx, BRANCH, "r c").await;
+    assert_eq!(got.len(), 5, "only the texts that hold `r`: {got:?}");
+    assert_eq!(got, ranked(&tx, UNPRUNED, "r").await);
+    let unpruned = ranked(&tx, UNPRUNED, "r c").await;
+    assert_eq!(
+        support::bm25::recall(&ids(&got), &ids(&unpruned)),
+        0.5,
+        "the 5 texts of `r` lead unpruned BM25's 10 too"
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_cutoff_keeps_the_rarest_word_when_every_word_is_in_more_than_x_of_the_texts() {
+    // For a caller who sees both Scopes, `e` is in 15,000 of the 20,540
+    // texts and `c` in all of them. Reading `e`'s 15,000 token rows alone
+    // is more than M, 12,000. Both words are in more than X of the texts,
+    // so the rarer, `e`, is kept, and scored whole as a query of one word.
+    let w = World::new().await;
+    load_cutoff_texts(&w).await;
+    let mut client = w.db.login().await;
+    let tx = seeing_raw(&w, &mut client, &[SCOPE, "billing"]).await;
+    let valid_at = at(2024, 6, 1);
+    let got = support::bm25::ranked(
+        &tx,
+        support::bm25::BRANCH,
+        w.tenant,
+        "c e",
+        valid_at,
+        None,
+        10,
+    )
+    .await;
+    let rarest = support::bm25::ranked(
+        &tx,
+        support::bm25::UNPRUNED,
+        w.tenant,
+        "e",
+        valid_at,
+        None,
+        10,
+    )
+    .await;
+    let both = support::bm25::ranked(
+        &tx,
+        support::bm25::UNPRUNED,
+        w.tenant,
+        "c e",
+        valid_at,
+        None,
+        10,
+    )
+    .await;
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, rarest, "the branch scores `e` alone");
+    assert_ne!(got, both, "`c` adds to the scores of unpruned BM25");
+    tx.rollback().await.unwrap();
 }

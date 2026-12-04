@@ -433,6 +433,13 @@ impl Written {
         }
         write_record(&self.path, &self.record);
     }
+
+    /// Writes the record again with `value` under `key`. Like the plans,
+    /// what is added here is measured after the timed calls.
+    pub fn add(&mut self, key: &str, value: Value) {
+        self.record[key] = value;
+        write_record(&self.path, &self.record);
+    }
 }
 
 /// The commit the suite ran at, with `-dirty` when the tree has changes, so
@@ -511,12 +518,33 @@ impl Branches {
         .await
     }
 
-    async fn call(
-        &self,
-        sql: &str,
-        query: (&(dyn tokio_postgres::types::ToSql + Sync), Type),
-        limit: i32,
-    ) -> i64 {
+    /// The IDs `function`, the full-text branch or the unpruned BM25 of
+    /// `super::bm25`, returns for `text`, best first.
+    pub async fn full_text_ids(&self, function: &str, text: &str, limit: i32) -> Vec<uuid::Uuid> {
+        self.begin().await;
+        let ids = self
+            .client
+            .query_typed(
+                &format!("select id from {function}($1, $2, $3, null, $4)"),
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&text, Type::TEXT),
+                    (&Timestamptz(valid_at()), Type::TIMESTAMPTZ),
+                    (&limit, Type::INT4),
+                ],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        self.client.batch_execute("commit").await.unwrap();
+        ids
+    }
+
+    /// Opens a transaction as the Store does, with the caller role and the
+    /// claims of the data set's worker.
+    async fn begin(&self) {
         let claims = json!({ "role": "gnomon_worker",
             "app_metadata": { "tenant_id": self.tenant.0.to_string(), "scopes": [SCOPE] } })
         .to_string();
@@ -531,6 +559,15 @@ impl Branches {
             )
             .await
             .unwrap();
+    }
+
+    async fn call(
+        &self,
+        sql: &str,
+        query: (&(dyn tokio_postgres::types::ToSql + Sync), Type),
+        limit: i32,
+    ) -> i64 {
+        self.begin().await;
         let found = self
             .client
             .query_typed(
@@ -682,6 +719,11 @@ impl Dataset {
     /// The caller the cases search as: a worker of the data set's Scope.
     pub fn worker<'s>(&self, store: &'s gnomon::Store) -> gnomon::Caller<'s> {
         store.as_worker(self.tenant(), gnomon::Scope::new(SCOPE), None)
+    }
+
+    /// Creates unpruned BM25 (`super::bm25`) in the data set's database.
+    pub async fn install_unpruned_bm25(&self) {
+        super::bm25::install(&Server::get().await.admin(&self.db).await).await;
     }
 
     /// A connection that calls one branch of Search alone, as the worker.

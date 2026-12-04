@@ -251,15 +251,23 @@ impl QueryClass {
     }
 }
 
-/// The query classes whose Search budget is asserted at each size: those
-/// that met it once the full-text branch read by key (#122): a rare word
-/// then took 59 to 60 ms at p95 at 50,000 visible rows and 182 to 186 ms at
-/// 200,000 on the two images. None did when the cases were added (#85): a
-/// rare word then took 150 ms at 50,000 on pgvector and 487 ms at 200,000 on
-/// supabase. Common words and questions are recorded only, and #87 tracks
-/// their cost.
-const WORD_BUDGETED_50K: &[QueryClass] = &[QueryClass::Rare, QueryClass::Mid];
-const WORD_BUDGETED_200K: &[QueryClass] = &[QueryClass::Rare, QueryClass::Mid];
+/// The query classes whose Search budget is asserted at each size. A rare
+/// and a mid word met it once the full-text branch read by key (#122): a
+/// rare word then took 59 to 60 ms at p95 at 50,000 visible rows and 182 to
+/// 186 ms at 200,000 on the two images. None did when the cases were added
+/// (#85): a rare word then took 150 ms at 50,000 on pgvector and 487 ms at
+/// 200,000 on supabase. A natural-language question is asserted since the
+/// branch bounds its work on common words (#87). A query of one common word
+/// is recorded only (ADR-0010): there is no rarer word to prune against, and
+/// the cutoff keeps that word.
+const WORD_BUDGETED_50K: &[QueryClass] = &[QueryClass::Rare, QueryClass::Mid, QueryClass::Question];
+const WORD_BUDGETED_200K: &[QueryClass] =
+    &[QueryClass::Rare, QueryClass::Mid, QueryClass::Question];
+
+/// The floor of the mean recall@10 of the full-text branch alone against
+/// unpruned BM25, over a class's distinct queries at a limit of 10, for when
+/// the cutoff leaves a word out (ADR-0010, #87). One query may fall below it.
+const MEAN_RECALL_AT_10_FLOOR: f64 = 0.9;
 
 /// The seed of the queries, the query vectors and the long texts, so every
 /// run times the same ones.
@@ -334,6 +342,7 @@ async fn word_frequency_case(
     let mut mentioned = vec![];
     let mut classes = vec![];
     let mut failures = vec![];
+    let mut class_queries = vec![];
     for class in QueryClass::ALL {
         // The same queries and vectors in every run.
         let mut rng = Rng::new(WORD_SEED);
@@ -396,6 +405,10 @@ async fn word_frequency_case(
             "budget_asserted": asserted,
         }));
         searched.push((class.name(), queries[0].clone()));
+        class_queries.push((
+            class,
+            queries.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(),
+        ));
     }
 
     // Resolution's full-text half: a mention of one word, with no embedding.
@@ -445,6 +458,51 @@ async fn word_frequency_case(
         "search": classes,
         "resolution_full_text": resolution,
     }));
+    // Recall@10 of the full-text branch alone against unpruned BM25, over
+    // each class's distinct queries, after the timed calls (#87). Max-score
+    // gives BM25's top 10, so a query whose top 10 differs is one the
+    // cutoff changed.
+    data.install_unpruned_bm25().await;
+    let mut recall = vec![];
+    for (class, queries) in &class_queries {
+        let distinct: std::collections::BTreeSet<&String> = queries.iter().collect();
+        let (mut sum, mut least, mut same) = (0.0, 1.0_f64, 0);
+        for text in &distinct {
+            let got = branches
+                .full_text_ids(support::bm25::BRANCH, text, 10)
+                .await;
+            let unpruned = branches
+                .full_text_ids(support::bm25::UNPRUNED, text, 10)
+                .await;
+            let r = support::bm25::recall(&got, &unpruned);
+            sum += r;
+            least = least.min(r);
+            same += usize::from(got == unpruned);
+        }
+        let mean = sum / distinct.len() as f64;
+        println!(
+            "{case}: {}: full-text branch alone, recall@10 against unpruned BM25 {mean:.3} on \
+             average and {least:.3} at least, over {} distinct queries, {same} of them with \
+             the same top 10",
+            class.name(),
+            distinct.len()
+        );
+        if mean < MEAN_RECALL_AT_10_FLOOR {
+            failures.push(format!(
+                "the full-text branch's recall@10 for a {} is {mean:.3}, below {MEAN_RECALL_AT_10_FLOOR}",
+                class.name()
+            ));
+        }
+        recall.push(json!({
+            "class": class.name(),
+            "distinct_queries": distinct.len(),
+            "same_top_10": same,
+            "recall_at_10_mean": mean,
+            "recall_at_10_least": least,
+        }));
+    }
+    written.add("full_text_recall_at_10", json!(recall));
+
     // The plans of one call of each class, after the last timed call.
     for (class, (text, q)) in &searched {
         let request = SearchRequest::text(text, current).with_embedding(q);

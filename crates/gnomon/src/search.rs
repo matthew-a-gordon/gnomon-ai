@@ -14,6 +14,16 @@
 //! Version's Sentence once the Pipeline has stored one (ADR-0013). A
 //! Summary's or a Community's is its own text.
 //!
+//! The full-text branch bounds the work it spends on common words (#87). It
+//! scores the rarest query words first, and skips the texts that hold only
+//! commoner words when they cannot reach the results, which leaves BM25's
+//! ranking unchanged. When a query would still read too many rows, each word
+//! in more than a tenth of the texts the caller may read is left out of
+//! scoring, or every word but the rarest when all of them are. So a common
+//! word may be left out of scoring and change the ranking, and a result does
+//! not say when that happened. A query of one word is always scored.
+//! `0004_search.sql` gives the limits and ADR-0010 their measurements.
+//!
 //! The vector branch finds the rows whose stored embeddings are nearest a
 //! query embedding, by cosine distance at full precision. The Pipeline stores
 //! each embedding after the write commits, with
@@ -83,7 +93,8 @@ impl Default for SearchWeights {
 /// valid-at and a known-at instant.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchRequest<'a> {
-    /// Searched by full text. Empty text matches nothing.
+    /// Searched by full text. Empty text matches nothing. A common word may
+    /// be left out of scoring (see [`Caller::search`](crate::Caller::search)).
     pub text: &'a str,
     /// Searched by vector. `None` runs no vector branch.
     pub embedding: Option<&'a [f32]>,
