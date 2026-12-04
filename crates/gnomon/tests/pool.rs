@@ -260,6 +260,99 @@ async fn a_call_that_finds_no_free_connection_fails_unavailable_after_the_wait_t
 }
 
 #[tokio::test]
+async fn nothing_runs_between_calls_and_an_idle_connection_is_replaced_when_a_call_takes_it() {
+    let db = TestDb::migrated().await;
+    let (proxy, log) = wire::record(db.direct_server_addr().await).await;
+    let options = support::connect_options()
+        .max_connections(2)
+        .idle_timeout(Some(Duration::from_millis(200)));
+    let store = Store::connect(&db.direct_login_url_through(proxy), &options)
+        .await
+        .unwrap();
+    let t = tenant();
+    let alice = store.as_user(user(t, &["support"]));
+    let first = alice
+        .record_episode(&episode(t, "Before the pause."))
+        .await
+        .unwrap();
+    let seen = log.len();
+    assert_eq!(log.connections(), 1);
+
+    // Well past the idle timeout, no keepalive, health check or reaper has
+    // sent anything or opened or closed a connection.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(log.len(), seen, "{:#?}", &log.sent()[seen..]);
+    assert_eq!(log.connections(), 1);
+
+    // The next call finds its connection idle too long, and opens another.
+    assert!(alice.read_episode(t, first).await.unwrap().is_some());
+    let connections = log.by_connection();
+    assert_eq!(connections.len(), 2, "{connections:#?}");
+    assert!(
+        connections[1].contains(&Sent::Query(
+            "begin isolation level read committed; set local role authenticated".into()
+        )),
+        "the call ran on the new connection: {:#?}",
+        connections[1]
+    );
+}
+
+/// A server that accepts a connection and never answers: not the TLS
+/// request, not the login. It holds each socket until the test ends.
+async fn silent_server() -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn opening_a_connection_that_never_answers_fails_connect_after_the_connect_timeout() {
+    let addr = silent_server().await;
+    let url = format!("postgres://nobody@{addr}/none");
+    // Without TLS the login goes unanswered, and with TLS the handshake
+    // does. Either way the connect timeout ends the call, well before the
+    // longer wait timeout would.
+    for tls in [gnomon::Tls::plaintext(), gnomon::Tls::platform_roots()] {
+        let options = gnomon::ConnectOptions::default()
+            .tls(tls.clone())
+            .connect_timeout(Duration::from_millis(300))
+            .wait_timeout(Duration::from_secs(30));
+        let store = Store::connect(&url, &options).await.unwrap();
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(Duration::from_secs(10), store.check())
+            .await
+            .expect("the connect timeout ends the call");
+        let elapsed = started.elapsed();
+        match result {
+            Err(
+                e @ Error::Unavailable {
+                    reason: UnavailableReason::Connect,
+                    ..
+                },
+            ) => {
+                assert!(!e.can_run_again(), "{tls:?}: {}", support::chain(&e));
+                assert!(
+                    support::chain(&e).contains("creating"),
+                    "{tls:?}: the creation timeout is the cause: {}",
+                    support::chain(&e)
+                );
+            }
+            other => panic!("{tls:?}: expected Connect, got {other:?}"),
+        }
+        assert!(
+            elapsed >= Duration::from_millis(300) && elapsed < Duration::from_secs(5),
+            "{tls:?}: took {elapsed:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_transaction_saves_nothing_until_it_commits_and_commit_fails_after_a_failed_call() {
     let db = TestDb::migrated().await;
     let store = Store::connect(&db.login_url(), &support::connect_options())

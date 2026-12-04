@@ -4,11 +4,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use gnomon::Store;
 use gnomon::api::ApiError;
 use gnomon::auth::{Verified, Verifier};
 use gnomon::config::{Config, ConfigError, McpConfig, ServerConfig, WorkerConfig};
 use gnomon::pipeline::{Ontology, Pipeline};
-use gnomon::{ConnectOptions, Store};
 
 use crate::cap::CallCap;
 use crate::health::{DatabaseState, Readiness};
@@ -38,14 +38,23 @@ pub enum StartError {
     NoDatabase,
     #[error("the database settings are not valid: {0}")]
     Database(#[from] gnomon::Error),
-    /// The database answered with a schema this build does not accept.
-    #[error("the database's schema is not one this build accepts: {0}")]
-    Schema(#[source] gnomon::Error),
+    /// The startup check (`Store::check`) failed: the database could not be
+    /// reached, or its schema is not the one this build expects.
+    #[error("the startup check of the database failed: {0}")]
+    Check(gnomon::Error),
     #[error("the server cannot listen on {address}: {source}")]
     Listen {
         address: std::net::SocketAddr,
         source: std::io::Error,
     },
+    #[error("no token: set {}", gnomon::config::MCP_TOKEN_VARIABLE)]
+    NoToken,
+    /// `gnomon mcp` refused the token in the environment. The text names the
+    /// reason and no part of the token.
+    #[error("the token in {variable} is refused: {0}", variable = gnomon::config::MCP_TOKEN_VARIABLE)]
+    Token(gnomon::auth::AuthError),
+    #[error("MCP over standard input and output stopped: {0}")]
+    Stdio(String),
 }
 
 impl App {
@@ -85,41 +94,17 @@ impl App {
         if !self.verifier.is_loaded() {
             self.verifier.warm().await;
         }
-        let database = match tokio::time::timeout(READY_CHECK_TIMEOUT, self.store.check()).await {
+        // The check `gnomon serve` runs at start, bounded so a probe answers.
+        let database = match tokio::time::timeout(READY_CHECK_TIMEOUT, self.check()).await {
             Ok(Ok(())) => DatabaseState::Ok,
-            Ok(Err(gnomon::Error::SchemaVersion { .. })) => DatabaseState::SchemaVersion,
-            Ok(Err(gnomon::Error::InvalidEmbeddingDimension(_))) => DatabaseState::SchemaVersion,
+            Ok(Err(StartError::Check(
+                gnomon::Error::SchemaVersion { .. } | gnomon::Error::InvalidEmbeddingDimension(_),
+            ))) => DatabaseState::SchemaVersion,
             Ok(Err(_)) | Err(_) => DatabaseState::Unavailable,
         };
         Readiness {
             database,
             keys_loaded: self.verifier.is_loaded(),
-        }
-    }
-
-    /// Checks the database at start. It fails only when the database
-    /// answers with a schema this build does not accept (#49, story 50). A
-    /// database that does not answer is logged and left to readiness, so a
-    /// server can start before its database.
-    pub async fn check_schema(&self) -> Result<(), gnomon::Error> {
-        match tokio::time::timeout(READY_CHECK_TIMEOUT, self.store.check()).await {
-            Ok(Err(e @ gnomon::Error::SchemaVersion { .. }))
-            | Ok(Err(e @ gnomon::Error::InvalidEmbeddingDimension(_))) => Err(e),
-            Ok(Err(e)) => {
-                tracing::warn!(
-                    code = gnomon::api::ApiError::Store(e).code().as_str(),
-                    "the database did not answer at start; /readyz reports not ready until it does"
-                );
-                Ok(())
-            }
-            Err(_) => {
-                tracing::warn!(
-                    "the database did not answer within {READY_CHECK_TIMEOUT:?} at start; \
-                     /readyz reports not ready until it does"
-                );
-                Ok(())
-            }
-            Ok(Ok(())) => Ok(()),
         }
     }
 
@@ -151,6 +136,13 @@ impl App {
         }
     }
 
+    /// Connects and checks the database's schema version and embedding
+    /// dimension (`Store::check`). `gnomon serve` calls it before it
+    /// listens, so a database it cannot use stops it at start.
+    pub async fn check(&self) -> Result<(), StartError> {
+        self.store.check().await.map_err(StartError::Check)
+    }
+
     /// The verifier of every request's token.
     pub fn verifier(&self) -> &Verifier {
         &self.verifier
@@ -164,7 +156,10 @@ impl App {
         database_url: &str,
         env: impl Fn(&str) -> Option<String> + Copy,
     ) -> Result<App, StartError> {
-        let options = ConnectOptions::default().tls(config.server.database_tls.tls());
+        let options = config
+            .pool
+            .server_options()
+            .tls(config.server.database_tls.tls());
         let store = Store::connect(database_url, &options).await?;
         let verifier = Verifier::with_env(&config.issuers, env)?;
         let server = &config.server;
@@ -176,8 +171,7 @@ impl App {
     }
 }
 
-/// How long a readiness probe, or the check at start, waits for the
-/// database.
+/// How long a readiness probe waits for the database.
 const READY_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The Pipeline `config` describes: its models, and the embedder and

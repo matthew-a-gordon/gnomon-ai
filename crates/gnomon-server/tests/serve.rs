@@ -151,13 +151,17 @@ async fn gnomon_serve_answers_the_http_api_as_the_verified_caller() {
 
 #[tokio::test]
 async fn the_flags_turn_the_http_api_off() {
-    // Starting opens no connection, so this database need not exist.
-    let url = "postgres://nobody@127.0.0.1:1/none";
+    let db = TestDb::migrated().await;
     let issuer = TestIssuer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("gnomon.toml");
     std::fs::write(&file, config(&issuer)).unwrap();
-    let (_child, base) = start(&file, url, &["--no-api", "--no-mcp", "--no-worker"]).await;
+    let (_child, base) = start(
+        &file,
+        &db.login_url(),
+        &["--no-api", "--no-mcp", "--no-worker"],
+    )
+    .await;
     let token = issuer.token("valid", &support::tenant().to_string(), &[]);
     let (status, problem) = post(&base, "get_as_of", &token, &json!({})).await;
     assert_eq!(status, 404, "{problem}");
@@ -371,7 +375,8 @@ async fn with_the_otlp_feature_it_exports_the_spans_of_a_request() {
         config(&issuer)
     );
     std::fs::write(&file, with_otlp).unwrap();
-    let (mut child, base) = start(&file, "postgres://nobody@127.0.0.1:1/none", &[]).await;
+    let db = TestDb::migrated().await;
+    let (mut child, base) = start(&file, &db.login_url(), &[]).await;
     let token = issuer.token("expired", &support::tenant().to_string(), &[]);
     let (status, _) = post(&base, "get_as_of", &token, &json!({})).await;
     assert_eq!(status, 401);
@@ -414,4 +419,32 @@ fn without_a_database_url_it_refuses_to_start_and_says_why() {
     assert!(!out.status.success());
     let error = String::from_utf8(out.stderr).unwrap();
     assert!(error.contains("GNOMON_DATABASE_URL"), "{error}");
+}
+
+/// The server checks the database at startup (`Store::check`, #62), so a
+/// database it cannot reach stops it before it listens, with a reason.
+#[tokio::test]
+async fn it_refuses_to_start_when_the_database_cannot_be_reached() {
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    std::fs::write(&file, config(&issuer)).unwrap();
+    let out = tokio::time::timeout(
+        Duration::from_secs(30),
+        Command::new(BINARY)
+            .arg("serve")
+            .arg("--config")
+            .arg(&file)
+            .env("GNOMON_DATABASE_URL", "postgres://nobody@127.0.0.1:1/none")
+            .env("NO_COLOR", "1")
+            .output(),
+    )
+    .await
+    .expect("it stops within 30 s")
+    .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(!error.contains("listening on"), "{error}");
+    assert!(error.contains("database"), "{error}");
+    assert!(error.contains("could not be opened"), "{error}");
 }

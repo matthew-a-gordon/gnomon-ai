@@ -108,7 +108,11 @@ async fn drain(
     }
     let mut routes = router(app.clone(), components).merge(crate::health::router(app.clone()));
     if components.mcp {
-        routes = routes.merge(crate::mcp::router(app, listener.local_addr()?));
+        routes = routes.merge(crate::mcp::router(
+            app,
+            listener.local_addr()?,
+            components.worker,
+        ));
     }
     let draining = stop.clone();
     let served = axum::serve(listener, routes)

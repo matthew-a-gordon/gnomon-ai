@@ -363,6 +363,7 @@ async fn a_stage_running_past_the_grace_period_is_abandoned_to_its_lease() {
     let worker = WorkerConfig {
         tenant: None,
         scopes: vec!["support".into()],
+        ..WorkerConfig::default()
     };
     let configure = |app: gnomon_server::App| {
         app.with_worker(worker)

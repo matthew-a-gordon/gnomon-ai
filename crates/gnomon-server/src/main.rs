@@ -2,9 +2,14 @@
 //!
 //! ```text
 //! gnomon serve [--config <file>] [--no-api] [--no-mcp] [--no-worker]
+//! gnomon mcp [--config <file>]
 //! gnomon token mint-worker [--config <file>] --tenant <uuid> --scope <scope>
 //!     [--issuer <iss>] [--expires-in <seconds>]
 //! ```
+//!
+//! `gnomon mcp` serves MCP over standard input and output, for a client on
+//! the same machine, as the caller whose JWT is in `GNOMON_MCP_TOKEN`
+//! (ADR-0019). It runs no worker and listens on no port.
 //!
 //! The configuration is a TOML file with `GNOMON_*` variables laid over it,
 //! or the variables alone when no file is named (`gnomon::config`). The
@@ -26,9 +31,11 @@ use clap::{Parser, Subcommand};
 use gnomon::auth::{
     DEFAULT_WORKER_TOKEN_SECONDS, IssuerConfig, WorkerSigningKey, mint_worker_token,
 };
-use gnomon::config::{Config, DATABASE_URL_VARIABLE, WORKER_SIGNING_KEY_VARIABLE, process_env};
+use gnomon::config::{
+    Config, DATABASE_URL_VARIABLE, MCP_TOKEN_VARIABLE, WORKER_SIGNING_KEY_VARIABLE, process_env,
+};
 use gnomon::{Scope, TenantId};
-use gnomon_server::{App, Components, StartError, serve, telemetry};
+use gnomon_server::{App, Components, StartError, serve, serve_stdio, telemetry};
 
 #[derive(Parser)]
 #[command(
@@ -45,6 +52,9 @@ struct Cli {
 enum Command {
     /// Runs the HTTP API, MCP and the queue worker in one process.
     Serve(ServeArgs),
+    /// Serves MCP over standard input and output, as the caller whose JWT is
+    /// in GNOMON_MCP_TOKEN.
+    Mcp(McpArgs),
     /// Makes tokens.
     #[command(subcommand)]
     Token(TokenCommand),
@@ -79,6 +89,13 @@ struct MintWorkerArgs {
 }
 
 #[derive(clap::Args)]
+struct McpArgs {
+    /// The configuration file, in TOML.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
 struct ServeArgs {
     /// The configuration file, in TOML.
     #[arg(long, value_name = "FILE")]
@@ -105,6 +122,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result: Result<(), Box<dyn Error>> = match cli.command {
         Command::Serve(args) => serve_command(args),
+        Command::Mcp(args) => mcp_command(args),
         Command::Token(TokenCommand::MintWorker(args)) => match telemetry::init(None) {
             Ok(_) => mint_worker(args),
             Err(e) => Err(e.into()),
@@ -172,27 +190,53 @@ fn worker_issuer<'a>(
     }
 }
 
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("the runtime cannot start: {e}"))
+}
+
 /// Reads the configuration, sets up logs and traces, and serves until
 /// SIGTERM. The traces left are exported after the runtime has stopped.
 fn serve_command(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     let config = load_config(args.config.as_deref())?;
     let telemetry = telemetry::init(config.server.otlp.as_ref())?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("the runtime cannot start: {e}"))?;
+    let runtime = runtime()?;
     let served = runtime.block_on(run_serve(args, config));
     drop(runtime);
     telemetry.shutdown();
     Ok(served?)
 }
 
-async fn run_serve(args: ServeArgs, config: Config) -> Result<(), StartError> {
+/// `gnomon mcp`, with the log on standard error and no export.
+fn mcp_command(args: McpArgs) -> Result<(), Box<dyn Error>> {
+    let config = load_config(args.config.as_deref())?;
+    telemetry::init(None)?;
+    Ok(runtime()?.block_on(run_mcp(config))?)
+}
+
+/// The state `config` describes.
+async fn load(config: &Config) -> Result<Arc<App>, StartError> {
     let url = std::env::var(DATABASE_URL_VARIABLE).map_err(|_| StartError::NoDatabase)?;
-    let app = Arc::new(App::from_config(&config, &url, |name| std::env::var(name).ok()).await?);
-    // A database that answers with a schema this build does not accept
-    // stops the start (#49, story 50).
-    app.check_schema().await.map_err(StartError::Schema)?;
+    Ok(Arc::new(
+        App::from_config(config, &url, |name| std::env::var(name).ok()).await?,
+    ))
+}
+
+/// `gnomon mcp`: the token comes from the environment, as the MCP
+/// specification has a stdio server take its credentials.
+async fn run_mcp(config: Config) -> Result<(), StartError> {
+    let token = std::env::var(MCP_TOKEN_VARIABLE).map_err(|_| StartError::NoToken)?;
+    let app = load(&config).await?;
+    serve_stdio(app, token).await
+}
+
+async fn run_serve(args: ServeArgs, config: Config) -> Result<(), StartError> {
+    let app = load(&config).await?;
+    // A database that cannot be reached, or answers with a schema this
+    // build does not accept, stops the start (#49, story 50).
+    app.check().await?;
     let components = Components {
         api: !args.no_api,
         mcp: !args.no_mcp,

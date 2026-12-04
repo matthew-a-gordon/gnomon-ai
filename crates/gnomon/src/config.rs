@@ -45,6 +45,9 @@
 //! mcp_audience = "https://gnomon.example/mcp"
 //! algorithms = ["ES256"]
 //!
+//! [pool]
+//! max = 4
+//!
 //! [server]
 //! listen = "0.0.0.0:8080"
 //!
@@ -66,7 +69,7 @@
 //! the overlay leaves them alone. Give a variable that holds a model's key a
 //! name that does not start with `GNOMON_`, or the overlay reads it as a
 //! setting. The overlay also leaves [`DATABASE_URL_VARIABLE`] and
-//! [`WORKER_SIGNING_KEY_VARIABLE`] alone.
+//! [`WORKER_SIGNING_KEY_VARIABLE`] and [`MCP_TOKEN_VARIABLE`] alone.
 //!
 //! A value that is JSON is read as JSON, such as `5`, `true` or
 //! `{"sentence": "main"}`. Any other is a string. Put double quotes around a
@@ -81,6 +84,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -99,6 +103,12 @@ const TEST_PREFIX: &str = "GNOMON_TEST_";
 /// and the overlay leaves this variable alone.
 pub const DATABASE_URL_VARIABLE: &str = "GNOMON_DATABASE_URL";
 
+/// The variable that holds the caller's JWT for `gnomon mcp`, which serves
+/// MCP over standard input and output (ADR-0019). The token is a
+/// credential, so it is never a setting, and the overlay leaves this
+/// variable alone.
+pub const MCP_TOKEN_VARIABLE: &str = "GNOMON_MCP_TOKEN";
+
 /// The variable that holds a worker issuer's private key, as PEM, for
 /// `gnomon token mint-worker` (ADR-0018). The server never reads it, and the
 /// overlay leaves it alone.
@@ -113,6 +123,8 @@ pub struct Config {
     /// The issuers whose tokens the server accepts (ADR-0018). With none,
     /// the server accepts no token.
     pub issuers: Vec<IssuerConfig>,
+    /// The connection pool of the server and the bindings (ADR-0016).
+    pub pool: PoolConfig,
     /// The settings only `gnomon serve` reads. A binding ignores them.
     pub server: ServerConfig,
     /// The MCP endpoint of `gnomon serve` (ADR-0019). A binding ignores it.
@@ -120,6 +132,93 @@ pub struct Config {
     /// The rate limits of `gnomon serve` (ADR-0017). Reserved: it takes no
     /// key yet, so a file that sets one is refused until a limit exists.
     pub limits: LimitsConfig,
+}
+
+/// The most connections a binding keeps open when `pool.max` is not set
+/// (ADR-0016), so that many concurrent function instances do not exhaust a
+/// pooler. The server keeps [`DEFAULT_MAX_CONNECTIONS`](crate::DEFAULT_MAX_CONNECTIONS).
+pub const BINDING_MAX_CONNECTIONS: usize = 2;
+
+/// The settings of the connection pool (ADR-0016). Times are whole seconds.
+///
+/// ```toml
+/// [pool]
+/// max = 4
+/// idle_timeout = 300
+/// wait_timeout = 30
+/// connect_timeout = 10
+/// ```
+///
+/// The pool opens a connection only when a call needs one and runs no
+/// keepalive or reaper task, whatever these say.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PoolConfig {
+    /// The most connections open at once. Left out, a binding keeps
+    /// [`BINDING_MAX_CONNECTIONS`] and the server
+    /// [`DEFAULT_MAX_CONNECTIONS`](crate::DEFAULT_MAX_CONNECTIONS).
+    pub max: Option<std::num::NonZeroUsize>,
+    /// Seconds a connection may sit idle in the pool before the next call
+    /// that would take it opens a new one instead. `0` closes none for
+    /// being idle. The default, 300, is below the idle timeouts of common
+    /// NAT gateways and load balancers (AWS's NAT gateway drops a flow idle
+    /// for 350 seconds), so a call does not take a connection that a
+    /// middlebox has dropped without telling either end.
+    pub idle_timeout: u64,
+    /// Seconds a call waits for a free connection when every one is in
+    /// use, before it fails with `Unavailable`. The default is 30.
+    pub wait_timeout: u64,
+    /// Seconds that opening a connection may take, from the DNS lookup to
+    /// the login, before the call fails with `Unavailable` and reason
+    /// `Connect`. The default is 10.
+    pub connect_timeout: std::num::NonZeroU64,
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        PoolConfig {
+            max: None,
+            idle_timeout: 300,
+            wait_timeout: crate::DEFAULT_WAIT_TIMEOUT.as_secs(),
+            connect_timeout: std::num::NonZeroU64::new(crate::DEFAULT_CONNECT_TIMEOUT.as_secs())
+                .expect("the default connect timeout is not zero"),
+        }
+    }
+}
+
+impl PoolConfig {
+    /// How long a connection may sit idle, or `None` for no limit.
+    pub fn idle_timeout(&self) -> Option<Duration> {
+        (self.idle_timeout > 0).then(|| Duration::from_secs(self.idle_timeout))
+    }
+
+    /// How long a call waits for a free connection.
+    pub fn wait_timeout(&self) -> Duration {
+        Duration::from_secs(self.wait_timeout)
+    }
+
+    /// How long opening a connection may take.
+    pub fn connect_timeout(&self) -> Duration {
+        Duration::from_secs(self.connect_timeout.get())
+    }
+
+    /// The pool settings of a binding, with TLS left at its default.
+    pub fn binding_options(&self) -> crate::ConnectOptions {
+        self.options(BINDING_MAX_CONNECTIONS)
+    }
+
+    /// The pool settings of the server, with TLS left at its default.
+    pub fn server_options(&self) -> crate::ConnectOptions {
+        self.options(crate::DEFAULT_MAX_CONNECTIONS)
+    }
+
+    fn options(&self, default_max: usize) -> crate::ConnectOptions {
+        crate::ConnectOptions::default()
+            .max_connections(self.max.map_or(default_max, |max| max.get()))
+            .idle_timeout(self.idle_timeout())
+            .wait_timeout(self.wait_timeout())
+            .connect_timeout(self.connect_timeout())
+    }
 }
 
 /// The `[limits]` section, reserved for rate limits (ADR-0017). The first
@@ -135,6 +234,7 @@ pub struct LimitsConfig {}
 /// [mcp]
 /// resource = "https://gnomon.example/mcp"
 /// allowed_origins = ["https://app.example"]
+/// erasure = false
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -155,6 +255,12 @@ pub struct McpConfig {
     /// Empty, the default, takes the host of `resource` when it is set and
     /// `localhost`, `127.0.0.1` and `::1` when it is not.
     pub allowed_hosts: Vec<String>,
+    /// Whether `erase_episode` is a tool. Off, the default, it is not in the
+    /// tool list and a call of it is refused as a call of a tool that does
+    /// not exist, so a model cannot erase unless the deployment chose to let
+    /// it (ADR-0003). The deployment must also grant EXECUTE on the Erasure
+    /// to the caller's role (ADR-0009). The list changes only on a restart.
+    pub erasure: bool,
 }
 
 /// The URL of the MCP endpoint: `http` or `https`, with a host, and no user
@@ -370,6 +476,14 @@ pub struct WorkerConfig {
     /// single-tenant deployment.
     pub tenant: Option<uuid::Uuid>,
     pub scopes: Vec<String>,
+    /// Whether a worker runs in another process, such as a worker-only
+    /// replica, and claims the Scopes this replica's callers write. An
+    /// API-only replica (`gnomon serve --no-worker`) sets it, so MCP's
+    /// `add_episode` returns the Episode ID at once and leaves the stages to
+    /// that worker, as it does when this replica's own worker claims the
+    /// Episode's Scope (ADR-0019). Off, the default, MCP's `add_episode`
+    /// waits for the stages unless this replica's own worker claims them.
+    pub elsewhere: bool,
 }
 
 /// The Pipeline's settings.
@@ -711,6 +825,7 @@ fn overlay_path(name: &str) -> Option<&str> {
     if name.starts_with(TEST_PREFIX)
         || name == DATABASE_URL_VARIABLE
         || name == WORKER_SIGNING_KEY_VARIABLE
+        || name == MCP_TOKEN_VARIABLE
     {
         return None;
     }

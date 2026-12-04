@@ -46,7 +46,12 @@
 //! that names `/.well-known/oauth-protected-resource/mcp`, refuses an
 //! `Origin` that `mcp.allowed_origins` does not list, and runs each tool as
 //! `Store::as_user` with the verified claims. The token goes no further than
-//! the verifier. The tool so far is `context`, which returns Context's text.
+//! the verifier. The tools are the reads `context`, `search`, `get_as_of`,
+//! `traverse` and `citations`, the writes `add_episode` and
+//! `retract_episode`, and `erase_episode` when `mcp.erasure` is on.
+//!
+//! `gnomon mcp` serves the same tools over standard input and output, as
+//! the caller whose JWT is in `GNOMON_MCP_TOKEN` ([`serve_stdio`]).
 //!
 //! # The components
 //!
@@ -59,9 +64,9 @@
 //!
 //! - `GET /healthz` is liveness and `GET /readyz` readiness ([`health`]).
 //!   Both take no token and are served whichever components run.
-//! - `gnomon serve` refuses to start when the database answers with a
-//!   schema version this build does not accept. A database that does not
-//!   answer at start is left to `/readyz`.
+//! - `gnomon serve` refuses to start when the database cannot be reached or
+//!   answers with a schema version this build does not accept
+//!   ([`App::check`]). `/readyz` runs the same check on each probe.
 //! - On SIGTERM the server takes no new connection and the worker claims no
 //!   new stage. Requests in flight and the running stage get
 //!   `server.shutdown_grace_seconds` (20) to finish. A stage still running
@@ -89,4 +94,5 @@ pub use app::{App, StartError};
 pub use health::{DatabaseState, Readiness};
 pub use http::{OPERATIONS, Operation, router};
 pub use limits::{Identity, RateLimiter, Unlimited, Verdict, VerdictFuture};
+pub use mcp::serve_stdio;
 pub use serve::{Components, serve};
