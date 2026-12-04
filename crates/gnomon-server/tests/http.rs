@@ -88,6 +88,21 @@ async fn every_case_passes_over_http() {
     }
 }
 
+/// Tenant isolation under concurrency (#63): 24 callers in 12 Tenants at
+/// once, spread over two servers on one database, each with its own pool,
+/// as `gnomon_conformance::isolation` describes, with raw login-role
+/// connections watching beside them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tenants_stay_apart_under_concurrency_over_http() {
+    let db = TestDb::migrated().await;
+    let url = db.login_url();
+    let surfaces = [
+        Http(Running::start(&url, Components::all()).await),
+        Http(Running::start(&url, Components::all()).await),
+    ];
+    support::isolation::tenants_stay_apart(&db, &surfaces).await;
+}
+
 /// The token cases need no database: a request reaches it only when its
 /// token is accepted and its body is valid, and their bodies are not.
 #[tokio::test]

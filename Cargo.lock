@@ -1047,6 +1047,7 @@ dependencies = [
 name = "gnomon-conformance"
 version = "0.0.0"
 dependencies = [
+ "futures-util",
  "serde",
  "serde_json",
 ]

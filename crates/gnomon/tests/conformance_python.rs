@@ -1,7 +1,8 @@
 //! The Python binding's tests (#51): the conformance cases replayed through
-//! the built wheel, and the binding's own pytest suite.
+//! the built wheel, the Tenant isolation run (#63), and the binding's own
+//! pytest suite.
 //!
-//! Both need a Python with the wheel and pytest installed, so they are
+//! They need a Python with the wheel and pytest installed, so they are
 //! ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds
 //! the wheel into a virtual environment and runs them with
 //! `GNOMON_TEST_PYTHON` set to its interpreter.
@@ -78,6 +79,21 @@ async fn every_case_passes_on_the_python_binding() {
             succeeds(command).await;
         }
     }
+}
+
+/// Tenant isolation under concurrency (#63) through the wheel: 24 callers
+/// in 12 Tenants at once on 12 Clients, in one event loop, as
+/// `gnomon_conformance::isolation` describes, with raw login-role
+/// connections watching beside them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the wheel: run scripts/test-python.sh"]
+async fn tenants_stay_apart_under_concurrency_on_the_python_binding() {
+    let db = TestDb::migrated().await;
+    let mut command = Command::new(python());
+    command
+        .arg(tests_dir().join("isolation.py"))
+        .arg(db.login_url());
+    support::isolation::watched(&db, succeeds(command)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

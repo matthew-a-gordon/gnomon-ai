@@ -68,6 +68,12 @@
 //! runner that does not know it fails the case it appears in, and the files
 //! of other cases still run.
 //!
+//! # Tenant isolation under concurrency
+//!
+//! The cases run one caller at a time. [`isolation`] describes a run of
+//! many callers in many Tenants at once, which every runner also makes, and
+//! [`isolation::run_isolation`] runs it on any [`Surface`].
+//!
 //! # Token cases
 //!
 //! `cases/tokens/` holds the cases for a surface that verifies a JWT: the
@@ -129,6 +135,7 @@
 //! reason, and expect `invalid_request`.
 
 pub mod endpoint;
+pub mod isolation;
 pub mod script;
 
 use std::future::Future;
