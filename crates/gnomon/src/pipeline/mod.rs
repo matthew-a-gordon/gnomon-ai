@@ -23,6 +23,7 @@
 //! `embeddings`, which stores a vector for each text of the Scope that has
 //! none, when the Pipeline has an embedder (ADR-0010, #36).
 
+mod communities;
 mod contradict;
 mod embeddings;
 mod graph;
@@ -33,6 +34,10 @@ mod summaries;
 mod usage;
 pub mod valid_time;
 
+pub use communities::{
+    CommunityDetector, CommunityGraph, CommunityOutcome, CommunityRefresh, CommunityReport,
+    DEFAULT_COMMUNITY_SIZE_CAP, GraphEdge, LeidenDetector,
+};
 pub use resolve::ResolutionSettings;
 pub use summaries::{SummaryOutcome, SummaryRefresh};
 
@@ -176,6 +181,9 @@ pub struct Pipeline {
     scope_lock_timeout: Duration,
     allow_source_retractions: bool,
     summary_min_changes: usize,
+    community_min_changes: usize,
+    community_size_cap: usize,
+    community_detector: Option<Arc<dyn CommunityDetector>>,
 }
 
 /// One Episode to add.
@@ -326,6 +334,9 @@ impl Pipeline {
             scope_lock_timeout: Duration::from_secs(5),
             allow_source_retractions: true,
             summary_min_changes: PipelineConfig::default().summary_min_changes,
+            community_min_changes: PipelineConfig::default().community_min_changes,
+            community_size_cap: PipelineConfig::default().community_size_cap,
+            community_detector: None,
         }
     }
 
@@ -335,6 +346,28 @@ impl Pipeline {
         self.max_background = config.max_background_episodes;
         self.allow_source_retractions = config.allow_source_retractions;
         self.summary_min_changes = config.summary_min_changes;
+        self.community_min_changes = config.community_min_changes;
+        self.community_size_cap = config.community_size_cap;
+        self
+    }
+
+    /// Sets how many changes a Community waits for before a refresh
+    /// regenerates its Summary (#38). A new Community is written at once.
+    pub fn with_community_min_changes(mut self, changes: usize) -> Pipeline {
+        self.community_min_changes = changes;
+        self
+    }
+
+    /// Sets the most Nodes in a Community the default detector builds (#38).
+    pub fn with_community_size_cap(mut self, cap: usize) -> Pipeline {
+        self.community_size_cap = cap;
+        self
+    }
+
+    /// Replaces the default detector, which warm-starts Leiden, with
+    /// `detector` (ADR-0022). The size cap applies only to the default.
+    pub fn with_community_detector(mut self, detector: Arc<dyn CommunityDetector>) -> Pipeline {
+        self.community_detector = Some(detector);
         self
     }
 

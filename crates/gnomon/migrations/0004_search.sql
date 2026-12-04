@@ -567,7 +567,8 @@
 --   community   A closed Community of the Scope that lost its replacement:
 --               no Community of the Scope opened at the instant it closed,
 --               and no current Community of the Scope holds any of its
---               Nodes.
+--               Nodes. A Community that `gnomon.end_community` closed is
+--               skipped, because it ended on purpose (ADR-0022).
 --
 -- Why a Community that lost its replacement is a gap. A Community's text is
 -- its Summary. `gnomon.write_community` closes the Communities it replaces
@@ -2745,6 +2746,7 @@ create function gnomon.list_gaps(
            from gnomon.community c
            where c.tenant_id = p_tenant_id and c.scope = p_scope
              and c.recorded_to <> 'infinity'
+             and not c.ended_on_purpose
              and not exists (
                select from gnomon.community r
                where r.tenant_id = c.tenant_id and r.scope = c.scope

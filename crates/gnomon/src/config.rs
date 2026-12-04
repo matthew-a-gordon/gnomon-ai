@@ -101,6 +101,14 @@ pub struct PipelineConfig {
     /// before it regenerates the Node's Summary. A Node with no Summary gets
     /// one at once. It defaults to 1.
     pub summary_min_changes: usize,
+    /// How many changes to a Community's members, to a member's Summary or to
+    /// a Sentence between members a refresh waits for before it regenerates
+    /// the Community's Summary. A new Community is written at once. It
+    /// defaults to 1.
+    pub community_min_changes: usize,
+    /// The most Nodes in a Community the default detector builds. It defaults
+    /// to 100.
+    pub community_size_cap: usize,
 }
 
 impl Default for PipelineConfig {
@@ -110,6 +118,8 @@ impl Default for PipelineConfig {
             max_background_episodes: 5,
             allow_source_retractions: true,
             summary_min_changes: 1,
+            community_min_changes: 1,
+            community_size_cap: 100,
         }
     }
 }

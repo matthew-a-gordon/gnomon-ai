@@ -80,6 +80,7 @@ async fn community(
             &NewCommunity {
                 scope: Scope::new(SCOPE),
                 replaces: vec![],
+                inherits: None,
                 members: members.to_vec(),
                 content: content.into(),
                 as_of_valid: at(2024, 6, 1),

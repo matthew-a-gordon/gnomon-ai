@@ -1185,20 +1185,37 @@ create index summary_citation_tenant_scope on gnomon.summary_citation
 create table gnomon.community (
   tenant_id uuid not null,
   scope text not null,
+  -- The ID of this row. Regenerating a Community closes the row and adds one
+  -- with a new ID (ADR-0015).
   id uuid not null default gnomon.uuid_v7(),
+  -- The ID that lasts across the rows of one Community (ADR-0022). A new
+  -- Community's is its own row's ID, and a row that replaces one and passes
+  -- its ID on takes the replaced row's. A trigger sets it, because a write
+  -- cannot choose it.
+  lasting_id uuid not null,
   -- The generated Summary of the group.
   content text not null check (content <> ''),
   as_of_valid timestamptz not null check (isfinite(as_of_valid)),
   recorded_from timestamptz not null default transaction_timestamp(),
   recorded_to timestamptz not null default 'infinity',
+  -- Whether `gnomon.end_community` closed the row, with no row to replace it.
+  -- The gap listing skips such a row (ADR-0022).
+  ended_on_purpose boolean not null default false,
   written_in xid8 not null default pg_current_xact_id(),
   primary key (tenant_id, id),
   unique (tenant_id, scope, id),
-  check (recorded_from < recorded_to)
+  check (recorded_from < recorded_to),
+  check (not ended_on_purpose or recorded_to <> 'infinity')
 );
 
 create index community_as_of on gnomon.community
   (tenant_id, scope, recorded_from) include (recorded_to, as_of_valid);
+
+-- One current row for each lasting ID.
+create unique index community_lasting_current on gnomon.community
+  (tenant_id, scope, lasting_id) where recorded_to = 'infinity';
+
+create index community_lasting on gnomon.community (tenant_id, scope, lasting_id);
 
 -- A Node a Community holds. The foreign key to the Node carries the
 -- Community's Scope (ADR-0014).

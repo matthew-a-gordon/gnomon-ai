@@ -556,7 +556,8 @@ const WRITERS: &[&str] = &[
     "gnomon.finish_stage(uuid,uuid,text,integer,gnomon.stage_status,text,integer,interval)",
     "gnomon.add_stage_usage(uuid,uuid,text,text,integer,bigint,bigint,numeric)",
     "gnomon.write_summary(uuid,text,uuid,text,timestamp with time zone,uuid[],text[],text[])",
-    "gnomon.write_community(uuid,text,uuid[],uuid[],text,timestamp with time zone,uuid[],text[],text[])",
+    "gnomon.write_community(uuid,text,uuid[],uuid,uuid[],text,timestamp with time zone,uuid[],text[],text[])",
+    "gnomon.end_community(uuid,text,uuid)",
     "gnomon.store_embedding(uuid,text,text,real[])",
     "gnomon.store_sentence(uuid,uuid,text)",
 ];
@@ -581,6 +582,9 @@ const CALLER_READS: &[&str] = &[
     "gnomon.neighbourhood_edges(uuid,uuid[],timestamp with time zone,timestamp with time zone)",
     "gnomon.period_end(timestamp with time zone,gnomon.time_precision)",
     "gnomon.read_communities(uuid,uuid,timestamp with time zone,timestamp with time zone)",
+    "gnomon.read_scope_communities(uuid,text)",
+    "gnomon.read_scope_edges(uuid,text,timestamp with time zone,timestamp with time zone)",
+    "gnomon.read_scope_summaries(uuid,text,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_edge(uuid,uuid,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_edge_version(uuid,uuid)",
     "gnomon.read_episode(uuid,uuid)",
@@ -1433,6 +1437,7 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
             &gnomon::NewCommunity {
                 scope: Scope::new("support"),
                 replaces: vec![],
+                inherits: None,
                 members: vec![gnomon::NodeId(n.n1)],
                 content: "a Community".into(),
                 as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
@@ -2315,6 +2320,7 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
             &gnomon::NewCommunity {
                 scope: Scope::new("support"),
                 replaces: vec![],
+                inherits: None,
                 members: vec![node],
                 content: "Ada, on her own.".into(),
                 as_of_valid: "2024-04-01T00:00:00Z".parse().unwrap(),
@@ -5762,6 +5768,7 @@ async fn summarized() -> Summarized {
             &gnomon::NewCommunity {
                 scope: Scope::new("support"),
                 replaces: vec![],
+                inherits: None,
                 members: vec![gnomon::NodeId(g.n.n1)],
                 content: "n1 alone".into(),
                 as_of_valid: at,
@@ -5814,7 +5821,7 @@ async fn no_function_commits_a_summary_or_community_without_a_citation_or_a_comm
     let before = summary_and_community_rows(&n.w.db).await;
     let summary = "select gnomon.write_summary($1, 'support', $2, 'prose', '2024-06-01', $3,
                      null, null)";
-    let community = "select gnomon.write_community($1, 'support', '{}', $2, 'prose',
+    let community = "select gnomon.write_community($1, 'support', '{}', null, $2, 'prose',
                        '2024-06-01', $3, null, null)";
     for role in [USER, WORKER] {
         for (sql, members, episodes, message) in [
@@ -6473,6 +6480,7 @@ async fn derived_world() -> DerivedWorld {
                 &gnomon::NewCommunity {
                     scope: Scope::new(scope.clone()),
                     replaces: vec![],
+                    inherits: None,
                     members: vec![gnomon::NodeId(node)],
                     content: format!("zebra community {scope}"),
                     as_of_valid: at,

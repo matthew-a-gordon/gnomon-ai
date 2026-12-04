@@ -570,6 +570,7 @@ pub async fn load_derived(
                 .unwrap();
                 ("node_id, ", "x.id, ")
             }
+            ResultType::Community => ("lasting_id, ", "x.id, "),
             _ => ("", ""),
         };
         tx.execute_typed(

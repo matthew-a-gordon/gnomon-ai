@@ -119,6 +119,7 @@ async fn community(
             &NewCommunity {
                 scope: Scope::new(SCOPE),
                 replaces,
+                inherits: None,
                 members,
                 content: "A group.".into(),
                 as_of_valid: at(2024, 6, 1),
@@ -806,6 +807,7 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
             &NewCommunity {
                 scope: Scope::new("billing"),
                 replaces: vec![],
+                inherits: None,
                 members: vec![cy, globex],
                 content: "Cy and Globex.".into(),
                 as_of_valid: at(2024, 6, 1),

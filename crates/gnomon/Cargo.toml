@@ -32,7 +32,11 @@ bytes = "1"
 deadpool-postgres = { version = "0.14", default-features = false, features = ["rt_tokio_1"] }
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 postgres-protocol = "0.6.12"
+# Pinned to 0.9 for the vendored Leiden code: its seeded StdRng must give the same
+# partition on every build (ADR-0022).
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+rustc-hash = "2"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }

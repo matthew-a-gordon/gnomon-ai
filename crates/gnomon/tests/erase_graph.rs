@@ -950,6 +950,7 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
             &gnomon::NewCommunity {
                 scope: Scope::new(SCOPE),
                 replaces: vec![],
+                inherits: None,
                 members: vec![x, initech],
                 content: "x and Initech".into(),
                 as_of_valid: at(2024, 6, 1),

@@ -23,8 +23,8 @@ use crate::{
     EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, GapCursor,
     GapPage, GraphErasure, Kind, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind,
     NewNode, NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction,
-    Scope, SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary, SummaryId,
-    TenantId, Traversal, UnavailableReason, VersionId, WriteOutcome,
+    Scope, ScopeEdge, SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary,
+    SummaryId, TenantId, Traversal, UnavailableReason, VersionId, WriteOutcome,
 };
 
 /// How many times a single call runs again after an [`Error::Conflict`],
@@ -952,8 +952,13 @@ impl Caller<'_> {
     /// Every Node must be one the caller sees in the Community's own Scope,
     /// and a Node of another Scope is refused even when the caller sees it
     /// (ADR-0014). That, no Node, a Community in `replaces` that is not a
-    /// current one of the Scope, and the refusals of `write_summary`, fail
-    /// with [`Error::InvalidWrite`].
+    /// current one of the Scope, an `inherits` that is not in `replaces`, and
+    /// the refusals of `write_summary`, fail with [`Error::InvalidWrite`].
+    ///
+    /// The new row's lasting ID is the one `inherits` names, or else its own
+    /// row's ID (ADR-0022). A Node in two current Communities fails the
+    /// commit with [`Error::InvalidWrite`], so a transaction may write and end
+    /// Communities in any order.
     pub async fn write_community(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -973,6 +978,52 @@ impl Caller<'_> {
         as_of: AsOf,
     ) -> Result<Vec<Summary>, Error> {
         single!(self, tenant.into(), tx => tx.read_summaries(node, as_of))
+    }
+
+    /// Ends a current Community of `scope` that no write replaces, and records
+    /// that it ended on purpose, so the gap listing skips it (ADR-0022). A
+    /// Community that is not current, or is not in a Scope the caller may
+    /// write, fails with [`Error::InvalidWrite`].
+    pub async fn end_community(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        community: CommunityId,
+    ) -> Result<(), Error> {
+        single!(self, tenant.into(), tx => tx.end_community(scope, community))
+    }
+
+    /// Reads the current Communities of `scope`, in order of ID.
+    pub async fn read_scope_communities(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+    ) -> Result<Vec<Community>, Error> {
+        single!(self, tenant.into(), tx => tx.read_scope_communities(scope))
+    }
+
+    /// Reads the Summaries in `scope` of the Nodes of `scope` As-of `as_of`,
+    /// as [`read_summaries`](Self::read_summaries) reads a Node's, in order
+    /// of Node.
+    pub async fn read_scope_summaries(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        as_of: AsOf,
+    ) -> Result<Vec<Summary>, Error> {
+        single!(self, tenant.into(), tx => tx.read_scope_summaries(scope, as_of))
+    }
+
+    /// Reads the Edge Versions of `scope` As-of `as_of` whose Edge joins two
+    /// different Nodes of `scope`, with their Sentences, in order of Edge. The
+    /// Pipeline builds the graph its Community detector reads from them.
+    pub async fn read_scope_edges(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        as_of: AsOf,
+    ) -> Result<Vec<ScopeEdge>, Error> {
+        single!(self, tenant.into(), tx => tx.read_scope_edges(scope, as_of))
     }
 
     /// Reads the Communities that hold a Node As-of `as_of`, as

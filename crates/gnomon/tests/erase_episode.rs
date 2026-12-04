@@ -211,6 +211,7 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         |members: Vec<gnomon::NodeId>, content: String, cites: Vec<EpisodeId>| NewCommunity {
             scope: Scope::new(SCOPE),
             replaces: vec![],
+            inherits: None,
             members,
             content,
             as_of_valid: at(2024, 4, 1),
@@ -220,7 +221,7 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         .caller()
         .write_community(
             w.tenant,
-            &community(vec![a, c], format!("{MARKER}: a and Acme"), vec![f, e]),
+            &community(vec![a], format!("{MARKER}: a and Acme"), vec![f, e]),
         )
         .await
         .unwrap();

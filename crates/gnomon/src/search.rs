@@ -32,7 +32,7 @@
 //! `0004_search.sql` says how both stay exact over the rows the caller can
 //! see.
 
-use crate::{AsOf, CommunityId, EdgeId, NodeId, Scope, SummaryId, VersionId};
+use crate::{AsOf, CommunityId, EdgeId, LastingCommunityId, NodeId, Scope, SummaryId, VersionId};
 
 /// What a Version is a Version of: a Node or an Edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -169,6 +169,9 @@ pub struct SignalRank {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchResult {
     pub hit: SearchHit,
+    /// For a Community, the ID that lasts across its rows, which `hit` does
+    /// not hold (ADR-0022). `None` for any other result.
+    pub lasting_community: Option<LastingCommunityId>,
     pub scope: Scope,
     /// The reciprocal rank fusion score, with k = 60 and the query's weights.
     pub score: f64,

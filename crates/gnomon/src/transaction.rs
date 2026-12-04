@@ -34,12 +34,13 @@ use crate::{
     AsOf, Bound, BoundChange, BoundOutcome, BoundSide, BoundStatement, BranchRank, Citation,
     Community, CommunityId, DerivedCitation, Direction, EdgeId, EdgeVersion, EndOfValidity,
     Episode, EpisodeErasure, EpisodeId, EpisodeRetracted, EpisodeRetraction, Error,
-    FullTextNameMatch, Gap, GapCursor, GapPage, GraphErasure, Kind, KindOf, Mention, MergeRule,
-    NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary, NodeEpisode, NodeId,
-    NodeVersion, Patch, Precision, ResolutionCandidate, Retraction, Scope, SearchHit,
-    SearchRequest, SearchResult, SignalRank, StageError, StageOutcome, StageRecord, StageStatus,
-    StageUsage, StageWrite, StatementKind, Step, Summary, SummaryId, TenantId, Traversal,
-    ValidTime, VectorNameMatch, VersionId, Versioned, WriteOutcome, WriteStatus,
+    FullTextNameMatch, Gap, GapCursor, GapPage, GraphErasure, Kind, KindOf, LastingCommunityId,
+    Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary,
+    NodeEpisode, NodeId, NodeVersion, Patch, Precision, ResolutionCandidate, Retraction, Scope,
+    ScopeEdge, SearchHit, SearchRequest, SearchResult, SignalRank, StageError, StageOutcome,
+    StageRecord, StageStatus, StageUsage, StageWrite, StatementKind, Step, Summary, SummaryId,
+    TenantId, Traversal, ValidTime, VectorNameMatch, VersionId, Versioned, WriteOutcome,
+    WriteStatus,
 };
 
 /// The statement that sets a call's claims and checks its Tenant. The
@@ -1229,7 +1230,37 @@ impl Transaction {
                 ],
             )
             .await?;
-        self.done(call, rows.iter().map(search_result).collect())
+        let mut results: Vec<SearchResult> = rows.iter().map(search_result).collect();
+        // A Community's lasting ID is not in the Search result of the Store, so
+        // the ones the page holds are read in one more query, under the same
+        // policies.
+        let communities: Vec<uuid::Uuid> = results
+            .iter()
+            .filter_map(|r| match r.hit {
+                SearchHit::Community(c) => Some(c.0),
+                _ => None,
+            })
+            .collect();
+        if !communities.is_empty() {
+            let lasting = self
+                .query(
+                    "select id, lasting_id from gnomon.community
+                     where tenant_id = $1 and id = any($2)",
+                    &[
+                        (&self.tenant.0, Type::UUID),
+                        (&communities, Type::UUID_ARRAY),
+                    ],
+                )
+                .await?;
+            let lasting: HashMap<uuid::Uuid, uuid::Uuid> =
+                lasting.iter().map(|r| (r.get(0), r.get(1))).collect();
+            for result in &mut results {
+                if let SearchHit::Community(c) = result.hit {
+                    result.lasting_community = lasting.get(&c.0).copied().map(LastingCommunityId);
+                }
+            }
+        }
+        self.done(call, results)
     }
 
     /// As [`Caller::store_sentence`](crate::Caller::store_sentence), in this
@@ -1397,10 +1428,12 @@ impl Transaction {
     ) -> Result<CommunityId, Error> {
         let (episodes, properties, places) = citation_columns(&community.citations);
         let replaces: Vec<uuid::Uuid> = community.replaces.iter().map(|c| c.0).collect();
+        let inherits: Option<uuid::Uuid> = community.inherits.map(|c| c.0);
         let members: Vec<uuid::Uuid> = community.members.iter().map(|n| n.0).collect();
-        let params: [(&(dyn ToSql + Sync), Type); 8] = [
+        let params: [(&(dyn ToSql + Sync), Type); 9] = [
             (&community.scope.as_str(), Type::TEXT),
             (&replaces, Type::UUID_ARRAY),
+            (&inherits, Type::UUID),
             (&members, Type::UUID_ARRAY),
             (&community.content, Type::TEXT),
             (&Timestamptz(community.as_of_valid), Type::TIMESTAMPTZ),
@@ -1410,7 +1443,7 @@ impl Transaction {
         ];
         let id = self
             .write_derived(
-                "select gnomon.write_community($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                "select gnomon.write_community($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                 &params,
             )
             .await?;
@@ -1481,7 +1514,7 @@ impl Transaction {
         let rows = self
             .query(
                 "select id, scope, members, content, as_of_valid, recorded_from, recorded_to,
-                        cited_episodes, cited_properties, cited_places
+                        cited_episodes, cited_properties, cited_places, lasting_id
                  from gnomon.read_communities($1, $2, $3, $4)",
                 &[
                     (&self.tenant.0, Type::UUID),
@@ -1491,17 +1524,74 @@ impl Transaction {
                 ],
             )
             .await?;
-        let communities = rows
+        let communities = rows.iter().map(community).collect::<Result<_, Error>>()?;
+        self.done(call, communities)
+    }
+
+    /// As [`Caller::end_community`](crate::Caller::end_community), in this
+    /// transaction.
+    pub async fn end_community(
+        &mut self,
+        scope: &Scope,
+        community: CommunityId,
+    ) -> Result<(), Error> {
+        let call = self.call();
+        self.query(
+            "select gnomon.end_community($1, $2, $3)",
+            &[
+                (&self.tenant.0, Type::UUID),
+                (&scope.as_str(), Type::TEXT),
+                (&community.0, Type::UUID),
+            ],
+        )
+        .await?;
+        self.done(call, ())
+    }
+
+    /// As [`Caller::read_scope_communities`](crate::Caller::read_scope_communities),
+    /// in this transaction.
+    pub async fn read_scope_communities(&mut self, scope: &Scope) -> Result<Vec<Community>, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select id, scope, members, content, as_of_valid, recorded_from, recorded_to,
+                        cited_episodes, cited_properties, cited_places, lasting_id
+                 from gnomon.read_scope_communities($1, $2)",
+                &[(&self.tenant.0, Type::UUID), (&scope.as_str(), Type::TEXT)],
+            )
+            .await?;
+        let communities = rows.iter().map(community).collect::<Result<_, Error>>()?;
+        self.done(call, communities)
+    }
+
+    /// As [`Caller::read_scope_summaries`](crate::Caller::read_scope_summaries),
+    /// in this transaction.
+    pub async fn read_scope_summaries(
+        &mut self,
+        scope: &Scope,
+        as_of: AsOf,
+    ) -> Result<Vec<Summary>, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select id, scope, node_id, content, as_of_valid, recorded_from, recorded_to,
+                        cited_episodes, cited_properties, cited_places
+                 from gnomon.read_scope_summaries($1, $2, $3, $4)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&scope.as_str(), Type::TEXT),
+                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
+                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                ],
+            )
+            .await?;
+        let summaries = rows
             .iter()
             .map(|r| {
-                Ok(Community {
-                    id: CommunityId(r.get(0)),
+                Ok(Summary {
+                    id: SummaryId(r.get(0)),
                     scope: Scope::new(r.get::<_, String>(1)),
-                    members: r
-                        .get::<_, Vec<uuid::Uuid>>(2)
-                        .into_iter()
-                        .map(NodeId)
-                        .collect(),
+                    node: NodeId(r.get(2)),
                     content: r.get(3),
                     as_of_valid: time(r, 4)?,
                     recorded_from: time(r, 5)?,
@@ -1510,8 +1600,66 @@ impl Transaction {
                 })
             })
             .collect::<Result<_, Error>>()?;
-        self.done(call, communities)
+        self.done(call, summaries)
     }
+
+    /// As [`Caller::read_scope_edges`](crate::Caller::read_scope_edges), in
+    /// this transaction.
+    pub async fn read_scope_edges(
+        &mut self,
+        scope: &Scope,
+        as_of: AsOf,
+    ) -> Result<Vec<ScopeEdge>, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select version_id, edge_id, kind, source_id, target_id, recorded_from, sentence
+                 from gnomon.read_scope_edges($1, $2, $3, $4)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&scope.as_str(), Type::TEXT),
+                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
+                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                ],
+            )
+            .await?;
+        let edges = rows
+            .iter()
+            .map(|r| {
+                Ok(ScopeEdge {
+                    version: VersionId(r.get(0)),
+                    edge: EdgeId(r.get(1)),
+                    kind: r.get(2),
+                    source: NodeId(r.get(3)),
+                    target: NodeId(r.get(4)),
+                    recorded_from: time(r, 5)?,
+                    sentence: r.get(6),
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+        self.done(call, edges)
+    }
+}
+
+/// A Community from a row of `gnomon.read_communities` or
+/// `gnomon.read_scope_communities`: the ID, the Scope, the members, the text,
+/// the times and the three Citation arrays, then the lasting ID.
+fn community(r: &Row) -> Result<Community, Error> {
+    Ok(Community {
+        id: CommunityId(r.get(0)),
+        lasting_id: LastingCommunityId(r.get(10)),
+        scope: Scope::new(r.get::<_, String>(1)),
+        members: r
+            .get::<_, Vec<uuid::Uuid>>(2)
+            .into_iter()
+            .map(NodeId)
+            .collect(),
+        content: r.get(3),
+        as_of_valid: time(r, 4)?,
+        recorded_from: time(r, 5)?,
+        recorded_to: optional_time(r, 6)?,
+        citations: derived_citations(r, 7),
+    })
 }
 
 /// What an End of validity or a Retraction is made of.
@@ -1952,6 +2100,7 @@ fn search_result(r: &Row) -> SearchResult {
     };
     SearchResult {
         hit,
+        lasting_community: None,
         scope: Scope::new(r.get::<_, String>(4)),
         score: r.get(5),
         rank: r.get(6),
