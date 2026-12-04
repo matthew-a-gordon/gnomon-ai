@@ -72,6 +72,17 @@ impl Running {
         Running::launch(url, Components::all(), WorkerConfig::default(), mcp, None).await
     }
 
+    /// A server with `components` on, whose worker settings are `worker`
+    /// and whose MCP settings are `mcp`.
+    pub async fn start_configured(
+        url: &str,
+        components: Components,
+        worker: WorkerConfig,
+        mcp: McpConfig,
+    ) -> Running {
+        Running::launch(url, components, worker, mcp, None).await
+    }
+
     async fn launch(
         url: &str,
         components: Components,

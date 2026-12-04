@@ -2,7 +2,12 @@
 //!
 //! ```text
 //! gnomon serve [--config <file>] [--no-api] [--no-mcp] [--no-worker]
+//! gnomon mcp [--config <file>]
 //! ```
+//!
+//! `gnomon mcp` serves MCP over standard input and output, for a client on
+//! the same machine, as the caller whose JWT is in `GNOMON_MCP_TOKEN`
+//! (ADR-0019). It runs no worker and listens on no port.
 //!
 //! The configuration is a TOML file with `GNOMON_*` variables laid over it,
 //! or the variables alone when no file is named (`gnomon::config`). The
@@ -15,8 +20,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use gnomon::config::{Config, DATABASE_URL_VARIABLE, process_env};
-use gnomon_server::{App, Components, StartError, serve};
+use gnomon::config::{Config, DATABASE_URL_VARIABLE, MCP_TOKEN_VARIABLE, process_env};
+use gnomon_server::{App, Components, StartError, serve, serve_stdio};
 
 #[derive(Parser)]
 #[command(
@@ -33,6 +38,16 @@ struct Cli {
 enum Command {
     /// Runs the HTTP API, MCP and the queue worker in one process.
     Serve(ServeArgs),
+    /// Serves MCP over standard input and output, as the caller whose JWT is
+    /// in GNOMON_MCP_TOKEN.
+    Mcp(McpArgs),
+}
+
+#[derive(clap::Args)]
+struct McpArgs {
+    /// The configuration file, in TOML.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -79,6 +94,7 @@ fn main() -> ExitCode {
     };
     let result = match cli.command {
         Command::Serve(args) => runtime.block_on(run_serve(args)),
+        Command::Mcp(args) => runtime.block_on(run_mcp(args)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -89,13 +105,28 @@ fn main() -> ExitCode {
     }
 }
 
-async fn run_serve(args: ServeArgs) -> Result<(), StartError> {
-    let config = match &args.config {
+/// The configuration in `file`, or in the environment alone, and the state
+/// it describes.
+async fn load(file: Option<&PathBuf>) -> Result<(Config, Arc<App>), StartError> {
+    let config = match file {
         Some(path) => Config::from_file(path)?,
         None => Config::from_value(serde_json::json!({}), process_env()?)?,
     };
     let url = std::env::var(DATABASE_URL_VARIABLE).map_err(|_| StartError::NoDatabase)?;
     let app = Arc::new(App::from_config(&config, &url, |name| std::env::var(name).ok()).await?);
+    Ok((config, app))
+}
+
+/// `gnomon mcp`: the token comes from the environment, as the MCP
+/// specification has a stdio server take its credentials.
+async fn run_mcp(args: McpArgs) -> Result<(), StartError> {
+    let token = std::env::var(MCP_TOKEN_VARIABLE).map_err(|_| StartError::NoToken)?;
+    let (_, app) = load(args.config.as_ref()).await?;
+    serve_stdio(app, token).await
+}
+
+async fn run_serve(args: ServeArgs) -> Result<(), StartError> {
+    let (config, app) = load(args.config.as_ref()).await?;
     let components = Components {
         api: !args.no_api,
         mcp: !args.no_mcp,

@@ -34,7 +34,12 @@
 //! that names `/.well-known/oauth-protected-resource/mcp`, refuses an
 //! `Origin` that `mcp.allowed_origins` does not list, and runs each tool as
 //! `Store::as_user` with the verified claims. The token goes no further than
-//! the verifier. The tool so far is `context`, which returns Context's text.
+//! the verifier. The tools are the reads `context`, `search`, `get_as_of`,
+//! `traverse` and `citations`, the writes `add_episode` and
+//! `retract_episode`, and `erase_episode` when `mcp.erasure` is on.
+//!
+//! `gnomon mcp` serves the same tools over standard input and output, as
+//! the caller whose JWT is in `GNOMON_MCP_TOKEN` ([`serve_stdio`]).
 //!
 //! # The components
 //!
@@ -54,4 +59,5 @@ mod serve;
 pub use app::{App, StartError};
 pub use http::{OPERATIONS, Operation, router};
 pub use limits::{Identity, RateLimiter, Unlimited, Verdict, VerdictFuture};
+pub use mcp::serve_stdio;
 pub use serve::{Components, serve};

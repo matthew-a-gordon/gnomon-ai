@@ -17,10 +17,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use gnomon::auth::{IssuerConfig, Verifier};
-use gnomon::config::{EmbedderConfig, McpConfig};
+use gnomon::config::{EmbedderConfig, McpConfig, WorkerConfig};
 use gnomon::model::Models;
 use gnomon::pipeline::{ContextRequest, Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
+use gnomon_conformance::{
+    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, load_cases,
+    run_case, tokens_dir,
+};
 use gnomon_server::{App, Components};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
 use rmcp::service::{RoleClient, RunningService};
@@ -410,9 +414,7 @@ async fn the_server_speaks_2026_07_28_and_lists_context_as_read_only() {
         .await
         .unwrap();
     let tools = client.list_all_tools().await.unwrap();
-    let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-    assert_eq!(names, ["context"]);
-    let context = &tools[0];
+    let context = tools.iter().find(|t| t.name == "context").unwrap();
     let hints = context.annotations.as_ref().expect("annotations");
     assert_eq!(hints.read_only_hint, Some(true));
     assert_eq!(hints.open_world_hint, Some(false));
@@ -703,4 +705,450 @@ async fn the_token_is_not_passed_through_to_another_service() {
         assert!(!request.contains(&token), "{request}");
     }
     server.abort();
+}
+
+/// The tools a server lists, by name, in the order it lists them.
+async fn tool_names(server: &Running) -> Vec<String> {
+    let tenant = support::tenant().to_string();
+    let client = connect(
+        &server.mcp_url(),
+        Some(&server.mcp_token(&tenant, &["support"])),
+        None,
+    )
+    .await
+    .unwrap();
+    let tools = client.list_all_tools().await.unwrap();
+    tools.iter().map(|t| t.name.to_string()).collect()
+}
+
+/// ADR-0019 and ADR-0003: the reads and the two writes are tools, Erasure
+/// is one only when the deployment turns `mcp.erasure` on, and Kind
+/// registration, `maintain`, queue control and the other Erasures never
+/// are (#49, stories 77, 78, 80 and 83). A real client reads the list with
+/// the switch off and on.
+#[tokio::test]
+async fn erase_episode_is_a_tool_only_with_the_switch_on() {
+    let reads = ["context", "search", "get_as_of", "traverse", "citations"];
+    let writes = ["add_episode", "retract_episode"];
+    let off = Running::start(no_database(), Components::all()).await;
+    let names = tool_names(&off).await;
+    let expected: Vec<&str> = reads.iter().chain(&writes).copied().collect();
+    assert_eq!(names, expected);
+
+    let on = Running::start_with_mcp(
+        no_database(),
+        McpConfig {
+            erasure: true,
+            ..McpConfig::default()
+        },
+    )
+    .await;
+    let names = tool_names(&on).await;
+    let mut expected = expected;
+    expected.push("erase_episode");
+    assert_eq!(names, expected);
+    for absent in [
+        "register_kind",
+        "read_kind",
+        "maintain",
+        "run_queue",
+        "count_due",
+        "erase_node",
+        "erase_edge",
+        "erase_scope",
+        "list_node_episodes",
+    ] {
+        assert!(!names.iter().any(|n| n == absent), "{absent} is a tool");
+    }
+}
+
+/// The hints a client may ask for confirmation by (#49, story 81): every
+/// read is read-only, the writes are not and are not destructive, and
+/// Erasure is destructive. None reaches outside gnomon. Each tool says what
+/// it returns, and each but `context` describes its result with an output
+/// schema.
+#[tokio::test]
+async fn the_tools_carry_their_hints_and_say_what_they_return() {
+    let server = Running::start_with_mcp(
+        no_database(),
+        McpConfig {
+            erasure: true,
+            ..McpConfig::default()
+        },
+    )
+    .await;
+    let tenant = support::tenant().to_string();
+    let client = connect(
+        &server.mcp_url(),
+        Some(&server.mcp_token(&tenant, &["support"])),
+        None,
+    )
+    .await
+    .unwrap();
+    for tool in client.list_all_tools().await.unwrap() {
+        let name = tool.name.as_ref();
+        let hints = tool.annotations.as_ref().expect("annotations");
+        assert_eq!(hints.open_world_hint, Some(false), "{name}");
+        let read = ["context", "search", "get_as_of", "traverse", "citations"].contains(&name);
+        assert_eq!(hints.read_only_hint, Some(read), "{name}");
+        if !read {
+            assert_eq!(
+                hints.destructive_hint,
+                Some(name == "erase_episode"),
+                "{name}"
+            );
+        }
+        let description = tool.description.as_deref().unwrap();
+        assert!(description.starts_with("Returns "), "{name}: {description}");
+        assert_eq!(tool.output_schema.is_some(), name != "context", "{name}");
+        // `wait` is the deployment's to decide on MCP.
+        assert!(
+            tool.input_schema["properties"].get("wait").is_none(),
+            "{name}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The conformance suite over MCP
+
+/// The tools of a deployment with the Erasure switch on.
+const TOOLS: [&str; 8] = [
+    "context",
+    "search",
+    "get_as_of",
+    "traverse",
+    "citations",
+    "add_episode",
+    "retract_episode",
+    "erase_episode",
+];
+
+/// MCP as a surface of the conformance suite. Two servers share the case's
+/// database, both with the Erasure switch on and no worker of their own. On
+/// `waits`, `add_episode` waits for its stages; `returns` is told that a
+/// worker runs elsewhere, so there it returns the Episode ID at once.
+///
+/// The tool takes no `wait`, because the deployment decides. A step's
+/// `wait` picks the server instead: `false` goes to `returns`, and `true` or
+/// none to `waits`. A step whose operation is not a tool, such as Kind
+/// registration or the queue calls, is setup for the case, and goes to the
+/// HTTP API of `waits`. `context` over MCP returns only the text, so the
+/// runner sends the same input over HTTP too, checks that MCP's text is the
+/// HTTP text, and gives the case the HTTP answer, rows and all.
+struct Mcp {
+    waits: Running,
+    returns: Running,
+}
+
+impl Mcp {
+    async fn start(url: &str) -> Mcp {
+        let off = Components {
+            worker: false,
+            ..Components::all()
+        };
+        let erasure = McpConfig {
+            erasure: true,
+            ..McpConfig::default()
+        };
+        let elsewhere = WorkerConfig {
+            elsewhere: true,
+            ..WorkerConfig::default()
+        };
+        Mcp {
+            waits: Running::start_configured(url, off, WorkerConfig::default(), erasure.clone())
+                .await,
+            returns: Running::start_configured(url, off, elsewhere, erasure).await,
+        }
+    }
+}
+
+/// `operation` as a tool call on `server`, as `caller`. A token the server
+/// refuses is the 401 challenge, which is the code `unauthenticated`.
+async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input: Value) -> Outcome {
+    let kind = caller.token.as_deref().unwrap_or("valid");
+    let token = server
+        .issuer
+        .mcp_token(kind, &caller.tenant, &caller.scopes);
+    let client = match connect(&server.mcp_url(), Some(&token), None).await {
+        Ok(client) => client,
+        Err(refused) => {
+            assert!(refused.auth_challenge().is_some(), "{refused}");
+            return Outcome::Error("unauthenticated".into());
+        }
+    };
+    let Value::Object(arguments) = input else {
+        panic!("a step's input is an object");
+    };
+    let result = client
+        .call_tool(CallToolRequestParams::new(operation.to_owned()).with_arguments(arguments))
+        .await
+        .unwrap();
+    let structured = result.structured_content.clone();
+    if result.is_error == Some(true) {
+        let code = structured.expect("a structured error")["code"].clone();
+        return Outcome::Error(code.as_str().unwrap().to_owned());
+    }
+    match structured {
+        // The text is the same JSON, for a client that reads only text.
+        Some(value) => {
+            let text: Value = serde_json::from_str(text(&result)).unwrap();
+            assert_eq!(text, value, "{operation}");
+            Outcome::Ok(value)
+        }
+        None => Outcome::Ok(Value::String(text(&result).to_owned())),
+    }
+}
+
+/// `operation` over the HTTP API of `server`, as `caller`.
+async fn http_outcome(server: &Running, caller: &Caller, operation: &str, input: Value) -> Outcome {
+    let kind = caller.token.as_deref().unwrap_or("valid");
+    let token = server.issuer.token(kind, &caller.tenant, &caller.scopes);
+    let reply = server
+        .post(operation, Some(&token), &input.to_string())
+        .await;
+    if reply.status == 200 {
+        Outcome::Ok(reply.body)
+    } else {
+        Outcome::Error(reply.body["code"].as_str().unwrap().to_owned())
+    }
+}
+
+impl Surface for Mcp {
+    fn call(
+        &self,
+        caller: &Caller,
+        operation: &str,
+        input: Value,
+    ) -> impl std::future::Future<Output = Outcome> {
+        let (caller, operation) = (caller.clone(), operation.to_owned());
+        async move {
+            match operation.as_str() {
+                "rotate_keys" => {
+                    self.waits.issuer.rotate();
+                    self.returns.issuer.rotate();
+                    Outcome::Ok(json!({}))
+                }
+                "add_episode" => {
+                    let mut input = input;
+                    let wait = input.as_object_mut().unwrap().remove("wait");
+                    let server = match wait {
+                        Some(Value::Bool(false)) => &self.returns,
+                        _ => &self.waits,
+                    };
+                    tool_outcome(server, &caller, &operation, input).await
+                }
+                "context" => {
+                    let mcp = tool_outcome(&self.waits, &caller, &operation, input.clone()).await;
+                    let http = http_outcome(&self.waits, &caller, &operation, input).await;
+                    match (&mcp, &http) {
+                        (Outcome::Ok(Value::String(text)), Outcome::Ok(body)) => {
+                            assert_eq!(body["text"], text.as_str(), "MCP's Context text");
+                        }
+                        (Outcome::Error(a), Outcome::Error(b)) => assert_eq!(a, b),
+                        _ => panic!("MCP gave {mcp:?} and HTTP {http:?}"),
+                    }
+                    http
+                }
+                tool if TOOLS.contains(&tool) => {
+                    tool_outcome(&self.waits, &caller, &operation, input).await
+                }
+                _ => http_outcome(&self.waits, &caller, &operation, input).await,
+            }
+        }
+    }
+}
+
+/// What a deployment grants before a case runs, as the HTTP runner does.
+async fn grant(db: &support::TestDb, grants: &[String]) {
+    for g in grants {
+        match g.as_str() {
+            GRANT_ERASURE => db.grant_erasure("authenticated").await,
+            GRANT_KIND_REGISTRATION => db.grant_kind_registration("authenticated").await,
+            other => panic!("no grant {other}"),
+        }
+    }
+}
+
+/// Every case replays through the MCP tools and gives what the other
+/// surfaces give (ADR-0016, ADR-0019).
+#[tokio::test]
+async fn every_case_passes_over_mcp() {
+    let cases = load_cases(&cases_dir()).unwrap();
+    assert!(cases.len() >= 2, "the suite lost its cases");
+    for (file, case) in cases {
+        let db = support::TestDb::migrated().await;
+        grant(&db, &case.grants).await;
+        let surface = Mcp::start(&db.login_url()).await;
+        let tenant = support::tenant();
+        if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
+            panic!("{file}: {e}");
+        }
+    }
+}
+
+/// The token cases need no database, as over HTTP.
+#[tokio::test]
+async fn every_token_case_passes_over_mcp() {
+    let cases = load_cases(&tokens_dir()).unwrap();
+    assert!(cases.len() >= 5, "the token cases were lost");
+    for (file, case) in cases {
+        let surface = Mcp::start(no_database()).await;
+        let tenant = support::tenant();
+        if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
+            panic!("tokens/{file}: {e}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The rules of the MCP tools
+
+fn new_episode(scope: &str) -> Value {
+    json!({
+        "scope": scope,
+        "content": "[Jo] reported a problem to [Sam].",
+        "reference_time": "2026-03-01T09:00:00Z"
+    })
+}
+
+/// ADR-0019: `add_episode` returns the Episode ID at once when this
+/// server's worker claims the Episode's Scope, and the worker runs the
+/// stages. For a Scope the worker does not claim it waits, so the stages
+/// do not wait on a worker that will never come (#49, story 82).
+#[tokio::test]
+async fn add_episode_returns_at_once_when_the_worker_claims_the_scope() {
+    let db = support::TestDb::migrated().await;
+    let tenant = db.default_tenant().await.to_string();
+    let worker = WorkerConfig {
+        scopes: vec!["support".into()],
+        ..WorkerConfig::default()
+    };
+    let server = Running::start_configured(
+        &db.login_url(),
+        Components::all(),
+        worker,
+        McpConfig::default(),
+    )
+    .await;
+    let token = server.mcp_token(&tenant, &["support", "hr"]);
+    let client = connect(&server.mcp_url(), Some(&token), None)
+        .await
+        .unwrap();
+
+    let claimed = call(&client, "add_episode", new_episode("support")).await;
+    let added = claimed.structured_content.clone().unwrap();
+    assert_eq!(added["complete"], false, "{added}");
+    let id = added["episode_id"].as_str().unwrap().to_owned();
+    // The stages are the worker's: a search finds the Episode's Nodes once
+    // it has run them.
+    let search = json!({"text": "Jo", "weights": {"neighbourhood": 0}});
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let found = call(&client, "search", search.clone()).await;
+        let results = found.structured_content.unwrap()["results"].clone();
+        if !results.as_array().unwrap().is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the worker did not run the stages of {id}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    let unclaimed = call(&client, "add_episode", new_episode("hr")).await;
+    let added = unclaimed.structured_content.unwrap();
+    assert_eq!(added["complete"], true, "{added}");
+}
+
+/// The tool takes no `wait`: the deployment decides, so a call that names
+/// one is refused, and the schema leaves it out.
+#[tokio::test]
+async fn add_episode_refuses_a_wait_argument() {
+    let server = Running::start(no_database(), Components::all()).await;
+    let tenant = support::tenant().to_string();
+    let client = connect(
+        &server.mcp_url(),
+        Some(&server.mcp_token(&tenant, &["support"])),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut episode = new_episode("support");
+    episode["wait"] = json!(false);
+    let result = call(&client, "add_episode", episode).await;
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(
+        result.structured_content.unwrap()["code"],
+        "invalid_request"
+    );
+}
+
+/// A Tenant left out is the token's, even in a multi-tenant deployment,
+/// where the HTTP API needs it named: a model cannot know a Tenant's ID
+/// (ADR-0005). Naming another Tenant is still refused.
+#[tokio::test]
+async fn a_tenant_left_out_is_the_tokens() {
+    let db = support::TestDb::migrated().await;
+    db.switch_to_multi_tenant().await;
+    let off = Components {
+        worker: false,
+        ..Components::all()
+    };
+    let server = Running::start(&db.login_url(), off).await;
+    let tenant = support::tenant().to_string();
+    let client = connect(
+        &server.mcp_url(),
+        Some(&server.mcp_token(&tenant, &["support"])),
+        None,
+    )
+    .await
+    .unwrap();
+    let added = call(&client, "add_episode", new_episode("support")).await;
+    assert_ne!(added.is_error, Some(true), "{added:?}");
+    let id = added.structured_content.unwrap()["episode_id"].clone();
+    let read = call(
+        &client,
+        "get_as_of",
+        json!({"target": {"type": "episode", "id": id}}),
+    )
+    .await;
+    assert_eq!(
+        read.structured_content.unwrap()["episode"]["tenant"],
+        tenant.as_str()
+    );
+    let mut other = new_episode("support");
+    other["tenant"] = json!(support::tenant().to_string());
+    let refused = call(&client, "add_episode", other).await;
+    assert_eq!(
+        refused.structured_content.unwrap()["code"],
+        "tenant_mismatch"
+    );
+}
+
+/// With the switch off, `erase_episode` is refused as a tool that does not
+/// exist, even for a client that calls it without reading the list, and so
+/// are the operations that are never tools.
+#[tokio::test]
+async fn a_tool_that_is_not_listed_is_refused() {
+    let server = Running::start(no_database(), Components::all()).await;
+    let tenant = support::tenant().to_string();
+    let client = connect(
+        &server.mcp_url(),
+        Some(&server.mcp_token(&tenant, &["support"])),
+        None,
+    )
+    .await
+    .unwrap();
+    let Value::Object(arguments) = json!({"episode_id": "0192e5a0-0000-7000-8000-000000000001"})
+    else {
+        unreachable!()
+    };
+    for tool in ["erase_episode", "register_kind", "maintain", "run_queue"] {
+        let refused = client
+            .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments.clone()))
+            .await;
+        assert!(refused.is_err(), "{tool}: {refused:?}");
+    }
 }
