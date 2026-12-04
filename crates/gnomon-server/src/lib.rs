@@ -21,6 +21,16 @@
 //! `code` is the stable [`gnomon::api::ErrorCode`] the bindings put on their
 //! exceptions.
 //!
+//! # MCP
+//!
+//! `/mcp` serves MCP over Streamable HTTP, revision 2026-07-28, with no
+//! session (ADR-0019). It accepts only a token whose `aud` is an issuer's
+//! `mcp_audience`, answers a request without one with the 401 challenge
+//! that names `/.well-known/oauth-protected-resource/mcp`, refuses an
+//! `Origin` that `mcp.allowed_origins` does not list, and runs each tool as
+//! `Store::as_user` with the verified claims. The token goes no further than
+//! the verifier. The tool so far is `context`, which returns Context's text.
+//!
 //! # The components
 //!
 //! [`Components`] says which parts run, so an API-only replica and a
@@ -30,6 +40,7 @@
 
 mod app;
 mod http;
+mod mcp;
 pub mod problem;
 mod serve;
 

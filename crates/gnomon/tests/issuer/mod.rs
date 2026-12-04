@@ -317,6 +317,8 @@ impl JwksServer {
 pub struct TestIssuer {
     pub iss: String,
     pub audience: String,
+    /// The `aud` of a token issued for the MCP server.
+    pub mcp_audience: String,
     /// The `[[issuers]]` entry for this issuer, as JSON, for a runner that
     /// builds its own verifier or writes a configuration file.
     pub entry: Value,
@@ -333,11 +335,12 @@ impl TestIssuer {
         let second = SigningKey::es256("key-2");
         let server = JwksServer::start(&[&first]).await;
         let (iss, audience) = ("https://issuer.test/auth/v1", "authenticated");
+        let mcp_audience = "https://gnomon.test/mcp";
         let entry = json!({
             "iss": iss,
             "jwks_url": server.url,
             "audiences": [audience],
-            "mcp_audience": "https://gnomon.test/mcp",
+            "mcp_audience": mcp_audience,
             "algorithms": ["ES256"],
             // A rotation takes effect on the next token that needs it.
             "jwks_refresh_cooldown_seconds": 0,
@@ -347,6 +350,7 @@ impl TestIssuer {
         TestIssuer {
             iss: iss.into(),
             audience: audience.into(),
+            mcp_audience: mcp_audience.into(),
             entry,
             verifier: gnomon::auth::Verifier::with_env(&issuers, |_| None).unwrap(),
             server,
@@ -354,6 +358,12 @@ impl TestIssuer {
             second,
             rotated: false.into(),
         }
+    }
+
+    /// The server that publishes the issuer's JWKS, for a test that breaks
+    /// it.
+    pub fn keys(&self) -> &JwksServer {
+        &self.server
     }
 
     /// From now on the JWKS publishes the second key and not the first.
@@ -377,8 +387,18 @@ impl TestIssuer {
     /// (`crates/gnomon-conformance/src/lib.rs`), for a user in `tenant` with
     /// `scopes`.
     pub fn token(&self, kind: &str, tenant: &str, scopes: &[String]) -> String {
+        self.token_for(&self.audience, kind, tenant, scopes)
+    }
+
+    /// A token of `kind` as [`TestIssuer::token`] makes it, but issued for
+    /// the MCP server: its `aud` is the entry's `mcp_audience`.
+    pub fn mcp_token(&self, kind: &str, tenant: &str, scopes: &[String]) -> String {
+        self.token_for(&self.mcp_audience, kind, tenant, scopes)
+    }
+
+    fn token_for(&self, audience: &str, kind: &str, tenant: &str, scopes: &[String]) -> String {
         let scopes: Vec<&str> = scopes.iter().map(String::as_str).collect();
-        let claims = claims(&self.iss, &self.audience, tenant, &scopes);
+        let claims = claims(&self.iss, audience, tenant, &scopes);
         let current = if self.rotated.load(std::sync::atomic::Ordering::SeqCst) {
             &self.second
         } else {

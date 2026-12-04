@@ -29,7 +29,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::format::{Format, Formatter};
@@ -129,7 +130,7 @@ pub struct Context {
 }
 
 /// How exactly a bound of a Valid time is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BoundPrecision {
     Unknown,
@@ -140,7 +141,7 @@ pub enum BoundPrecision {
 }
 
 /// One bound of a row's Valid time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BoundRow {
     /// The bound's instant in RFC 3339, or `None` when it is unknown.
     pub at: Option<String>,
@@ -172,7 +173,7 @@ impl BoundRow {
 }
 
 /// An Episode a row was derived from. Its text is never in a row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CitationRow {
     pub episode: String,
     pub property: Option<String>,
@@ -180,7 +181,7 @@ pub struct CitationRow {
 }
 
 /// A Node's Version.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeRow {
     pub node: String,
     pub kind: String,
@@ -191,14 +192,14 @@ pub struct NodeRow {
     pub uncertain: bool,
     /// The names of the Nodes a current `same_as` Edge joins to this one
     /// that Search found too, which this entry stands for.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub same_as: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub citations: Option<Vec<CitationRow>>,
 }
 
 /// An Edge's Version, with its endpoints' names.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EdgeRow {
     pub edge: String,
     pub kind: String,
@@ -211,33 +212,33 @@ pub struct EdgeRow {
     pub valid_from: BoundRow,
     pub valid_to: BoundRow,
     pub uncertain: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub citations: Option<Vec<CitationRow>>,
 }
 
 /// A Node's Summary.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SummaryRow {
     pub node: String,
     pub node_name: Option<String>,
     pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub citations: Option<Vec<CitationRow>>,
 }
 
 /// A Community and its Summary.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommunityRow {
     pub community: String,
     /// The names of the members that have one.
     pub members: Vec<String>,
     pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub citations: Option<Vec<CitationRow>>,
 }
 
 /// One row of Context. Its type is fixed, and its properties are plain JSON.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContextRow {
     Node(NodeRow),

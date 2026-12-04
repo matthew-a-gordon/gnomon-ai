@@ -2,7 +2,7 @@
 //! verifier.
 
 use gnomon::auth::Verifier;
-use gnomon::config::{Config, ConfigError, WorkerConfig};
+use gnomon::config::{Config, ConfigError, McpConfig, WorkerConfig};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store};
 
@@ -12,6 +12,7 @@ pub struct App {
     pub(crate) pipeline: Pipeline,
     pub(crate) verifier: Verifier,
     pub(crate) worker: WorkerConfig,
+    pub(crate) mcp: McpConfig,
 }
 
 /// Why the server did not start. It repeats no secret: a configuration
@@ -39,12 +40,19 @@ impl App {
             pipeline,
             verifier,
             worker: WorkerConfig::default(),
+            mcp: McpConfig::default(),
         }
     }
 
     /// Sets what the worker claims when it runs.
     pub fn with_worker(mut self, worker: WorkerConfig) -> App {
         self.worker = worker;
+        self
+    }
+
+    /// Sets the MCP endpoint's resource URL, Origins and hosts.
+    pub fn with_mcp(mut self, mcp: McpConfig) -> App {
+        self.mcp = mcp;
         self
     }
 
@@ -65,7 +73,8 @@ impl App {
         let store = Store::connect(database_url, &options).await?;
         let verifier = Verifier::with_env(&config.issuers, env)?;
         Ok(App::new(store, pipeline(config, env)?, verifier)
-            .with_worker(config.server.worker.clone()))
+            .with_worker(config.server.worker.clone())
+            .with_mcp(config.mcp.clone()))
     }
 }
 
