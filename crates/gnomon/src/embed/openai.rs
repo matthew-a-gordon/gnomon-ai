@@ -331,6 +331,30 @@ mod tests {
     }
 
     #[test]
+    fn a_response_captured_live_from_openrouter_is_read() {
+        // Captured from OpenRouter's /embeddings with `dimensions` 8, which
+        // it honoured. The model name has no vendor prefix, and the usage
+        // holds a cost.
+        let e = embedder(json!({"dimensions": 8}));
+
+        let embedded = e
+            .parse(
+                200,
+                &body(include_str!("responses/openrouter_live.json")),
+                2,
+            )
+            .unwrap();
+
+        assert_eq!(embedded.vectors.len(), 2);
+        assert!(embedded.vectors.iter().all(|v| v.len() == 8));
+        assert_eq!(embedded.vectors[0][0], 0.362_060_55);
+        let usage = embedded.usage.unwrap();
+        assert_eq!(usage.input_tokens, 9);
+        assert_eq!(usage.model.as_deref(), Some("text-embedding-3-small"));
+        assert!(usage.cost_usd.is_some_and(|c| c > 0.0 && c < 0.001));
+    }
+
+    #[test]
     fn an_error_response_is_a_status_error_that_repeats_nothing_the_endpoint_wrote() {
         let e = embedder(json!({}));
 

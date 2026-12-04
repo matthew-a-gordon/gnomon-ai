@@ -1,3 +1,5 @@
 # Vendor responses for the embedder contract tests
 
 These responses are written from the vendors' API documentation (`docs/research/pipeline.md`, sections 5 and 7), not captured from live calls. They show that the adapter reads the documented shape, and not that an endpoint sends it. The data of `openai.json` is out of order, as the shape allows, because the adapter orders it by `index`. Replace a file with a captured response when a live check records it (#47, #48). Remove any key or account ID first.
+
+`openrouter_live.json` is the exception. It was captured on 2026-12-04 from OpenRouter's `/embeddings` with the model `openai/text-embedding-3-small` and the adapter's own request, with `dimensions` set to 8 so that the file stays small. OpenRouter honoured it. Two texts, "Acme Ltd" and "Jo owns Acme Ltd.", cost about US$0.0000002. Only the request `id` is replaced, by `gen-embed-live`. The response names the model without the vendor prefix, which the adapter reads. No other embeddings endpoint, and no other model, has had a live check.

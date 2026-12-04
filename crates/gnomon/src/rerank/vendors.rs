@@ -292,6 +292,19 @@ mod tests {
     }
 
     #[test]
+    fn a_response_captured_live_from_openrouter_is_read() {
+        // Captured from OpenRouter's /rerank with the Cohere model, for the
+        // query "who owns Acme Ltd?" over three documents.
+        let live = include_str!("responses/openrouter_live.json");
+
+        let ranked = cohere().parse(200, &body(live), 3).unwrap();
+
+        let order: Vec<usize> = ranked.iter().map(|r| r.index).collect();
+        assert_eq!(order, [1, 2, 0], "the document that names the owner leads");
+        assert!(ranked.windows(2).all(|w| w[0].score > w[1].score));
+    }
+
+    #[test]
     fn an_error_openrouter_sends_in_a_success_is_a_status_with_its_own_code() {
         let reply = include_str!("responses/openrouter_error.json");
 
