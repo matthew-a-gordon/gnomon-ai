@@ -1,10 +1,15 @@
 //! What every request and the worker share: the Store, the Pipeline and the
 //! verifier.
 
-use gnomon::auth::Verifier;
+use std::sync::Arc;
+
+use gnomon::api::ApiError;
+use gnomon::auth::{Verified, Verifier};
 use gnomon::config::{Config, ConfigError, McpConfig, WorkerConfig};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store};
+
+use crate::limits::{Identity, RateLimiter, Unlimited, Verdict};
 
 /// The server's state, built once at start.
 pub struct App {
@@ -13,6 +18,7 @@ pub struct App {
     pub(crate) verifier: Verifier,
     pub(crate) worker: WorkerConfig,
     pub(crate) mcp: McpConfig,
+    limiter: Arc<dyn RateLimiter>,
 }
 
 /// Why the server did not start. It repeats no secret: a configuration
@@ -41,6 +47,7 @@ impl App {
             verifier,
             worker: WorkerConfig::default(),
             mcp: McpConfig::default(),
+            limiter: Arc::new(Unlimited),
         }
     }
 
@@ -54,6 +61,22 @@ impl App {
     pub fn with_mcp(mut self, mcp: McpConfig) -> App {
         self.mcp = mcp;
         self
+    }
+
+    /// Sets the rate limiter. The default allows every call.
+    pub fn with_limiter(mut self, limiter: impl RateLimiter + 'static) -> App {
+        self.limiter = Arc::new(limiter);
+        self
+    }
+
+    /// Asks the rate limiter whether `verified` may run `operation` now. HTTP
+    /// and MCP both call this after verification and before the handler
+    /// reads the request (ADR-0017).
+    pub(crate) async fn admit(&self, verified: &Verified, operation: &str) -> Result<(), ApiError> {
+        match self.limiter.check(&Identity::of(verified), operation).await {
+            Verdict::Allow => Ok(()),
+            Verdict::Deny { retry_after } => Err(ApiError::RateLimited { retry_after }),
+        }
     }
 
     /// The verifier of every request's token.
