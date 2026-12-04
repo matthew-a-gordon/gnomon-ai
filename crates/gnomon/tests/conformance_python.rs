@@ -1,0 +1,75 @@
+//! The Python binding's tests (#51): the conformance cases replayed through
+//! the built wheel, and the binding's own pytest suite.
+//!
+//! Both need a Python with the wheel and pytest installed, so they are
+//! ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds
+//! the wheel into a virtual environment and runs them with
+//! `GNOMON_TEST_PYTHON` set to its interpreter.
+//!
+//! Each case replays twice, once through the async calls and once through
+//! the sync calls, each on a fresh database with the migration files
+//! applied.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use gnomon_conformance::{cases_dir, load_cases};
+use support::TestDb;
+
+fn python() -> PathBuf {
+    std::env::var_os("GNOMON_TEST_PYTHON")
+        .map(PathBuf::from)
+        .expect("set GNOMON_TEST_PYTHON to a Python with the wheel and pytest, or run scripts/test-python.sh")
+}
+
+fn tests_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../gnomon-python/tests")
+}
+
+/// Runs `command` to its end, and fails with its output when it fails.
+async fn succeeds(mut command: Command) {
+    let output = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .unwrap()
+        .expect("the Python interpreter starts");
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the wheel: run scripts/test-python.sh"]
+async fn every_case_passes_on_the_python_binding() {
+    let python = python();
+    let cases = load_cases(&cases_dir()).unwrap();
+    assert!(cases.len() >= 2, "the suite lost its cases");
+    for (file, _) in cases {
+        for mode in ["async", "sync"] {
+            let db = TestDb::migrated().await;
+            let mut command = Command::new(&python);
+            command
+                .arg(tests_dir().join("conformance.py"))
+                .arg(db.login_url())
+                .arg(cases_dir().join(&file))
+                .arg(mode);
+            succeeds(command).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the wheel: run scripts/test-python.sh"]
+async fn the_python_tests_pass() {
+    let db = TestDb::migrated().await;
+    let mut command = Command::new(python());
+    command
+        .args(["-m", "pytest", "-q", "-p", "no:cacheprovider"])
+        .arg(tests_dir())
+        .env("GNOMON_TEST_PYTHON_DATABASE_URL", db.login_url());
+    succeeds(command).await;
+}
