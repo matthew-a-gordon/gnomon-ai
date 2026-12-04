@@ -1,0 +1,24 @@
+{
+  "name": "a user token is refused on the queue routes, and a worker token is accepted there",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "run_queue",
+      "token": "worker",
+      "input": { "tenant": "${tenant}", "deadline_ms": 0 },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "run_queue",
+      "token": "valid",
+      "input": { "tenant": "${tenant}", "deadline_ms": 0 },
+      "expect": { "error": "unauthenticated" }
+    },
+    {
+      "operation": "run_queue",
+      "token": "user_with_worker_role",
+      "input": { "tenant": "${tenant}", "deadline_ms": 0 },
+      "expect": { "error": "unauthenticated" }
+    }
+  ]
+}

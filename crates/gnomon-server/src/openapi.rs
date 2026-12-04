@@ -9,6 +9,7 @@
 //! change without it.
 
 use gnomon::api::ErrorCode;
+use gnomon::auth::Route;
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::Serialize;
@@ -52,11 +53,17 @@ pub fn document() -> Value {
     for operation in OPERATIONS {
         let request = (operation.request)(&mut generator);
         let response = (operation.response)(&mut generator);
+        // A queue route takes a worker token and no user token (ADR-0018).
+        let security = match operation.route {
+            Route::Queue => "worker",
+            Route::Api | Route::Mcp => "bearer",
+        };
         paths.insert(
             format!("/v1/{}", operation.name),
             json!({
                 "post": {
                     "operationId": operation.name,
+                    "security": [{security: []}],
                     "requestBody": {
                         "required": true,
                         "content": {"application/json": {"schema": request}},
@@ -97,7 +104,16 @@ pub fn document() -> Value {
                 }
             },
             "securitySchemes": {
-                "bearer": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}
+                "bearer": {
+                    "type": "http", "scheme": "bearer", "bearerFormat": "JWT",
+                    "description": "A user's access token from a configured issuer.",
+                },
+                "worker": {
+                    "type": "http", "scheme": "bearer", "bearerFormat": "JWT",
+                    "description": "A worker token from the worker issuer, as \
+                                    `gnomon token mint-worker` mints it. Only the queue \
+                                    routes take one, and they take no user token.",
+                },
             },
         },
     })
@@ -146,6 +162,14 @@ mod tests {
         for operation in OPERATIONS {
             let post = &paths[&format!("/v1/{}", operation.name)]["post"];
             assert_eq!(post["operationId"], operation.name);
+            let worker = matches!(operation.name, "run_queue" | "count_due");
+            let scheme = if worker { "worker" } else { "bearer" };
+            assert_eq!(
+                post["security"],
+                json!([{ scheme: [] }]),
+                "{}",
+                operation.name
+            );
             for status in ["4XX", "5XX"] {
                 assert_eq!(
                     post["responses"][status]["$ref"],

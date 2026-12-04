@@ -26,11 +26,23 @@
 //! `code` is the stable [`gnomon::api::ErrorCode`] the bindings put on their
 //! exceptions.
 //!
+//! # The queue routes
+//!
+//! `POST /v1/run_queue` and `POST /v1/count_due`, the entries of
+//! [`OPERATIONS`] whose [`Operation::route`] is `Route::Queue`, serve a
+//! worker that runs elsewhere and holds a worker token, which
+//! `gnomon token mint-worker` mints (ADR-0018). They follow the same steps,
+//! but step 1 accepts only a worker issuer's token, and step 5 runs as
+//! `Store::as_worker_with_claims` with its claims. A worker token is refused
+//! on every other route and on MCP, and a user token is refused here. The
+//! server's own worker holds no token: it calls `Store::as_worker`.
+//!
 //! # MCP
 //!
 //! `/mcp` serves MCP over Streamable HTTP, revision 2026-07-28, with no
 //! session (ADR-0019). It accepts only a token whose `aud` is an issuer's
-//! `mcp_audience`, answers a request without one with the 401 challenge
+//! `mcp_audience`, and no worker token, answers a request without one with
+//! the 401 challenge
 //! that names `/.well-known/oauth-protected-resource/mcp`, refuses an
 //! `Origin` that `mcp.allowed_origins` does not list, and runs each tool as
 //! `Store::as_user` with the verified claims. The token goes no further than

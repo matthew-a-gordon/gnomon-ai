@@ -118,7 +118,8 @@ fn header(response: &reqwest::Response, name: &str) -> Option<String> {
 }
 
 /// RFC 9728: the metadata names the endpoint as the resource and lists the
-/// deployment's issuers as its authorization servers.
+/// deployment's user issuers as its authorization servers. The server also
+/// trusts a worker issuer, which is not listed: MCP refuses its tokens.
 #[tokio::test]
 async fn the_metadata_lists_the_issuers_as_authorization_servers() {
     let server = Running::start(no_database(), Components::all()).await;
@@ -236,6 +237,10 @@ async fn every_refused_token_gets_the_challenge() {
         "alg_none",
         "signed_with_public_key",
         "rotated_key",
+        // A worker token, and a user token that claims a worker's role
+        // (ADR-0018).
+        "worker",
+        "user_with_worker_role",
     ] {
         refused.push((kind, server.issuer.mcp_token(kind, &tenant, &scopes)));
     }

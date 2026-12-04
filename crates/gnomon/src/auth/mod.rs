@@ -32,6 +32,21 @@
 //!
 //! There is no `jti` replay store in the first release (ADR-0018).
 //!
+//! # Two trust sets
+//!
+//! A user issuer's tokens are accepted on the HTTP API and MCP, and a
+//! worker issuer's ([`IssuerConfig::worker`]) on the queue routes, and on
+//! no route are both accepted ([`Route`]). A token's `iss` picks its issuer,
+//! so a token is refused on the other set's routes before its key is looked
+//! up. On top of the checks above:
+//!
+//! - A worker token has the `role` [`WORKER_ROLE`], a Tenant at its
+//!   issuer's `tenant_claim`, and an `exp` at most
+//!   [`MAX_WORKER_TOKEN_SECONDS`] ahead, give or take [`CLOCK_SKEW`].
+//! - A user token does not have the `role` [`WORKER_ROLE`], so no claim a
+//!   user issuer signs can make the deployment's functions take a call for
+//!   a worker's.
+//!
 //! # Keys
 //!
 //! A JWKS is fetched by URL with no redirect, a time limit and a size limit,
@@ -43,6 +58,7 @@
 
 mod issuer;
 mod keys;
+mod worker;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -64,6 +80,10 @@ pub use issuer::{
     IssuerConfig, JwksUrl, MIN_SECRET_BYTES, SigningAlgorithm, validate_issuers,
 };
 use keys::Jwks;
+pub use worker::{
+    DEFAULT_WORKER_TOKEN_SECONDS, MAX_WORKER_TOKEN_SECONDS, MintError, PublicKeyPem, WORKER_ROLE,
+    WorkerSigningKey, mint_worker_token,
+};
 
 /// How far the clocks of the issuer and this server may differ, in either
 /// direction. RFC 7519 section 4.1.4 allows "a small leeway, usually no more
@@ -75,15 +95,26 @@ pub const CLOCK_SKEW: Duration = Duration::from_secs(120);
 /// as a token.
 const MAX_TOKEN_BYTES: usize = 16 * 1024;
 
-/// Which routes a token is for, and so which of the issuer's audiences it
-/// must name. A token issued for the MCP server is not accepted by the API,
-/// and one issued for the API is not accepted by MCP (ADR-0019).
+/// Which routes a token is for, and so which issuers it may come from and
+/// which of their audiences it must name. A token issued for the MCP server
+/// is not accepted by the API, and one issued for the API is not accepted by
+/// MCP (ADR-0019). A worker token is accepted on the queue routes only, and
+/// a user token everywhere else (ADR-0018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
-    /// The HTTP API: the issuer's `audiences`.
+    /// The HTTP API: a user issuer's `audiences`.
     Api,
-    /// The MCP endpoint: the issuer's `mcp_audience`.
+    /// The MCP endpoint: a user issuer's `mcp_audience`.
     Mcp,
+    /// The queue routes: a worker issuer's `audiences`.
+    Queue,
+}
+
+impl Route {
+    /// Whether the route takes worker tokens rather than user tokens.
+    fn is_for_workers(self) -> bool {
+        self == Route::Queue
+    }
 }
 
 /// Why a token was refused. Its text names no part of the token: a `kid`, an
@@ -126,6 +157,17 @@ pub enum AuthError {
     /// The issuer's keys could not be fetched, and none are cached.
     #[error("the issuer's keys are not available")]
     KeysUnavailable,
+    /// The token is from an issuer of the other trust set: a worker token on
+    /// a user route, or a user token on a queue route.
+    #[error("the token is not accepted on this route")]
+    NotForRoute,
+    /// A worker token whose `role` is not [`WORKER_ROLE`], or a user token
+    /// whose `role` is.
+    #[error("the token's role is not accepted on this route")]
+    Role,
+    /// A worker token valid for longer than [`MAX_WORKER_TOKEN_SECONDS`].
+    #[error("the token is valid for longer than a worker token may be")]
+    TooLong,
 }
 
 /// A token that passed every check, with its claims as the issuer wrote
@@ -173,23 +215,34 @@ impl Verified {
     /// The Tenant at the issuer's `tenant_claim` path, or `None` when the
     /// token has no claim there or it is not a UUID.
     pub fn tenant(&self) -> Option<TenantId> {
-        let mut at = None;
-        for (i, key) in self.tenant_claim.split('.').enumerate() {
-            at = if i == 0 {
-                self.claims.get(key)
-            } else {
-                at.and_then(|v: &Value| v.get(key))
-            };
-        }
-        at.and_then(Value::as_str)
-            .and_then(|t| t.parse::<Uuid>().ok())
-            .map(TenantId)
+        claimed_tenant(&self.claims, &self.tenant_claim).map(TenantId)
     }
+}
+
+/// The UUID at the dotted `path` of `claims`, if there is one.
+fn claimed_tenant(claims: &Map<String, Value>, path: &str) -> Option<Uuid> {
+    let mut at = None;
+    for (i, key) in path.split('.').enumerate() {
+        at = if i == 0 {
+            claims.get(key)
+        } else {
+            at.and_then(|v: &Value| v.get(key))
+        };
+    }
+    at.and_then(Value::as_str)?.parse().ok()
+}
+
+/// Seconds since the Unix epoch.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 enum Source {
     Jwks(Jwks),
     Secret(DecodingKey),
+    PublicKey(DecodingKey),
 }
 
 struct Issuer {
@@ -248,6 +301,13 @@ impl Verifier {
         let mut built = HashMap::new();
         for (i, config) in issuers.iter().enumerate() {
             let source = match (&config.jwks_url, &config.hs256_secret_env) {
+                _ if config.public_key.is_some() => Source::PublicKey(
+                    config
+                        .public_key
+                        .as_ref()
+                        .expect("the guard saw it")
+                        .decoding_key(),
+                ),
                 (Some(url), _) => Source::Jwks(Jwks::new(
                     url.as_str().to_owned(),
                     config.algorithms.clone(),
@@ -303,14 +363,18 @@ impl Verifier {
     pub fn is_loaded(&self) -> bool {
         self.issuers.values().all(|issuer| match &issuer.source {
             Source::Jwks(jwks) => jwks.is_loaded(),
-            Source::Secret(_) => true,
+            Source::Secret(_) | Source::PublicKey(_) => true,
         })
     }
 
-    /// The `iss` of every configured issuer, in no order. MCP's protected
-    /// resource metadata lists them (ADR-0019).
-    pub fn issuers(&self) -> impl Iterator<Item = &str> {
-        self.issuers.keys().map(String::as_str)
+    /// The `iss` of every configured issuer whose tokens `route` accepts, in
+    /// no order. MCP's protected resource metadata lists those of
+    /// [`Route::Mcp`], which leaves out every worker issuer (ADR-0019).
+    pub fn issuers_for(&self, route: Route) -> impl Iterator<Item = &str> {
+        self.issuers
+            .values()
+            .filter(move |issuer| issuer.config.worker == route.is_for_workers())
+            .map(|issuer| issuer.config.iss.as_str())
     }
 
     /// Verifies `token` for `route` and returns its claims.
@@ -337,6 +401,9 @@ impl Verifier {
         };
         let issuer = self.issuers.get(&iss).ok_or(AuthError::UnknownIssuer)?;
         let config = &issuer.config;
+        if config.worker != route.is_for_workers() {
+            return Err(AuthError::NotForRoute);
+        }
 
         let alg = SigningAlgorithm::from_header(&header.alg)
             .filter(|alg| config.algorithms.contains(alg))
@@ -350,7 +417,8 @@ impl Verifier {
             return Err(AuthError::TokenType);
         }
         let key = match &issuer.source {
-            Source::Secret(key) => key.clone(),
+            // A worker issuer has one key, so its tokens need no `kid`.
+            Source::Secret(key) | Source::PublicKey(key) => key.clone(),
             Source::Jwks(jwks) => {
                 let kid = header.kid.as_deref().ok_or(AuthError::UnknownKey)?;
                 jwks.key(kid, alg).await?
@@ -365,8 +433,13 @@ impl Verifier {
         validation.set_required_spec_claims(&["exp", "iss", "aud"]);
         validation.set_issuer(&[config.iss.as_str()]);
         match route {
-            Route::Api => validation.set_audience(&config.audiences),
-            Route::Mcp => validation.set_audience(&[config.mcp_audience.as_str()]),
+            Route::Api | Route::Queue => validation.set_audience(&config.audiences),
+            Route::Mcp => {
+                // Every user issuer has one; the check above sent a worker
+                // issuer away.
+                let audience = config.mcp_audience.as_deref().ok_or(AuthError::Audience)?;
+                validation.set_audience(&[audience]);
+            }
         }
         let data =
             decode::<Map<String, Value>>(token, &key, &validation).map_err(|e| match e.kind() {
@@ -379,6 +452,27 @@ impl Verifier {
                 ErrorKind::InvalidSignature => AuthError::Signature,
                 _ => AuthError::Malformed,
             })?;
+        let is_worker = data.claims.get("role").and_then(Value::as_str) == Some(WORKER_ROLE);
+        if config.worker {
+            if !is_worker {
+                return Err(AuthError::Role);
+            }
+            if claimed_tenant(&data.claims, &config.tenant_claim).is_none() {
+                return Err(AuthError::MissingClaim);
+            }
+            // `exp` is a number: the decode above refuses a token whose is not.
+            let exp = data
+                .claims
+                .get("exp")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let longest = now() + MAX_WORKER_TOKEN_SECONDS + CLOCK_SKEW.as_secs();
+            if exp > longest as f64 {
+                return Err(AuthError::TooLong);
+            }
+        } else if is_worker {
+            return Err(AuthError::Role);
+        }
         Ok(Verified {
             issuer: config.iss.clone(),
             claims: data.claims,
