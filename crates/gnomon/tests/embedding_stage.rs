@@ -69,7 +69,7 @@ impl ModelClient for Chat {
 type Handler = Box<dyn Fn(usize) -> Option<EmbedError> + Send + Sync>;
 
 /// An embedder that gives each text a vector made from the text, keeps every
-/// call, and fails the calls its handler names.
+/// call for a document, and fails the calls its handler names.
 struct Script {
     calls: Mutex<Vec<(Vec<String>, InputKind)>>,
     max_batch: usize,
@@ -121,13 +121,16 @@ impl Embedder for Script {
     }
 
     fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
-        let n = {
+        // The graph stage embeds the mentions' names as queries for
+        // Resolution. They are not this stage's calls, so they are not kept
+        // and the handler never sees them.
+        let n = (kind == InputKind::Document).then(|| {
             let mut calls = self.calls.lock().unwrap();
             calls.push((texts.to_vec(), kind));
             calls.len() - 1
-        };
+        });
         Box::pin(async move {
-            if let Some(error) = (self.fail)(n) {
+            if let Some(error) = n.and_then(|n| (self.fail)(n)) {
                 return Err(error);
             }
             Ok(Embedded {

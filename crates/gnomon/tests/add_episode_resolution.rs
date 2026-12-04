@@ -7,7 +7,10 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gnomon::model::{AttemptBudget, ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
+use gnomon::embed::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind};
+use gnomon::model::{
+    AttemptBudget, ModelClient, ModelFuture, ModelReply, ModelRequest, Models, ReplyUsage,
+};
 use gnomon::pipeline::{AddEpisode, KindBrief, Ontology, Pipeline, StageReport, Timing};
 use gnomon::{
     AsOf, DIFFERENT_FROM_KIND, DerivedCitation, Direction, NewSummary, NodeId, Scope, Traversal,
@@ -374,4 +377,187 @@ async fn a_rejected_candidate_below_the_threshold_is_not_recorded() {
     assert!(different_from(&w, a).await.is_empty());
     let new = node_ids(&result.stages[0].report)[0];
     assert!(different_from(&w, new).await.is_empty());
+}
+
+const DIM: usize = support::DEFAULT_DIMENSION as usize;
+
+/// The vector the scripted embedder gives the name "Hooli", and the one the
+/// seeded Node's name has stored: the two names share no word.
+fn hooli() -> Vec<f32> {
+    let mut v = vec![0.0; DIM];
+    v[0] = 1.0;
+    v
+}
+
+/// An embedder that maps "Hooli" to [`hooli`] and every other text to a
+/// vector far from it, keeps its calls and fails when told to.
+struct Names {
+    calls: Mutex<Vec<(Vec<String>, InputKind)>>,
+    fail: bool,
+}
+
+impl Names {
+    fn new(fail: bool) -> Arc<Names> {
+        Arc::new(Names {
+            calls: Mutex::default(),
+            fail,
+        })
+    }
+
+    fn calls(&self) -> Vec<(Vec<String>, InputKind)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Embedder for Names {
+    fn max_batch(&self) -> usize {
+        100
+    }
+
+    fn model_name(&self) -> String {
+        "names-embedder".to_owned()
+    }
+
+    fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
+        self.calls.lock().unwrap().push((texts.to_vec(), kind));
+        Box::pin(async move {
+            if self.fail {
+                return Err(EmbedError::Status {
+                    status: 500,
+                    code: None,
+                });
+            }
+            let vectors = texts
+                .iter()
+                .map(|t| {
+                    if t == "Hooli" {
+                        hooli()
+                    } else {
+                        let mut v = vec![0.0; DIM];
+                        v[1] = 1.0;
+                        v
+                    }
+                })
+                .collect();
+            Ok(Embedded {
+                vectors,
+                usage: Some(ReplyUsage {
+                    model: None,
+                    input_tokens: 7,
+                    output_tokens: 0,
+                    cost_usd: Some(0.25),
+                }),
+            })
+        })
+    }
+}
+
+/// A company whose name shares no word with "Hooli" but has the vector the
+/// embedder gives "Hooli". The mentions are an account and Hooli.
+async fn a_company_only_a_vector_finds(w: &World) -> NodeId {
+    let node = seed(w, "company", json!({ "name": "Gavin Belson Industries" })).await;
+    support::vectors::embed_text(w, SCOPE, "Gavin Belson Industries", &hooli())
+        .await
+        .unwrap();
+    node
+}
+
+fn hooli_script() -> Arc<Script> {
+    Script::new(
+        vec![("Jo", "account"), ("Hooli", "company")],
+        json!({ "judgements": [{ "mention": 1, "decision": "same", "candidate": 0 }] }),
+    )
+}
+
+#[tokio::test]
+async fn candidates_come_by_vector_too_when_the_pipeline_has_an_embedder() {
+    let w = World::new().await;
+    let company = a_company_only_a_vector_finds(&w).await;
+    let model = hooli_script();
+    let embedder = Names::new(false);
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(fast())
+        .with_embedder(embedder.clone());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w, "Jo owns Hooli."))
+        .await
+        .unwrap();
+
+    // The vector found the company, so the model judged it and said same.
+    assert_eq!(model.judgements().len(), 1);
+    assert!(
+        model.judgements()[0].messages[0]
+            .text
+            .contains("Gavin Belson Industries")
+    );
+    assert_eq!(node_ids(&result.stages[0].report)[1], company);
+    // The names went in one call, as queries.
+    let queries: Vec<_> = embedder
+        .calls()
+        .into_iter()
+        .filter(|(_, kind)| *kind == InputKind::Query)
+        .collect();
+    assert_eq!(
+        queries,
+        vec![(vec!["Jo".to_owned(), "Hooli".to_owned()], InputKind::Query)]
+    );
+    // The call is metered on the graph stage.
+    let records = w
+        .caller()
+        .stage_records(w.tenant, result.episode)
+        .await
+        .unwrap();
+    let graph = records.iter().find(|r| r.stage == "graph").unwrap();
+    let used = graph
+        .usage
+        .iter()
+        .find(|u| u.model == "names-embedder")
+        .unwrap_or_else(|| panic!("{:?}", graph.usage));
+    assert_eq!(used.calls, 1);
+    assert_eq!(used.input_tokens, 7);
+    assert_eq!(used.cost_usd, Some(0.25));
+}
+
+#[tokio::test]
+async fn with_no_embedder_candidates_come_by_text_alone() {
+    let w = World::new().await;
+    a_company_only_a_vector_finds(&w).await;
+    let model = hooli_script();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+    pipeline
+        .add_episode(&w.caller(), request(&w, "Jo owns Hooli."))
+        .await
+        .unwrap();
+
+    assert!(
+        model.judgements().is_empty(),
+        "no candidate, so no judgement"
+    );
+    assert_eq!(nodes(&w).await, 3, "Jo and Hooli are new");
+}
+
+#[tokio::test]
+async fn a_failed_embed_call_falls_back_to_text_and_the_stage_succeeds() {
+    let w = World::new().await;
+    a_company_only_a_vector_finds(&w).await;
+    let model = hooli_script();
+    let embedder = Names::new(true);
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(fast())
+        .with_embedder(embedder.clone());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w, "Jo owns Hooli."))
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(result.stages[0].report, StageReport::Written(_)),
+        "{result:?}"
+    );
+    assert!(embedder.calls().iter().any(|(_, k)| *k == InputKind::Query));
+    assert!(model.judgements().is_empty());
+    assert_eq!(nodes(&w).await, 3);
 }

@@ -713,6 +713,7 @@ impl Pipeline {
             GRAPH_STAGE => graph::run(
                 graph::Context {
                     models,
+                    embedder: self.embedder.as_deref(),
                     ontology: &self.ontology,
                     instructions: self.instructions.as_deref(),
                     timing: &self.timing,

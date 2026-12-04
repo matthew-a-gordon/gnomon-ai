@@ -21,7 +21,7 @@ use super::resolve::{self, ResolutionSettings, Resolved};
 use super::usage::{self, Metered};
 use super::valid_time::{self, StatedBound};
 use super::{GraphWrite, Ontology, Timing};
-use crate::embed::EmbedError;
+use crate::embed::{EmbedError, Embedder};
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
     AsOf, Caller, DIFFERENT_FROM_KIND, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId,
@@ -31,6 +31,8 @@ use crate::{
 
 pub(super) struct Context<'a> {
     pub models: &'a Metered<'a>,
+    /// Embeds the mentions' names for Resolution, when the Pipeline has one.
+    pub embedder: Option<&'a dyn Embedder>,
     pub ontology: &'a Ontology,
     pub instructions: Option<&'a str>,
     pub timing: &'a Timing,
