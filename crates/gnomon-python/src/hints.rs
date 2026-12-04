@@ -13,10 +13,13 @@
 //! add the `import typing` the type needs, so the stub would not check.
 
 use std::convert::Infallible;
+use std::marker::PhantomData;
 
 use pyo3::inspect::{PyStaticConstant, PyStaticExpr};
 use pyo3::prelude::*;
 use pyo3::{type_hint_identifier, type_hint_subscript};
+
+use crate::client::Json;
 
 macro_rules! builtin {
     ($name:literal) => {
@@ -32,7 +35,7 @@ macro_rules! text {
     };
 }
 
-/// `dict[str, typing.Any]`: a JSON object, which is what every result is.
+/// `dict[str, typing.Any]`: a JSON object, such as a user's claims.
 pub const JSON_OBJECT: PyStaticExpr = type_hint_subscript!(
     builtin!("dict"),
     builtin!("str"),
@@ -130,24 +133,92 @@ arguments! {
     };
 }
 
-/// What an async method returns: a coroutine that finishes with the response
-/// body as a `dict`. `future_into_py` gives a `Bound<PyAny>`, which says
-/// nothing of that.
-pub struct Awaitable<'py>(pub Bound<'py, PyAny>);
+/// The response type of an operation: a TypedDict of `gnomon.api`, which
+/// `scripts/api_types.py` generates from the server's OpenAPI document
+/// (#49). Each marker below is named as the OpenAPI document names the
+/// response, and a stub test checks every operation against that document.
+pub trait ResponseType {
+    /// The TypedDict.
+    const HINT: PyStaticExpr;
+    /// A coroutine that finishes with it.
+    const COROUTINE: PyStaticExpr;
+}
 
-impl<'py> IntoPyObject<'py> for Awaitable<'py> {
+macro_rules! responses {
+    ($($name:ident),* $(,)?) => {$(
+        pub struct $name;
+
+        impl ResponseType for $name {
+            const HINT: PyStaticExpr = type_hint_identifier!("gnomon.api", stringify!($name));
+            const COROUTINE: PyStaticExpr = type_hint_subscript!(
+                type_hint_identifier!("collections.abc", "Coroutine"),
+                type_hint_identifier!("typing", "Any"),
+                type_hint_identifier!("typing", "Any"),
+                type_hint_identifier!("gnomon.api", stringify!($name))
+            );
+        }
+    )*};
+}
+
+responses! {
+    AddEpisodeResponse,
+    MaintainResponse,
+    ContextResponse,
+    RunQueueResponse,
+    DueView,
+    GetAsOfResponse,
+    TraverseResponse,
+    SearchResponse,
+    CitationsResponse,
+    ListNodeEpisodesResponse,
+    RetractEpisodeResponse,
+    EraseEpisodeResponse,
+    GraphErasureResponse,
+    KindView,
+    ReadKindResponse,
+    KindSchemasResponse,
+}
+
+/// What an async method returns: a coroutine that finishes with the response
+/// body as a `dict`, the TypedDict `R` names. `future_into_py` gives a
+/// `Bound<PyAny>`, which says nothing of that.
+pub struct Awaitable<'py, R>(pub Bound<'py, PyAny>, PhantomData<R>);
+
+impl<'py, R> Awaitable<'py, R> {
+    pub fn new(coroutine: Bound<'py, PyAny>) -> Self {
+        Awaitable(coroutine, PhantomData)
+    }
+}
+
+impl<'py, R: ResponseType> IntoPyObject<'py> for Awaitable<'py, R> {
     type Target = PyAny;
     type Output = Bound<'py, PyAny>;
     type Error = Infallible;
-    const OUTPUT_TYPE: PyStaticExpr = type_hint_subscript!(
-        type_hint_identifier!("collections.abc", "Coroutine"),
-        type_hint_identifier!("typing", "Any"),
-        type_hint_identifier!("typing", "Any"),
-        JSON_OBJECT
-    );
+    const OUTPUT_TYPE: PyStaticExpr = R::COROUTINE;
 
     fn into_pyobject(self, _py: Python<'py>) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
+    }
+}
+
+/// What a sync method returns: the response body as a `dict`, the TypedDict
+/// `R` names.
+pub struct Response<R>(pub Json, PhantomData<R>);
+
+impl<R> Response<R> {
+    pub fn new(body: Json) -> Self {
+        Response(body, PhantomData)
+    }
+}
+
+impl<'py, R: ResponseType> IntoPyObject<'py> for Response<R> {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+    const OUTPUT_TYPE: PyStaticExpr = R::HINT;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
+        self.0.into_pyobject(py)
     }
 }
 

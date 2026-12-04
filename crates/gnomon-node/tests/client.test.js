@@ -116,6 +116,28 @@ test('the Pipeline calls work', async () => {
   })
 })
 
+// A background job for a person passes their user ID, and the Episodes it
+// records name them in recorded_by; without one it is null.
+test('a worker that works for a user records them', async () => {
+  const databaseUrl = needsDatabase()
+  await withModel({}, async (model) => {
+    const client = new Client(model.config(), { databaseUrl, tls: 'plaintext' })
+    const tenant = crypto.randomUUID()
+    for (const [user, expected] of [['user-7', 'user-7'], [undefined, null]]) {
+      const worker = client.asWorker(tenant, 'support', user)
+      const added = await worker.addEpisode({
+        tenant,
+        scope: 'support',
+        content: 'Jo reported a billing problem.',
+        reference_time: '2026-03-01T09:00:00Z',
+        wait: false,
+      })
+      const read = await worker.getAsOf({ tenant, target: { type: 'episode', id: added.episode_id } })
+      assert.equal(read.episode.recorded_by, expected, String(user))
+    }
+  })
+})
+
 test('the Store calls work', async () => {
   const databaseUrl = needsDatabase()
   await withModel({}, async (model) => {
@@ -466,12 +488,13 @@ test('a process exits on its own once its calls return', async () => {
 })
 
 // The first model request is never answered, so the stage is still running
-// when the first call's deadline passes. With no grace period it is abandoned
-// there, and its lease of 1 second keeps every worker off it until it ends.
+// when the first call's deadline passes. A binding's queue_grace is 0 unless
+// set, so it is abandoned there, and its lease of 1 second keeps every worker
+// off it until it ends.
 test('a stage abandoned at the deadline is finished by another worker after its lease', async () => {
   const databaseUrl = needsDatabase()
   await withModel({ holdFirst: 1 }, async (model) => {
-    const config = { ...model.config(), pipeline: { stage_deadline: 1, lease_margin: 0, queue_grace: 0 } }
+    const config = { ...model.config(), pipeline: { stage_deadline: 1, lease_margin: 0 } }
     const tenant = crypto.randomUUID()
     const first = new Client(config, { databaseUrl, tls: 'plaintext' })
     const user = first.asUser(claims(tenant, ['support']))

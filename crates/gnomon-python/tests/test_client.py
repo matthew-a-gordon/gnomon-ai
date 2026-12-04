@@ -350,6 +350,19 @@ def test_a_worker_needs_a_uuid_tenant(model):
 
 
 @needs_database
+def test_a_worker_that_works_for_a_user_records_them(model):
+    # A background job for a person passes their user ID, and the Episodes
+    # it records name them in `recorded_by`; without one it is null.
+    tenant = str(uuid.uuid4())
+    client = client_for(model)
+    for user, expected in [("user-7", "user-7"), (None, None)]:
+        worker = client.as_worker(tenant, "support", user=user)
+        added = worker.add_episode_sync(**EPISODE, tenant=tenant, wait=False)
+        read = worker.get_as_of_sync({"type": "episode", "id": added["episode_id"]}, tenant=tenant)
+        assert read["episode"]["recorded_by"] == expected, user
+
+
+@needs_database
 def test_the_pipeline_calls_work_in_both_forms(model):
     caller, tenant = as_new_tenant(model)
     added = caller.add_episode_sync(**EPISODE, tenant=tenant)
@@ -527,13 +540,12 @@ def test_a_client_and_its_calls_leave_nothing_running_between_calls(model):
 @needs_database
 def test_a_stage_abandoned_at_the_deadline_is_finished_by_another_worker_after_its_lease():
     # The first model request hangs, so the stage is still running when the
-    # first call's deadline passes. With no grace period it is abandoned
-    # there, and its lease of 1 second keeps every worker off it until it ends.
+    # first call's deadline passes. A binding's `queue_grace` is 0 unless set,
+    # so it is abandoned there, and its lease of 1 second keeps every worker
+    # off it until it ends.
     hanging = FakeModel(hang_first=1)
     try:
-        config = hanging.config() | {
-            "pipeline": {"stage_deadline": 1, "lease_margin": 0, "queue_grace": 0}
-        }
+        config = hanging.config() | {"pipeline": {"stage_deadline": 1, "lease_margin": 0}}
         tenant = str(uuid.uuid4())
         first_client = gnomon.Client(config, database_url=DATABASE_URL, tls="plaintext")
         user = first_client.as_user(claims(tenant))

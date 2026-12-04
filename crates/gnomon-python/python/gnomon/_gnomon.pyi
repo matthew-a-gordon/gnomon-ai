@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable, Coroutine
+from gnomon.api import AddEpisodeResponse, CitationsResponse, ContextResponse, DueView, EraseEpisodeResponse, GetAsOfResponse, GraphErasureResponse, KindSchemasResponse, KindView, ListNodeEpisodesResponse, MaintainResponse, ReadKindResponse, RetractEpisodeResponse, RunQueueResponse, SearchResponse, TraverseResponse
 from os import PathLike
 from typing import Any, Final, Literal, SupportsFloat, SupportsIndex, final
 from typing_extensions import disjoint_base
@@ -28,167 +29,167 @@ class Caller:
     keyword arguments, the required ones also by position, and return the
     response as a dict.
     """
-    def add_episode(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def add_episode(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> Coroutine[Any, Any, AddEpisodeResponse]:
         """
         Stores an Episode and runs its stages. `wait` defaults to true: the
         call returns when every stage has run. With `wait=False` it returns
         once the Episode is stored and `run_queue` runs the stages.
         """
-    def add_episode_sync(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> dict[str, Any]:
+    def add_episode_sync(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> AddEpisodeResponse:
         """
         The sync form of `add_episode`, for a plain script.
         """
-    def citations(self, /, version_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def citations(self, /, version_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> Coroutine[Any, Any, CitationsResponse]:
         """
         The Episodes a Node or Edge Version cites, a page at a time.
         """
-    def citations_sync(self, /, version_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> dict[str, Any]:
+    def citations_sync(self, /, version_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> CitationsResponse:
         """
         The sync form of `citations`, for a plain script.
         """
-    def context(self, /, query: str, *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, max_tokens: int | None = None, center_nodes: list[str] | None = None, include_citations: bool | None = None, format: Literal["toon", "json_compact", "markdown", "json_pretty"] | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def context(self, /, query: str, *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, max_tokens: int | None = None, center_nodes: list[str] | None = None, include_citations: bool | None = None, format: Literal["toon", "json_compact", "markdown", "json_pretty"] | None = None) -> Coroutine[Any, Any, ContextResponse]:
         """
         The rows the caller may read that answer `query`, within a token
         budget, as of a valid time and a known time, with the rows rendered as
         `text` for a model's context.
         """
-    def context_sync(self, /, query: str, *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, max_tokens: int | None = None, center_nodes: list[str] | None = None, include_citations: bool | None = None, format: Literal["toon", "json_compact", "markdown", "json_pretty"] | None = None) -> dict[str, Any]:
+    def context_sync(self, /, query: str, *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, max_tokens: int | None = None, center_nodes: list[str] | None = None, include_citations: bool | None = None, format: Literal["toon", "json_compact", "markdown", "json_pretty"] | None = None) -> ContextResponse:
         """
         The sync form of `context`, for a plain script.
         """
-    def count_due(self, /, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def count_due(self, /, *, tenant: str | None = None) -> Coroutine[Any, Any, DueView]:
         """
         How many stages and Maintain runs are due in the worker's Scope.
         """
-    def count_due_sync(self, /, *, tenant: str | None = None) -> dict[str, Any]:
+    def count_due_sync(self, /, *, tenant: str | None = None) -> DueView:
         """
         The sync form of `count_due`, for a plain script.
         """
-    def erase_edge(self, /, edge_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def erase_edge(self, /, edge_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, GraphErasureResponse]:
         """
         Erases an Edge and its Versions. Needs the Erasure grant.
         """
-    def erase_edge_sync(self, /, edge_id: str, *, tenant: str | None = None) -> dict[str, Any]:
+    def erase_edge_sync(self, /, edge_id: str, *, tenant: str | None = None) -> GraphErasureResponse:
         """
         The sync form of `erase_edge`, for a plain script.
         """
-    def erase_episode(self, /, episode_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def erase_episode(self, /, episode_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, EraseEpisodeResponse]:
         """
         Erases an Episode and everything only it supported. Fails with
         `ForbiddenError` unless the deployment granted Erasure.
         """
-    def erase_episode_sync(self, /, episode_id: str, *, tenant: str | None = None) -> dict[str, Any]:
+    def erase_episode_sync(self, /, episode_id: str, *, tenant: str | None = None) -> EraseEpisodeResponse:
         """
         The sync form of `erase_episode`, for a plain script.
         """
-    def erase_node(self, /, node_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def erase_node(self, /, node_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, GraphErasureResponse]:
         """
         Erases a Node, its Versions and its Edges. Needs the Erasure grant.
         """
-    def erase_node_sync(self, /, node_id: str, *, tenant: str | None = None) -> dict[str, Any]:
+    def erase_node_sync(self, /, node_id: str, *, tenant: str | None = None) -> GraphErasureResponse:
         """
         The sync form of `erase_node`, for a plain script.
         """
-    def erase_scope(self, /, scope: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def erase_scope(self, /, scope: str, *, tenant: str | None = None) -> Coroutine[Any, Any, GraphErasureResponse]:
         """
         Erases a whole Scope. Needs the Erasure grant.
         """
-    def erase_scope_sync(self, /, scope: str, *, tenant: str | None = None) -> dict[str, Any]:
+    def erase_scope_sync(self, /, scope: str, *, tenant: str | None = None) -> GraphErasureResponse:
         """
         The sync form of `erase_scope`, for a plain script.
         """
-    def get_as_of(self, /, target: dict[str, str], *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def get_as_of(self, /, target: dict[str, str], *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None) -> Coroutine[Any, Any, GetAsOfResponse]:
         """
         Reads an Episode, a Node or an Edge as of a valid time and a known
         time. `target` is `{"type": "episode" | "node" | "edge", "id": ...}`.
         """
-    def get_as_of_sync(self, /, target: dict[str, str], *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None) -> dict[str, Any]:
+    def get_as_of_sync(self, /, target: dict[str, str], *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None) -> GetAsOfResponse:
         """
         The sync form of `get_as_of`, for a plain script.
         """
-    def kind_schemas(self, /, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def kind_schemas(self, /, *, tenant: str | None = None) -> Coroutine[Any, Any, KindSchemasResponse]:
         """
         The JSON Schema of every Kind the Tenant registered, flattened with
         its ancestors: `{"kinds": [{"name", "of", "schema"}, ...]}`. A
         consumer runs its own generator over the schemas.
         """
-    def kind_schemas_sync(self, /, *, tenant: str | None = None) -> dict[str, Any]:
+    def kind_schemas_sync(self, /, *, tenant: str | None = None) -> KindSchemasResponse:
         """
         The sync form of `kind_schemas`, for a plain script.
         """
-    def list_node_episodes(self, /, node_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def list_node_episodes(self, /, node_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> Coroutine[Any, Any, ListNodeEpisodesResponse]:
         """
         The Episodes that mention a Node, a page at a time.
         """
-    def list_node_episodes_sync(self, /, node_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> dict[str, Any]:
+    def list_node_episodes_sync(self, /, node_id: str, *, tenant: str | None = None, limit: int | None = None, cursor: str | None = None) -> ListNodeEpisodesResponse:
         """
         The sync form of `list_node_episodes`, for a plain script.
         """
-    def maintain(self, /, scope: str, *, tenant: str | None = None, valid_at: str | None = None, deadline_ms: int | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def maintain(self, /, scope: str, *, tenant: str | None = None, valid_at: str | None = None, deadline_ms: int | None = None) -> Coroutine[Any, Any, MaintainResponse]:
         """
         Repairs a Scope: fills the Sentences, embeddings, Node summaries and
         Communities that are missing or stale, as of `valid_at` (default now).
         It stops with `UnavailableError` once `deadline_ms` passes.
         """
-    def maintain_sync(self, /, scope: str, *, tenant: str | None = None, valid_at: str | None = None, deadline_ms: int | None = None) -> dict[str, Any]:
+    def maintain_sync(self, /, scope: str, *, tenant: str | None = None, valid_at: str | None = None, deadline_ms: int | None = None) -> MaintainResponse:
         """
         The sync form of `maintain`, for a plain script.
         """
-    def read_kind(self, /, name: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def read_kind(self, /, name: str, *, tenant: str | None = None) -> Coroutine[Any, Any, ReadKindResponse]:
         """
         Reads a Kind by name.
         """
-    def read_kind_sync(self, /, name: str, *, tenant: str | None = None) -> dict[str, Any]:
+    def read_kind_sync(self, /, name: str, *, tenant: str | None = None) -> ReadKindResponse:
         """
         The sync form of `read_kind`, for a plain script.
         """
-    def register_kind(self, /, name: str, of: dict[str, Any], *, tenant: str | None = None, parent: str | None = None, properties: dict[str, Any] | None = None, search: list[str] | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def register_kind(self, /, name: str, of: dict[str, Any], *, tenant: str | None = None, parent: str | None = None, properties: dict[str, Any] | None = None, search: list[str] | None = None) -> Coroutine[Any, Any, KindView]:
         """
         Registers a Node or Edge Kind. `of` is `{"type": "node"}`, or
         `{"type": "edge", "source": [...], "target": [...]}`. Fails with
         `ForbiddenError` unless the deployment granted Kind registration.
         """
-    def register_kind_sync(self, /, name: str, of: dict[str, Any], *, tenant: str | None = None, parent: str | None = None, properties: dict[str, Any] | None = None, search: list[str] | None = None) -> dict[str, Any]:
+    def register_kind_sync(self, /, name: str, of: dict[str, Any], *, tenant: str | None = None, parent: str | None = None, properties: dict[str, Any] | None = None, search: list[str] | None = None) -> KindView:
         """
         The sync form of `register_kind`, for a plain script.
         """
-    def retract_episode(self, /, episode_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def retract_episode(self, /, episode_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, RetractEpisodeResponse]:
         """
         Retracts an Episode: it stays in history, and what only it supported
         stops being believed from now on.
         """
-    def retract_episode_sync(self, /, episode_id: str, *, tenant: str | None = None) -> dict[str, Any]:
+    def retract_episode_sync(self, /, episode_id: str, *, tenant: str | None = None) -> RetractEpisodeResponse:
         """
         The sync form of `retract_episode`, for a plain script.
         """
-    def run_queue(self, /, *, tenant: str | None = None, deadline_ms: int | None = None, max_stages: int | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def run_queue(self, /, *, tenant: str | None = None, deadline_ms: int | None = None, max_stages: int | None = None) -> Coroutine[Any, Any, RunQueueResponse]:
         """
         Runs queued stages until the queue is empty, `deadline_ms` passes or
         `max_stages` have run. Call it on a caller from `Client.as_worker`.
         A stage still running at the deadline gets the `pipeline.queue_grace`
-        setting (30 seconds) to finish, then is abandoned, and another worker
-        finishes it once its lease ends. Set it to 0 for a call that returns
-        by its deadline.
+        setting to finish, then is abandoned, and another worker finishes it
+        once its lease ends. In a binding it is 0 unless set, so the call
+        returns by its deadline.
         """
-    def run_queue_sync(self, /, *, tenant: str | None = None, deadline_ms: int | None = None, max_stages: int | None = None) -> dict[str, Any]:
+    def run_queue_sync(self, /, *, tenant: str | None = None, deadline_ms: int | None = None, max_stages: int | None = None) -> RunQueueResponse:
         """
         The sync form of `run_queue`, for a plain script.
         """
-    def search(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def search(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None) -> Coroutine[Any, Any, SearchResponse]:
         """
         Searches the graph by `text`, an `embedding`, or `seeds` and their
         neighbourhood, with the signals weighted by `weights`.
         """
-    def search_sync(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None) -> dict[str, Any]:
+    def search_sync(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None) -> SearchResponse:
         """
         The sync form of `search`, for a plain script.
         """
-    def traverse(self, /, node_id: str, *, tenant: str | None = None, direction: Literal["outgoing", "incoming", "both"] | None = None, kinds: list[str] | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, cursor: str | None = None) -> Coroutine[Any, Any, dict[str, Any]]:
+    def traverse(self, /, node_id: str, *, tenant: str | None = None, direction: Literal["outgoing", "incoming", "both"] | None = None, kinds: list[str] | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, cursor: str | None = None) -> Coroutine[Any, Any, TraverseResponse]:
         """
         The Edges from and to a Node, a page at a time: pass the
         `next_cursor` of one page as the `cursor` of the next.
         """
-    def traverse_sync(self, /, node_id: str, *, tenant: str | None = None, direction: Literal["outgoing", "incoming", "both"] | None = None, kinds: list[str] | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, cursor: str | None = None) -> dict[str, Any]:
+    def traverse_sync(self, /, node_id: str, *, tenant: str | None = None, direction: Literal["outgoing", "incoming", "both"] | None = None, kinds: list[str] | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, cursor: str | None = None) -> TraverseResponse:
         """
         The sync form of `traverse`, for a plain script.
         """
@@ -230,11 +231,13 @@ class Client:
         row-level security. `claims` are the verified claims of the user, such
         as the claims of a JWT that the application has checked.
         """
-    def as_worker(self, /, tenant: str | None, scope: str) -> Caller:
+    def as_worker(self, /, tenant: str | None, scope: str, user: str | None = None) -> Caller:
         """
         A caller that runs the queue (`run_queue`, `count_due`) in one Tenant
         and Scope, as `gnomon_worker`. A `tenant` of `None` is the default
-        Tenant of a single-tenant deployment.
+        Tenant of a single-tenant deployment. `user` is the person a
+        background job works for, if any: an Episode the worker records names
+        them in `recorded_by`, which is null without one.
         """
 
 class ConflictError(GnomonError):

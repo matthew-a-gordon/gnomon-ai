@@ -3,7 +3,10 @@
 # environment, and checks and tests it:
 #
 #   1. The checked-in stub, python/gnomon/_gnomon.pyi, is what
-#      `maturin generate-stubs` writes (ADR-0016). A drift fails the script.
+#      `maturin generate-stubs` writes (ADR-0016), and python/gnomon/api.py,
+#      the request and response TypedDicts the stub names, is what
+#      scripts/api_types.py writes from the server's OpenAPI document. A
+#      drift in either fails the script.
 #   2. mypy's stubtest compares the stub with the installed module, and the
 #      stub tests (tests/test_stubs.py) check that no function returns Any.
 #   3. The conformance cases and the binding's pytest suite run against the
@@ -23,6 +26,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 crate=crates/gnomon-python
 stub="$crate/python/gnomon/_gnomon.pyi"
+api="$crate/python/gnomon/api.py"
 # The version of mypy that stubtest comes from. A bump can change what
 # stubtest reports, so it is pinned and moved on purpose.
 mypy=2.4.1
@@ -35,18 +39,26 @@ esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# The request and response TypedDicts the stub names, from the server's
+# OpenAPI document, which gnomon-server checks against the Rust types.
+uv run --quiet --no-project --python 3.12 python "$crate/scripts/api_types.py" \
+  crates/gnomon-server/openapi.json "$work/api.py"
+
 # The stub PyO3 generates. The abi3-py312 feature sets the Python version the
 # stub is written for, whichever interpreter runs maturin.
 (cd "$crate" && uvx maturin generate-stubs --quiet --out "$work/stubs")
 if [[ $mode == update-stubs ]]; then
+  cp "$work/api.py" "$api"
   cp "$work/stubs/gnomon/_gnomon.pyi" "$stub"
-  echo "updated $stub"
+  echo "updated $api and $stub"
   exit 0
 fi
-if ! diff -u "$stub" "$work/stubs/gnomon/_gnomon.pyi"; then
-  echo "$stub is out of date: run 'scripts/test-python.sh update-stubs' and commit it" >&2
-  exit 1
-fi
+for generated in "$api:$work/api.py" "$stub:$work/stubs/gnomon/_gnomon.pyi"; do
+  if ! diff -u "${generated%%:*}" "${generated#*:}"; then
+    echo "${generated%%:*} is out of date: run 'scripts/test-python.sh update-stubs' and commit it" >&2
+    exit 1
+  fi
+done
 
 (cd "$crate" && uvx maturin build --release --out "$work/wheels")
 uv venv --quiet "$work/venv"

@@ -24,7 +24,9 @@ runs queued stages within a deadline and `count_due` says how many are due.
 Each call has an async form and a sync form with the suffix `_sync`. Both take
 the fields of the HTTP route's request body as keyword arguments, return its
 response body as a dict, and raise a `GnomonError` subclass that carries the
-stable `code`. `OPERATIONS` lists every call.
+stable `code`. `OPERATIONS` lists every call. `gnomon.api` holds each
+request and response as a TypedDict, such as `gnomon.api.AddEpisodeResponse`,
+and the stub types each call's result with them.
 
 `Client(model=..., embedder=..., reranker=...)` replaces a role with your own
 async function. Raise `ModelRefused` in a model function for a refusal.

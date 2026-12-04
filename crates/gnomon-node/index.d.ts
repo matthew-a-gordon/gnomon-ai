@@ -167,8 +167,12 @@ export declare class Client {
   constructor(config?: string | { [key: string]: Json } | null, options?: ClientOptions)
   /** A caller that runs each call as the user the verified claims name. */
   asUser(claims: { [key: string]: Json }): Caller
-  /** A caller that runs the queue in one Tenant and Scope. */
-  asWorker(tenant: string | null | undefined, scope: string): Caller
+  /**
+   * A caller that runs the queue in one Tenant and Scope. `user` is the
+   * person a background job works for, if any: an Episode the worker records
+   * names them in `recorded_by`.
+   */
+  asWorker(tenant: string | null | undefined, scope: string, user?: string | null): Caller
 }
 
 /** Each method of Caller and the operation it calls. */

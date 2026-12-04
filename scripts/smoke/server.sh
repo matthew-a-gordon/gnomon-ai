@@ -47,12 +47,15 @@ database_tls = "plaintext"
 [[issuers]]
 iss = "https://gnomon.smoke/worker"
 worker = true
-public_key = """
-$(cat "$work/worker.pub")
-"""
 audiences = ["gnomon-queue"]
 algorithms = ["EdDSA"]
 typ = "gnomon-worker+jwt"
+
+[[issuers.public_keys]]
+kid = "smoke"
+pem = """
+$(cat "$work/worker.pub")
+"""
 EOF
 
 GNOMON_DATABASE_URL="$database_url" "$binary" serve --config "$work/gnomon.toml" --no-mcp --no-worker \

@@ -31,3 +31,7 @@ Read tools carry `readOnlyHint`. Descriptions say what a tool returns and use th
 - The specification lets a tool list vary by caller and over time. The Erasure switch is set in the configuration, so the list changes only when the deployment restarts.
 - The specification gives no guidance on a deployment switch for a tool or on writing descriptions. Both are gnomon's own choices.
 - The conformance suite drives both transports with a real MCP client, and covers the metadata route, the 401 challenge, the tool list with the switch on and off, and an Origin check.
+
+## Amendment: the MCP audience is the advertised resource (#49)
+
+When `mcp.resource` is set, every user issuer's `mcp_audience` must equal it, and the configuration is refused otherwise. A client asks its authorization server for a token for the resource the metadata names (RFC 8707), so the token's `aud` is that URL, and an issuer whose `mcp_audience` differed would refuse every such token. We chose a check over deriving one setting from the other because both stay explicit and an existing configuration keeps working or fails at start with the reason. When `mcp.resource` is left out, the resource is the listen address's, which only a server on a loopback address uses, and nothing is checked.

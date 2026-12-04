@@ -6,7 +6,7 @@ use std::time::Duration;
 use jsonwebtoken::Algorithm;
 use serde::Deserialize;
 
-use super::worker::PublicKeyPem;
+use super::worker::WorkerPublicKey;
 use crate::config::{ConfigError, KeyVariable};
 
 /// The shortest shared secret an HS256 issuer may have, in bytes. RFC 8725
@@ -21,6 +21,12 @@ pub const DEFAULT_TENANT_CLAIM: &str = "app_metadata.tenant_id";
 /// Supabase serves its JWKS with a 10-minute `max-age` and says not to cache
 /// it for longer (`docs/research/jwt.md`).
 pub const DEFAULT_JWKS_CACHE_SECONDS: u64 = 600;
+
+/// The longest `jwks_cache_seconds` an issuer may set (#49): an hour, so a
+/// key the issuer withdraws stops working within an hour whatever the
+/// configuration says. A longer setting is refused when the configuration
+/// loads.
+pub const MAX_JWKS_CACHE_SECONDS: u64 = 3600;
 
 /// The shortest time between two fetches of one issuer's JWKS when a token
 /// names a `kid` the cache lacks, so a caller who invents `kid`s cannot make
@@ -96,6 +102,12 @@ impl JwksUrl {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether the host is `localhost` or a loopback address: the JWKS is on
+    /// the same machine.
+    pub fn is_loopback(&self) -> bool {
+        reqwest::Url::parse(&self.0).is_ok_and(|url| is_loopback(&url))
+    }
 }
 
 impl TryFrom<String> for JwksUrl {
@@ -154,25 +166,33 @@ fn is_loopback(url: &reqwest::Url) -> bool {
 ///
 /// An entry with `worker = true` issues worker tokens, which the queue
 /// routes accept and no other route does (ADR-0018). Its key source is
-/// `public_key`, the public half of an Ed25519 or P-256 key that the
-/// deployment signs with and no user issuer shares, and only a worker issuer
-/// has one. It names a `typ` that no user issuer names, audiences that no
-/// user issuer accepts, and no `mcp_audience`, since MCP refuses worker
-/// tokens:
+/// `public_keys`, the public halves of the Ed25519 or P-256 keys that the
+/// deployment signs with and no user issuer shares, each under a `kid`, and
+/// only a worker issuer has them. A token names its key by `kid`. It names
+/// a `typ` that no user issuer names, audiences that no user issuer
+/// accepts, and no `mcp_audience`, since MCP refuses worker tokens:
 ///
 /// ```toml
 /// [[issuers]]
 /// iss = "https://gnomon.example/worker"
 /// worker = true
-/// public_key = """
+/// audiences = ["gnomon-queue"]
+/// algorithms = ["EdDSA"]
+/// typ = "gnomon-worker+jwt"
+///
+/// [[issuers.public_keys]]
+/// kid = "2026-12"
+/// pem = """
 /// -----BEGIN PUBLIC KEY-----
 /// MCowBQYDK2VwAyEA...
 /// -----END PUBLIC KEY-----
 /// """
-/// audiences = ["gnomon-queue"]
-/// algorithms = ["EdDSA"]
-/// typ = "gnomon-worker+jwt"
 /// ```
+///
+/// A key rotation is a change to the list: add the new key under a new
+/// `kid`, restart, mint with it (`gnomon token mint-worker --kid`), and
+/// remove the old key once the last token it signed has expired, at most
+/// [`MAX_WORKER_TOKEN_SECONDS`](super::MAX_WORKER_TOKEN_SECONDS) later.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IssuerConfig {
@@ -186,9 +206,10 @@ pub struct IssuerConfig {
     /// [`MIN_SECRET_BYTES`] bytes. Setting it is the opt-in to HS256.
     #[serde(default)]
     pub hs256_secret_env: Option<KeyVariable>,
-    /// A worker issuer's public key, as PEM. Only a worker issuer has one.
+    /// A worker issuer's public keys, each as PEM under its `kid`. Only a
+    /// worker issuer has them, and it has at least one.
     #[serde(default)]
-    pub public_key: Option<PublicKeyPem>,
+    pub public_keys: Vec<WorkerPublicKey>,
     /// Whether the entry issues worker tokens, for the queue routes, rather
     /// than user tokens, for every other route. Defaults to `false`.
     #[serde(default)]
@@ -199,7 +220,8 @@ pub struct IssuerConfig {
     /// The `aud` value the MCP route accepts, the server's own resource
     /// identifier (ADR-0019). A user issuer needs one, and it is not in
     /// `audiences`, so a token issued for one is not accepted on the other's
-    /// routes. A worker issuer has none.
+    /// routes. When `mcp.resource` is set, it must be that URL. A worker
+    /// issuer has none.
     #[serde(default)]
     pub mcp_audience: Option<String>,
     /// The algorithms the issuer's tokens may use. Each key is used with one
@@ -210,18 +232,21 @@ pub struct IssuerConfig {
     /// case. Left out, the header's `typ` is not checked.
     #[serde(default)]
     pub typ: Option<String>,
-    /// The claim path the Tenant is read from when a call names a Tenant
-    /// explicitly, with a dot between keys. It defaults to
-    /// `app_metadata.tenant_id`, never to `user_metadata`, which the user can
-    /// edit.
+    /// The claim path the Tenant is read from, with a dot between keys. A
+    /// call that names a Tenant must name this one, and a call that names
+    /// none runs in it. It defaults to `app_metadata.tenant_id`. A path whose
+    /// first key is `user_metadata`, which the user can edit, is refused
+    /// (story 71).
     #[serde(default = "default_tenant_claim")]
     pub tenant_claim: String,
-    /// How long a fetched JWKS is used. Defaults to 600 seconds.
+    /// How long a fetched JWKS is used, in seconds. Defaults to 600, and is
+    /// at most [`MAX_JWKS_CACHE_SECONDS`].
     #[serde(default = "default_cache_seconds")]
     pub jwks_cache_seconds: u64,
-    /// The shortest time between two fetches that a missing `kid` causes.
-    /// Defaults to 30 seconds. `0` allows a fetch for every lookup that
-    /// misses, which a test uses and a deployment should not.
+    /// The shortest time between two fetches that a missing `kid` causes, in
+    /// seconds. Defaults to 30. `0` allows a fetch for every lookup that
+    /// misses, so it is refused unless `jwks_url` is on a loopback host, as
+    /// a test's JWKS is.
     #[serde(default = "default_cooldown_seconds")]
     pub jwks_refresh_cooldown_seconds: u64,
 }
@@ -257,8 +282,8 @@ impl IssuerConfig {
         if self.worker {
             return self.check_worker();
         }
-        if self.public_key.is_some() {
-            return fail("`public_key` is for a worker issuer, one with `worker = true`");
+        if !self.public_keys.is_empty() {
+            return fail("`public_keys` is for a worker issuer, one with `worker = true`");
         }
         match (&self.jwks_url, &self.hs256_secret_env) {
             (Some(_), Some(_)) => {
@@ -298,12 +323,31 @@ impl IssuerConfig {
         if self.typ.as_deref().is_some_and(str::is_empty) {
             return fail("`typ` is empty");
         }
+        self.check_jwks_timing()?;
         self.check_tenant_claim()
+    }
+
+    fn check_jwks_timing(&self) -> Result<(), &'static str> {
+        if self.jwks_cache_seconds > MAX_JWKS_CACHE_SECONDS {
+            return Err("`jwks_cache_seconds` is at most 3600, an hour");
+        }
+        let local = self.jwks_url.as_ref().is_some_and(JwksUrl::is_loopback);
+        if self.jwks_refresh_cooldown_seconds == 0 && !local {
+            return Err(
+                "`jwks_refresh_cooldown_seconds` is at least 1, unless the JWKS is on a loopback host",
+            );
+        }
+        Ok(())
     }
 
     fn check_tenant_claim(&self) -> Result<(), &'static str> {
         if self.tenant_claim.is_empty() || self.tenant_claim.split('.').any(str::is_empty) {
             return Err("`tenant_claim` is a path of keys joined by dots");
+        }
+        if self.tenant_claim.split('.').next() == Some("user_metadata") {
+            return Err(
+                "`tenant_claim` must not lead into `user_metadata`, which the user can edit",
+            );
         }
         Ok(())
     }
@@ -313,14 +357,25 @@ impl IssuerConfig {
     fn check_worker(&self) -> Result<(), &'static str> {
         let fail = Err;
         if self.jwks_url.is_some() || self.hs256_secret_env.is_some() {
-            return fail("a worker issuer's key source is `public_key`, not a JWKS or a secret");
+            return fail("a worker issuer's key source is `public_keys`, not a JWKS or a secret");
         }
-        let Some(key) = &self.public_key else {
-            return fail("a worker issuer needs `public_key`");
-        };
-        if self.algorithms != [key.algorithm()] {
+        if self.public_keys.is_empty() {
+            return fail("a worker issuer needs at least one key in `public_keys`");
+        }
+        let mut kids = BTreeSet::new();
+        for key in &self.public_keys {
+            if key.kid.is_empty() {
+                return fail("every key in `public_keys` needs a non-empty `kid`");
+            }
+            if !kids.insert(key.kid.as_str()) {
+                return fail("two keys in `public_keys` have the same `kid`");
+            }
+        }
+        let used: BTreeSet<_> = self.public_keys.iter().map(|k| k.pem.algorithm()).collect();
+        let allowed: BTreeSet<_> = self.algorithms.iter().copied().collect();
+        if allowed.len() != self.algorithms.len() || allowed != used {
             return fail(
-                "a worker issuer allows exactly the algorithm of its key: \
+                "a worker issuer allows exactly the algorithms of its keys, each once: \
                  `EdDSA` for an Ed25519 key, `ES256` for a P-256 key",
             );
         }

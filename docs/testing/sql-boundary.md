@@ -4,7 +4,10 @@
   with claims set, bypassing the Rust core. No caller role, and not the login role, holds an INSERT,
   UPDATE, DELETE or TRUNCATE privilege on any gnomon table or column, whether or not default
   privileges grant callers everything first, and each caller role executes exactly the read
-  functions, the helpers they call and the write functions the test lists (#81). The write functions
+  functions, the helpers they call and the write functions the test lists (#81). Among the helpers
+  is `gnomon.check_write_scope`, the check every write function runs first, which `maintain` runs as
+  the caller before its first model call. Called directly, it passes for a Scope the caller may
+  write and refuses another Tenant and a Scope the caller cannot see (#49). The write functions
   are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the search
   index trigger are owned by `gnomon_definer`. The four Erasures are definers owned by
   `gnomon_eraser` (#83). The three roles are NOLOGIN and NOINHERIT, cannot bypass RLS, own no table

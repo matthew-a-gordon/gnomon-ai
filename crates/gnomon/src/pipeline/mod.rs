@@ -37,6 +37,7 @@ mod properties;
 mod queue;
 mod rerun;
 mod resolve;
+mod roles;
 mod sentences;
 mod summaries;
 mod usage;
@@ -57,6 +58,7 @@ pub(crate) use graph::model_stage_error;
 pub use maintain::{MaintainFailure, MaintainReport, MaintainStep};
 pub use queue::{QueueReport, QueueSettings, QueueStop, Stop, WorkerReport, WorkerSettings};
 pub use resolve::ResolutionSettings;
+pub use roles::{Callbacks, Roles};
 pub use summaries::{SummaryOutcome, SummaryRefresh};
 
 use std::sync::Arc;

@@ -26,7 +26,9 @@
 //!   names an audience that route accepts ([`Route`]).
 //! - Its `typ` matches the issuer's `typ`, when the issuer names one.
 //! - For a JWKS issuer, its `kid` names a key that is of the key type its
-//!   `alg` uses, and the signature verifies under that key.
+//!   `alg` uses, and the signature verifies under that key. For a worker
+//!   issuer, its `kid` names one of the issuer's `public_keys`, whose
+//!   algorithm is its `alg`, and the signature verifies under that key.
 //! - It has `exp`, which has not passed by more than [`CLOCK_SKEW`], and an
 //!   `nbf`, when it has one, that is not further ahead than [`CLOCK_SKEW`].
 //!
@@ -77,12 +79,13 @@ use crate::model::http::client_builder;
 
 pub use issuer::{
     DEFAULT_JWKS_CACHE_SECONDS, DEFAULT_JWKS_REFRESH_COOLDOWN_SECONDS, DEFAULT_TENANT_CLAIM,
-    IssuerConfig, JwksUrl, MIN_SECRET_BYTES, SigningAlgorithm, validate_issuers,
+    IssuerConfig, JwksUrl, MAX_JWKS_CACHE_SECONDS, MIN_SECRET_BYTES, SigningAlgorithm,
+    validate_issuers,
 };
 use keys::Jwks;
 pub use worker::{
     DEFAULT_WORKER_TOKEN_SECONDS, MAX_WORKER_TOKEN_SECONDS, MintError, PublicKeyPem, WORKER_ROLE,
-    WorkerSigningKey, mint_worker_token,
+    WorkerPublicKey, WorkerSigningKey, mint_worker_token,
 };
 
 /// How far the clocks of the issuer and this server may differ, in either
@@ -212,6 +215,19 @@ impl Verified {
         }
     }
 
+    /// The Tenant a call runs in: the one it names, which must be the
+    /// token's ([`check_tenant`](Self::check_tenant)), or else the token's
+    /// own. Every surface that verifies a token, the HTTP API and the MCP
+    /// tools, fills a left-out Tenant so (ADR-0005). It never falls back to
+    /// the default Tenant for a caller of another: `None` here means the
+    /// token carries no Tenant either, and the Store then takes the default
+    /// Tenant of a single-tenant deployment or refuses with
+    /// `tenant_required`.
+    pub fn call_tenant(&self, named: Option<TenantId>) -> Result<Option<TenantId>, AuthError> {
+        self.check_tenant(named)?;
+        Ok(named.or_else(|| self.tenant()))
+    }
+
     /// The Tenant at the issuer's `tenant_claim` path, or `None` when the
     /// token has no claim there or it is not a UUID.
     pub fn tenant(&self) -> Option<TenantId> {
@@ -242,7 +258,8 @@ fn now() -> u64 {
 enum Source {
     Jwks(Jwks),
     Secret(DecodingKey),
-    PublicKey(DecodingKey),
+    /// A worker issuer's keys, by `kid`, each with its one algorithm.
+    PublicKeys(HashMap<String, (SigningAlgorithm, DecodingKey)>),
 }
 
 struct Issuer {
@@ -301,12 +318,12 @@ impl Verifier {
         let mut built = HashMap::new();
         for (i, config) in issuers.iter().enumerate() {
             let source = match (&config.jwks_url, &config.hs256_secret_env) {
-                _ if config.public_key.is_some() => Source::PublicKey(
+                _ if config.worker => Source::PublicKeys(
                     config
-                        .public_key
-                        .as_ref()
-                        .expect("the guard saw it")
-                        .decoding_key(),
+                        .public_keys
+                        .iter()
+                        .map(|k| (k.kid.clone(), (k.pem.algorithm(), k.pem.decoding_key())))
+                        .collect(),
                 ),
                 (Some(url), _) => Source::Jwks(Jwks::new(
                     url.as_str().to_owned(),
@@ -363,7 +380,7 @@ impl Verifier {
     pub fn is_loaded(&self) -> bool {
         self.issuers.values().all(|issuer| match &issuer.source {
             Source::Jwks(jwks) => jwks.is_loaded(),
-            Source::Secret(_) | Source::PublicKey(_) => true,
+            Source::Secret(_) | Source::PublicKeys(_) => true,
         })
     }
 
@@ -417,8 +434,16 @@ impl Verifier {
             return Err(AuthError::TokenType);
         }
         let key = match &issuer.source {
-            // A worker issuer has one key, so its tokens need no `kid`.
-            Source::Secret(key) | Source::PublicKey(key) => key.clone(),
+            Source::Secret(key) => key.clone(),
+            // A worker token names its key by `kid`, and the key signs with
+            // one algorithm, which must be the token's.
+            Source::PublicKeys(keys) => {
+                let kid = header.kid.as_deref().ok_or(AuthError::UnknownKey)?;
+                match keys.get(kid) {
+                    Some((key_alg, key)) if *key_alg == alg => key.clone(),
+                    _ => return Err(AuthError::UnknownKey),
+                }
+            }
             Source::Jwks(jwks) => {
                 let kid = header.kid.as_deref().ok_or(AuthError::UnknownKey)?;
                 jwks.key(kid, alg).await?

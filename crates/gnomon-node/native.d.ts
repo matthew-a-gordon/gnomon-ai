@@ -40,9 +40,11 @@ export declare class Client {
   /**
    * A caller that runs the queue (`run_queue`, `count_due`) in one Tenant
    * and Scope, as `gnomon_worker`. Left out, the Tenant is the default
-   * Tenant of a single-tenant deployment.
+   * Tenant of a single-tenant deployment. `user` is the person a
+   * background job works for, if any: an Episode the worker records names
+   * them in `recorded_by`, which is null without one.
    */
-  asWorker(tenant: string | undefined | null, scope: string): Caller
+  asWorker(tenant: string | undefined | null, scope: string, user?: string | undefined | null): Caller
 }
 
 /**

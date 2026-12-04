@@ -191,7 +191,7 @@ pub static OPERATIONS: &[Operation] = &[
 
 /// The body as the operation's request type. A field it does not have, a
 /// missing one or a value of the wrong type is `invalid_request`.
-fn read<T: DeserializeOwned>(body: Value) -> Result<T, ApiError> {
+pub(crate) fn read<T: DeserializeOwned>(body: Value) -> Result<T, ApiError> {
     serde_json::from_value(body).map_err(|e| ApiError::InvalidRequest(e.to_string()))
 }
 
@@ -265,7 +265,8 @@ fn json(body: Value) -> Response {
 }
 
 /// Verifies the token for the operation's route, asks the rate limiter,
-/// checks a named Tenant against the token, reads the body and runs the call
+/// checks a named Tenant against the token or fills a left-out one with the
+/// token's, reads the body and runs the call
 /// as the verified caller, in that order (ADR-0017, ADR-0018). A queue route
 /// runs as the worker its token describes, and every other route as the
 /// user.
@@ -289,19 +290,21 @@ async fn call(
     app.admit(&verified, operation.name)
         .await
         .map_err(Problem::from)?;
-    let body: Value = serde_json::from_slice(body).map_err(|e| {
+    let mut body: Value = serde_json::from_slice(body).map_err(|e| {
         Problem::from(ApiError::InvalidRequest(format!(
             "the body is not JSON: {e}"
         )))
     })?;
     // A `tenant` that is not a UUID string names no Tenant here, and reading
-    // the body refuses it next.
+    // the body refuses it next. A Tenant left out is the token's, as over
+    // MCP (ADR-0005).
     let named = body
         .get("tenant")
         .and_then(Value::as_str)
         .and_then(|t| t.parse().ok())
         .map(TenantId);
-    verified.check_tenant(named).map_err(refused)?;
+    let tenant = verified.call_tenant(named).map_err(refused)?;
+    api::fill_tenant(&mut body, tenant);
     let caller = match operation.route {
         Route::Queue => app.store.as_worker_with_claims(verified.into_claims()),
         Route::Api | Route::Mcp => app.store.as_user(verified.into_claims()),

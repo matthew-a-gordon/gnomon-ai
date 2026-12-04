@@ -21,22 +21,16 @@ use std::time::Duration;
 
 use gnomon::api::{self, ApiError, ErrorCode};
 use gnomon::callback::{
-    Callback, CallbackEmbedder, CallbackError, CallbackFuture, CallbackModel, CallbackReranker,
-    DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH,
+    Callback, CallbackError, CallbackFuture, DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH,
 };
-use gnomon::config::{Config, ConfigError, process_env};
-use gnomon::model::Models;
-use gnomon::pipeline::{Ontology, Pipeline};
+use gnomon::config::{Config, DATABASE_URL_VARIABLE, process_env};
+use gnomon::pipeline::{Callbacks, Pipeline, Roles};
 use gnomon::{Scope, Store, TenantId, Tls};
 use napi::bindgen_prelude::{Promise, block_on};
 use napi::threadsafe_function::ThreadsafeFunction;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use serde_json::{Map, Value, json};
-
-/// The variable that holds the connection string when `databaseUrl` is not
-/// given, as in the Python binding.
-const DATABASE_URL_VAR: &str = "GNOMON_DATABASE_URL";
 
 /// Every stable error code, in declaration order, so that a test can check
 /// the `GnomonError` codes in `index.js` against the core's list.
@@ -162,40 +156,30 @@ fn outcome_of(mut outcome: Value) -> std::result::Result<Value, CallbackError> {
     Err(CallbackError::Raised(name))
 }
 
-/// The roles a Client's options replace, and the deadline of each call.
-struct Roles {
-    model: Option<Arc<dyn Callback>>,
-    embedder: Option<Arc<dyn Callback>>,
-    reranker: Option<Arc<dyn Callback>>,
-    max_batch: NonZeroUsize,
-    deadline: Duration,
-}
-
-impl Roles {
-    fn from_options(options: &mut ClientOptions) -> std::result::Result<Roles, Error<String>> {
-        let wrap = |f: Option<JsFunction>| {
-            f.map(|f| Arc::new(JsCallback(Arc::new(f))) as Arc<dyn Callback>)
-        };
-        let deadline = match options.callback_deadline_ms {
-            None => DEFAULT_DEADLINE,
-            Some(ms) => Duration::try_from_secs_f64(ms / 1000.0)
-                .ok()
-                .filter(|d| !d.is_zero())
-                .ok_or_else(|| invalid_arg("callbackDeadlineMs must be a positive number"))?,
-        };
-        let max_batch = match options.embedder_max_batch {
-            None => DEFAULT_EMBED_BATCH,
-            Some(n) => NonZeroUsize::new(n as usize)
-                .ok_or_else(|| invalid_arg("embedderMaxBatch must be at least 1"))?,
-        };
-        Ok(Roles {
-            model: wrap(options.model.take()),
-            embedder: wrap(options.embedder.take()),
-            reranker: wrap(options.reranker.take()),
-            max_batch,
-            deadline,
-        })
-    }
+/// The roles a Client's options replace with JS functions, and the limits
+/// of each call to one.
+fn callbacks(options: &mut ClientOptions) -> std::result::Result<Callbacks, Error<String>> {
+    let wrap =
+        |f: Option<JsFunction>| f.map(|f| Arc::new(JsCallback(Arc::new(f))) as Arc<dyn Callback>);
+    let deadline = match options.callback_deadline_ms {
+        None => DEFAULT_DEADLINE,
+        Some(ms) => Duration::try_from_secs_f64(ms / 1000.0)
+            .ok()
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| invalid_arg("callbackDeadlineMs must be a positive number"))?,
+    };
+    let embed_batch = match options.embedder_max_batch {
+        None => DEFAULT_EMBED_BATCH,
+        Some(n) => NonZeroUsize::new(n as usize)
+            .ok_or_else(|| invalid_arg("embedderMaxBatch must be at least 1"))?,
+    };
+    Ok(Callbacks {
+        model: wrap(options.model.take()),
+        embedder: wrap(options.embedder.take()),
+        reranker: wrap(options.reranker.take()),
+        deadline,
+        embed_batch,
+    })
 }
 
 /// What a call needs: the Store and the Pipeline. A `Client` and every
@@ -233,36 +217,6 @@ fn tls(name: Option<&str>) -> std::result::Result<Tls, Error<String>> {
     }
 }
 
-/// The Pipeline the configuration describes, with the roles that are JS
-/// functions in place of the configured ones.
-fn pipeline(config: &Config, roles: Roles) -> std::result::Result<Pipeline, ConfigError> {
-    let key = |name: &str| std::env::var(name).ok();
-    let models = match roles.model {
-        Some(model) => {
-            let client = Arc::new(CallbackModel::new(model, roles.deadline));
-            Models::new(client.clone(), client).with_call_roles(config.models.calls.clone())
-        }
-        None => Models::from_config(&config.models, key)?,
-    };
-    let mut pipeline = Pipeline::new(models, Ontology::default()).with_config(&config.pipeline);
-    if let Some(embedder) = roles.embedder {
-        pipeline = pipeline.with_embedder(Arc::new(CallbackEmbedder::new(
-            embedder,
-            roles.deadline,
-            roles.max_batch,
-        )));
-    } else if let Some(embedder) = &config.models.embedder {
-        pipeline = pipeline.with_embedder(gnomon::embed::embedder(embedder, key)?);
-    }
-    if let Some(reranker) = roles.reranker {
-        pipeline =
-            pipeline.with_reranker(Arc::new(CallbackReranker::new(reranker, roles.deadline)));
-    } else if let Some(reranker) = &config.models.reranker {
-        pipeline = pipeline.with_reranker(gnomon::rerank::reranker(reranker, key)?);
-    }
-    Ok(pipeline)
-}
-
 /// One client per process, made at module scope. Creating it reads the
 /// configuration, opens no connection and starts no task.
 #[napi]
@@ -289,17 +243,21 @@ impl Client {
             embedder_max_batch: None,
             callback_deadline_ms: None,
         });
-        let roles = Roles::from_options(&mut options)?;
+        let callbacks = callbacks(&mut options)?;
         let config = settings(config)?;
         let url = options
             .database_url
-            .or_else(|| std::env::var(DATABASE_URL_VAR).ok())
+            .or_else(|| std::env::var(DATABASE_URL_VARIABLE).ok())
             .ok_or_else(|| {
                 invalid_arg(format!(
-                    "no database: pass databaseUrl or set {DATABASE_URL_VAR}"
+                    "no database: pass databaseUrl or set {DATABASE_URL_VARIABLE}"
                 ))
             })?;
-        let pipeline = pipeline(&config, roles).map_err(invalid_arg)?;
+        // A binding's `queue_grace` is 0 unless set (`PipelineConfig::binding`).
+        let pipeline =
+            Roles::from_config(&config.models, callbacks, |name| std::env::var(name).ok())
+                .map_err(invalid_arg)?
+                .pipeline(&config.pipeline.binding());
         // The pool comes from the `[pool]` section: at most 2 connections
         // unless `pool.max` says otherwise (ADR-0016).
         let connect = config
@@ -327,12 +285,15 @@ impl Client {
 
     /// A caller that runs the queue (`run_queue`, `count_due`) in one Tenant
     /// and Scope, as `gnomon_worker`. Left out, the Tenant is the default
-    /// Tenant of a single-tenant deployment.
+    /// Tenant of a single-tenant deployment. `user` is the person a
+    /// background job works for, if any: an Episode the worker records names
+    /// them in `recorded_by`, which is null without one.
     #[napi]
     pub fn as_worker(
         &self,
         tenant: Option<String>,
         scope: String,
+        user: Option<String>,
     ) -> std::result::Result<Caller, Error<String>> {
         let tenant = tenant
             .map(|t| t.parse().map(TenantId))
@@ -343,6 +304,7 @@ impl Client {
             who: Who::Worker {
                 tenant,
                 scope: Scope::new(scope),
+                user,
             },
         })
     }
@@ -354,6 +316,7 @@ enum Who {
     Worker {
         tenant: Option<TenantId>,
         scope: Scope,
+        user: Option<String>,
     },
 }
 
@@ -373,7 +336,13 @@ async fn execute(
 ) -> std::result::Result<Value, ApiError> {
     let caller = match who {
         Who::User(claims) => inner.store.as_user(claims.clone()),
-        Who::Worker { tenant, scope } => inner.store.as_worker(*tenant, scope.clone(), None),
+        Who::Worker {
+            tenant,
+            scope,
+            user,
+        } => inner
+            .store
+            .as_worker(*tenant, scope.clone(), user.as_deref()),
     };
     // A body the request type refuses, or an operation that does not
     // exist, is `invalid_request`, as the server answers it.

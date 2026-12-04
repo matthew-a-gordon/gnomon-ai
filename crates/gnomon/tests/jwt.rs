@@ -666,13 +666,13 @@ async fn a_withdrawn_key_stops_working_when_the_cache_time_ends() {
 
 #[tokio::test]
 async fn the_longest_cache_time_the_configuration_takes_does_not_panic_a_lookup() {
-    // The configuration takes any whole number of seconds. A lookup that
-    // misses adds the grace period for a failed refresh to the cache time,
-    // and a token with an invented `kid` must not make that sum overflow.
+    // A lookup that misses adds the grace period for a failed refresh to the
+    // cache time, and a token with an invented `kid` must not make that sum
+    // overflow.
     let key = SigningKey::es256("k1");
     let server = JwksServer::start(&[&key]).await;
     let mut forever = entry(&server.url, &["ES256"]);
-    forever["jwks_cache_seconds"] = json!(u64::MAX);
+    forever["jwks_cache_seconds"] = json!(gnomon::auth::MAX_JWKS_CACHE_SECONDS);
     let v = verifier(vec![forever]);
     verify(&v, &key.sign(&access_token())).await.unwrap();
 
@@ -933,6 +933,129 @@ fn the_tenant_claim_path_is_the_issuers_to_set() {
 }
 
 #[test]
+fn a_tenant_path_into_user_metadata_is_refused_for_that_reason() {
+    for path in [
+        "user_metadata",
+        "user_metadata.tenant_id",
+        "user_metadata.org.id",
+    ] {
+        let mut entry = default_entry();
+        entry["tenant_claim"] = json!(path);
+        let err = Config::from_value(json!({"issuers": [entry]}), [])
+            .err()
+            .unwrap_or_else(|| panic!("{path} should be refused"));
+        let reason = err.to_string();
+        assert!(
+            reason.contains("issuers[0]") && reason.contains("`user_metadata`"),
+            "{path}: {reason}"
+        );
+    }
+    // Only the first key counts: a key of that name further down, or a key
+    // that merely begins with the same letters, is the deployment's choice.
+    for path in ["app_metadata.user_metadata", "user_metadata_copy.tenant_id"] {
+        let mut entry = default_entry();
+        entry["tenant_claim"] = json!(path);
+        Config::from_value(json!({"issuers": [entry]}), [])
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+    }
+}
+
+#[test]
+fn an_mcp_audience_must_be_the_resource_the_server_advertises() {
+    fn read(
+        audiences: &[&str],
+        resource: Option<&str>,
+    ) -> Result<Config, gnomon::config::ConfigError> {
+        let issuers: Vec<Value> = audiences
+            .iter()
+            .enumerate()
+            .map(|(i, audience)| {
+                json!({
+                    "iss": format!("https://idp{i}.test/auth/v1"),
+                    "jwks_url": format!("https://idp{i}.test/jwks.json"),
+                    "audiences": [AUD],
+                    "mcp_audience": audience,
+                    "algorithms": ["ES256"],
+                })
+            })
+            .collect();
+        let mut config = json!({"issuers": issuers});
+        if let Some(resource) = resource {
+            config["mcp"] = json!({"resource": resource});
+        }
+        Config::from_value(config, [])
+    }
+    let resource = "https://gnomon.example/mcp";
+
+    // A client asks for a token for the resource the metadata names (RFC
+    // 8707), so that is the audience its token carries.
+    read(&[resource, resource], Some(resource)).unwrap();
+    for audiences in [
+        &["https://other.example/mcp"][..],
+        &[resource, "https://gnomon.example/mcp/"],
+    ] {
+        let reason = read(audiences, Some(resource))
+            .err()
+            .unwrap_or_else(|| panic!("{audiences:?} should be refused"))
+            .to_string();
+        assert!(
+            reason.contains("`mcp_audience`") && reason.contains("`mcp.resource`"),
+            "{reason}"
+        );
+        assert!(!reason.contains("other.example"), "{reason}");
+    }
+    // Left out, the resource is the listen address's, which only a loopback
+    // server uses, and no audience is checked against it.
+    read(&["https://other.example/mcp"], None).unwrap();
+}
+
+#[test]
+fn the_jwks_timing_has_bounds_and_the_refusal_says_which() {
+    fn read(entry: Value) -> Result<Config, gnomon::config::ConfigError> {
+        Config::from_value(json!({"issuers": [entry]}), [])
+    }
+    let remote = json!({
+        "iss": ISS,
+        "jwks_url": "https://idp.test/auth/v1/.well-known/jwks.json",
+        "audiences": [AUD],
+        "mcp_audience": MCP_AUD,
+        "algorithms": ["ES256"],
+    });
+    let with = |key: &str, value: Value| {
+        let mut entry = remote.clone();
+        entry[key] = value;
+        entry
+    };
+
+    // A JWKS is used for at most an hour, so a withdrawn key stops working
+    // within that time whatever the configuration says.
+    assert_eq!(gnomon::auth::MAX_JWKS_CACHE_SECONDS, 3600);
+    read(with("jwks_cache_seconds", json!(3600))).unwrap();
+    read(with("jwks_cache_seconds", json!(0))).unwrap();
+    for seconds in [3601, u64::MAX] {
+        let reason = read(with("jwks_cache_seconds", json!(seconds)))
+            .err()
+            .unwrap_or_else(|| panic!("{seconds} should be refused"))
+            .to_string();
+        assert!(reason.contains("`jwks_cache_seconds`"), "{reason}");
+    }
+
+    // A cooldown of 0 lets each invented `kid` fetch the JWKS. Only a JWKS on
+    // the same machine, as a test serves, may have it.
+    read(with("jwks_refresh_cooldown_seconds", json!(1))).unwrap();
+    let reason = read(with("jwks_refresh_cooldown_seconds", json!(0)))
+        .expect_err("a cooldown of 0 for a remote JWKS should be refused")
+        .to_string();
+    assert!(
+        reason.contains("`jwks_refresh_cooldown_seconds`"),
+        "{reason}"
+    );
+    let mut local = with("jwks_refresh_cooldown_seconds", json!(0));
+    local["jwks_url"] = json!("http://127.0.0.1:9/jwks.json");
+    read(local).unwrap();
+}
+
+#[test]
 fn the_configuration_reads_issuers_and_refuses_the_ones_that_do_not_hold_together() {
     fn read(issuers: Value) -> Result<Config, gnomon::config::ConfigError> {
         Config::from_value(json!({"issuers": issuers}), [])
@@ -1023,6 +1146,16 @@ fn the_configuration_reads_issuers_and_refuses_the_ones_that_do_not_hold_togethe
         (
             "a tenant path with an empty key",
             changed(&|v| v["tenant_claim"] = json!("app_metadata..tenant_id")),
+        ),
+        // The user can edit `user_metadata`, so a Tenant read from it would
+        // be the user's to choose (story 71).
+        (
+            "a tenant path into user_metadata",
+            changed(&|v| v["tenant_claim"] = json!("user_metadata.tenant_id")),
+        ),
+        (
+            "a tenant path that is user_metadata",
+            changed(&|v| v["tenant_claim"] = json!("user_metadata")),
         ),
         (
             "a key it does not have",

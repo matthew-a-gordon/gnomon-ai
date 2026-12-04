@@ -180,6 +180,40 @@ async fn a_caller_cannot_record_an_episode_into_another_tenant_or_scope_through_
     }
 }
 
+/// A caller role may run the write check directly (#49): it passes for a
+/// Scope the caller may write in its own Tenant, and refuses another Tenant
+/// and a Scope the caller cannot see. It is a stable invoker function, so
+/// it writes nothing.
+#[tokio::test]
+async fn a_caller_may_run_the_write_check_and_it_refuses_another_tenant_or_scope() {
+    let w = world().await;
+    let check = "select gnomon.check_write_scope($1, $2)";
+    for role in [USER, WORKER] {
+        let mut client = w.db.login().await;
+        let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
+        tx.query_typed(check, &[(&w.t1, Type::UUID), (&"support", Type::TEXT)])
+            .await
+            .unwrap_or_else(|e| panic!("{role}: its own Scope: {e:?}"));
+        drop(tx);
+        let attempts = [
+            (w.t2, "support", Some(SqlState::INSUFFICIENT_PRIVILEGE)),
+            (w.t1, "billing", None),
+        ];
+        for (tenant, scope, code) in attempts {
+            let mut client = w.db.login().await;
+            let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
+            let err = tx
+                .query_typed(check, &[(&tenant, Type::UUID), (&scope, Type::TEXT)])
+                .await
+                .expect_err("the check refuses");
+            match code {
+                Some(code) => assert_eq!(err.code(), Some(&code), "{role} {scope}"),
+                None => assert_eq!(err.code().map(|c| c.code()), Some("GNW01"), "{role}"),
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_caller_with_no_claims_or_malformed_claims_sees_nothing() {
     let w = world().await;
@@ -576,6 +610,11 @@ const WRITERS: &[&str] = &[
 const CALLER_READS: &[&str] = &[
     "gnomon.allowed_scopes()",
     "gnomon.call_tenant(uuid)",
+    // The write check a call that spends model calls runs first, and the
+    // functions it calls as the caller (#49).
+    "gnomon.check_write_scope(uuid,text)",
+    "gnomon.refuse_read_only_scope(text)",
+    "gnomon.writable_scopes()",
     "gnomon.default_tenant()",
     "gnomon.embedding_dimension()",
     "gnomon.embedding_vector(real[])",

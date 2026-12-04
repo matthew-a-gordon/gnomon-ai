@@ -27,18 +27,7 @@ const NO_DATABASE: &str = "postgres://nobody@127.0.0.1:1/none";
 /// A configuration that trusts `issuer` and its worker issuer, whose models
 /// are never called, with `more` appended.
 fn write_config(dir: &Path, issuer: &TestIssuer, more: &str) -> PathBuf {
-    let tables: String = [issuer.entry.clone(), issuer.worker.entry()]
-        .iter()
-        .map(|entry| {
-            let lines: Vec<String> = entry
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(k, v)| format!("{k} = {v}"))
-                .collect();
-            format!("[[issuers]]\n{}\n\n", lines.join("\n"))
-        })
-        .collect();
+    let tables = issuer::issuers_toml(&[issuer.entry.clone(), issuer.worker.entry()]);
     let file = dir.join("gnomon.toml");
     let models = r#"
 [models.main]

@@ -8,7 +8,7 @@ use gnomon::Store;
 use gnomon::api::ApiError;
 use gnomon::auth::{Verified, Verifier};
 use gnomon::config::{Config, ConfigError, McpConfig, ServerConfig, WorkerConfig};
-use gnomon::pipeline::{Ontology, Pipeline};
+use gnomon::pipeline::{Callbacks, Pipeline, Roles};
 
 use crate::cap::CallCap;
 use crate::health::{DatabaseState, Readiness};
@@ -182,14 +182,11 @@ fn pipeline(
     env: impl Fn(&str) -> Option<String> + Copy,
 ) -> Result<Pipeline, ConfigError> {
     let cap = CallCap::new(config.server.max_model_calls.get());
-    let models = gnomon::model::Models::from_config(&config.models, env)?
-        .map_clients(|client| cap.model(client));
-    let mut pipeline = Pipeline::new(models, Ontology::default()).with_config(&config.pipeline);
-    if let Some(embedder) = &config.models.embedder {
-        pipeline = pipeline.with_embedder(cap.embedder(gnomon::embed::embedder(embedder, env)?));
-    }
-    if let Some(reranker) = &config.models.reranker {
-        pipeline = pipeline.with_reranker(cap.reranker(gnomon::rerank::reranker(reranker, env)?));
-    }
-    Ok(pipeline)
+    let roles = Roles::from_config(&config.models, Callbacks::default(), env)?;
+    let capped = Roles {
+        models: roles.models.map_clients(|client| cap.model(client)),
+        embedder: roles.embedder.map(|embedder| cap.embedder(embedder)),
+        reranker: roles.reranker.map(|reranker| cap.reranker(reranker)),
+    };
+    Ok(capped.pipeline(&config.pipeline))
 }

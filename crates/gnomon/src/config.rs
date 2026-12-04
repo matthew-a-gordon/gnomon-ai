@@ -243,7 +243,8 @@ pub struct McpConfig {
     /// names as the resource (RFC 9728 section 3.3). Left out, it is
     /// `http://<listen address>/mcp`, which fits a server on a loopback
     /// address and nothing else: a deployment behind a proxy or on a public
-    /// name sets it.
+    /// name sets it. Set, it is every user issuer's `mcp_audience` too, and
+    /// the configuration is refused when one differs.
     pub resource: Option<ResourceUrl>,
     /// The browser origins whose requests the endpoint takes. A request
     /// that carries any other `Origin` is refused with 403, before its
@@ -261,6 +262,33 @@ pub struct McpConfig {
     /// it (ADR-0003). The deployment must also grant EXECUTE on the Erasure
     /// to the caller's role (ADR-0009). The list changes only on a restart.
     pub erasure: bool,
+}
+
+impl McpConfig {
+    /// When `resource` is set, every user issuer's `mcp_audience` must be
+    /// it (#49). A client asks for a token for the resource the metadata
+    /// names (RFC 8707), so its token's `aud` is that resource, and an
+    /// issuer whose `mcp_audience` differs would refuse every such token.
+    /// Left out, the resource is the listen address's, which only a server
+    /// on a loopback address uses, and no audience is checked against it.
+    fn check_audiences(&self, issuers: &[IssuerConfig]) -> Result<(), ConfigError> {
+        let Some(resource) = &self.resource else {
+            return Ok(());
+        };
+        for (i, issuer) in issuers.iter().enumerate() {
+            if issuer
+                .mcp_audience
+                .as_ref()
+                .is_some_and(|audience| audience != resource.as_str())
+            {
+                return Err(ConfigError::new(format_args!(
+                    "issuers[{i}]: its `mcp_audience` is not `mcp.resource`, the URL the \
+                     server advertises to MCP clients"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The URL of the MCP endpoint: `http` or `https`, with a host, and no user
@@ -523,10 +551,18 @@ pub struct PipelineConfig {
     /// How long a stage still running when a `run_queue` deadline passes may
     /// go on to finish, in seconds. After it the stage is abandoned to its
     /// lease. 0 abandons it at the deadline, so that `run_queue` returns by
-    /// its deadline, as a serverless function with a time limit needs. It
-    /// defaults to 30.
-    pub queue_grace: u64,
+    /// its deadline, as a serverless function with a time limit needs. Left
+    /// out, it is 30 in the server and [`BINDING_QUEUE_GRACE`] in a binding
+    /// ([`binding`](Self::binding)).
+    pub queue_grace: Option<u64>,
 }
+
+/// The `pipeline.queue_grace` of a binding when the configuration sets none:
+/// 0, so a binding's `run_queue` returns by its deadline, inside a
+/// function's time limit (#49, story 31). A stage cut off at the deadline
+/// is retried once its lease ends (story 34). The server keeps the
+/// Pipeline's own default of 30 seconds.
+pub const BINDING_QUEUE_GRACE: u64 = 0;
 
 impl PipelineConfig {
     /// [`stage_deadline`](Self::stage_deadline) as a duration.
@@ -539,9 +575,22 @@ impl PipelineConfig {
         Duration::from_secs(self.lease_margin)
     }
 
-    /// [`queue_grace`](Self::queue_grace) as a duration.
+    /// [`queue_grace`](Self::queue_grace) as a duration, or the Pipeline's
+    /// own default of 30 seconds when it is left out.
     pub fn queue_grace(&self) -> Duration {
-        Duration::from_secs(self.queue_grace)
+        self.queue_grace.map_or_else(
+            || crate::pipeline::QueueSettings::default().deadline_grace,
+            Duration::from_secs,
+        )
+    }
+
+    /// The settings of a binding: these, with [`BINDING_QUEUE_GRACE`] for a
+    /// `queue_grace` left out.
+    pub fn binding(&self) -> PipelineConfig {
+        PipelineConfig {
+            queue_grace: Some(self.queue_grace.unwrap_or(BINDING_QUEUE_GRACE)),
+            ..self.clone()
+        }
     }
 }
 
@@ -550,7 +599,6 @@ impl Default for PipelineConfig {
         // The timing defaults are the Pipeline's own, so that a Pipeline
         // built with and without the configuration behaves the same.
         let timing = crate::pipeline::Timing::default();
-        let queue = crate::pipeline::QueueSettings::default();
         PipelineConfig {
             instructions: None,
             max_background_episodes: 5,
@@ -561,7 +609,7 @@ impl Default for PipelineConfig {
             stage_deadline: std::num::NonZeroU64::new(timing.stage_deadline.as_secs())
                 .expect("the default stage deadline is at least a second"),
             lease_margin: timing.lease_margin.as_secs(),
-            queue_grace: queue.deadline_grace.as_secs(),
+            queue_grace: None,
         }
     }
 }
@@ -841,6 +889,7 @@ impl Config {
             ))
         })?;
         validate_issuers(&config.issuers)?;
+        config.mcp.check_audiences(&config.issuers)?;
         Ok(config)
     }
 }

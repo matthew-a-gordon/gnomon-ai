@@ -12,9 +12,10 @@
 //!    audiences ([`gnomon::auth::Verifier`]).
 //! 2. The rate limiter ([`RateLimiter`]) allows the call. The default allows
 //!    every call, and a refusal is `rate_limited`, 429 with `Retry-After`.
-//! 3. A Tenant the body names is checked against the token's
-//!    ([`gnomon::auth::Verified::check_tenant`]). A body that names none
-//!    passes, and the Store resolves the Tenant (ADR-0005).
+//! 3. A Tenant the body names is checked against the token's, and a body
+//!    that names none gets the token's
+//!    ([`gnomon::auth::Verified::call_tenant`]). When the token carries no
+//!    Tenant either, the Store resolves it (ADR-0005).
 //! 4. The body is read as the request type.
 //! 5. The call runs as `Store::as_user` with the verified claims, under
 //!    row-level security.

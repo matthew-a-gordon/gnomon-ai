@@ -32,8 +32,8 @@ export interface AddEpisodeRequest {
   reference_time: string
   scope: string
   /**
-   * The Tenant to write in. Left out, it is the default Tenant of a
-   * single-tenant deployment.
+   * The Tenant to write in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
    */
   tenant?: string | null
   /**
@@ -244,8 +244,8 @@ export interface ContextRequest {
    */
   query: string
   /**
-   * The Tenant to read in. Left out, it is the default Tenant of a
-   * single-tenant deployment.
+   * The Tenant to read in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
    */
   tenant?: string | null
   /**
@@ -840,7 +840,8 @@ export interface RunQueueRequest {
   /**
    * How long the call may claim new stages, in milliseconds. Left out, it
    * is 25000; at most 120000. A stage running when it passes gets the
-   * `pipeline.queue_grace` setting (30 seconds unless set) to finish.
+   * `pipeline.queue_grace` setting to finish: unless set, 30 seconds in
+   * the server and 0 in a binding.
    */
   deadline_ms?: number | null
   /**

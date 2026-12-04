@@ -5,8 +5,9 @@
 //! are accepted on the queue routes ([`Route::Queue`](super::Route::Queue))
 //! and nowhere else, and the user issuers' tokens are accepted everywhere but
 //! there. The deployment holds the issuer's Ed25519 or P-256 private key and
-//! the configuration holds its public half, as PEM, so the server never holds
-//! a key that can sign.
+//! the configuration lists its public half, as PEM under a `kid`, so the
+//! server never holds a key that can sign. The list holds two keys while a
+//! key is rotated.
 //!
 //! [`mint_worker_token`] is what `gnomon token mint-worker` runs. A worker
 //! token's claims have the shape [`Store::as_worker`](crate::Store::as_worker)
@@ -136,6 +137,17 @@ impl<'de> serde::Deserialize<'de> for PublicKeyPem {
     }
 }
 
+/// One key of a worker issuer's `public_keys`: the public key, and the
+/// `kid` a token it signed names in its header.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerPublicKey {
+    /// The key's ID, unique within the issuer.
+    pub kid: String,
+    /// The public key, as PEM.
+    pub pem: PublicKeyPem,
+}
+
 /// A worker issuer's private key: an Ed25519 or P-256 key as unencrypted
 /// PEM PKCS #8, the form `openssl genpkey` writes. Its `Debug` shows only
 /// the algorithm.
@@ -199,8 +211,14 @@ pub enum MintError {
          `-----BEGIN PRIVATE KEY-----`"
     )]
     KeyFormat,
-    #[error("the signing key's algorithm is not one the issuer allows")]
+    #[error("the signing key's algorithm is not that of the issuer's key under the `kid`")]
     KeyAlgorithm,
+    #[error("the issuer lists more than one key: name the `kid` to sign under")]
+    KidNeeded,
+    #[error("the issuer lists no key under that `kid`")]
+    UnknownKid,
+    #[error("the signing key is not the private half of the issuer's key under the `kid`")]
+    KeyMismatch,
     #[error(
         "a worker token is valid for at least 1 second and at most {MAX_WORKER_TOKEN_SECONDS} seconds"
     )]
@@ -211,11 +229,18 @@ pub enum MintError {
 
 /// A worker token for `tenant` and `scope`, signed with `key`, valid for
 /// `lifetime` from now, as `issuer` requires it: its `iss`, its first
-/// audience, its `typ`, the role [`WORKER_ROLE`] and the Tenant at its
-/// `tenant_claim`.
+/// audience, its `typ`, the `kid` of its key, the role [`WORKER_ROLE`] and
+/// the Tenant at its `tenant_claim`.
+///
+/// `kid` names the issuer's key that `key` is the private half of. It may
+/// be left out when the issuer lists one key, and must be given during a
+/// rotation, when it lists two. The token is checked against that public
+/// key before it is returned, so a signing key that is not its private half
+/// is [`MintError::KeyMismatch`].
 pub fn mint_worker_token(
     issuer: &IssuerConfig,
     key: &WorkerSigningKey,
+    kid: Option<&str>,
     tenant: TenantId,
     scope: &Scope,
     lifetime: Duration,
@@ -223,7 +248,15 @@ pub fn mint_worker_token(
     if !issuer.worker {
         return Err(MintError::NotWorkerIssuer);
     }
-    if !issuer.algorithms.contains(&key.algorithm) {
+    let public = match (kid, issuer.public_keys.as_slice()) {
+        (Some(kid), keys) => keys
+            .iter()
+            .find(|k| k.kid == kid)
+            .ok_or(MintError::UnknownKid)?,
+        (None, [only]) => only,
+        (None, _) => return Err(MintError::KidNeeded),
+    };
+    if public.pem.algorithm() != key.algorithm {
         return Err(MintError::KeyAlgorithm);
     }
     let seconds = lifetime.as_secs();
@@ -251,7 +284,20 @@ pub fn mint_worker_token(
 
     let mut header = Header::new(key.algorithm.jwt());
     header.typ = issuer.typ.clone();
-    jsonwebtoken::encode(&header, &claims, &key.key).map_err(|_| MintError::Sign)
+    header.kid = Some(public.kid.clone());
+    let token = jsonwebtoken::encode(&header, &claims, &key.key).map_err(|_| MintError::Sign)?;
+    let (message, signature) = token.rsplit_once('.').ok_or(MintError::Sign)?;
+    let verifies = jsonwebtoken::crypto::verify(
+        signature,
+        message.as_bytes(),
+        &public.pem.decoding_key(),
+        key.algorithm.jwt(),
+    )
+    .map_err(|_| MintError::Sign)?;
+    if !verifies {
+        return Err(MintError::KeyMismatch);
+    }
+    Ok(token)
 }
 
 /// Sets `value` at the dotted `path` in `claims`, making the objects on the

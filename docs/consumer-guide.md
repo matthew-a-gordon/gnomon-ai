@@ -4,7 +4,7 @@ This guide helps you pick the way your application reaches gnomon and use it saf
 
 ## The interfaces
 
-gnomon is one Rust core with five ways in.
+gnomon is one Rust library with five ways in.
 
 | Interface | Runs | Who verifies the caller's token | What it exposes |
 |---|---|---|---|
@@ -17,14 +17,15 @@ gnomon is one Rust core with five ways in.
 The bindings and the HTTP API share one list of operations, one set of request and response bodies, and one set of stable error codes, so a request that works on one works on the others.
 
 - The Pipeline calls are the entry point: `add_episode`, `maintain`, `context`, and, for the queue, `run_queue` and `count_due`.
-- The Store calls sit beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls (`erase_episode`, `erase_node`, `erase_edge`, `erase_scope`) Kind registration (`register_kind`, `read_kind`), and `kind_schemas`, which gives one flattened JSON Schema per Kind for generating your own types.
+- The Store calls sit beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls (`erase_episode`, `erase_node`, `erase_edge`, `erase_scope`), Kind registration (`register_kind`, `read_kind`), and `kind_schemas`, which gives one flattened JSON Schema per Kind for generating your own types.
 
 Neither the bindings nor the HTTP API expose the Store's direct writes, such as `create_node`, `write_edge` or `correct_node`, or `set_merge_rule`. Every Node and Edge they write comes from an Episode through the Pipeline. A deployment that needs the direct writes or merge rules uses the Rust crate.
 
 Beyond the calls, the bindings and the server differ in what they trust and what they bound:
 
 - A binding runs each call with the claims you give it and checks no token. The server verifies a bearer token against the issuers in its configuration before any call.
-- A binding's worker caller (`as_worker` in Python, `asWorker` in Node) needs no token. The server's queue routes, `run_queue` and `count_due`, accept only a worker token from a worker issuer (`gnomon token mint-worker`), and refuse a user token.
+- A binding's worker caller (`as_worker` in Python, `asWorker` in Node) needs no token. The server's queue routes, `run_queue` and `count_due`, accept only a worker token from a worker issuer (`gnomon token mint-worker`), and refuse a user token. A worker issuer lists its public keys in `public_keys`, each under a `kid`. To rotate a key, list the new one beside the old, mint with `--kid <new>`, and remove the old one once the last token it signed has expired, at most an hour later.
+- The server's MCP endpoint takes a token whose `aud` is its issuer's `mcp_audience`. MCP clients ask for a token for the URL in `mcp.resource`, so when it is set, the server refuses to start unless each user issuer's `mcp_audience` is that URL.
 - The server can refuse calls with a rate limiter, refuses a body over `server.max_body_bytes`, and runs at most `server.max_model_calls` model calls at once. A binding has none of these, so your application sets its own limits.
 
 ## Where each interface runs
@@ -71,13 +72,13 @@ A token without `app_metadata.scopes` reaches nothing. To read these values from
 
 Put the Tenant and the Scopes in `app_metadata`. Never put them in `user_metadata`, and never replace the functions to read them from there. On Supabase Auth, any signed-in user can change their own `user_metadata` (`updateUser` with `data`), and Supabase does not check what they write, so a Tenant there lets a user move into another Tenant. Only a trusted server with the project's secret key can set `app_metadata`, for example with `auth.admin.updateUserById(id, { app_metadata: { tenant_id, scopes } })`. A Custom Access Token hook can add the same claims when Supabase issues each token. The same rule holds for any identity provider: the Tenant and Scopes come from a claim the user cannot edit.
 
-The server reads the Tenant from each issuer's `tenant_claim` setting, which defaults to `app_metadata.tenant_id`. Do not point it into `user_metadata`.
+The server reads the Tenant from each issuer's `tenant_claim` setting, which defaults to `app_metadata.tenant_id`. The server refuses to start with a `tenant_claim` that leads into `user_metadata`.
 
 A standard Supabase token holds no gnomon Tenant or Scopes. Its `app_metadata` holds only the sign-in provider until you add them. So a user who signs in with no further setup reaches nothing.
 
 ### The Tenant argument
 
-Every call takes an optional `tenant`. In single-tenant mode, leave it out, and the call runs in the default Tenant. In multi-tenant mode, a binding call passes the Tenant from the verified claims as `tenant`: a binding call without one fails with `tenant_required`. On every interface, a Tenant the claims do not carry fails with `tenant_mismatch`. The MCP tools fill a left-out Tenant from the token's Tenant claim.
+Every call takes an optional `tenant`. On every interface, a call that leaves it out runs in the caller's own Tenant: the HTTP API and the MCP tools read it from the token at the issuer's `tenant_claim`, and the bindings read it from the claims at `app_metadata.tenant_id`. When the claims carry no Tenant either, the call runs in the default Tenant in single-tenant mode and fails with `tenant_required` in multi-tenant mode. A Tenant the claims do not carry fails with `tenant_mismatch`.
 
 ### Supabase Auth in a Node function
 
@@ -134,7 +135,7 @@ async def handle(token: str, query: str) -> str:
 
 gnomon records `recorded_by` on each Episode: the caller's `sub` when the Episode is stored. Each edit a person makes is a new Episode, recorded by them, so every Version, Summary and Community leads through its Citations to the people who stated it. gnomon keeps no other record of who made a write, so log what else you need in your application.
 
-A background job that works for a person, such as an import of their upload, should record that person. With the Rust crate, it passes their user ID to `Store::as_worker(tenant, scope, Some(user))`, and the Episodes it records name them. Without a user, `recorded_by` is null. The bindings' worker caller takes no user yet, so Episodes a binding's worker records have a null `recorded_by`. The README's section on [claims](../README.md#claims-scopes-and-who-recorded-an-episode) has the details.
+A background job that works for a person, such as an import of their upload, should record that person. It passes their user ID to the worker caller, and the Episodes it records name them: `as_worker(tenant, scope, user=user)` in Python, `asWorker(tenant, scope, user)` in Node, and `Store::as_worker(tenant, scope, Some(user))` with the Rust crate. Without a user, `recorded_by` is null. The README's section on [claims](../README.md#claims-scopes-and-who-recorded-an-episode) has the details.
 
 ## Grants for Erasure and Kind registration
 

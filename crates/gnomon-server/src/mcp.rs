@@ -81,7 +81,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::http::bearer;
+use crate::http::{bearer, read};
 use crate::problem::Problem;
 use crate::{App, StartError};
 
@@ -554,19 +554,14 @@ impl ServerHandler for Tools {
 }
 
 /// The Tenant a tool call runs in: the one its arguments name, which must
-/// be the token's, or else the token's own. A model has no way to know a
-/// Tenant's ID, so over MCP a Tenant left out is the token's, where the HTTP
-/// API leaves it to the Store, which takes the default Tenant. This never
-/// falls back to the default Tenant for a caller of another (ADR-0005): a
-/// token with no Tenant leaves it out, and the Store takes the default
-/// Tenant of a single-tenant deployment or refuses with `tenant_required`.
+/// be the token's, or else the token's own, as over HTTP
+/// ([`Verified::call_tenant`]). A model has no way to know a Tenant's ID,
+/// so it leaves the Tenant out. This never falls back to the default Tenant
+/// for a caller of another (ADR-0005): a token with no Tenant leaves it
+/// out, and the Store takes the default Tenant of a single-tenant
+/// deployment or refuses with `tenant_required`.
 fn tenant(verified: &Verified, named: Option<Uuid>) -> Result<Option<Uuid>, ApiError> {
-    verified.check_tenant(named.map(TenantId))?;
-    Ok(named.or(verified.tenant().map(|t| t.0)))
-}
-
-fn read<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T, ApiError> {
-    serde_json::from_value(arguments).map_err(|e| ApiError::InvalidRequest(e.to_string()))
+    Ok(verified.call_tenant(named.map(TenantId))?.map(|t| t.0))
 }
 
 /// A result as structured content, and the same JSON as text for a client

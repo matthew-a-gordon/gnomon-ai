@@ -49,15 +49,19 @@ fn links(text: &str) -> Vec<String> {
 fn the_guide_states_the_queue_defaults_the_code_has() {
     let guide = read(GUIDE);
     let pipeline = PipelineConfig::default();
-    // The server keeps the core's default. The bindings default to 0, a
-    // decision the guide states ahead of the code (see the guide's queue
-    // section); pin it here once the bindings hold their own default.
+    let grace = pipeline.queue_grace().as_secs();
+    // The server keeps the core's default, and a binding has its own.
+    assert_states(
+        GUIDE,
+        &guide,
+        &format!("In the server, `queue_grace` defaults to {grace} seconds"),
+    );
     assert_states(
         GUIDE,
         &guide,
         &format!(
-            "In the server, `queue_grace` defaults to {} seconds",
-            pipeline.queue_grace
+            "In a binding, `queue_grace` defaults to {}, so `run_queue` returns by its deadline",
+            pipeline.binding().queue_grace().as_secs()
         ),
     );
     assert_states(
@@ -69,7 +73,7 @@ fn the_guide_states_the_queue_defaults_the_code_has() {
     );
     // A run_queue call on the server with the default deadline can last its
     // deadline plus the grace.
-    let longest = DEFAULT_RUN_QUEUE_DEADLINE_MS / 1000 + pipeline.queue_grace;
+    let longest = DEFAULT_RUN_QUEUE_DEADLINE_MS / 1000 + grace;
     assert_states(
         GUIDE,
         &guide,
