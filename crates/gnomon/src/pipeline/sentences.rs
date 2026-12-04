@@ -25,8 +25,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::graph::{Failure, with_deployment};
+use super::rerun::{Committer, Finish, commit_with_usage};
 use super::usage::{self, Metered};
-use super::{Ontology, SentenceWrite, Timing};
+use super::{Ontology, SentenceWrite, Stage, Timing};
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
     AsOf, Bound, Caller, EdgeVersion, EpisodeId, Error, Gap, GapCursor, NodeId, Scope,
@@ -48,7 +49,7 @@ pub(super) struct Context<'a> {
     pub batch: usize,
     /// The stage whose pending record the last commit writes, if the
     /// Pipeline has one after this.
-    pub then: Option<&'a str>,
+    pub then: Option<Stage>,
 }
 
 /// An Edge Version with what the model is told about it.
@@ -79,19 +80,20 @@ pub(super) async fn run(
 ) -> Result<SentenceWrite, Failure> {
     let items = gather(&cx, caller, tenant, episode).await?;
     let mut out = SentenceWrite::default();
+    let to = Committer {
+        caller,
+        tenant,
+        timing: cx.timing,
+    };
     let batches: Vec<&[Item]> = items.chunks(cx.batch.max(1)).collect();
     if batches.is_empty() {
-        commit(
-            caller,
-            tenant,
-            Some(claim),
-            &[],
-            &mut out,
-            cx.timing,
-            cx.then,
-            Some(&cx.models.usage()[..]),
-        )
-        .await?;
+        let usage = cx.models.usage();
+        let finish = Finish {
+            claim,
+            then: cx.then,
+            usage: &usage,
+        };
+        commit(&to, &[], &mut out, Some(&finish)).await?;
         return Ok(out);
     }
     let last = batches.len() - 1;
@@ -102,17 +104,12 @@ pub(super) async fn run(
         missing += batch.len() - sentences.len();
         let done = i == last && missing == 0;
         let usage = if done { cx.models.usage() } else { Vec::new() };
-        commit(
-            caller,
-            tenant,
-            Some(claim),
-            &sentences,
-            &mut out,
-            cx.timing,
-            cx.then,
-            done.then_some(&usage[..]),
-        )
-        .await?;
+        let finish = done.then_some(Finish {
+            claim,
+            then: cx.then,
+            usage: &usage,
+        });
+        commit(&to, &sentences, &mut out, finish.as_ref()).await?;
         if done {
             usage::trace(episode, &claim.stage, &usage);
         }
@@ -320,57 +317,38 @@ async fn write_batch(
 
 /// Stores a batch's Sentences, and with `done` and a claim the stage record,
 /// in one transaction. A conflict runs it again.
-#[allow(clippy::too_many_arguments)]
 async fn commit(
-    caller: &Caller<'_>,
-    tenant: TenantId,
-    claim: Option<&StageRecord>,
+    to: &Committer<'_>,
     sentences: &[(VersionId, String)],
     out: &mut SentenceWrite,
-    timing: &Timing,
-    then: Option<&str>,
-    mut done: Option<&[StageUsage]>,
+    finish: Option<&Finish<'_>>,
 ) -> Result<(), Failure> {
-    let mut rerun = 0;
-    loop {
-        match store(caller, tenant, claim, sentences, then, done).await {
-            // The Store refused the usage counts. Write the record without them.
-            Err(e) if e.is_usage_rejection() && done.is_some_and(|u| !u.is_empty()) => {
-                done = Some(&[]);
-            }
-            Err(e) if e.is_conflict() && rerun < timing.conflict_reruns => {
-                tokio::time::sleep(timing.conflict_backoff * 2u32.pow(rerun)).await;
-                rerun += 1;
-            }
-            Err(e) => return Err(Failure::from(e)),
-            Ok(()) => {
-                out.versions.extend(sentences.iter().map(|(v, _)| *v));
-                return Ok(());
-            }
-        }
-    }
+    commit_with_usage(to.timing, finish.map(|f| f.usage), |usage| {
+        store(to, sentences, finish, usage)
+    })
+    .await?;
+    out.versions.extend(sentences.iter().map(|(v, _)| *v));
+    Ok(())
 }
 
 async fn store(
-    caller: &Caller<'_>,
-    tenant: TenantId,
-    claim: Option<&StageRecord>,
+    to: &Committer<'_>,
     sentences: &[(VersionId, String)],
-    then: Option<&str>,
-    done: Option<&[StageUsage]>,
+    finish: Option<&Finish<'_>>,
+    usage: Option<&[StageUsage]>,
 ) -> Result<(), Error> {
-    let mut tx = caller.transaction(tenant).await?;
+    let mut tx = to.caller.transaction(to.tenant).await?;
     for (version, sentence) in sentences {
         tx.store_sentence(*version, sentence).await?;
     }
-    if let (Some(claim), Some(usage)) = (claim, done) {
+    if let (Some(finish), Some(usage)) = (finish, usage) {
         let mut writes = vec![StageWrite::finish(
-            claim,
+            finish.claim,
             StageOutcome::Succeeded,
             usage.to_vec(),
         )];
-        if let Some(next) = then {
-            writes.push(StageWrite::pending(claim.episode, next));
+        if let Some(next) = finish.then {
+            writes.push(StageWrite::pending(finish.claim.episode, next.name()));
         }
         tx.write_stages(&writes).await?;
     }
@@ -402,6 +380,11 @@ pub(super) async fn repair(
 ) -> Result<Repaired, Failure> {
     let tx = caller.transaction(tenant).await?;
     let items = gather_in(cx, tx, scope, fallback_time).await?;
+    let to = Committer {
+        caller,
+        tenant,
+        timing: cx.timing,
+    };
     let mut out = Repaired::default();
     for batch in items.chunks(cx.batch.max(1)) {
         let sentences = match write_batch(cx, batch).await {
@@ -415,17 +398,7 @@ pub(super) async fn repair(
                             out.refused.push(item.version.id);
                         }
                         Err(failure) => {
-                            commit(
-                                caller,
-                                tenant,
-                                None,
-                                &kept,
-                                &mut SentenceWrite::default(),
-                                cx.timing,
-                                None,
-                                None,
-                            )
-                            .await?;
+                            commit(&to, &kept, &mut SentenceWrite::default(), None).await?;
                             out.written.extend(kept.iter().map(|(v, _)| *v));
                             out.failure = Some(failure);
                             return Ok(out);
@@ -440,10 +413,7 @@ pub(super) async fn repair(
             }
         };
         let mut write = SentenceWrite::default();
-        commit(
-            caller, tenant, None, &sentences, &mut write, cx.timing, None, None,
-        )
-        .await?;
+        commit(&to, &sentences, &mut write, None).await?;
         out.written.extend(write.versions);
     }
     Ok(out)

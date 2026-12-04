@@ -42,7 +42,8 @@ use serde_json::{Value, json};
 
 use super::Pipeline;
 use super::graph::with_deployment;
-use super::summaries::EpisodeScopes;
+use super::rerun::rerun_on_conflict;
+use super::summaries::{EpisodeScopes, Refresh};
 use super::usage::Metered;
 use crate::leiden::{GraphDataBuilder, Leiden, LeidenConfig, Partition};
 use crate::model::{Call, ChatRequest, ModelError};
@@ -256,16 +257,20 @@ impl CommunityRefresh {
     }
 }
 
-/// A snapshot of what Communities are written from: the Summaries of the
+/// The inputs Communities are written from: the Summaries of the
 /// Scope's Nodes and its Edge Versions, as the Store held them at one known-at
 /// instant.
-struct Snapshot {
+struct CommunityInputs {
     summaries: HashMap<NodeId, Summary>,
     edges: Vec<ScopeEdge>,
 }
 
-impl Snapshot {
-    async fn read(tx: &mut Transaction, scope: &Scope, as_of: AsOf) -> Result<Snapshot, Error> {
+impl CommunityInputs {
+    async fn read(
+        tx: &mut Transaction,
+        scope: &Scope,
+        as_of: AsOf,
+    ) -> Result<CommunityInputs, Error> {
         let summaries = tx
             .read_scope_summaries(scope, as_of)
             .await?
@@ -273,7 +278,7 @@ impl Snapshot {
             .map(|s| (s.node, s))
             .collect();
         let edges = tx.read_scope_edges(scope, as_of).await?;
-        Ok(Snapshot { summaries, edges })
+        Ok(CommunityInputs { summaries, edges })
     }
 
     /// The Edge Versions between two members, without `different_from`.
@@ -380,21 +385,16 @@ impl Pipeline {
         closed?;
 
         let metered = Metered::new(&self.models);
+        let on = Refresh {
+            caller,
+            tenant,
+            scope,
+            as_of_valid,
+        };
         let mut out = CommunityRefresh::default();
         let mut reports: Vec<CommunityReport> = Vec::new();
         for group in &plan.groups {
-            let settled = self
-                .settle(
-                    caller,
-                    tenant,
-                    scope,
-                    as_of_valid,
-                    &metered,
-                    &plan,
-                    group,
-                    minimum,
-                )
-                .await?;
+            let settled = self.settle(&on, &metered, &plan, group, minimum).await?;
             out.ended.extend(settled.ended);
             for (n, outcome) in settled.outcomes {
                 reports.push(CommunityReport {
@@ -418,7 +418,7 @@ impl Pipeline {
         as_of_valid: Timestamp,
         minimum: usize,
     ) -> Result<Plan, Error> {
-        let now = Snapshot::read(tx, scope, AsOf::current(as_of_valid)).await?;
+        let now = CommunityInputs::read(tx, scope, AsOf::current(as_of_valid)).await?;
         let graph = build_graph(&now.edges);
         let stored = tx.read_scope_communities(scope).await?;
         let stored_members: Vec<BTreeSet<NodeId>> = stored
@@ -451,7 +451,7 @@ impl Pipeline {
             .collect();
 
         let mut groups = link(&parts, &matched, &stored_members);
-        let mut then: HashMap<Timestamp, Snapshot> = HashMap::new();
+        let mut then: HashMap<Timestamp, CommunityInputs> = HashMap::new();
         let mut episodes = EpisodeScopes::default();
         let mut decisions: Vec<Option<Decision>> = parts.iter().map(|_| None).collect();
         for group in &mut groups {
@@ -463,9 +463,9 @@ impl Pipeline {
                         let at = stored[s].recorded_from;
                         #[allow(clippy::map_entry)] // The read awaits, which an entry cannot.
                         if !then.contains_key(&at) {
-                            let snapshot =
-                                Snapshot::read(tx, scope, AsOf::at(as_of_valid, at)).await?;
-                            then.insert(at, snapshot);
+                            let inputs =
+                                CommunityInputs::read(tx, scope, AsOf::at(as_of_valid, at)).await?;
+                            then.insert(at, inputs);
                         }
                         let kept: BTreeSet<NodeId> =
                             stored_members[s].intersection(&parts[n]).copied().collect();
@@ -515,18 +515,20 @@ impl Pipeline {
 
     /// Finishes a linked group's model calls, then commits its writes and its
     /// ends in one transaction.
-    #[allow(clippy::too_many_arguments)]
     async fn settle(
         &self,
-        caller: &Caller<'_>,
-        tenant: TenantId,
-        scope: &Scope,
-        as_of_valid: Timestamp,
+        on: &Refresh<'_>,
         models: &Metered<'_>,
         plan: &Plan,
         group: &Group,
         minimum: usize,
     ) -> Result<Settled, Error> {
+        let Refresh {
+            caller,
+            tenant,
+            scope,
+            as_of_valid,
+        } = *on;
         let all = |outcome: CommunityOutcome| -> Vec<(usize, CommunityOutcome)> {
             group.news.iter().map(|&n| (n, outcome.clone())).collect()
         };
@@ -674,16 +676,10 @@ impl Pipeline {
         ends: &[CommunityId],
         writes: &[(usize, NewCommunity)],
     ) -> Result<Vec<CommunityId>, Error> {
-        let mut rerun = 0;
-        loop {
-            match self.commit_once(caller, tenant, scope, ends, writes).await {
-                Err(e) if e.is_conflict() && rerun < self.timing.conflict_reruns => {
-                    tokio::time::sleep(self.timing.conflict_backoff * 2u32.pow(rerun)).await;
-                    rerun += 1;
-                }
-                other => return other,
-            }
-        }
+        rerun_on_conflict(&self.timing, || {
+            self.commit_once(caller, tenant, scope, ends, writes)
+        })
+        .await
     }
 
     async fn commit_once(
@@ -891,18 +887,18 @@ fn member_changes(stored: &BTreeSet<NodeId>, new: &BTreeSet<NodeId>) -> usize {
     stored.symmetric_difference(new).count()
 }
 
-/// How many inputs of a Community's Summary changed between two snapshots
+/// How many inputs of a Community's Summary changed between two reads
 /// among the members `kept` that were in it both times: a member's Summary
 /// added, replaced or dropped, and an Edge between members whose Versions,
 /// and so whose Sentence, differ.
-fn input_changes(then: &Snapshot, now: &Snapshot, kept: &BTreeSet<NodeId>) -> usize {
+fn input_changes(then: &CommunityInputs, now: &CommunityInputs, kept: &BTreeSet<NodeId>) -> usize {
     let summaries = kept
         .iter()
         .filter(|n| then.summaries.get(n).map(|s| s.id) != now.summaries.get(n).map(|s| s.id))
         .count();
-    let versions = |snapshot: &Snapshot| {
+    let versions = |inputs: &CommunityInputs| {
         let mut out: BTreeMap<EdgeId, BTreeSet<VersionId>> = BTreeMap::new();
-        for e in snapshot.between(kept) {
+        for e in inputs.between(kept) {
             out.entry(e.edge).or_default().insert(e.version);
         }
         out
@@ -917,7 +913,7 @@ fn input_changes(then: &Snapshot, now: &Snapshot, kept: &BTreeSet<NodeId>) -> us
 async fn gather_decision(
     tx: &mut Transaction,
     scope: &Scope,
-    now: &Snapshot,
+    now: &CommunityInputs,
     members: &BTreeSet<NodeId>,
     episodes: &mut EpisodeScopes,
 ) -> Result<Decision, Error> {

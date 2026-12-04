@@ -20,13 +20,12 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::graph::{Context, Failure, Mention, with_deployment};
+use super::graph::{Context, Failure, Mention, Reads, with_deployment};
 use crate::embed::InputKind;
 use crate::model::{Call, ChatRequest};
 use crate::resolution::Mention as Query;
 use crate::{
-    AsOf, Caller, DIFFERENT_FROM_KIND, Direction, NodeId, NodeVersion, Scope, TenantId,
-    Transaction, Traversal,
+    AsOf, DIFFERENT_FROM_KIND, Direction, NodeId, NodeVersion, Scope, Transaction, Traversal,
 };
 
 /// How Resolution proposes and records.
@@ -67,6 +66,14 @@ impl Resolved {
     fn new_node() -> Resolved {
         Resolved::New {
             distinct_from: Vec::new(),
+        }
+    }
+
+    /// The Node this is, or `None` for a Node that is not yet written.
+    pub(super) fn existing_node(&self) -> Option<NodeId> {
+        match self {
+            Resolved::Existing { node, .. } => Some(*node),
+            Resolved::New { .. } => None,
         }
     }
 }
@@ -244,19 +251,17 @@ async fn look_up(
 /// repeats the lookup under the Scope's lock ([`recheck`]).
 pub(super) async fn resolve(
     cx: &Context<'_>,
-    caller: &Caller<'_>,
-    tenant: TenantId,
-    scope: &Scope,
-    as_of: AsOf,
+    reads: &Reads<'_>,
     mentions: &[Mention],
     quoted: &str,
 ) -> Result<Resolution, Failure> {
+    let (scope, as_of) = (reads.scope, reads.as_of);
     let embeddings = embed_names(cx, mentions).await;
     let mut resolved: Vec<Option<Resolved>> = vec![None; mentions.len()];
     let mut seen: Vec<HashSet<NodeId>> = vec![HashSet::new(); mentions.len()];
     let mut pending: Vec<(usize, Vec<Candidate>)> = Vec::new();
     {
-        let mut tx = caller.transaction(tenant).await?;
+        let mut tx = reads.caller.transaction(reads.tenant).await?;
         let mut ancestors = HashMap::new();
         for (i, m) in mentions.iter().enumerate() {
             let embedding = embeddings.as_ref().map(|e| e[i].as_slice());

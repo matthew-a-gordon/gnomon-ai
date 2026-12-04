@@ -23,6 +23,7 @@
 //! elsewhere in the Scope costs the call nothing. `maintain` repairs those.
 
 use super::graph::Failure;
+use super::rerun::{Committer, Finish, commit_with_usage};
 use super::usage::{self, Metered};
 use super::{EmbeddingWrite, Timing};
 use crate::embed::{EmbedError, Embedder, InputKind};
@@ -61,19 +62,20 @@ pub(super) async fn run(
 ) -> Result<EmbeddingWrite, Failure> {
     let (scope, missing) = gather(caller, tenant, episode).await?;
     let mut out = EmbeddingWrite::default();
+    let to = Committer {
+        caller,
+        tenant,
+        timing: cx.timing,
+    };
     let batches: Vec<&[Missing]> = missing.chunks(cx.embedder.max_batch().max(1)).collect();
     if batches.is_empty() {
-        commit(
-            caller,
-            tenant,
-            Some(claim),
-            &scope,
-            &[],
-            &mut out,
-            cx.timing,
-            Some(&cx.models.usage()[..]),
-        )
-        .await?;
+        let usage = cx.models.usage();
+        let finish = Finish {
+            claim,
+            then: None,
+            usage: &usage,
+        };
+        commit(&to, &scope, &[], &mut out, Some(&finish)).await?;
         return Ok(out);
     }
     let last = batches.len() - 1;
@@ -84,17 +86,12 @@ pub(super) async fn run(
             batch.iter().map(|m| m.hash.as_str()).zip(vectors).collect();
         let done = i == last;
         let usage = if done { cx.models.usage() } else { Vec::new() };
-        commit(
-            caller,
-            tenant,
-            Some(claim),
-            &scope,
-            &stored,
-            &mut out,
-            cx.timing,
-            done.then_some(&usage[..]),
-        )
-        .await?;
+        let finish = done.then_some(Finish {
+            claim,
+            then: None,
+            usage: &usage,
+        });
+        commit(&to, &scope, &stored, &mut out, finish.as_ref()).await?;
         if done {
             usage::trace(episode, &claim.stage, &usage);
         }
@@ -193,58 +190,44 @@ async fn embed(cx: &Context<'_>, batch: &[Missing]) -> Result<Vec<Vec<f32>>, Fai
 }
 
 /// Stores a batch's vectors, and with `done` the stage record, in one
-/// transaction. A conflict runs it again.
-#[allow(clippy::too_many_arguments)]
+/// transaction. A conflict runs it again. A text that is gone, as an Erasure
+/// or a newer Version replaced it since the listing, is [`Failure::Stale`].
 async fn commit(
-    caller: &Caller<'_>,
-    tenant: TenantId,
-    claim: Option<&StageRecord>,
+    to: &Committer<'_>,
     scope: &Scope,
     vectors: &[(&str, Vec<f32>)],
     out: &mut EmbeddingWrite,
-    timing: &Timing,
-    mut done: Option<&[StageUsage]>,
+    finish: Option<&Finish<'_>>,
 ) -> Result<(), Failure> {
-    let mut rerun = 0;
-    loop {
-        match store(caller, tenant, claim, scope, vectors, done).await {
-            // The Store refused the usage counts, so write the record without
-            // them.
-            Err(e) if e.is_usage_rejection() && done.is_some_and(|u| !u.is_empty()) => {
-                done = Some(&[]);
-            }
-            // A text is gone: an Erasure or a newer Version replaced it since
-            // the listing.
-            Err(Error::InvalidWrite(_)) => return Err(Failure::Stale),
-            Err(e) if e.is_conflict() && rerun < timing.conflict_reruns => {
-                tokio::time::sleep(timing.conflict_backoff * 2u32.pow(rerun)).await;
-                rerun += 1;
-            }
-            Err(e) => return Err(Failure::from(e)),
-            Ok(()) => {
-                out.texts
-                    .extend(vectors.iter().map(|(hash, _)| (*hash).to_owned()));
-                return Ok(());
-            }
+    match commit_with_usage(to.timing, finish.map(|f| f.usage), |usage| {
+        store(to, scope, vectors, finish, usage)
+    })
+    .await
+    {
+        Err(Error::InvalidWrite(_)) => Err(Failure::Stale),
+        Err(e) => Err(Failure::from(e)),
+        Ok(()) => {
+            out.texts
+                .extend(vectors.iter().map(|(hash, _)| (*hash).to_owned()));
+            Ok(())
         }
     }
 }
 
 async fn store(
-    caller: &Caller<'_>,
-    tenant: TenantId,
-    claim: Option<&StageRecord>,
+    to: &Committer<'_>,
     scope: &Scope,
     vectors: &[(&str, Vec<f32>)],
-    done: Option<&[StageUsage]>,
+    finish: Option<&Finish<'_>>,
+    usage: Option<&[StageUsage]>,
 ) -> Result<(), Error> {
-    let mut tx = caller.transaction(tenant).await?;
+    let mut tx = to.caller.transaction(to.tenant).await?;
     for (hash, vector) in vectors {
         tx.store_embedding(scope, hash, vector).await?;
     }
-    if let (Some(claim), Some(usage)) = (claim, done) {
+    if let (Some(finish), Some(usage)) = (finish, usage) {
         tx.write_stages(&[StageWrite::finish(
-            claim,
+            finish.claim,
             StageOutcome::Succeeded,
             usage.to_vec(),
         )])
@@ -285,6 +268,11 @@ pub(super) async fn repair(
 ) -> Result<Repaired, Failure> {
     let tx = caller.transaction(tenant).await?;
     let missing = gather_in(tx, scope).await?;
+    let to = Committer {
+        caller,
+        tenant,
+        timing: cx.timing,
+    };
     let mut out = Repaired::default();
     for batch in missing.chunks(cx.embedder.max_batch().max(1)) {
         let mut stored: Vec<(&str, Vec<f32>)> = Vec::new();
@@ -314,11 +302,7 @@ pub(super) async fn repair(
             }
         }
         let mut write = EmbeddingWrite::default();
-        match commit(
-            caller, tenant, None, scope, &stored, &mut write, cx.timing, None,
-        )
-        .await
-        {
+        match commit(&to, scope, &stored, &mut write, None).await {
             Ok(()) => out.written.extend(write.texts),
             // A text gone since the listing: the next pass lists again.
             Err(Failure::Stale) => {}

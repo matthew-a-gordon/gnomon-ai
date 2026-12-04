@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use super::contradict::{self, EdgePlan};
 use super::properties::{self, Subject};
+use super::rerun::Reruns;
 use super::resolve::{self, ResolutionSettings, Resolved};
 use super::usage::{self, Metered};
 use super::valid_time::{self, StatedBound};
@@ -25,8 +26,8 @@ use crate::embed::{EmbedError, Embedder};
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
     AsOf, Caller, DIFFERENT_FROM_KIND, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId,
-    Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND, StageError, StageOutcome, StageRecord, StageUsage,
-    StageWrite, TenantId, ValidTime, WriteStatus,
+    Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, StageError, StageOutcome, StageRecord,
+    StageUsage, StageWrite, TenantId, ValidTime, WriteStatus,
 };
 
 pub(super) struct Context<'a> {
@@ -181,6 +182,23 @@ pub(super) struct Mention {
     pub values: Map<String, Value>,
 }
 
+/// Who a stage reads for and in which Scope, and the instant its reads are
+/// as of. These travel together through the lookups and plans of the graph
+/// stage.
+pub(super) struct Reads<'a> {
+    pub caller: &'a Caller<'a>,
+    pub tenant: TenantId,
+    pub scope: &'a Scope,
+    pub as_of: AsOf,
+}
+
+/// What extraction found in an Episode and what its mentions resolved to.
+pub(super) struct Extracted<'a> {
+    pub mentions: &'a [Mention],
+    pub resolved: &'a [Resolved],
+    pub edges: &'a [ExtractedEdge],
+}
+
 pub(super) struct ExtractedEdge {
     pub source: usize,
     pub target: usize,
@@ -235,9 +253,13 @@ pub(super) async fn run(
     );
 
     let mentions = extract_mentions(&cx, &node_kinds, &quoted).await?;
-    let as_of = AsOf::current(episode_row.reference_time);
-    let mut resolution =
-        resolve::resolve(&cx, caller, tenant, &scope, as_of, &mentions, &quoted).await?;
+    let reads = Reads {
+        caller,
+        tenant,
+        scope: &scope,
+        as_of: AsOf::current(episode_row.reference_time),
+    };
+    let mut resolution = resolve::resolve(&cx, &reads, &mentions, &quoted).await?;
     let edges = if mentions.len() >= 2 {
         extract_edges(
             &cx,
@@ -253,34 +275,29 @@ pub(super) async fn run(
         Vec::new()
     };
     let mut mentions = mentions;
-    for (i, values) in extract_values(
-        &cx,
-        caller,
-        tenant,
-        AsOf::current(episode_row.reference_time),
-        &node_kinds,
-        &mentions,
-        &resolution.resolved,
-        &quoted,
-    )
-    .await?
-    {
+    let found = Extracted {
+        mentions: &mentions,
+        resolved: &resolution.resolved,
+        edges: &edges,
+    };
+    let values = extract_values(&cx, &reads, &node_kinds, &found, &quoted).await?;
+    for (i, values) in values {
         mentions[i].values = values;
     }
 
     let mut plans = contradict::plan(
         &cx,
-        caller,
-        tenant,
-        &episode_row,
+        &reads,
         &quoted,
-        &mentions,
-        &resolution.resolved,
-        &edges,
+        &Extracted {
+            mentions: &mentions,
+            resolved: &resolution.resolved,
+            edges: &edges,
+        },
     )
     .await?;
 
-    let mut rerun = 0;
+    let mut reruns = Reruns::new(cx.timing);
     let mut rejudged = 0;
     let mut keep_usage = true;
     loop {
@@ -290,23 +307,27 @@ pub(super) async fn run(
         } else {
             Vec::new()
         };
-        let again = rejudged < MAX_REJUDGEMENTS;
-        match write(
+        let input = WriteInput {
+            mentions: &mentions,
+            edges: &edges,
+            plans: &plans,
+            usage: &spent,
+        };
+        let options = WriteOptions {
+            allow_source_retractions: cx.allow_source_retractions,
+            may_rejudge: rejudged < MAX_REJUDGEMENTS,
+        };
+        let written = write(
             &cx,
-            caller,
-            tenant,
+            &reads,
             &episode_row,
             claim,
-            &mentions,
+            &input,
             &mut resolution,
-            &edges,
-            &plans,
-            &spent,
-            cx.allow_source_retractions,
-            again,
+            &options,
         )
-        .await
-        {
+        .await;
+        match written {
             Ok(Written::Done(mut done)) => {
                 usage::trace(episode, &claim.stage, &spent);
                 done.background_read = read.clone();
@@ -321,13 +342,13 @@ pub(super) async fn run(
                 // A mention may now resolve to a Node with Edges of its own.
                 plans = contradict::plan(
                     &cx,
-                    caller,
-                    tenant,
-                    &episode_row,
+                    &reads,
                     &quoted,
-                    &mentions,
-                    &resolution.resolved,
-                    &edges,
+                    &Extracted {
+                        mentions: &mentions,
+                        resolved: &resolution.resolved,
+                        edges: &edges,
+                    },
                 )
                 .await?;
             }
@@ -336,10 +357,7 @@ pub(super) async fn run(
             Err(Failure::Store(e)) if e.is_usage_rejection() && !spent.is_empty() => {
                 keep_usage = false;
             }
-            Err(Failure::Store(e)) if e.is_conflict() && rerun < cx.timing.conflict_reruns => {
-                tokio::time::sleep(cx.timing.conflict_backoff * 2u32.pow(rerun)).await;
-                rerun += 1;
-            }
+            Err(e) if reruns.after(&e).await => {}
             Err(e) => return Err(e),
         }
     }
@@ -488,33 +506,31 @@ async fn extract_mentions(
 }
 
 /// The property values the Episode states for each mention, by index.
-#[allow(clippy::too_many_arguments)]
 async fn extract_values(
     cx: &Context<'_>,
-    caller: &Caller<'_>,
-    tenant: TenantId,
-    as_of: AsOf,
+    reads: &Reads<'_>,
     kinds: &[Described],
-    mentions: &[Mention],
-    resolved: &[Resolved],
+    found: &Extracted<'_>,
     quoted: &str,
 ) -> Result<BTreeMap<usize, Map<String, Value>>, Failure> {
     // A Node that resolved to an existing one is sent with what it holds.
-    let existing: Vec<NodeId> = resolved
+    let existing: Vec<NodeId> = found
+        .resolved
         .iter()
-        .filter_map(|r| match r {
-            Resolved::Existing { node, .. } => Some(*node),
-            Resolved::New { .. } => None,
-        })
+        .filter_map(Resolved::existing_node)
         .collect();
     let held = if existing.is_empty() {
         Vec::new()
     } else {
-        caller.read_nodes(tenant, &existing, as_of).await?
+        reads
+            .caller
+            .read_nodes(reads.tenant, &existing, reads.as_of)
+            .await?
     };
-    let subjects: Vec<Subject> = mentions
+    let subjects: Vec<Subject> = found
+        .mentions
         .iter()
-        .zip(resolved)
+        .zip(found.resolved)
         .enumerate()
         .map(|(index, (m, r))| Subject {
             index,
@@ -523,14 +539,11 @@ async fn extract_values(
                 .iter()
                 .find(|k| k.kind.name == m.kind)
                 .expect("a mention has a listed Kind"),
-            current: match r {
-                Resolved::Existing { node, .. } => held
-                    .iter()
-                    .find(|v| v.node == *node)
-                    .map(|v| v.values.clone())
-                    .unwrap_or_default(),
-                Resolved::New { .. } => Map::new(),
-            },
+            current: r
+                .existing_node()
+                .and_then(|node| held.iter().find(|v| v.node == node))
+                .map(|v| v.values.clone())
+                .unwrap_or_default(),
         })
         .collect();
     properties::extract(cx.models, cx.instructions, quoted, &subjects).await
@@ -674,25 +687,45 @@ async fn extract_edges(
         .collect())
 }
 
+/// What the graph write puts in the Store.
+struct WriteInput<'a> {
+    mentions: &'a [Mention],
+    edges: &'a [ExtractedEdge],
+    plans: &'a [EdgePlan],
+    /// The usage counts that go with the stage record.
+    usage: &'a [StageUsage],
+}
+
+/// How one pass of the graph write behaves.
+struct WriteOptions {
+    /// Whether a `retracted_by_source` label may be written.
+    allow_source_retractions: bool,
+    /// Whether a pass may hand mentions back to the judgement. The last pass
+    /// may not, and takes what it finds.
+    may_rejudge: bool,
+}
+
 /// The graph write: one transaction with the stage record.
-#[allow(clippy::too_many_arguments)]
 async fn write(
     cx: &Context<'_>,
-    caller: &Caller<'_>,
-    tenant: TenantId,
+    reads: &Reads<'_>,
     episode_row: &crate::Episode,
     claim: &StageRecord,
-    mentions: &[Mention],
+    input: &WriteInput<'_>,
     resolution: &mut resolve::Resolution,
-    edges: &[ExtractedEdge],
-    plans: &[EdgePlan],
-    usage: &[StageUsage],
-    allow_source_retractions: bool,
-    may_rejudge: bool,
+    options: &WriteOptions,
 ) -> Result<Written, Failure> {
+    let WriteInput {
+        mentions,
+        edges,
+        plans,
+        usage,
+    } = *input;
+    let (tenant, scope) = (reads.tenant, reads.scope);
+    let (allow_source_retractions, may_rejudge) =
+        (options.allow_source_retractions, options.may_rejudge);
     let episode = episode_row.id;
-    let scope = &episode_row.scope;
-    let mut tx = caller.transaction(tenant).await?;
+    let mut tx = reads.caller.transaction(tenant).await?;
     // The Scope's lock covers the lookup and the writes, and no model call.
     // Waiting for it past the timeout rolls the write back as a conflict.
     let waited = tx.lock_scope(scope, cx.scope_lock_timeout).await;
@@ -702,15 +735,7 @@ async fn write(
         Err(_) => cx.scope_lock_timeout,
     });
     waited?;
-    let rechecked = resolve::recheck(
-        cx,
-        &mut tx,
-        scope,
-        AsOf::current(episode_row.reference_time),
-        mentions,
-        resolution,
-    )
-    .await?;
+    let rechecked = resolve::recheck(cx, &mut tx, scope, reads.as_of, mentions, resolution).await?;
     if may_rejudge && (!rechecked.again.is_empty() || rechecked.changed) {
         // Mentions that gained candidates go back through the judgement, and
         // every pass that changed a resolution plans the contradictions again.
@@ -814,7 +839,7 @@ async fn write(
     }
     tx.write_stages(&[
         StageWrite::finish(claim, StageOutcome::Succeeded, usage.to_vec()),
-        StageWrite::pending(episode, super::SENTENCE_STAGE),
+        StageWrite::pending(episode, super::Stage::Sentences.name()),
     ])
     .await?;
     tx.commit().await?;

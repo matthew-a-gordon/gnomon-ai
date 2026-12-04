@@ -34,6 +34,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::graph::with_deployment;
+use super::rerun::rerun_on_conflict;
 use super::usage::Metered;
 use super::{Pipeline, Timing};
 use crate::model::{Call, ChatRequest, ModelError};
@@ -137,28 +138,34 @@ impl Pipeline {
             }
         }
         let metered = Metered::new(&self.models);
+        let on = Refresh {
+            caller,
+            tenant,
+            scope,
+            as_of_valid,
+        };
         let mut out = SummaryRefresh::default();
         for node in nodes {
-            let outcome = self
-                .refresh_node(&metered, caller, tenant, scope, node, as_of_valid, minimum)
-                .await?;
+            let outcome = self.refresh_node(&metered, &on, node, minimum).await?;
             out.nodes.push((node, outcome));
         }
         out.usage = metered.usage();
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn refresh_node(
         &self,
         models: &Metered<'_>,
-        caller: &Caller<'_>,
-        tenant: TenantId,
-        scope: &Scope,
+        on: &Refresh<'_>,
         node: NodeId,
-        as_of_valid: Timestamp,
         minimum: usize,
     ) -> Result<SummaryOutcome, Error> {
+        let Refresh {
+            caller,
+            tenant,
+            scope,
+            as_of_valid,
+        } = *on;
         let input = match gather(caller, tenant, scope, node, as_of_valid, minimum).await? {
             Gathered::Fresh => return Ok(SummaryOutcome::Fresh),
             Gathered::Deferred { changes } => {
@@ -281,14 +288,14 @@ pub(super) async fn gap_nodes(
     Ok(nodes)
 }
 
-/// What holds of a Node in one Scope at one instant, read at one known-at.
-struct Snapshot {
+/// What a Summary of a Node is written from: what holds of it in one Scope at one instant, read at one known-at.
+struct SummaryInputs {
     node: Option<NodeVersion>,
     edges: Vec<EdgeVersion>,
 }
 
-impl Snapshot {
-    /// Each Version and the entity it is a Version of, the Node or an Edge.
+impl SummaryInputs {
+    /// Each Version and the Node or Edge it is a Version of.
     fn versions(&self) -> HashMap<VersionId, String> {
         let mut out = HashMap::new();
         if let Some(n) = &self.node {
@@ -301,12 +308,12 @@ impl Snapshot {
     }
 }
 
-async fn snapshot(
+async fn summary_inputs(
     tx: &mut crate::Transaction,
     scope: &Scope,
     node: NodeId,
     as_of: AsOf,
-) -> Result<Snapshot, Error> {
+) -> Result<SummaryInputs, Error> {
     let version = tx
         .read_node(node, as_of)
         .await?
@@ -320,7 +327,7 @@ async fn snapshot(
         .collect();
     edges.sort_by_key(|e| e.id.0);
     edges.dedup_by_key(|e| e.id);
-    Ok(Snapshot {
+    Ok(SummaryInputs {
         node: version,
         edges,
     })
@@ -349,7 +356,7 @@ async fn decide(
     as_of_valid: Timestamp,
     minimum: usize,
 ) -> Result<Gathered, Error> {
-    let now = snapshot(tx, scope, node, AsOf::current(as_of_valid)).await?;
+    let now = summary_inputs(tx, scope, node, AsOf::current(as_of_valid)).await?;
     let current: Option<Summary> = tx
         .read_summaries(node, AsOf::current(as_of_valid))
         .await?
@@ -363,7 +370,7 @@ async fn decide(
         for c in &current.citations {
             erased |= episodes.scope_of(tx, c.episode).await?.is_none();
         }
-        let before = snapshot(
+        let before = summary_inputs(
             tx,
             scope,
             node,
@@ -419,8 +426,8 @@ async fn decide(
     }))
 }
 
-/// How many Nodes and Edges differ between two snapshots of the same Node.
-fn changes(before: &Snapshot, now: &Snapshot) -> usize {
+/// How many Nodes and Edges differ between two reads of the same Node.
+fn changes(before: &SummaryInputs, now: &SummaryInputs) -> usize {
     let (a, b) = (before.versions(), now.versions());
     let mut changed: HashSet<&String> = HashSet::new();
     for (id, what) in &a {
@@ -458,22 +465,23 @@ impl EpisodeScopes {
     }
 }
 
+/// Whom a refresh reads and writes for, where, and the Valid time it is as
+/// of.
+#[derive(Clone, Copy)]
+pub(super) struct Refresh<'a> {
+    pub caller: &'a Caller<'a>,
+    pub tenant: TenantId,
+    pub scope: &'a Scope,
+    pub as_of_valid: Timestamp,
+}
+
 async fn store(
     caller: &Caller<'_>,
     tenant: TenantId,
     summary: &NewSummary,
     timing: &Timing,
 ) -> Result<SummaryId, Error> {
-    let mut rerun = 0;
-    loop {
-        match write_once(caller, tenant, summary).await {
-            Err(e) if e.is_conflict() && rerun < timing.conflict_reruns => {
-                tokio::time::sleep(timing.conflict_backoff * 2u32.pow(rerun)).await;
-                rerun += 1;
-            }
-            other => return other,
-        }
-    }
+    rerun_on_conflict(timing, || write_once(caller, tenant, summary)).await
 }
 
 async fn write_once(

@@ -14,7 +14,7 @@
 //!
 //! - A new Edge with an unknown start closes nothing, whatever the label.
 //! - `contradicts_and_ended` is an End of validity of the candidate at `T`.
-//!   When `T` is before `F`, the new Edge is the older fact. The candidate
+//!   When `T` is before `F`, the new Edge is the older Edge. The candidate
 //!   keeps its Version, and the new Edge ends at `F` unless it ends sooner.
 //!   When `T` is `F` or `E` or after `E`, nothing is written.
 //! - `contradicts_and_wrong` is a Correction over the Valid time the two
@@ -30,14 +30,12 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::graph::{Context, ExtractedEdge, Failure, Mention};
-use super::resolve::Resolved;
+use super::graph::{Context, Extracted, Failure, Reads};
 use super::valid_time::start;
 use crate::model::{Call, ChatRequest};
 use crate::{
-    AsOf, BoundChange, BoundSide, BoundStatement, Caller, Direction, EdgeId, EdgeVersion,
-    EndOfValidity, Episode, Error, NodeId, Patch, Retraction, TenantId, Traversal, ValidTime,
-    WriteStatus,
+    AsOf, BoundChange, BoundSide, BoundStatement, Direction, EdgeId, EdgeVersion, EndOfValidity,
+    Episode, Error, NodeId, Patch, Retraction, Traversal, ValidTime, WriteStatus,
 };
 
 /// What the model says a candidate is to the new Edge.
@@ -89,22 +87,24 @@ struct Pair {
 
 /// Finds each extracted Edge's candidates and has the model label them, in
 /// one call. The result is aligned with `edges`.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn plan(
     cx: &Context<'_>,
-    caller: &Caller<'_>,
-    tenant: TenantId,
-    episode: &Episode,
+    reads: &Reads<'_>,
     quoted: &str,
-    mentions: &[Mention],
-    resolved: &[Resolved],
-    edges: &[ExtractedEdge],
+    found: &Extracted<'_>,
 ) -> Result<Vec<EdgePlan>, Failure> {
-    let as_of = AsOf::current(episode.reference_time);
-    let existing = |i: usize| match &resolved[i] {
-        Resolved::Existing { node, .. } => Some(*node),
-        Resolved::New { .. } => None,
-    };
+    let Reads {
+        caller,
+        tenant,
+        as_of,
+        ..
+    } = *reads;
+    let Extracted {
+        mentions,
+        resolved,
+        edges,
+    } = *found;
+    let existing = |i: usize| resolved[i].existing_node();
     let mut plans = vec![EdgePlan::default(); edges.len()];
     let mut candidates: Vec<(usize, EdgeVersion)> = Vec::new();
     for (i, e) in edges.iter().enumerate() {
