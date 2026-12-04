@@ -75,12 +75,24 @@ pub struct Config {
 }
 
 /// The Pipeline's settings.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PipelineConfig {
     /// One string appended to the prompt of each stage, to add rules without
     /// replacing the Pipeline's prompts.
     pub instructions: Option<String>,
+    /// The most earlier Episodes one `add_episode` call may pass as
+    /// background.
+    pub max_background_episodes: usize,
+}
+
+impl Default for PipelineConfig {
+    fn default() -> Self {
+        PipelineConfig {
+            instructions: None,
+            max_background_episodes: 5,
+        }
+    }
 }
 
 /// The chat models, and the calls that do not use their default role.

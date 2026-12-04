@@ -129,6 +129,7 @@ pub struct Pipeline {
     models: Models,
     ontology: Ontology,
     instructions: Option<String>,
+    max_background: usize,
     timing: Timing,
     sentence_batch: usize,
     resolution: ResolutionSettings,
@@ -148,6 +149,10 @@ pub struct AddEpisode {
     /// `false` stores the Episode and returns its ID without running the
     /// stages.
     pub wait: bool,
+    /// Earlier Episodes the model reads as background, to understand "she"
+    /// and "the project". They are read-only: nothing the call writes cites
+    /// them. At most [`PipelineConfig::max_background_episodes`].
+    pub background: Vec<EpisodeId>,
 }
 
 impl AddEpisode {
@@ -161,6 +166,7 @@ impl AddEpisode {
             reference_time,
             authority: None,
             wait: true,
+            background: Vec::new(),
         }
     }
 }
@@ -174,6 +180,8 @@ const DEFAULT_SENTENCE_BATCH: usize = 20;
 pub struct GraphWrite {
     pub nodes: Vec<(NodeId, WriteStatus)>,
     pub edges: Vec<(EdgeId, WriteStatus)>,
+    /// The background Episodes the model read, in the order given.
+    pub background_read: Vec<EpisodeId>,
 }
 
 /// What the Sentence stage wrote.
@@ -236,6 +244,14 @@ pub enum PipelineError {
     /// Authority. An Episode is immutable.
     #[error("Episode {0} exists with different content, Scope, Reference time or Authority")]
     EpisodeMismatch(EpisodeId),
+    /// A background Episode does not exist, or the caller cannot read it.
+    #[error("background Episode {0} is not readable by the caller")]
+    BackgroundUnreadable(EpisodeId),
+    /// A background Episode is in a Scope other than the new Episode's.
+    #[error("background Episode {0} is in another Scope than the new Episode")]
+    BackgroundOtherScope(EpisodeId),
+    #[error("{given} background Episodes given, and at most {limit} are allowed")]
+    TooMuchBackground { limit: usize, given: usize },
 }
 
 impl Pipeline {
@@ -244,6 +260,7 @@ impl Pipeline {
             models,
             ontology,
             instructions: None,
+            max_background: PipelineConfig::default().max_background_episodes,
             timing: Timing::default(),
             sentence_batch: DEFAULT_SENTENCE_BATCH,
             resolution: ResolutionSettings::default(),
@@ -253,6 +270,7 @@ impl Pipeline {
     /// Appends the deployment's `instructions` to each stage's prompt.
     pub fn with_config(mut self, config: &PipelineConfig) -> Pipeline {
         self.instructions = config.instructions.clone();
+        self.max_background = config.max_background_episodes;
         self
     }
 
@@ -285,10 +303,14 @@ impl Pipeline {
         caller: &Caller<'_>,
         request: AddEpisode,
     ) -> Result<AddEpisodeResult, PipelineError> {
+        let mut request = request;
+        request.background = self.check_background(caller, &request).await?;
         let (episode, tenant) = store_episode(caller, &request).await?;
         let mut wrote = Vec::new();
         if request.wait {
-            wrote = self.run_stages(caller, tenant, episode).await?;
+            wrote = self
+                .run_stages(caller, tenant, episode, &request.background)
+                .await?;
         }
         let records = caller.stage_records(tenant, episode).await?;
         let stages = STAGES
@@ -307,6 +329,49 @@ impl Pipeline {
         Ok(AddEpisodeResult { episode, stages })
     }
 
+    /// The background IDs without repeats, once the call is known to be
+    /// within the limit and every Episode is readable by the caller.
+    async fn check_background(
+        &self,
+        caller: &Caller<'_>,
+        request: &AddEpisode,
+    ) -> Result<Vec<EpisodeId>, PipelineError> {
+        let mut ids = Vec::new();
+        for id in &request.background {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        if ids.len() > self.max_background {
+            return Err(PipelineError::TooMuchBackground {
+                limit: self.max_background,
+                given: ids.len(),
+            });
+        }
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+        let mut tx = caller.transaction(request.tenant).await?;
+        for id in &ids {
+            match tx.read_episode(*id).await? {
+                None => {
+                    let _ = tx.rollback().await;
+                    return Err(PipelineError::BackgroundUnreadable(*id));
+                }
+                // The model's output is written into the new Episode's
+                // Scope, so text from another Scope may not reach it
+                // (ADR-0014).
+                Some(b) if b.scope != request.scope => {
+                    let _ = tx.rollback().await;
+                    return Err(PipelineError::BackgroundOtherScope(*id));
+                }
+                Some(_) => {}
+            }
+        }
+        tx.rollback().await?;
+        Ok(ids)
+    }
+
     /// Runs due stages of the Episode until each is committed, failed, or
     /// held by another call that has finished with it.
     async fn run_stages(
@@ -314,6 +379,7 @@ impl Pipeline {
         caller: &Caller<'_>,
         tenant: TenantId,
         episode: EpisodeId,
+        background: &[EpisodeId],
     ) -> Result<Vec<Written>, PipelineError> {
         let mut wrote = Vec::new();
         loop {
@@ -333,7 +399,7 @@ impl Pipeline {
             let metered = usage::Metered::new(&self.models);
             let run = tokio::time::timeout(
                 self.timing.stage_deadline,
-                self.run_stage(caller, tenant, episode, &claim, &metered),
+                self.run_stage(caller, tenant, episode, &claim, &metered, background),
             )
             .await;
             let failure = match run {
@@ -390,6 +456,7 @@ impl Pipeline {
         episode: EpisodeId,
         claim: &StageRecord,
         models: &usage::Metered<'_>,
+        background: &[EpisodeId],
     ) -> Result<Written, graph::Failure> {
         match claim.stage.as_str() {
             GRAPH_STAGE => graph::run(
@@ -404,6 +471,7 @@ impl Pipeline {
                 tenant,
                 episode,
                 claim,
+                background,
             )
             .await
             .map(Written::Graph),
