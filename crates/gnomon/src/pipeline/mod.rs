@@ -10,10 +10,13 @@
 //! The Pipeline writes only through a [`Caller`], as any other caller would,
 //! so row-level security applies to it.
 //!
-//! Stages so far: `graph`, which extracts mentions and Edges and writes
-//! them. Every mention becomes a new Node, because Resolution comes later.
+//! Stages so far: `graph`, which extracts mentions, resolves each to an
+//! existing Node or a new one, extracts Edges and writes them.
 
 mod graph;
+mod resolve;
+
+pub use resolve::ResolutionSettings;
 
 use std::time::Duration;
 
@@ -114,6 +117,7 @@ pub struct Pipeline {
     ontology: Ontology,
     instructions: Option<String>,
     timing: Timing,
+    resolution: ResolutionSettings,
 }
 
 /// One Episode to add.
@@ -211,12 +215,19 @@ impl Pipeline {
             ontology,
             instructions: None,
             timing: Timing::default(),
+            resolution: ResolutionSettings::default(),
         }
     }
 
     /// Appends the deployment's `instructions` to each stage's prompt.
     pub fn with_config(mut self, config: &PipelineConfig) -> Pipeline {
         self.instructions = config.instructions.clone();
+        self
+    }
+
+    /// Sets how Resolution proposes candidates and records rejections.
+    pub fn with_resolution(mut self, settings: ResolutionSettings) -> Pipeline {
+        self.resolution = settings;
         self
     }
 
@@ -326,6 +337,7 @@ impl Pipeline {
                         ontology: &self.ontology,
                         instructions: self.instructions.as_deref(),
                         timing: &self.timing,
+                        resolution: &self.resolution,
                     },
                     caller,
                     tenant,
