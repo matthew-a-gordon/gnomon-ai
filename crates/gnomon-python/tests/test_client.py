@@ -84,16 +84,32 @@ EPISODE = {"scope": "support", "content": "Jo reported a billing problem.",
 
 def test_the_exception_classes_cover_the_core_error_codes_in_order():
     assert _gnomon.error_codes() == CODES
-    assert list(gnomon.errors.BY_CODE) == CODES
+    assert list(gnomon.BY_CODE) == CODES
 
 
 def test_each_exception_carries_its_code_and_is_a_gnomon_error():
-    for code, cls in gnomon.errors.BY_CODE.items():
+    assert issubclass(gnomon.GnomonError, Exception)
+    for code, cls in gnomon.BY_CODE.items():
+        assert cls.__module__ == "gnomon"
+        assert getattr(gnomon, cls.__name__) is cls
+        assert cls.code == code
         error = cls("boom")
         assert isinstance(error, gnomon.GnomonError)
         assert isinstance(error, Exception)
         assert error.code == code
+        assert error.message == "boom"
         assert str(error) == "boom"
+        with pytest.raises(gnomon.GnomonError) as raised:
+            raise error
+        assert raised.value is error
+
+
+def test_a_python_subclass_of_an_exception_keeps_its_code():
+    class Mine(gnomon.ForbiddenError):
+        pass
+
+    assert Mine("no").code == "forbidden"
+    assert isinstance(Mine("no"), gnomon.GnomonError)
 
 
 # The lifecycle
@@ -273,6 +289,94 @@ def test_a_user_with_no_scope_is_refused(model):
     with pytest.raises(gnomon.GnomonError) as refused:
         caller.add_episode_sync(**EPISODE, tenant=tenant)
     assert refused.value.code in {"forbidden", "invalid_write"}
+
+
+def test_every_operation_has_a_method_and_a_sync_twin():
+    assert gnomon.OPERATIONS[:3] == ("add_episode", "maintain", "context")
+    assert len(gnomon.OPERATIONS) == 17
+    for operation in gnomon.OPERATIONS:
+        assert callable(getattr(gnomon.Caller, operation)), operation
+        assert callable(getattr(gnomon.Caller, f"{operation}_sync")), operation
+        assert getattr(gnomon.Caller, operation).__doc__, operation
+
+
+def test_a_keyword_no_request_has_is_a_type_error(model):
+    client = gnomon.Client(model.config(), database_url="host=127.0.0.1 port=1", tls="plaintext")
+    caller = client.as_user(claims(str(uuid.uuid4())))
+    with pytest.raises(TypeError):
+        caller.search_sync(txet="Jo")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        caller.retract_episode_sync()  # type: ignore[call-arg]
+
+
+def test_a_worker_needs_a_uuid_tenant(model):
+    client = gnomon.Client(model.config(), database_url="host=127.0.0.1 port=1", tls="plaintext")
+    client.as_worker(None, "support")
+    client.as_worker(str(uuid.uuid4()), "support")
+    with pytest.raises(ValueError, match="UUID"):
+        client.as_worker("acme", "support")
+
+
+@needs_database
+def test_the_pipeline_calls_work_in_both_forms(model):
+    caller, tenant = as_new_tenant(model)
+    added = caller.add_episode_sync(**EPISODE, tenant=tenant)
+    maintained = caller.maintain_sync("support", tenant=tenant)
+    assert maintained["failures"] == []
+    found = caller.context_sync("billing", tenant=tenant, max_tokens=500)
+    assert isinstance(found["text"], str) and isinstance(found["rows"], list)
+
+    async def scenario():
+        again = await caller.maintain("support", tenant=tenant, valid_at=None)
+        assert again["failures"] == []
+        await caller.context(query="billing", tenant=tenant)
+
+    asyncio.run(scenario())
+
+    # The queue runs as the worker of one Scope.
+    queued = caller.add_episode_sync(**{**EPISODE, "content": "Later."}, tenant=tenant, wait=False)
+    worker = client_for(model).as_worker(tenant, "support")
+    assert worker.count_due_sync(tenant=tenant)["stages"] >= 1
+    ran = worker.run_queue_sync(tenant=tenant, deadline_ms=20000)
+    assert ran["left_due"]["stages"] == 0
+    read = caller.get_as_of_sync({"type": "episode", "id": queued["episode_id"]}, tenant=tenant)
+    assert read["episode"]["content"] == "Later."
+    assert added["complete"] is True
+
+
+@needs_database
+def test_the_store_calls_work_in_both_forms(model):
+    caller, tenant = as_new_tenant(model)
+    added = caller.add_episode_sync(**EPISODE, tenant=tenant)
+    episode_id = added["episode_id"]
+    nowhere = str(uuid.uuid4())
+
+    assert caller.search_sync(text="billing", tenant=tenant)["results"] == []
+    assert caller.traverse_sync(nowhere, tenant=tenant)["steps"] == []
+    assert caller.citations_sync(nowhere, tenant=tenant)["citations"] == []
+    assert caller.list_node_episodes_sync(nowhere, tenant=tenant)["episodes"] == []
+    assert caller.read_kind_sync("no_such_kind", tenant=tenant)["kind"] is None
+
+    # Erasure and Kind registration need a grant this database lacks.
+    with pytest.raises(gnomon.ForbiddenError):
+        caller.erase_episode_sync(episode_id, tenant=tenant)
+    for erase, target in [("erase_node", nowhere), ("erase_edge", nowhere), ("erase_scope", "support")]:
+        with pytest.raises(gnomon.ForbiddenError):
+            getattr(caller, f"{erase}_sync")(target, tenant=tenant)
+    with pytest.raises(gnomon.ForbiddenError):
+        caller.register_kind_sync("person", {"type": "node"}, tenant=tenant)
+
+    async def scenario():
+        hits = await caller.search(text="billing", tenant=tenant, limit=5)
+        assert hits["results"] == []
+        retracted = await caller.retract_episode(episode_id, tenant=tenant)
+        assert isinstance(retracted["retracted"], list)
+        with pytest.raises(gnomon.InvalidRequestError):
+            await caller.traverse(nowhere, tenant=tenant, limit=0)
+
+    asyncio.run(scenario())
+    read = caller.get_as_of_sync({"type": "episode", "id": episode_id}, tenant=tenant)
+    assert read["episode"]["retracted"] is not None
 
 
 # Cancellation

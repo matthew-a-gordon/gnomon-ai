@@ -11,7 +11,7 @@ const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 const { test } = require('node:test')
-const { Client, GnomonError, errorCodes } = require('gnomon-ai')
+const { Caller, Client, GnomonError, OPERATIONS, errorCodes, operations } = require('gnomon-ai')
 const { FakeModel } = require('./fake-model.js')
 
 const DATABASE_URL = process.env.GNOMON_TEST_NODE_DATABASE_URL
@@ -42,6 +42,81 @@ async function withModel(options, body) {
 
 test('the error codes are the core codes', () => {
   assert.deepEqual([...GnomonError.CODES], errorCodes())
+})
+
+test('every operation has a method, the Pipeline calls first', () => {
+  assert.deepEqual(Object.values(OPERATIONS), operations())
+  assert.deepEqual(Object.keys(OPERATIONS).slice(0, 3), ['addEpisode', 'maintain', 'context'])
+  for (const method of Object.keys(OPERATIONS)) {
+    assert.equal(typeof Caller.prototype[method], 'function', method)
+  }
+})
+
+test('an operation that does not exist fails with invalid_request', async () => {
+  const client = new Client(NO_MODEL, { databaseUrl: 'postgres://nobody@127.0.0.1:1/none' })
+  const caller = client.asUser(claims(crypto.randomUUID(), ['support']))
+  await assert.rejects(caller.call('drop_tables', {}), { name: 'GnomonError', code: 'invalid_request' })
+})
+
+test('the Pipeline calls work', async () => {
+  const databaseUrl = needsDatabase()
+  await withModel({}, async (model) => {
+    const client = new Client(model.config(), { databaseUrl, tls: 'plaintext' })
+    const tenant = crypto.randomUUID()
+    const caller = client.asUser(claims(tenant, ['support']))
+    const episode = { tenant, scope: 'support', reference_time: '2026-03-01T09:00:00Z' }
+    const added = await caller.addEpisode({ ...episode, content: 'Jo reported a billing problem.' })
+    assert.equal(added.complete, true)
+    const maintained = await caller.maintain({ tenant, scope: 'support' })
+    assert.deepEqual(maintained.failures, [])
+    const found = await caller.context({ tenant, query: 'billing', max_tokens: 500 })
+    assert.equal(typeof found.text, 'string')
+    assert.ok(Array.isArray(found.rows))
+
+    // The queue runs as the worker of one Scope.
+    const queued = await caller.addEpisode({ ...episode, content: 'Later.', wait: false })
+    const worker = client.asWorker(tenant, 'support')
+    assert.ok((await worker.countDue({ tenant })).stages >= 1)
+    const ran = await worker.runQueue({ tenant, deadline_ms: 20000 })
+    assert.equal(ran.left_due.stages, 0)
+    const read = await caller.getAsOf({ tenant, target: { type: 'episode', id: queued.episode_id } })
+    assert.equal(read.episode.content, 'Later.')
+  })
+})
+
+test('the Store calls work', async () => {
+  const databaseUrl = needsDatabase()
+  await withModel({}, async (model) => {
+    const client = new Client(model.config(), { databaseUrl, tls: 'plaintext' })
+    const tenant = crypto.randomUUID()
+    const caller = client.asUser(claims(tenant, ['support']))
+    const added = await caller.addEpisode({
+      tenant,
+      scope: 'support',
+      content: 'Jo reported a billing problem.',
+      reference_time: '2026-03-01T09:00:00Z',
+    })
+    const nowhere = crypto.randomUUID()
+    assert.deepEqual((await caller.search({ tenant, text: 'billing' })).results, [])
+    assert.deepEqual((await caller.traverse({ tenant, node_id: nowhere })).steps, [])
+    assert.deepEqual((await caller.citations({ tenant, version_id: nowhere })).citations, [])
+    assert.deepEqual((await caller.listNodeEpisodes({ tenant, node_id: nowhere })).episodes, [])
+    assert.equal((await caller.readKind({ tenant, name: 'no_such_kind' })).kind, null)
+    await assert.rejects(caller.traverse({ tenant, node_id: nowhere, limit: 0 }), { code: 'invalid_request' })
+
+    // Erasure and Kind registration need a grant this database lacks.
+    const forbidden = { name: 'GnomonError', code: 'forbidden' }
+    await assert.rejects(caller.eraseEpisode({ tenant, episode_id: added.episode_id }), forbidden)
+    await assert.rejects(caller.eraseNode({ tenant, node_id: nowhere }), forbidden)
+    await assert.rejects(caller.eraseEdge({ tenant, edge_id: nowhere }), forbidden)
+    await assert.rejects(caller.eraseScope({ tenant, scope: 'support' }), forbidden)
+    await assert.rejects(caller.registerKind({ tenant, name: 'person', of: { type: 'node' } }), forbidden)
+
+    const retracted = await caller.retractEpisode({ tenant, episode_id: added.episode_id })
+    assert.ok(Array.isArray(retracted.retracted))
+    const read = await caller.getAsOf({ tenant, target: { type: 'episode', id: added.episode_id } })
+    assert.notEqual(read.episode.retracted, null)
+  })
 })
 
 test('creating a client opens no connection', async () => {
