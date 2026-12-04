@@ -219,10 +219,11 @@ pub struct IssuerConfig {
     /// case. Left out, the header's `typ` is not checked.
     #[serde(default)]
     pub typ: Option<String>,
-    /// The claim path the Tenant is read from when a call names a Tenant
-    /// explicitly, with a dot between keys. It defaults to
-    /// `app_metadata.tenant_id`, never to `user_metadata`, which the user can
-    /// edit.
+    /// The claim path the Tenant is read from, with a dot between keys. A
+    /// call that names a Tenant must name this one, and a call that names
+    /// none runs in it. It defaults to `app_metadata.tenant_id`. A path whose
+    /// first key is `user_metadata`, which the user can edit, is refused
+    /// (story 71).
     #[serde(default = "default_tenant_claim")]
     pub tenant_claim: String,
     /// How long a fetched JWKS is used. Defaults to 600 seconds.
@@ -313,6 +314,11 @@ impl IssuerConfig {
     fn check_tenant_claim(&self) -> Result<(), &'static str> {
         if self.tenant_claim.is_empty() || self.tenant_claim.split('.').any(str::is_empty) {
             return Err("`tenant_claim` is a path of keys joined by dots");
+        }
+        if self.tenant_claim.split('.').next() == Some("user_metadata") {
+            return Err(
+                "`tenant_claim` must not lead into `user_metadata`, which the user can edit",
+            );
         }
         Ok(())
     }

@@ -198,6 +198,10 @@ fn a_worker_issuer_that_breaks_a_rule_is_refused() {
         ),
         ("an empty typ", changed(&|v| v["typ"] = json!(""))),
         (
+            "a tenant path into user_metadata",
+            changed(&|v| v["tenant_claim"] = json!("user_metadata.tenant_id")),
+        ),
+        (
             "a user issuer's typ",
             read(json!([user_with_worker_typ, key.entry()])),
         ),

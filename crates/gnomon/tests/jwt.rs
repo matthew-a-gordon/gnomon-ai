@@ -933,6 +933,34 @@ fn the_tenant_claim_path_is_the_issuers_to_set() {
 }
 
 #[test]
+fn a_tenant_path_into_user_metadata_is_refused_for_that_reason() {
+    for path in [
+        "user_metadata",
+        "user_metadata.tenant_id",
+        "user_metadata.org.id",
+    ] {
+        let mut entry = default_entry();
+        entry["tenant_claim"] = json!(path);
+        let err = Config::from_value(json!({"issuers": [entry]}), [])
+            .err()
+            .unwrap_or_else(|| panic!("{path} should be refused"));
+        let reason = err.to_string();
+        assert!(
+            reason.contains("issuers[0]") && reason.contains("`user_metadata`"),
+            "{path}: {reason}"
+        );
+    }
+    // Only the first key counts: a key of that name further down, or a key
+    // that merely begins with the same letters, is the deployment's choice.
+    for path in ["app_metadata.user_metadata", "user_metadata_copy.tenant_id"] {
+        let mut entry = default_entry();
+        entry["tenant_claim"] = json!(path);
+        Config::from_value(json!({"issuers": [entry]}), [])
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+    }
+}
+
+#[test]
 fn the_configuration_reads_issuers_and_refuses_the_ones_that_do_not_hold_together() {
     fn read(issuers: Value) -> Result<Config, gnomon::config::ConfigError> {
         Config::from_value(json!({"issuers": issuers}), [])
@@ -1023,6 +1051,16 @@ fn the_configuration_reads_issuers_and_refuses_the_ones_that_do_not_hold_togethe
         (
             "a tenant path with an empty key",
             changed(&|v| v["tenant_claim"] = json!("app_metadata..tenant_id")),
+        ),
+        // The user can edit `user_metadata`, so a Tenant read from it would
+        // be the user's to choose (story 71).
+        (
+            "a tenant path into user_metadata",
+            changed(&|v| v["tenant_claim"] = json!("user_metadata.tenant_id")),
+        ),
+        (
+            "a tenant path that is user_metadata",
+            changed(&|v| v["tenant_claim"] = json!("user_metadata")),
         ),
         (
             "a key it does not have",

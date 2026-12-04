@@ -71,7 +71,7 @@ A token without `app_metadata.scopes` reaches nothing. To read these values from
 
 Put the Tenant and the Scopes in `app_metadata`. Never put them in `user_metadata`, and never replace the functions to read them from there. On Supabase Auth, any signed-in user can change their own `user_metadata` (`updateUser` with `data`), and Supabase does not check what they write, so a Tenant there lets a user move into another Tenant. Only a trusted server with the project's secret key can set `app_metadata`, for example with `auth.admin.updateUserById(id, { app_metadata: { tenant_id, scopes } })`. A Custom Access Token hook can add the same claims when Supabase issues each token. The same rule holds for any identity provider: the Tenant and Scopes come from a claim the user cannot edit.
 
-The server reads the Tenant from each issuer's `tenant_claim` setting, which defaults to `app_metadata.tenant_id`. Do not point it into `user_metadata`.
+The server reads the Tenant from each issuer's `tenant_claim` setting, which defaults to `app_metadata.tenant_id`. The server refuses to start with a `tenant_claim` that leads into `user_metadata`.
 
 A standard Supabase token holds no gnomon Tenant or Scopes. Its `app_metadata` holds only the sign-in provider until you add them. So a user who signs in with no further setup reaches nothing.
 
