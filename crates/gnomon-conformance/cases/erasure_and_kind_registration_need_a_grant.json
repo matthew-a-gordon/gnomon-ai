@@ -1,0 +1,64 @@
+{
+  "name": "Erasure and Kind registration are refused when the deployment grants neither",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ada] met [Babbage].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "episode": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Ada", "weights": { "neighbourhood": 0 } },
+      "expect": { "ok": { "results": [{ "hit": { "type": "version", "of": "node" } }] } },
+      "save": { "ada": "/results/0/hit/id" }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${ada}" },
+      "expect": { "ok": { "steps": [{ "direction": "outgoing" }] } },
+      "save": { "edge": "/steps/0/edge/edge" }
+    },
+    {
+      "operation": "erase_episode",
+      "input": { "tenant": "${tenant}", "episode_id": "${episode}" },
+      "expect": { "error": "forbidden" }
+    },
+    {
+      "operation": "erase_node",
+      "input": { "tenant": "${tenant}", "node_id": "${ada}" },
+      "expect": { "error": "forbidden" }
+    },
+    {
+      "operation": "erase_edge",
+      "input": { "tenant": "${tenant}", "edge_id": "${edge}" },
+      "expect": { "error": "forbidden" }
+    },
+    {
+      "operation": "erase_scope",
+      "input": { "tenant": "${tenant}", "scope": "support" },
+      "expect": { "error": "forbidden" }
+    },
+    {
+      "operation": "register_kind",
+      "input": { "tenant": "${tenant}", "name": "person", "of": { "type": "node" } },
+      "expect": { "error": "forbidden" }
+    },
+    {
+      "operation": "read_kind",
+      "input": { "tenant": "${tenant}", "name": "person" },
+      "expect": { "ok": { "kind": null } }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "node", "id": "${ada}" } },
+      "expect": { "ok": { "node": { "node": "${ada}", "values": { "name": "Ada" } } } }
+    }
+  ]
+}

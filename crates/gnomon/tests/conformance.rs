@@ -1,7 +1,9 @@
 //! The Rust runner of the conformance suite (#49, ADR-0017): every case in
 //! `crates/gnomon-conformance/cases` replays through `gnomon::api` on a fresh
-//! database with the migration files applied. The model is a scripted client
-//! that extracts nothing, so the cases need no network and no key.
+//! database with the migration files applied. The model follows
+//! `gnomon_conformance::script` (a name in square brackets is a Node), so
+//! the cases need no network and no key. A case's `grants` are applied to
+//! `authenticated`, the role every user call runs as, before it runs.
 //!
 //! Every call carries a JWT, as a request to the server does. The runner mints
 //! it from a test issuer, verifies it with `gnomon::auth::Verifier`, checks a
@@ -18,29 +20,41 @@ mod support;
 
 use std::future::Future;
 
-use gnomon::api::{self, AddEpisodeRequest, ApiError, GetAsOfRequest};
+use gnomon::api::{self, ApiError};
 use gnomon::auth::Route;
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{Store, TenantId};
-use gnomon_conformance::{Caller, Outcome, Surface, cases_dir, load_cases, run_case, tokens_dir};
+use gnomon_conformance::script::scripted_reply;
+use gnomon_conformance::{
+    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, load_cases,
+    run_case, tokens_dir,
+};
 use issuer::TestIssuer;
 use serde::Serialize;
 use serde_json::{Value, json};
 use support::TestDb;
 
-/// A model that finds nothing in any Episode.
-struct Nothing;
+/// The conformance suite's scripted model.
+struct Scripted;
 
-impl ModelClient for Nothing {
+impl ModelClient for Scripted {
     fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
-        let props = &request.schema["properties"];
-        let key = ["mentions", "nodes", "sentences", "edges"]
-            .into_iter()
-            .find(|k| props.get(k).is_some())
-            .expect("a known extraction step");
-        let reply = ModelReply::new(json!({ key: [] }).to_string());
+        let reply = scripted_reply(&request.schema, &request.messages[0].text);
+        let reply = ModelReply::new(reply.to_string());
         Box::pin(async move { Ok(reply) })
+    }
+}
+
+/// What a deployment grants before a case runs: the case's `grants`, to the
+/// role every user call runs as.
+async fn grant(db: &TestDb, grants: &[String]) {
+    for g in grants {
+        match g.as_str() {
+            GRANT_ERASURE => db.grant_erasure("authenticated").await,
+            GRANT_KIND_REGISTRATION => db.grant_kind_registration("authenticated").await,
+            other => panic!("no grant {other}"),
+        }
     }
 }
 
@@ -57,7 +71,7 @@ impl Rust {
         let store = Store::connect(url, &support::connect_options())
             .await
             .unwrap();
-        let models = Models::new(std::sync::Arc::new(Nothing), std::sync::Arc::new(Nothing));
+        let models = Models::new(std::sync::Arc::new(Scripted), std::sync::Arc::new(Scripted));
         Rust {
             store,
             pipeline: Pipeline::new(models, Ontology::default()),
@@ -112,15 +126,31 @@ impl Surface for Rust {
                 return outcome::<Value>(Err(e.into()));
             }
             let claims = self.store.as_user(verified.into_claims());
+            // A body the request type refuses is `invalid_request`, as the
+            // server answers it.
+            macro_rules! run {
+                ($f:path, $($before:expr),*) => {
+                    match serde_json::from_value(input) {
+                        Ok(request) => outcome($f($($before,)* &request).await),
+                        Err(e) => outcome::<Value>(Err(ApiError::InvalidRequest(e.to_string()))),
+                    }
+                };
+            }
+            let c = &claims;
             match operation.as_str() {
-                api::ADD_EPISODE => {
-                    let request: AddEpisodeRequest = serde_json::from_value(input).unwrap();
-                    outcome(api::add_episode(&self.pipeline, &claims, &request).await)
-                }
-                api::GET_AS_OF => {
-                    let request: GetAsOfRequest = serde_json::from_value(input).unwrap();
-                    outcome(api::get_as_of(&claims, &request).await)
-                }
+                api::ADD_EPISODE => run!(api::add_episode, &self.pipeline, c),
+                api::GET_AS_OF => run!(api::get_as_of, c),
+                api::TRAVERSE => run!(api::traverse, c),
+                api::SEARCH => run!(api::search, c),
+                api::CITATIONS => run!(api::citations, c),
+                api::LIST_NODE_EPISODES => run!(api::list_node_episodes, c),
+                api::RETRACT_EPISODE => run!(api::retract_episode, c),
+                api::ERASE_EPISODE => run!(api::erase_episode, c),
+                api::ERASE_NODE => run!(api::erase_node, c),
+                api::ERASE_EDGE => run!(api::erase_edge, c),
+                api::ERASE_SCOPE => run!(api::erase_scope, c),
+                api::REGISTER_KIND => run!(api::register_kind, c),
+                api::READ_KIND => run!(api::read_kind, c),
                 other => panic!("the Rust runner has no operation {other}"),
             }
         }
@@ -133,6 +163,7 @@ async fn every_case_passes_on_the_rust_api() {
     assert!(cases.len() >= 2, "the suite lost its cases");
     for (file, case) in cases {
         let db = TestDb::migrated().await;
+        grant(&db, &case.grants).await;
         let surface = Rust::with_database(&db).await;
         let tenant = support::tenant();
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {

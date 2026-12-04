@@ -12,8 +12,13 @@
 //! the same text. A Tenant travels as a UUID string and may be left out, as
 //! [`TenantId`] arguments may (ADR-0005).
 //!
-//! A route or tool is named by its operation: [`ADD_EPISODE`] and
-//! [`GET_AS_OF`]. Later operations add a name, a request and a response.
+//! A route or tool is named by its operation: [`ADD_EPISODE`],
+//! [`GET_AS_OF`] and the Store operations of [`store`]. A new operation adds
+//! a name, a request and a response.
+
+mod store;
+
+pub use store::*;
 
 use jiff::Timestamp;
 use schemars::JsonSchema;
@@ -22,7 +27,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthError;
 use crate::pipeline::{AddEpisode, Pipeline, PipelineError, StageReport};
-use crate::{Caller, Episode, EpisodeId, Error, Scope, TenantId};
+use crate::{Caller, EdgeId, Episode, EpisodeId, Error, NodeId, Scope, TenantId};
 
 /// The operation name, and so the HTTP route (`POST /v1/add_episode`) and
 /// the MCP tool name, of [`AddEpisodeRequest`].
@@ -101,18 +106,27 @@ pub enum StageState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AsOfTarget {
-    /// An Episode, by ID. Nodes and Edges join this enum with their own
-    /// reads, so a case that reads an Episode keeps its form.
+    /// An Episode, by ID. `valid_at` does not apply to it.
     Episode { id: Uuid },
+    /// A Node, by ID: the Version that held at `valid_at`.
+    Node { id: Uuid },
+    /// An Edge, by ID: the Version that held at `valid_at`.
+    Edge { id: Uuid },
 }
 
-/// Reads something As-of what gnomon believed at `known_at`.
+/// Reads an Episode, a Node or an Edge As-of a valid-at and a known-at
+/// instant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetAsOfRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
     pub target: AsOfTarget,
+    /// When in the world, as an RFC 3339 time, for a Node or an Edge. Left
+    /// out, it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    pub valid_at: Option<String>,
     /// According to what gnomon believed at this RFC 3339 time. Left out, it
     /// reads the current belief. An Episode recorded after it is not found,
     /// and one retracted after it is not yet retracted.
@@ -121,11 +135,14 @@ pub struct GetAsOfRequest {
     pub known_at: Option<String>,
 }
 
-/// The answer of an As-of read of an Episode: `None` when the Episode did
-/// not exist then or the caller cannot see it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The answer of an As-of read. The member that names the target's type is
+/// set, or `null` when it did not exist then, held no Version then, or the
+/// caller cannot see it. The other two are always `null`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GetAsOfResponse {
     pub episode: Option<EpisodeView>,
+    pub node: Option<NodeVersionView>,
+    pub edge: Option<EdgeVersionView>,
 }
 
 /// An Episode as the surfaces show it.
@@ -428,18 +445,35 @@ pub async fn get_as_of(
     request: &GetAsOfRequest,
 ) -> Result<GetAsOfResponse, ApiError> {
     let tenant = request.tenant.map(TenantId);
-    let known_at = request
-        .known_at
-        .as_deref()
-        .map(|t| parse_time("known_at", t))
-        .transpose()?;
-    let AsOfTarget::Episode { id } = request.target;
-    let episode = caller
-        .read_episode(tenant, EpisodeId(id))
-        .await?
-        .filter(|e| known_at.is_none_or(|k| e.recorded_at <= k))
-        .map(|e| episode_view(e, known_at));
-    Ok(GetAsOfResponse { episode })
+    let as_of = store::as_of(request.valid_at.as_deref(), request.known_at.as_deref())?;
+    let mut response = GetAsOfResponse {
+        episode: None,
+        node: None,
+        edge: None,
+    };
+    match request.target {
+        AsOfTarget::Episode { id } => {
+            let known_at = as_of.known_at;
+            response.episode = caller
+                .read_episode(tenant, EpisodeId(id))
+                .await?
+                .filter(|e| known_at.is_none_or(|k| e.recorded_at <= k))
+                .map(|e| episode_view(e, known_at));
+        }
+        AsOfTarget::Node { id } => {
+            response.node = caller
+                .read_node(tenant, NodeId(id), as_of)
+                .await?
+                .map(store::node_version_view);
+        }
+        AsOfTarget::Edge { id } => {
+            response.edge = caller
+                .read_edge(tenant, EdgeId(id), as_of)
+                .await?
+                .map(store::edge_version_view);
+        }
+    }
+    Ok(response)
 }
 
 #[cfg(test)]

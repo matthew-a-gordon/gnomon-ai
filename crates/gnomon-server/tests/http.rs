@@ -18,7 +18,10 @@ use std::future::Future;
 use std::time::Duration;
 
 use gnomon::config::WorkerConfig;
-use gnomon_conformance::{Caller, Outcome, Surface, cases_dir, load_cases, run_case, tokens_dir};
+use gnomon_conformance::{
+    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, load_cases,
+    run_case, tokens_dir,
+};
 use gnomon_server::Components;
 use running::Running;
 use serde_json::{Value, json};
@@ -57,12 +60,25 @@ impl Surface for Http {
     }
 }
 
+/// What a deployment grants before a case runs: the case's `grants`, to
+/// `authenticated`, the role every user call runs as.
+async fn grant(db: &TestDb, grants: &[String]) {
+    for g in grants {
+        match g.as_str() {
+            GRANT_ERASURE => db.grant_erasure("authenticated").await,
+            GRANT_KIND_REGISTRATION => db.grant_kind_registration("authenticated").await,
+            other => panic!("no grant {other}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn every_case_passes_over_http() {
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
     for (file, case) in cases {
         let db = TestDb::migrated().await;
+        grant(&db, &case.grants).await;
         let surface = Http(Running::start(&db.login_url(), Components::all()).await);
         let tenant = support::tenant();
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {

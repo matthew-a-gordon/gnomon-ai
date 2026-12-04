@@ -1,5 +1,5 @@
 //! A server running in the test process, on a port of its own, with a model
-//! that extracts nothing and the test issuer's keys.
+//! that follows the conformance script and the test issuer's keys.
 #![allow(dead_code)] // Each test binary uses a different part.
 
 use std::sync::Arc;
@@ -9,22 +9,20 @@ use gnomon::config::WorkerConfig;
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
+use gnomon_conformance::script::scripted_reply;
 use gnomon_server::{App, Components};
 use serde_json::{Value, json};
 
 use crate::issuer::TestIssuer;
 
-/// A model that finds nothing in any Episode, as the Rust runner's does.
-pub struct Nothing;
+/// The conformance suite's scripted model, as the Rust runner's: a name in
+/// square brackets is a Node, and content without one writes nothing.
+pub struct Scripted;
 
-impl ModelClient for Nothing {
+impl ModelClient for Scripted {
     fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
-        let props = &request.schema["properties"];
-        let key = ["mentions", "nodes", "sentences", "edges"]
-            .into_iter()
-            .find(|k| props.get(k).is_some())
-            .expect("a known extraction step");
-        let reply = ModelReply::new(json!({ key: [] }).to_string());
+        let reply = scripted_reply(&request.schema, &request.messages[0].text);
+        let reply = ModelReply::new(reply.to_string());
         Box::pin(async move { Ok(reply) })
     }
 }
@@ -67,7 +65,7 @@ impl Running {
         let store = Store::connect(url, &ConnectOptions::default().tls(Tls::plaintext()))
             .await
             .unwrap();
-        let models = Models::new(Arc::new(Nothing), Arc::new(Nothing));
+        let models = Models::new(Arc::new(Scripted), Arc::new(Scripted));
         let pipeline = Pipeline::new(models, Ontology::default());
         let app = Arc::new(App::new(store, pipeline, verifier).with_worker(worker));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

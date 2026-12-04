@@ -13,7 +13,27 @@ HTTP API and the MCP tools. The results must match (#49, ADR-0017).
   string of every error) and `ApiError`. The types derive `schemars::JsonSchema` at schemars 1, the
   version rmcp uses, and no type derives `utoipa::ToSchema`.
 - `crates/gnomon/tests/conformance.rs` is the Rust runner. Each case gets a fresh database with the
-  migration files applied and a Pipeline whose model extracts nothing.
+  migration files applied and a Pipeline whose model follows the scripted model below.
+- The Store operations (#55) are in `crates/gnomon/src/api/store.rs`: `traverse`, `search`,
+  `citations`, `list_node_episodes`, `retract_episode`, `erase_episode`, `erase_node`,
+  `erase_edge`, `erase_scope`, `register_kind` and `read_kind`. `get_as_of` reads an Episode, a
+  Node or an Edge. A list call returns at most `limit` items (default 50, at most 200) and an opaque
+  `next_cursor`.
+
+## The scripted model
+
+A case that asserts on the graph needs every surface to write the same graph, so every runner's
+model answers with the rules in `crates/gnomon-conformance/src/script.rs`: a name in square
+brackets in an Episode is a Node of the first Node Kind offered, the first Node gets an Edge to each
+of the others, and each Edge Version gets the Sentence "The two are joined.". Content with no
+brackets writes no Node. A runner in another language answers its fake chat endpoint with the same
+rules.
+
+## Grants
+
+A case may list `grants`: `erasure` and `kind_registration`. The runner grants EXECUTE on those
+functions to `authenticated`, the role every user call runs as, before the case runs, as a
+deployment would (ADR-0009). A case without them checks that those calls fail with `forbidden`.
 
 ## Token cases
 
@@ -47,7 +67,8 @@ applies the same rules in Python, and calls the binding's `Caller`: `add_episode
 the async form, `add_episode_sync` and `get_as_of_sync` for the sync form. An `error` expectation is
 compared with the exception's `code`. The model is a fake chat endpoint
 (`crates/gnomon-python/tests/fake_model.py`) that extracts nothing, reached through the configuration
-dict, so the cases run through the real HTTP adapter.
+dict, so the cases run through the real HTTP adapter. It does not yet run the Store operations, the
+scripted model or `grants`, so the cases those use fail on it until the binding exposes them (#57).
 
 `crates/gnomon/tests/conformance_python.rs` replays every case through the runner, once for each
 form, on a fresh database. It also runs the binding's pytest suite. Both tests need the wheel, so
@@ -58,8 +79,8 @@ they are ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds
 ## The HTTP runner
 
 `crates/gnomon-server/tests/http.rs` is the HTTP runner (#54). For each case it starts the server in
-the test process on a port of its own, with a fresh database, a Pipeline whose model extracts
-nothing and the test issuer's keys. Each step is a real `POST /v1/<operation>` with the step's token
+the test process on a port of its own, with a fresh database and the case's grants, a Pipeline whose
+model follows the scripted model, and the test issuer's keys. Each step is a real `POST /v1/<operation>` with the step's token
 as a bearer token. A `200` body is compared as the result, and an error must be
 `application/problem+json` whose `code` is compared. It replays `cases/` and `cases/tokens/`, and
 the token cases run without Docker. The tests include gnomon's database harness and test issuer
