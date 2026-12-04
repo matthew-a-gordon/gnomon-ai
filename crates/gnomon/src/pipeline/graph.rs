@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::contradict::{self, EdgePlan};
 use super::properties::{self, Subject};
 use super::resolve::{self, ResolutionSettings, Resolved};
 use super::usage::{self, Metered};
@@ -36,6 +37,8 @@ pub(super) struct Context<'a> {
     /// The longest the write waits for the Scope's lock.
     pub scope_lock_timeout: std::time::Duration,
     pub lock_stats: &'a super::LockStats,
+    /// Whether a `retracted_by_source` label may be written.
+    pub allow_source_retractions: bool,
 }
 
 /// Why a stage did not commit.
@@ -150,11 +153,11 @@ pub(super) struct Mention {
     pub values: Map<String, Value>,
 }
 
-struct ExtractedEdge {
-    source: usize,
-    target: usize,
-    kind: String,
-    valid_time: ValidTime,
+pub(super) struct ExtractedEdge {
+    pub source: usize,
+    pub target: usize,
+    pub kind: String,
+    pub valid_time: ValidTime,
 }
 
 pub(super) async fn run(
@@ -237,6 +240,18 @@ pub(super) async fn run(
         mentions[i].values = values;
     }
 
+    let mut plans = contradict::plan(
+        &cx,
+        caller,
+        tenant,
+        &episode_row,
+        &quoted,
+        &mentions,
+        &resolution.resolved,
+        &edges,
+    )
+    .await?;
+
     let mut rerun = 0;
     let mut rejudged = 0;
     let mut keep_usage = true;
@@ -257,7 +272,9 @@ pub(super) async fn run(
             &mentions,
             &mut resolution,
             &edges,
+            &plans,
             &spent,
+            cx.allow_source_retractions,
             again,
         )
         .await
@@ -273,6 +290,18 @@ pub(super) async fn run(
             Ok(Written::Rejudge(pending)) => {
                 resolve::rejudge(&cx, &mentions, &pending, &quoted, &mut resolution).await?;
                 rejudged += 1;
+                // A mention may now resolve to a Node with Edges of its own.
+                plans = contradict::plan(
+                    &cx,
+                    caller,
+                    tenant,
+                    &episode_row,
+                    &quoted,
+                    &mentions,
+                    &resolution.resolved,
+                    &edges,
+                )
+                .await?;
             }
             // The Store refused the usage counts. They are not worth the
             // stage, so write it without them.
@@ -628,7 +657,9 @@ async fn write(
     mentions: &[Mention],
     resolution: &mut resolve::Resolution,
     edges: &[ExtractedEdge],
+    plans: &[EdgePlan],
     usage: &[StageUsage],
+    allow_source_retractions: bool,
     may_rejudge: bool,
 ) -> Result<Written, Failure> {
     let episode = episode_row.id;
@@ -713,7 +744,24 @@ async fn write(
             }
         }
     }
-    for e in edges.iter().filter(|e| ids[e.source] != ids[e.target]) {
+    for (e, plan) in edges.iter().zip(plans) {
+        if ids[e.source] == ids[e.target] {
+            continue;
+        }
+        let mut valid_time = e.valid_time;
+        contradict::apply(
+            &mut tx,
+            plan,
+            &mut valid_time,
+            episode_row,
+            allow_source_retractions,
+        )
+        .await?;
+        if let Some(matched) = plan.same {
+            let status = contradict::restate(&mut tx, matched, valid_time, episode_row).await?;
+            out.edges.push((matched, status));
+            continue;
+        }
         let (id, outcome) = tx
             .create_edge(
                 &NewEdge {
@@ -723,7 +771,7 @@ async fn write(
                     source: ids[e.source],
                     target: ids[e.target],
                 },
-                &Patch::new(episode, e.valid_time, Map::new()),
+                &Patch::new(episode, valid_time, Map::new()),
             )
             .await?;
         out.edges.push((id, outcome.status));

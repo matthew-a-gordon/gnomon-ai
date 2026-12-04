@@ -13,11 +13,15 @@
 //! Valid time: the model states each Edge bound as a string and a precision,
 //! and [`valid_time`] checks and converts it (ADR-0008, #29).
 //!
+//! Contradiction between Edges: the rules are in the module doc of
+//! `contradict.rs` (#33).
+//!
 //! Stages so far: `graph`, which extracts mentions, resolves each to an
 //! existing Node or a new one, extracts Edges and writes them. Then
 //! `sentences`, which writes the Sentence of each Edge Version that has
 //! none, from the Version as the Store holds it (ADR-0013).
 
+mod contradict;
 mod graph;
 mod properties;
 mod resolve;
@@ -161,6 +165,7 @@ pub struct Pipeline {
     sentence_batch: usize,
     resolution: ResolutionSettings,
     scope_lock_timeout: Duration,
+    allow_source_retractions: bool,
 }
 
 /// One Episode to add.
@@ -294,6 +299,7 @@ impl Pipeline {
             sentence_batch: DEFAULT_SENTENCE_BATCH,
             resolution: ResolutionSettings::default(),
             scope_lock_timeout: Duration::from_secs(5),
+            allow_source_retractions: true,
         }
     }
 
@@ -301,6 +307,7 @@ impl Pipeline {
     pub fn with_config(mut self, config: &PipelineConfig) -> Pipeline {
         self.instructions = config.instructions.clone();
         self.max_background = config.max_background_episodes;
+        self.allow_source_retractions = config.allow_source_retractions;
         self
     }
 
@@ -515,6 +522,7 @@ impl Pipeline {
                     resolution: &self.resolution,
                     scope_lock_timeout: self.scope_lock_timeout,
                     lock_stats: &self.lock_stats,
+                    allow_source_retractions: self.allow_source_retractions,
                 },
                 caller,
                 tenant,

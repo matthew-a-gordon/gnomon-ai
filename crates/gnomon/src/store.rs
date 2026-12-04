@@ -670,6 +670,9 @@ impl Caller<'_> {
     /// Records a Correction of an Edge, as
     /// [`correct_node`](Self::correct_node) does for a Node. The patch may
     /// state no property value: it then corrects only that the Edge holds.
+    /// Only a Correction may name the built-in property `holds`, and only
+    /// with a JSON null: the Edge never held over the Valid time, so it holds
+    /// no Version there.
     pub async fn correct_edge(
         &self,
         tenant: impl Into<Option<TenantId>>,

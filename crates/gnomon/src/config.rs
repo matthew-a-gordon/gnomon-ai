@@ -84,6 +84,10 @@ pub struct PipelineConfig {
     /// The most earlier Episodes one `add_episode` call may pass as
     /// background.
     pub max_background_episodes: usize,
+    /// Whether the Pipeline may write a Retraction because the model labelled
+    /// a current Edge `retracted_by_source`. A deployment with sources it does
+    /// not trust sets it to false. It defaults to true.
+    pub allow_source_retractions: bool,
 }
 
 impl Default for PipelineConfig {
@@ -91,6 +95,7 @@ impl Default for PipelineConfig {
         PipelineConfig {
             instructions: None,
             max_background_episodes: 5,
+            allow_source_retractions: true,
         }
     }
 }

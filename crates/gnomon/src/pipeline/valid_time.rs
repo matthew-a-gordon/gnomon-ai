@@ -160,7 +160,7 @@ pub(super) fn valid_time(
     }
 }
 
-fn start(bound: Bound) -> Option<Timestamp> {
+pub(super) fn start(bound: Bound) -> Option<Timestamp> {
     match bound {
         Bound::Unknown => None,
         Bound::At(t) => Some(t),

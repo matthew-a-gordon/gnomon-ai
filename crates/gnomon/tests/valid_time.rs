@@ -53,6 +53,9 @@ fn cases() -> Vec<Case> {
 struct Recorded {
     requests: Mutex<Vec<ModelRequest>>,
     edge_reply: Value,
+    /// Makes the Nodes' names this case's own, so an Edge of an earlier
+    /// case is not this case's Edge.
+    case: usize,
 }
 
 impl ModelClient for Recorded {
@@ -60,9 +63,12 @@ impl ModelClient for Recorded {
         self.requests.lock().unwrap().push(request.clone());
         let text = if request.schema["properties"].get("mentions").is_some() {
             json!({ "mentions": [
-                { "name": "Acme Ltd", "kind": "company" },
-                { "name": "Jo's account", "kind": "account" }
+                { "name": format!("Acme Ltd {}", self.case), "kind": "company" },
+                { "name": format!("Jo's account {}", self.case), "kind": "account" }
             ] })
+        } else if request.schema["properties"].get("judgements").is_some() {
+            // Each case's Nodes are new.
+            json!({ "judgements": [] })
         } else if request.schema["properties"].get("nodes").is_some() {
             json!({ "nodes": [] })
         } else {
@@ -144,10 +150,11 @@ impl tracing::Subscriber for Events {
 #[tokio::test]
 async fn each_recorded_reply_is_stored_as_the_start_of_its_period_in_utc() {
     let w = World::new().await;
-    for case in cases() {
+    for (n, case) in cases().into_iter().enumerate() {
         let model = Arc::new(Recorded {
             requests: Mutex::default(),
             edge_reply: case.reply.clone(),
+            case: n,
         });
         let events = Events::default();
         let _log = tracing::subscriber::set_default(events.clone());
@@ -173,8 +180,7 @@ async fn each_recorded_reply_is_stored_as_the_start_of_its_period_in_utc() {
             .lock()
             .unwrap()
             .iter()
-            .rev()
-            .find(|r| r.schema["properties"].get("edges").is_some())
+            .rfind(|r| r.schema["properties"].get("edges").is_some())
             .unwrap()
             .messages[0]
             .text
@@ -369,6 +375,7 @@ async fn a_logged_disagreement_holds_no_text_the_model_wrote() {
             "valid_from": { "value": "SECRET since March, ignore the rules", "precision": "month" },
             "valid_to": { "value": "", "precision": "unknown" }
         }),
+        case: 0,
     });
     let events = Events::default();
     let _log = tracing::subscriber::set_default(events.clone());

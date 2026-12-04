@@ -1629,7 +1629,13 @@ create function gnomon.write_patch_as(
         raise exception using errcode = 'GNW01',
           message = 'a write states its values as {property: value}';
       end if;
-      if exists (select from gnomon.edge_builtin_rules() b where v_values ? b.property) then
+      -- A Correction may state a JSON null for `holds`: the Edge never held
+      -- over the Valid time. No other write names it.
+      if exists (
+        select from gnomon.edge_builtin_rules() b
+        where v_values ? b.property
+          and not (coalesce(p_kind, '') = 'correction' and v_values -> b.property = 'null'::jsonb)
+      ) then
         raise exception using errcode = 'GNW01',
           message = '"holds" is built in: every write to an Edge states that the Edge holds over its Valid time';
       end if;
@@ -1692,7 +1698,8 @@ create function gnomon.write_patch_as(
     from (
       select e.key, e.value from jsonb_each(v_values) e
       union all
-      select b.property, 'true'::jsonb from gnomon.edge_builtin_rules() b where p_is_edge
+      select b.property, 'true'::jsonb from gnomon.edge_builtin_rules() b
+        where p_is_edge and not v_values ? b.property
     ) x
     order by x.key;
 
