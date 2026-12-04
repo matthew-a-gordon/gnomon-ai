@@ -123,9 +123,12 @@ impl Pipeline {
     /// `as_of_valid`, which is usually now. See the module documentation for
     /// the order and the rules.
     ///
-    /// The caller needs to see and write the Scope. A Node Summary is read
-    /// and written as of `as_of_valid`, and the name of an Edge's endpoint in
-    /// a Sentence is read at the Version's start, else at that instant.
+    /// The caller needs to see and write the Scope, and is refused before
+    /// any model call when it cannot: [`Error::Forbidden`] for a Scope it
+    /// may only read, [`Error::InvalidWrite`] for one it cannot see. A Node
+    /// Summary is read and written as of `as_of_valid`, and the name of an
+    /// Edge's endpoint in a Sentence is read at the Version's start, else at
+    /// that instant.
     pub async fn maintain(
         &self,
         caller: &Caller<'_>,
@@ -133,9 +136,13 @@ impl Pipeline {
         scope: &Scope,
         as_of_valid: Timestamp,
     ) -> Result<MaintainReport, Error> {
-        let probe = caller.transaction(tenant).await?;
+        // A caller that cannot write the Scope is refused before any model
+        // call, so reading a Scope does not let it spend model calls.
+        let mut probe = caller.transaction(tenant).await?;
         let tenant = probe.tenant();
+        let writable = probe.check_writable(scope).await;
         probe.rollback().await?;
+        writable?;
         let mut report = MaintainReport::default();
         let metered = Metered::new(&self.models);
 

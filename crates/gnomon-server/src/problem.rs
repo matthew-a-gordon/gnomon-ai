@@ -19,8 +19,8 @@
 //! what a client matches on. `detail` is for a person and may change.
 //!
 //! [`status`] maps each code to one HTTP status. A route the server does not
-//! have is `404` and a method other than `POST` is `405`, each with the code
-//! `invalid_request`.
+//! have is `404`, a method other than `POST` is `405` and a body over the
+//! size limit is `413`, each with the code `invalid_request`.
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -84,6 +84,17 @@ impl Problem {
             ..Problem::new(
                 ErrorCode::InvalidRequest,
                 format!("there is no route {path}; each operation is POST /v1/<operation>"),
+            )
+        }
+    }
+
+    /// `413`: the body is larger than `server.max_body_bytes`.
+    pub fn too_large(limit: usize) -> Problem {
+        Problem {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            ..Problem::new(
+                ErrorCode::InvalidRequest,
+                format!("the body is larger than the server's limit of {limit} bytes"),
             )
         }
     }

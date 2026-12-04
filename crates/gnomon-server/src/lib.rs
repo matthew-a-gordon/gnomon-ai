@@ -59,16 +59,39 @@
 //! worker-only replica share one configuration document. The worker runs
 //! [`Pipeline::work`](gnomon::pipeline::Pipeline::work) for each Scope of
 //! `server.worker` in the configuration.
+//!
+//! # Operations
+//!
+//! - `GET /healthz` is liveness and `GET /readyz` readiness ([`health`]).
+//!   Both take no token and are served whichever components run.
+//! - `gnomon serve` refuses to start when the database cannot be reached or
+//!   answers with a schema version this build does not accept
+//!   ([`App::check`]). `/readyz` runs the same check on each probe.
+//! - On SIGTERM the server takes no new connection and the worker claims no
+//!   new stage. Requests in flight and the running stage get
+//!   `server.shutdown_grace_seconds` (20) to finish. A stage still running
+//!   then is abandoned to its lease (ADR-0011).
+//! - A body over `server.max_body_bytes` (2 MiB) is refused with 413, on the
+//!   HTTP API and on MCP. At most `server.max_model_calls` (16) model,
+//!   embedder and reranker calls run at once; the rest wait.
+//! - `maintain` refuses a caller that cannot write the Scope before any
+//!   model call, and ends with `unavailable` at its deadline (`deadline_ms`,
+//!   25000 by default, at most 120000).
+//! - Logs and OTLP export are in [`telemetry`].
 
 mod app;
+mod cap;
+pub mod health;
 mod http;
 mod limits;
 mod mcp;
 pub mod openapi;
 pub mod problem;
 mod serve;
+pub mod telemetry;
 
 pub use app::{App, StartError};
+pub use health::{DatabaseState, Readiness};
 pub use http::{OPERATIONS, Operation, router};
 pub use limits::{Identity, RateLimiter, Unlimited, Verdict, VerdictFuture};
 pub use mcp::serve_stdio;
