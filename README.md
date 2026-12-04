@@ -17,6 +17,10 @@ The name fits on both counts. A gnomon tells the time by the shadow it casts, an
 
 Early design. The data model, packaging and client languages are still being decided, and nothing is released yet.
 
+## Using gnomon
+
+An application reaches gnomon through the Rust crate, the Python package `gnomon-ai`, the npm package `gnomon-ai`, or the server's HTTP API and MCP endpoint. `docs/consumer-guide.md` helps you choose one and use it safely: which hosts run the packages, how to pass a verified caller, cancellation and deadlines, running the queue, and the pool settings.
+
 ## Installing the schema
 
 gnomon never changes your schema itself. Its schema is six plain SQL files in `crates/gnomon/migrations`, `0001_schema.sql` to `0006_grants.sql`. Copy them into your own migration chain, and your tooling applies them like any other migration, in order, each in one transaction. Every gnomon object lives in the `gnomon` schema. Keep that schema out of PostgREST's exposed schemas, so clients reach the Store only through gnomon.

@@ -11,6 +11,7 @@ const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 const { test } = require('node:test')
+const vm = require('node:vm')
 const { Caller, Client, GnomonError, OPERATIONS, errorCodes, operations, schemaVersions, version } = require('gnomon-ai')
 const { FakeModel } = require('./fake-model.js')
 
@@ -52,6 +53,27 @@ test('the package states its release and the schema versions it accepts', () => 
   const files = fs.readdirSync(migrations).filter((f) => f.endsWith('.sql'))
   assert.equal(schemaVersions.newest, Math.max(...files.map((f) => Number(f.slice(0, 4)))))
   assert.ok(schemaVersions.oldest >= 1 && schemaVersions.oldest <= schemaVersions.newest)
+})
+
+test('the installed package carries the README and its examples compile', () => {
+  // npm shows the README packed with the main package (#70).
+  const installed = path.dirname(require.resolve('gnomon-ai/package.json'))
+  const readme = fs.readFileSync(path.join(installed, 'README.md'), 'utf8')
+  assert.equal(readme, fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8'))
+  // The consumer guide's examples too.
+  const guide = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'docs', 'consumer-guide.md'), 'utf8')
+  for (const [name, text] of [['README.md', readme], ['consumer-guide.md', guide]]) {
+    const examples = [...text.matchAll(/```js\n([\s\S]*?)```/g)].map((m) => m[1])
+    assert.ok(examples.length > 0, `${name} has a JS example`)
+    for (const example of examples) {
+      // Compiles only: a syntax error throws here.
+      new vm.Script(`(async () => {\n${example}\n})`, { filename: name })
+    }
+    // The examples call methods the Caller has.
+    for (const [, method] of text.matchAll(/caller\.(\w+)\(/g)) {
+      assert.equal(typeof Caller.prototype[method], 'function', `${name}: ${method}`)
+    }
+  }
 })
 
 test('every operation has a method, the Pipeline calls first', () => {
