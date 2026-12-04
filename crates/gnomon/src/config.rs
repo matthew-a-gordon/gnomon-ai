@@ -66,7 +66,7 @@
 //! the overlay leaves them alone. Give a variable that holds a model's key a
 //! name that does not start with `GNOMON_`, or the overlay reads it as a
 //! setting. The overlay also leaves [`DATABASE_URL_VARIABLE`] and
-//! [`WORKER_SIGNING_KEY_VARIABLE`] alone.
+//! [`WORKER_SIGNING_KEY_VARIABLE`] and [`MCP_TOKEN_VARIABLE`] alone.
 //!
 //! A value that is JSON is read as JSON, such as `5`, `true` or
 //! `{"sentence": "main"}`. Any other is a string. Put double quotes around a
@@ -98,6 +98,12 @@ const TEST_PREFIX: &str = "GNOMON_TEST_";
 /// and the bindings. The string holds a password, so it is never a setting,
 /// and the overlay leaves this variable alone.
 pub const DATABASE_URL_VARIABLE: &str = "GNOMON_DATABASE_URL";
+
+/// The variable that holds the caller's JWT for `gnomon mcp`, which serves
+/// MCP over standard input and output (ADR-0019). The token is a
+/// credential, so it is never a setting, and the overlay leaves this
+/// variable alone.
+pub const MCP_TOKEN_VARIABLE: &str = "GNOMON_MCP_TOKEN";
 
 /// The variable that holds a worker issuer's private key, as PEM, for
 /// `gnomon token mint-worker` (ADR-0018). The server never reads it, and the
@@ -135,6 +141,7 @@ pub struct LimitsConfig {}
 /// [mcp]
 /// resource = "https://gnomon.example/mcp"
 /// allowed_origins = ["https://app.example"]
+/// erasure = false
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -155,6 +162,12 @@ pub struct McpConfig {
     /// Empty, the default, takes the host of `resource` when it is set and
     /// `localhost`, `127.0.0.1` and `::1` when it is not.
     pub allowed_hosts: Vec<String>,
+    /// Whether `erase_episode` is a tool. Off, the default, it is not in the
+    /// tool list and a call of it is refused as a call of a tool that does
+    /// not exist, so a model cannot erase unless the deployment chose to let
+    /// it (ADR-0003). The deployment must also grant EXECUTE on the Erasure
+    /// to the caller's role (ADR-0009). The list changes only on a restart.
+    pub erasure: bool,
 }
 
 /// The URL of the MCP endpoint: `http` or `https`, with a host, and no user
@@ -319,6 +332,14 @@ pub struct WorkerConfig {
     /// single-tenant deployment.
     pub tenant: Option<uuid::Uuid>,
     pub scopes: Vec<String>,
+    /// Whether a worker runs in another process, such as a worker-only
+    /// replica, and claims the Scopes this replica's callers write. An
+    /// API-only replica (`gnomon serve --no-worker`) sets it, so MCP's
+    /// `add_episode` returns the Episode ID at once and leaves the stages to
+    /// that worker, as it does when this replica's own worker claims the
+    /// Episode's Scope (ADR-0019). Off, the default, MCP's `add_episode`
+    /// waits for the stages unless this replica's own worker claims them.
+    pub elsewhere: bool,
 }
 
 /// The Pipeline's settings.
@@ -660,6 +681,7 @@ fn overlay_path(name: &str) -> Option<&str> {
     if name.starts_with(TEST_PREFIX)
         || name == DATABASE_URL_VARIABLE
         || name == WORKER_SIGNING_KEY_VARIABLE
+        || name == MCP_TOKEN_VARIABLE
     {
         return None;
     }

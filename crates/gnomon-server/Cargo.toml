@@ -22,7 +22,7 @@ jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_r
 # versions weeks apart and several change the HTTP server, so a bump reads
 # its CHANGELOG.md from the pinned version up. 3.12.1 was read from 3.11.0,
 # the version docs/research/mcp.md checked.
-rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 schemars = { version = "1", features = ["uuid1"] }
 serde = { version = "1", features = ["derive"] }
