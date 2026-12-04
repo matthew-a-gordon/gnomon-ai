@@ -1,0 +1,508 @@
+//! The request and response types the surfaces share, and the one error
+//! code list (ADR-0017).
+//!
+//! The Rust API, both bindings, the HTTP API and the MCP tools take and
+//! return these types, and the conformance suite replays each case through
+//! every surface and compares what comes back. Every type derives
+//! [`schemars::JsonSchema`], the derive rmcp uses for tool schemas
+//! (schemars 1), so one derive serves the OpenAPI document and the MCP tools.
+//! No type derives `utoipa::ToSchema`.
+//!
+//! Times travel as RFC 3339 strings, because the JSON on every surface is
+//! the same text. A Tenant travels as a UUID string and may be left out, as
+//! [`TenantId`] arguments may (ADR-0005).
+//!
+//! A route or tool is named by its operation: [`ADD_EPISODE`] and
+//! [`GET_AS_OF`]. Later operations add a name, a request and a response.
+
+use jiff::Timestamp;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::pipeline::{AddEpisode, Pipeline, PipelineError, StageReport};
+use crate::{Caller, Episode, EpisodeId, Error, Scope, TenantId};
+
+/// The operation name, and so the HTTP route (`POST /v1/add_episode`) and
+/// the MCP tool name, of [`AddEpisodeRequest`].
+pub const ADD_EPISODE: &str = "add_episode";
+
+/// The operation name of [`GetAsOfRequest`].
+pub const GET_AS_OF: &str = "get_as_of";
+
+/// Stores an Episode and runs the Pipeline's stages on it (ADR-0011).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddEpisodeRequest {
+    /// The Tenant to write in. Left out, it is the default Tenant of a
+    /// single-tenant deployment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<Uuid>,
+    pub scope: String,
+    pub content: String,
+    /// When the source was produced, as an RFC 3339 time.
+    #[schemars(extend("format" = "date-time"))]
+    pub reference_time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<i32>,
+    /// The Episode's ID, a UUID. Left out, the call makes one. An ID that
+    /// exists with the same content, Scope, Reference time and Authority
+    /// resumes at the first unfinished stage, and with other values it fails
+    /// with the code `episode_id_reused`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_id: Option<Uuid>,
+    /// `false` stores the Episode and returns its ID without running the
+    /// stages. Left out, it is `true`.
+    #[serde(default = "wait_by_default")]
+    pub wait: bool,
+    /// Earlier Episodes the model reads as background.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<Uuid>,
+}
+
+fn wait_by_default() -> bool {
+    true
+}
+
+/// The Episode `add_episode` stored, and how each stage stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AddEpisodeResponse {
+    pub episode_id: Uuid,
+    /// Whether every stage is committed.
+    pub complete: bool,
+    /// One entry for each stage, in order.
+    pub stages: Vec<StageView>,
+}
+
+/// One stage's name and standing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StageView {
+    pub stage: String,
+    pub status: StageState,
+}
+
+/// How a stage stands after the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StageState {
+    /// This call ran the stage and committed it.
+    Written,
+    /// An earlier call committed the stage.
+    Unchanged,
+    /// The stage failed.
+    Failed,
+    /// The stage has not finished: the call did not wait, or another call
+    /// holds it.
+    Pending,
+}
+
+/// What an As-of read reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AsOfTarget {
+    /// An Episode, by ID. Nodes and Edges join this enum with their own
+    /// reads, so a case that reads an Episode keeps its form.
+    Episode { id: Uuid },
+}
+
+/// Reads something As-of what gnomon believed at `known_at`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetAsOfRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<Uuid>,
+    pub target: AsOfTarget,
+    /// According to what gnomon believed at this RFC 3339 time. Left out, it
+    /// reads the current belief. An Episode recorded after it is not found,
+    /// and one retracted after it is not yet retracted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    pub known_at: Option<String>,
+}
+
+/// The answer of an As-of read of an Episode: `None` when the Episode did
+/// not exist then or the caller cannot see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GetAsOfResponse {
+    pub episode: Option<EpisodeView>,
+}
+
+/// An Episode as the surfaces show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EpisodeView {
+    pub id: Uuid,
+    pub tenant: Uuid,
+    pub scope: String,
+    pub content: String,
+    #[schemars(extend("format" = "date-time"))]
+    pub reference_time: String,
+    pub authority: Option<i32>,
+    #[schemars(extend("format" = "date-time"))]
+    pub recorded_at: String,
+    pub recorded_by: Option<String>,
+    /// Set once the Episode is retracted, as of the read.
+    pub retracted: Option<RetractedView>,
+}
+
+/// When an Episode was retracted, and by whom.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RetractedView {
+    #[schemars(extend("format" = "date-time"))]
+    pub recorded_at: String,
+    pub recorded_by: Option<String>,
+}
+
+/// The stable string code of every [`ApiError`]. HTTP puts it in the `code`
+/// member of the problem details, and a binding puts it on its exception.
+/// A code is never renamed or reused: a new error adds one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    SchemaVersion,
+    InvalidEmbeddingDimension,
+    InvalidKind,
+    KindConflict,
+    InvalidWrite,
+    TenantRequired,
+    TenantMismatch,
+    InvalidConnection,
+    StageClaimLost,
+    /// Row-level security or a missing grant refused the call.
+    Forbidden,
+    Conflict,
+    Unavailable,
+    RolledBack,
+    Database,
+    /// An Episode ID that exists with other content, Scope, Reference time
+    /// or Authority.
+    EpisodeIdReused,
+    BackgroundUnreadable,
+    BackgroundOtherScope,
+    TooMuchBackground,
+    InvalidRequest,
+    /// Reserved for a rate limiter; HTTP maps it to 429 (ADR-0017).
+    RateLimited,
+}
+
+impl ErrorCode {
+    /// Every code, in declaration order.
+    pub const ALL: [ErrorCode; 20] = [
+        ErrorCode::SchemaVersion,
+        ErrorCode::InvalidEmbeddingDimension,
+        ErrorCode::InvalidKind,
+        ErrorCode::KindConflict,
+        ErrorCode::InvalidWrite,
+        ErrorCode::TenantRequired,
+        ErrorCode::TenantMismatch,
+        ErrorCode::InvalidConnection,
+        ErrorCode::StageClaimLost,
+        ErrorCode::Forbidden,
+        ErrorCode::Conflict,
+        ErrorCode::Unavailable,
+        ErrorCode::RolledBack,
+        ErrorCode::Database,
+        ErrorCode::EpisodeIdReused,
+        ErrorCode::BackgroundUnreadable,
+        ErrorCode::BackgroundOtherScope,
+        ErrorCode::TooMuchBackground,
+        ErrorCode::InvalidRequest,
+        ErrorCode::RateLimited,
+    ];
+
+    /// The code as it travels.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorCode::SchemaVersion => "schema_version",
+            ErrorCode::InvalidEmbeddingDimension => "invalid_embedding_dimension",
+            ErrorCode::InvalidKind => "invalid_kind",
+            ErrorCode::KindConflict => "kind_conflict",
+            ErrorCode::InvalidWrite => "invalid_write",
+            ErrorCode::TenantRequired => "tenant_required",
+            ErrorCode::TenantMismatch => "tenant_mismatch",
+            ErrorCode::InvalidConnection => "invalid_connection",
+            ErrorCode::StageClaimLost => "stage_claim_lost",
+            ErrorCode::Forbidden => "forbidden",
+            ErrorCode::Conflict => "conflict",
+            ErrorCode::Unavailable => "unavailable",
+            ErrorCode::RolledBack => "rolled_back",
+            ErrorCode::Database => "database",
+            ErrorCode::EpisodeIdReused => "episode_id_reused",
+            ErrorCode::BackgroundUnreadable => "background_unreadable",
+            ErrorCode::BackgroundOtherScope => "background_other_scope",
+            ErrorCode::TooMuchBackground => "too_much_background",
+            ErrorCode::InvalidRequest => "invalid_request",
+            ErrorCode::RateLimited => "rate_limited",
+        }
+    }
+}
+
+/// The one error every surface reports: a Store error, a Pipeline refusal
+/// of a request, a request the API cannot read, or a rate limit. Each has a
+/// stable [`ErrorCode`].
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error(transparent)]
+    Store(#[from] Error),
+    /// The Episode ID exists with other content, Scope, Reference time or
+    /// Authority.
+    #[error("Episode {0} exists with different content, Scope, Reference time or Authority")]
+    EpisodeIdReused(EpisodeId),
+    #[error("background Episode {0} is not readable by the caller")]
+    BackgroundUnreadable(EpisodeId),
+    #[error("background Episode {0} is in another Scope than the new Episode")]
+    BackgroundOtherScope(EpisodeId),
+    #[error("{given} background Episodes given, and at most {limit} are allowed")]
+    TooMuchBackground { limit: usize, given: usize },
+    /// A request the API cannot read, such as a time that is not RFC 3339.
+    #[error("invalid request: {0}")]
+    InvalidRequest(String),
+    /// A rate limiter refused the call. The core has no limiter: the
+    /// server's middleware raises this (ADR-0017), and HTTP maps it to 429
+    /// with `Retry-After`. The code is reserved so that enabling a limit
+    /// changes no error.
+    #[error("rate limited: retry after {retry_after:?}")]
+    RateLimited { retry_after: std::time::Duration },
+}
+
+impl From<PipelineError> for ApiError {
+    fn from(e: PipelineError) -> ApiError {
+        match e {
+            PipelineError::Store(e) => ApiError::Store(e),
+            PipelineError::EpisodeMismatch(id) => ApiError::EpisodeIdReused(id),
+            PipelineError::BackgroundUnreadable(id) => ApiError::BackgroundUnreadable(id),
+            PipelineError::BackgroundOtherScope(id) => ApiError::BackgroundOtherScope(id),
+            PipelineError::TooMuchBackground { limit, given } => {
+                ApiError::TooMuchBackground { limit, given }
+            }
+        }
+    }
+}
+
+impl ApiError {
+    /// The stable code of this error. The matches have no wildcard, so a
+    /// new variant cannot ship without one.
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            ApiError::Store(e) => e.code(),
+            ApiError::EpisodeIdReused(_) => ErrorCode::EpisodeIdReused,
+            ApiError::BackgroundUnreadable(_) => ErrorCode::BackgroundUnreadable,
+            ApiError::BackgroundOtherScope(_) => ErrorCode::BackgroundOtherScope,
+            ApiError::TooMuchBackground { .. } => ErrorCode::TooMuchBackground,
+            ApiError::InvalidRequest(_) => ErrorCode::InvalidRequest,
+            ApiError::RateLimited { .. } => ErrorCode::RateLimited,
+        }
+    }
+}
+
+impl Error {
+    /// The stable code of this Store error.
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Error::SchemaVersion { .. } => ErrorCode::SchemaVersion,
+            Error::InvalidEmbeddingDimension(_) => ErrorCode::InvalidEmbeddingDimension,
+            Error::InvalidKind(_) => ErrorCode::InvalidKind,
+            Error::KindConflict(_) => ErrorCode::KindConflict,
+            Error::InvalidWrite(_) => ErrorCode::InvalidWrite,
+            Error::TenantRequired(_) => ErrorCode::TenantRequired,
+            Error::TenantMismatch(_) => ErrorCode::TenantMismatch,
+            Error::InvalidConnection(_) => ErrorCode::InvalidConnection,
+            Error::StageClaimLost(_) => ErrorCode::StageClaimLost,
+            Error::Forbidden(_) => ErrorCode::Forbidden,
+            Error::Conflict(_) => ErrorCode::Conflict,
+            Error::Unavailable { .. } => ErrorCode::Unavailable,
+            Error::RolledBack => ErrorCode::RolledBack,
+            Error::Database(_) => ErrorCode::Database,
+        }
+    }
+}
+
+fn parse_time(what: &str, text: &str) -> Result<Timestamp, ApiError> {
+    text.parse()
+        .map_err(|e| ApiError::InvalidRequest(format!("{what} is not an RFC 3339 time: {e}")))
+}
+
+fn episode_view(e: Episode, known_at: Option<Timestamp>) -> EpisodeView {
+    let retracted = e
+        .retracted
+        .filter(|r| known_at.is_none_or(|k| r.recorded_at <= k))
+        .map(|r| RetractedView {
+            recorded_at: r.recorded_at.to_string(),
+            recorded_by: r.recorded_by,
+        });
+    EpisodeView {
+        id: e.id.0,
+        tenant: e.tenant.0,
+        scope: e.scope.to_string(),
+        content: e.content,
+        reference_time: e.reference_time.to_string(),
+        authority: e.authority,
+        recorded_at: e.recorded_at.to_string(),
+        recorded_by: e.recorded_by,
+        retracted,
+    }
+}
+
+fn stage_state(report: &StageReport) -> StageState {
+    match report {
+        StageReport::Written(_) | StageReport::Sentences(_) | StageReport::Embeddings(_) => {
+            StageState::Written
+        }
+        StageReport::Unchanged => StageState::Unchanged,
+        StageReport::Failed(_) => StageState::Failed,
+        StageReport::Pending => StageState::Pending,
+    }
+}
+
+/// Stores an Episode and runs its stages, as `caller`.
+pub async fn add_episode(
+    pipeline: &Pipeline,
+    caller: &Caller<'_>,
+    request: &AddEpisodeRequest,
+) -> Result<AddEpisodeResponse, ApiError> {
+    let mut call = AddEpisode::new(
+        Scope::new(request.scope.clone()),
+        request.content.clone(),
+        parse_time("reference_time", &request.reference_time)?,
+    );
+    call.tenant = request.tenant.map(TenantId);
+    call.id = request.episode_id.map(EpisodeId);
+    call.authority = request.authority;
+    call.wait = request.wait;
+    call.background = request.background.iter().copied().map(EpisodeId).collect();
+    let result = pipeline.add_episode(caller, call).await?;
+    Ok(AddEpisodeResponse {
+        episode_id: result.episode.0,
+        complete: result.is_complete(),
+        stages: result
+            .stages
+            .iter()
+            .map(|s| StageView {
+                stage: s.stage.clone(),
+                status: stage_state(&s.report),
+            })
+            .collect(),
+    })
+}
+
+/// Reads as of what gnomon believed at `request.known_at`.
+pub async fn get_as_of(
+    caller: &Caller<'_>,
+    request: &GetAsOfRequest,
+) -> Result<GetAsOfResponse, ApiError> {
+    let tenant = request.tenant.map(TenantId);
+    let known_at = request
+        .known_at
+        .as_deref()
+        .map(|t| parse_time("known_at", t))
+        .transpose()?;
+    let AsOfTarget::Episode { id } = request.target;
+    let episode = caller
+        .read_episode(tenant, EpisodeId(id))
+        .await?
+        .filter(|e| known_at.is_none_or(|k| e.recorded_at <= k))
+        .map(|e| episode_view(e, known_at));
+    Ok(GetAsOfResponse { episode })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The codes are a public contract: this list is the literal, so a
+    /// rename fails here and not in a consumer.
+    #[test]
+    fn the_error_codes_are_the_stable_strings() {
+        let codes: Vec<&str> = ErrorCode::ALL.iter().map(|c| c.as_str()).collect();
+        assert_eq!(
+            codes,
+            [
+                "schema_version",
+                "invalid_embedding_dimension",
+                "invalid_kind",
+                "kind_conflict",
+                "invalid_write",
+                "tenant_required",
+                "tenant_mismatch",
+                "invalid_connection",
+                "stage_claim_lost",
+                "forbidden",
+                "conflict",
+                "unavailable",
+                "rolled_back",
+                "database",
+                "episode_id_reused",
+                "background_unreadable",
+                "background_other_scope",
+                "too_much_background",
+                "invalid_request",
+                "rate_limited",
+            ]
+        );
+    }
+
+    #[test]
+    fn serde_writes_the_same_string_as_as_str() {
+        for code in ErrorCode::ALL {
+            assert_eq!(
+                serde_json::to_value(code).unwrap(),
+                serde_json::Value::String(code.as_str().into())
+            );
+        }
+    }
+
+    #[test]
+    fn errors_have_their_codes() {
+        let limited = ApiError::RateLimited {
+            retry_after: std::time::Duration::from_secs(3),
+        };
+        assert_eq!(limited.code().as_str(), "rate_limited");
+        let reused: ApiError = PipelineError::EpisodeMismatch(EpisodeId(Uuid::nil())).into();
+        assert_eq!(reused.code().as_str(), "episode_id_reused");
+        let store: ApiError = Error::RolledBack.into();
+        assert_eq!(store.code().as_str(), "rolled_back");
+    }
+
+    #[test]
+    fn the_request_schema_is_a_json_schema_with_the_required_fields() {
+        let schema = serde_json::to_value(schemars::schema_for!(AddEpisodeRequest)).unwrap();
+        let required = schema["required"].as_array().unwrap();
+        for f in ["scope", "content", "reference_time"] {
+            assert!(required.iter().any(|r| r == f), "{f} is required");
+        }
+        assert_eq!(
+            schema["properties"]["reference_time"]["format"],
+            "date-time"
+        );
+    }
+
+    /// ADR-0017: one derive serves the OpenAPI document and the MCP tool
+    /// schemas, so `utoipa` stays out of the build, and schemars stays at the
+    /// major version rmcp uses (1).
+    #[test]
+    fn the_build_has_schemars_1_and_no_utoipa() {
+        let lock = include_str!("../../../Cargo.lock");
+        assert!(
+            !lock.contains("name = \"utoipa\""),
+            "utoipa is in Cargo.lock"
+        );
+        assert!(
+            lock.contains("name = \"schemars\"\nversion = \"1."),
+            "schemars 1 is not in Cargo.lock"
+        );
+        assert!(
+            schemars::schema_for!(AddEpisodeRequest)
+                .get("$schema")
+                .is_some_and(|s| s.as_str().is_some_and(|s| s.contains("2020-12"))),
+            "schemars 1 writes JSON Schema 2020-12"
+        );
+    }
+
+    #[test]
+    fn a_request_without_wait_waits() {
+        let r: AddEpisodeRequest = serde_json::from_value(serde_json::json!({
+            "scope": "s", "content": "c", "reference_time": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert!(r.wait);
+    }
+}

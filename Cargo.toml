@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gnomon"]
+members = ["crates/gnomon", "crates/gnomon-conformance"]
 
 [workspace.package]
 edition = "2024"
