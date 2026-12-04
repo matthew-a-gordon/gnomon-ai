@@ -113,22 +113,58 @@ export declare class GnomonError extends Error {
 export declare class Caller {
   /** Runs one operation by name with the request body its route takes. */
   call(operation: string, request?: Request): Promise<Json>
+
+  // The Pipeline calls: the entry point.
+
+  /**
+   * Stores an Episode and runs its stages. `wait` defaults to true: the
+   * Promise settles when every stage has run. With `wait: false` it settles
+   * once the Episode is stored, and runQueue runs the stages.
+   */
   addEpisode(request: AddEpisodeRequest): Promise<AddEpisodeResponse>
-  getAsOf(request: GetAsOfRequest): Promise<GetAsOfResponse>
-  context(request: Request): Promise<Json>
+  /**
+   * Repairs a Scope (`{ scope, valid_at? }`): fills the Sentences,
+   * embeddings, Node summaries and Communities that are missing or stale.
+   */
   maintain(request: Request): Promise<Json>
+  /**
+   * The rows the caller may read that answer `query`, within `max_tokens`,
+   * as of a valid time and a known time, rendered as `text` for a model.
+   */
+  context(request: Request): Promise<Json>
+  /**
+   * Runs queued stages until the queue is empty, `deadline_ms` passes or
+   * `max_stages` have run. Call it on a caller from Client.asWorker.
+   */
   runQueue(request?: Request): Promise<Json>
+  /** How many stages and Maintain runs are due in the worker's Scope. */
   countDue(request?: Request): Promise<Json>
+
+  // The Store calls, beside them.
+
+  /** Reads an Episode, a Node or an Edge as of a valid time and a known time. */
+  getAsOf(request: GetAsOfRequest): Promise<GetAsOfResponse>
+  /** The Edges from and to `node_id`, a page at a time (`cursor`). */
   traverse(request: Request): Promise<Json>
+  /** Searches by `text`, an `embedding`, or `seeds` and their neighbourhood. */
   search(request: Request): Promise<Json>
+  /** The Episodes a Node or Edge Version (`version_id`) cites, a page at a time. */
   citations(request: Request): Promise<Json>
+  /** The Episodes that mention `node_id`, a page at a time. */
   listNodeEpisodes(request: Request): Promise<Json>
+  /** Retracts `episode_id`: it stays in history and stops being believed. */
   retractEpisode(request: Request): Promise<Json>
+  /** Erases `episode_id` and what only it supported. Needs the Erasure grant. */
   eraseEpisode(request: Request): Promise<Json>
+  /** Erases `node_id`, its Versions and its Edges. Needs the Erasure grant. */
   eraseNode(request: Request): Promise<Json>
+  /** Erases `edge_id` and its Versions. Needs the Erasure grant. */
   eraseEdge(request: Request): Promise<Json>
+  /** Erases a whole `scope`. Needs the Erasure grant. */
   eraseScope(request: Request): Promise<Json>
+  /** Registers a Node or Edge Kind. Needs the Kind registration grant. */
   registerKind(request: Request): Promise<Json>
+  /** Reads a Kind by `name`. */
   readKind(request: Request): Promise<Json>
 }
 
@@ -153,6 +189,9 @@ export declare const OPERATIONS: Readonly<Record<string, string>>
 
 /** The core's stable error codes, from the native addon. */
 export declare function errorCodes(): string[]
+
+/** The core's operations, in the documented order, from the native addon. */
+export declare function operations(): string[]
 
 /** The release, which the npm packages, the wheel, the server and the Rust crate share. */
 export declare const version: string

@@ -3,15 +3,21 @@
 It reads the cases in `crates/gnomon-conformance/cases` and applies the rules
 documented in `crates/gnomon-conformance/src/lib.rs`: `${name}` bindings, `save`
 by JSON Pointer, and subset matching. Each step calls the binding's `Caller`
-in its sync or async form, and an `error` expectation is compared with the
+method named after the operation, in its sync or async form, with the step's
+input as keyword arguments. A queue operation (`run_queue`, `count_due`) runs
+as the worker of the case's Tenant and first Scope, and every other as a user
+with the case's Scopes. An `error` expectation is compared with the
 exception's `code`.
 
 Run as a script, it replays one case file on the database it is given:
 
-    python conformance.py <database-url> <case.json> async|sync
+    python conformance.py <database-url> <case.json> <config.json> async|sync
 
-The Rust test `crates/gnomon/tests/conformance_python.rs` calls it once for
-each case and each form, on a fresh database.
+The config is the model configuration as JSON. The Rust driver,
+`crates/gnomon/tests/conformance_python.rs`, serves the scripted model
+(`gnomon_conformance::endpoint`), passes its configuration, and calls this
+once for each case and each form, on a fresh database to which the case's
+`grants` were applied.
 """
 
 from __future__ import annotations
@@ -24,13 +30,8 @@ from pathlib import Path
 from typing import Any
 
 import gnomon
-from fake_model import FakeModel
 
-CASES = Path(__file__).resolve().parents[2] / "gnomon-conformance" / "cases"
-
-
-def load_cases() -> list[tuple[str, dict]]:
-    return [(p.name, json.loads(p.read_text())) for p in sorted(CASES.glob("*.json"))]
+QUEUE_OPERATIONS = {"run_queue", "count_due"}
 
 
 def substitute(value: Any, bound: dict[str, Any]) -> Any:
@@ -89,7 +90,7 @@ def call(caller: gnomon.Caller, operation: str, request: dict, use_async: bool) 
     The async form runs in its own event loop for each call, so the sync form
     never runs inside a loop, which it refuses.
     """
-    if operation not in ("add_episode", "get_as_of"):
+    if operation not in gnomon.OPERATIONS:
         raise AssertionError(f"the Python runner has no operation {operation}")
     if use_async:
         async def awaited() -> dict:
@@ -100,10 +101,13 @@ def call(caller: gnomon.Caller, operation: str, request: dict, use_async: bool) 
 
 
 def run_case(client: gnomon.Client, case: dict, tenant: str, use_async: bool) -> None:
-    caller = client.as_user(claims(tenant, case["caller"]["scopes"]))
+    scopes = case["caller"]["scopes"]
+    user = client.as_user(claims(tenant, scopes))
+    worker = client.as_worker(tenant, scopes[0])
     bound: dict[str, Any] = {"tenant": tenant}
     for i, step in enumerate(case["steps"], 1):
         where = f"{case['name']}: step {i} ({step['operation']})"
+        caller = worker if step["operation"] in QUEUE_OPERATIONS else user
         request = substitute(step["input"], bound)
         expect = step["expect"]
         try:
@@ -126,17 +130,18 @@ def run_case(client: gnomon.Client, case: dict, tenant: str, use_async: bool) ->
             bound[name] = pointer(body, ref)
 
 
-def replay(database_url: str, case: dict, use_async: bool) -> None:
-    """Replays one case in a fresh Tenant, with a model that extracts nothing."""
-    model = FakeModel()
-    try:
-        client = gnomon.Client(model.config(), database_url=database_url, tls="plaintext")
-        run_case(client, case, str(uuid.uuid4()), use_async)
-    finally:
-        model.close()
+def replay(database_url: str, case: dict, config: dict, use_async: bool) -> None:
+    """Replays one case in a fresh Tenant, with the models `config` names."""
+    client = gnomon.Client(config, database_url=database_url, tls="plaintext")
+    run_case(client, case, str(uuid.uuid4()), use_async)
 
 
 if __name__ == "__main__":
-    url, file, mode = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
-    replay(url, json.loads(file.read_text()), use_async=mode == "async")
+    url, file, config, mode = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+    replay(
+        url,
+        json.loads(file.read_text()),
+        json.loads(config.read_text()),
+        use_async=mode == "async",
+    )
     print(f"{file.name}: ok ({mode})")
