@@ -29,4 +29,11 @@ mod _gnomon {
     fn error_codes() -> Vec<&'static str> {
         super::errors::codes()
     }
+
+    /// Every operation, which is also the name of its `Caller` method, so
+    /// that a test can check that each has a method and a `_sync` twin.
+    #[pyfunction]
+    fn operations() -> Vec<&'static str> {
+        gnomon::api::OPERATIONS.to_vec()
+    }
 }

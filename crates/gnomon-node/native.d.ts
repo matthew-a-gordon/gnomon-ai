@@ -61,3 +61,9 @@ export interface ClientOptions {
  * the `GnomonError` codes in `index.js` against the core's list.
  */
 export declare function errorCodes(): Array<string>
+
+/**
+ * Every operation, in the documented order, so that a test can check the
+ * methods in `index.js` against the core's list.
+ */
+export declare function operations(): Array<string>

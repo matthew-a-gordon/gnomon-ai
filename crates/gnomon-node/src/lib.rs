@@ -37,6 +37,13 @@ pub fn error_codes() -> Vec<&'static str> {
     ErrorCode::ALL.iter().map(|c| c.as_str()).collect()
 }
 
+/// Every operation, in the documented order, so that a test can check the
+/// methods in `index.js` against the core's list.
+#[napi]
+pub fn operations() -> Vec<&'static str> {
+    api::OPERATIONS.to_vec()
+}
+
 /// An error a JS caller gets as a `GnomonError`: `index.js` rethrows a
 /// native error whose `code` is a stable code as one.
 fn gnomon_error(error: &ApiError) -> Error<String> {
@@ -213,42 +220,9 @@ async fn execute(
         Who::User(claims) => inner.store.as_user(claims.clone()),
         Who::Worker { tenant, scope } => inner.store.as_worker(*tenant, scope.clone(), None),
     };
-    let c = &caller;
-    let p = &inner.pipeline;
-    // A body the request type refuses is `invalid_request`, as the server
-    // answers it.
-    macro_rules! run {
-        ($f:path, $($before:expr),*) => {{
-            let request = serde_json::from_value(request)
-                .map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
-            serde_json::to_value($f($($before,)* &request).await?)
-        }};
-    }
-    let body = match operation {
-        api::ADD_EPISODE => run!(api::add_episode, p, c),
-        api::GET_AS_OF => run!(api::get_as_of, c),
-        api::CONTEXT => run!(api::context, p, c),
-        api::MAINTAIN => run!(api::maintain, p, c),
-        api::RUN_QUEUE => run!(api::run_queue, p, c),
-        api::COUNT_DUE => run!(api::count_due, c),
-        api::TRAVERSE => run!(api::traverse, c),
-        api::SEARCH => run!(api::search, c),
-        api::CITATIONS => run!(api::citations, c),
-        api::LIST_NODE_EPISODES => run!(api::list_node_episodes, c),
-        api::RETRACT_EPISODE => run!(api::retract_episode, c),
-        api::ERASE_EPISODE => run!(api::erase_episode, c),
-        api::ERASE_NODE => run!(api::erase_node, c),
-        api::ERASE_EDGE => run!(api::erase_edge, c),
-        api::ERASE_SCOPE => run!(api::erase_scope, c),
-        api::REGISTER_KIND => run!(api::register_kind, c),
-        api::READ_KIND => run!(api::read_kind, c),
-        other => {
-            return Err(ApiError::InvalidRequest(format!(
-                "there is no operation {other}"
-            )));
-        }
-    };
-    Ok(body.expect("a response serializes"))
+    // A body the request type refuses, or an operation that does not
+    // exist, is `invalid_request`, as the server answers it.
+    api::call(&inner.pipeline, &caller, operation, request).await
 }
 
 #[napi]

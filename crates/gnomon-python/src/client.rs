@@ -1,13 +1,12 @@
 //! `Client`, which holds the Store and the Pipeline, and `Caller`, which runs
-//! calls as one user.
+//! calls as one user or as the worker of one Scope.
 
-use std::future::Future;
 use std::sync::Arc;
 
 use gnomon::api::{self, ApiError};
 use gnomon::config::{Config, process_env};
 use gnomon::pipeline::{Ontology, Pipeline};
-use gnomon::{Store, Tls};
+use gnomon::{Scope, Store, TenantId, Tls};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -152,84 +151,77 @@ impl Client {
         };
         Ok(Caller {
             inner: self.inner.clone(),
-            claims,
+            who: Who::User(claims),
+        })
+    }
+
+    /// A caller that runs the queue (`run_queue`, `count_due`) in one Tenant
+    /// and Scope, as `gnomon_worker`. A `tenant` of `None` is the default
+    /// Tenant of a single-tenant deployment.
+    #[pyo3(signature = (tenant, scope))]
+    fn as_worker(&self, tenant: Option<String>, scope: String) -> PyResult<Caller> {
+        let tenant = tenant
+            .map(|t| t.parse().map(TenantId))
+            .transpose()
+            .map_err(|e| PyValueError::new_err(format!("tenant is not a UUID: {e}")))?;
+        Ok(Caller {
+            inner: self.inner.clone(),
+            who: Who::Worker {
+                tenant,
+                scope: Scope::new(scope),
+            },
         })
     }
 }
 
-/// A [`Client`] acting as one user. Every call has an async form, which
-/// returns an awaitable, and a sync form with the suffix `_sync`.
+/// Who a [`Caller`] acts as.
+#[derive(Clone)]
+enum Who {
+    User(Map<String, Value>),
+    Worker {
+        tenant: Option<TenantId>,
+        scope: Scope,
+    },
+}
+
+/// A [`Client`] acting as one user, or as the worker of one Scope. Every
+/// call has an async form, which returns an awaitable, and a sync form with
+/// the suffix `_sync`. Both take the fields of the operation's request as
+/// keyword arguments, the required ones also by position, and return the
+/// response as a dict.
 #[pyclass(frozen, module = "gnomon")]
 pub struct Caller {
     inner: Arc<Inner>,
-    claims: Map<String, Value>,
+    who: Who,
 }
 
 /// Runs one operation on the Store and the Pipeline.
 async fn execute(
     inner: Arc<Inner>,
-    claims: Map<String, Value>,
+    who: Who,
     operation: &'static str,
     request: Value,
 ) -> Result<Value, ApiError> {
-    fn read<T: for<'de> serde::Deserialize<'de>>(request: Value) -> Result<T, ApiError> {
-        serde_json::from_value(request).map_err(|e| ApiError::InvalidRequest(e.to_string()))
-    }
-    let caller = inner.store.as_user(claims);
-    let body = match operation {
-        api::ADD_EPISODE => {
-            let response = api::add_episode(&inner.pipeline, &caller, &read(request)?).await?;
-            serde_json::to_value(response)
-        }
-        api::GET_AS_OF => serde_json::to_value(api::get_as_of(&caller, &read(request)?).await?),
-        other => unreachable!("the binding has no operation {other}"),
+    let caller = match who {
+        Who::User(claims) => inner.store.as_user(claims),
+        Who::Worker { tenant, scope } => inner.store.as_worker(tenant, scope, None),
     };
-    Ok(body.expect("a response serializes"))
+    api::call(&inner.pipeline, &caller, operation, request).await
 }
 
-/// The request body of `add_episode`: the arguments the call was given.
-#[allow(clippy::too_many_arguments)]
-fn add_episode_request(
-    scope: String,
-    content: String,
-    reference_time: String,
-    tenant: Option<String>,
-    authority: Option<i32>,
-    episode_id: Option<String>,
-    wait: bool,
-    background: Option<Vec<String>>,
-) -> Value {
-    let mut request = json!({
-        "scope": scope, "content": content, "reference_time": reference_time, "wait": wait,
-    });
-    let fields = request.as_object_mut().expect("an object");
-    for (name, value) in [
-        ("tenant", tenant.map(Value::from)),
-        ("authority", authority.map(Value::from)),
-        ("episode_id", episode_id.map(Value::from)),
-        ("background", background.map(Value::from)),
-    ] {
-        if let Some(value) = value {
-            fields.insert(name.to_owned(), value);
+/// A request body from the arguments a method was given. An argument left
+/// out, or given as `None`, is left out of the body, so the request type's
+/// default applies.
+fn request(fields: &[(&str, Option<&Bound<'_, PyAny>>)]) -> PyResult<Value> {
+    let mut body = Map::new();
+    for (name, value) in fields {
+        if let Some(value) = value
+            && !value.is_none()
+        {
+            body.insert((*name).to_owned(), to_json(value)?);
         }
     }
-    request
-}
-
-/// The request body of `get_as_of`.
-fn get_as_of_request(
-    target: &Bound<'_, PyAny>,
-    tenant: Option<String>,
-    known_at: Option<String>,
-) -> PyResult<Value> {
-    let mut request = json!({ "target": to_json(target)? });
-    let fields = request.as_object_mut().expect("an object");
-    for (name, value) in [("tenant", tenant), ("known_at", known_at)] {
-        if let Some(value) = value {
-            fields.insert(name.to_owned(), Value::from(value));
-        }
-    }
-    Ok(request)
+    Ok(Value::Object(body))
 }
 
 /// The awaitable of one operation. Dropping it, as cancelling the awaiting
@@ -240,23 +232,21 @@ fn start<'py>(
     operation: &'static str,
     request: Value,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let call = execute(
-        caller.inner.clone(),
-        caller.claims.clone(),
-        operation,
-        request,
-    );
+    let call = execute(caller.inner.clone(), caller.who.clone(), operation, request);
     future_into_py(py, async move {
         call.await.map(Json).map_err(|e| to_py_err(&e))
     })
 }
 
-/// Runs `call` to its end on the binding's runtime, with the GIL released, for
-/// a plain script. It refuses to run in a thread that has a running event
-/// loop, because it would block the loop: use the async form there.
-fn block_on(
+/// Runs one operation to its end on the binding's runtime, with the GIL
+/// released, for a plain script. It refuses to run in a thread that has a
+/// running event loop, because it would block the loop: use the async form
+/// there.
+fn finish(
     py: Python<'_>,
-    call: impl Future<Output = Result<Value, ApiError>> + Send,
+    caller: &Caller,
+    operation: &'static str,
+    request: Value,
 ) -> PyResult<Json> {
     if py
         .import("asyncio")?
@@ -267,112 +257,162 @@ fn block_on(
             "a sync call would block the running event loop: await the async form instead",
         ));
     }
+    let call = execute(caller.inner.clone(), caller.who.clone(), operation, request);
     let runtime = get_runtime();
     py.detach(|| runtime.block_on(call))
         .map(Json)
         .map_err(|e| to_py_err(&e))
 }
 
-#[pymethods]
-impl Caller {
-    /// Stores an Episode and runs its stages. Returns the `add_episode`
-    /// response as a dict. `wait` defaults to true.
-    #[pyo3(signature = (scope, content, reference_time, *, tenant = None, authority = None, episode_id = None, wait = true, background = None))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_episode<'py>(
-        &self,
-        py: Python<'py>,
-        scope: String,
-        content: String,
-        reference_time: String,
-        tenant: Option<String>,
-        authority: Option<i32>,
-        episode_id: Option<String>,
-        wait: bool,
-        background: Option<Vec<String>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let request = add_episode_request(
-            scope,
-            content,
-            reference_time,
-            tenant,
-            authority,
-            episode_id,
-            wait,
-            background,
-        );
-        start(py, self, api::ADD_EPISODE, request)
-    }
+/// The methods of [`Caller`]: for each operation, an async method and its
+/// `_sync` twin. `required` arguments may be given by position; `optional`
+/// ones are keyword-only and default to `None`. Each argument is the request
+/// field of the same name, so a value the request type refuses fails with
+/// `InvalidRequestError`, as the server answers it.
+macro_rules! operations {
+    ($(
+        $(#[doc = $doc:expr])*
+        $method:ident, $sync:ident = $operation:path;
+        required($($required:ident),*);
+        optional($($optional:ident),*);
+    )*) => {
+        #[pymethods]
+        impl Caller {
+            $(
+                $(#[doc = $doc])*
+                #[pyo3(signature = ($($required,)* *, $($optional = None),*))]
+                #[allow(clippy::too_many_arguments)]
+                fn $method<'py>(
+                    &self,
+                    py: Python<'py>,
+                    $($required: &Bound<'py, PyAny>,)*
+                    $($optional: Option<&Bound<'py, PyAny>>,)*
+                ) -> PyResult<Bound<'py, PyAny>> {
+                    let body = request(&[
+                        $((stringify!($required), Some($required)),)*
+                        $((stringify!($optional), $optional),)*
+                    ])?;
+                    start(py, self, $operation, body)
+                }
 
-    /// [`add_episode`](Self::add_episode) for a plain script.
-    #[pyo3(signature = (scope, content, reference_time, *, tenant = None, authority = None, episode_id = None, wait = true, background = None))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_episode_sync(
-        &self,
-        py: Python<'_>,
-        scope: String,
-        content: String,
-        reference_time: String,
-        tenant: Option<String>,
-        authority: Option<i32>,
-        episode_id: Option<String>,
-        wait: bool,
-        background: Option<Vec<String>>,
-    ) -> PyResult<Json> {
-        let request = add_episode_request(
-            scope,
-            content,
-            reference_time,
-            tenant,
-            authority,
-            episode_id,
-            wait,
-            background,
-        );
-        let call = execute(
-            self.inner.clone(),
-            self.claims.clone(),
-            api::ADD_EPISODE,
-            request,
-        );
-        block_on(py, call)
-    }
+                #[doc = concat!("The sync form of `", stringify!($method), "`, for a plain script.")]
+                #[pyo3(signature = ($($required,)* *, $($optional = None),*))]
+                #[allow(clippy::too_many_arguments)]
+                fn $sync<'py>(
+                    &self,
+                    py: Python<'py>,
+                    $($required: &Bound<'py, PyAny>,)*
+                    $($optional: Option<&Bound<'py, PyAny>>,)*
+                ) -> PyResult<Json> {
+                    let body = request(&[
+                        $((stringify!($required), Some($required)),)*
+                        $((stringify!($optional), $optional),)*
+                    ])?;
+                    finish(py, self, $operation, body)
+                }
+            )*
+        }
+    };
+}
 
-    /// Reads as of what gnomon believed at `known_at`. `target` is
-    /// `{"type": "episode", "id": ...}`. Returns the `get_as_of` response as
-    /// a dict.
-    #[pyo3(signature = (target, *, tenant = None, known_at = None))]
-    fn get_as_of<'py>(
-        &self,
-        py: Python<'py>,
-        target: &Bound<'py, PyAny>,
-        tenant: Option<String>,
-        known_at: Option<String>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        start(
-            py,
-            self,
-            api::GET_AS_OF,
-            get_as_of_request(target, tenant, known_at)?,
-        )
-    }
+// The Pipeline calls come first: they are the entry point (ADR-0016). The
+// Store calls follow.
+operations! {
+    /// Stores an Episode and runs its stages. `wait` defaults to true: the
+    /// call returns when every stage has run. With `wait=False` it returns
+    /// once the Episode is stored and `run_queue` runs the stages.
+    add_episode, add_episode_sync = api::ADD_EPISODE;
+    required(scope, content, reference_time);
+    optional(tenant, authority, episode_id, wait, background);
 
-    /// [`get_as_of`](Self::get_as_of) for a plain script.
-    #[pyo3(signature = (target, *, tenant = None, known_at = None))]
-    fn get_as_of_sync(
-        &self,
-        py: Python<'_>,
-        target: &Bound<'_, PyAny>,
-        tenant: Option<String>,
-        known_at: Option<String>,
-    ) -> PyResult<Json> {
-        let request = get_as_of_request(target, tenant, known_at)?;
-        let call = execute(
-            self.inner.clone(),
-            self.claims.clone(),
-            api::GET_AS_OF,
-            request,
-        );
-        block_on(py, call)
-    }
+    /// Repairs a Scope: fills the Sentences, embeddings, Node summaries and
+    /// Communities that are missing or stale, as of `valid_at` (default now).
+    maintain, maintain_sync = api::MAINTAIN;
+    required(scope);
+    optional(tenant, valid_at);
+
+    /// The rows the caller may read that answer `query`, within a token
+    /// budget, as of a valid time and a known time, with the rows rendered as
+    /// `text` for a model's context.
+    context, context_sync = api::CONTEXT;
+    required(query);
+    optional(tenant, valid_at, known_at, limit, max_tokens, center_nodes, include_citations, format);
+
+    /// Runs queued stages until the queue is empty, `deadline_ms` passes or
+    /// `max_stages` have run. Call it on a caller from `Client.as_worker`.
+    run_queue, run_queue_sync = api::RUN_QUEUE;
+    required();
+    optional(tenant, deadline_ms, max_stages);
+
+    /// How many stages and Maintain runs are due in the worker's Scope.
+    count_due, count_due_sync = api::COUNT_DUE;
+    required();
+    optional(tenant);
+
+    /// Reads an Episode, a Node or an Edge as of a valid time and a known
+    /// time. `target` is `{"type": "episode" | "node" | "edge", "id": ...}`.
+    get_as_of, get_as_of_sync = api::GET_AS_OF;
+    required(target);
+    optional(tenant, valid_at, known_at);
+
+    /// The Edges from and to a Node, a page at a time: pass the
+    /// `next_cursor` of one page as the `cursor` of the next.
+    traverse, traverse_sync = api::TRAVERSE;
+    required(node_id);
+    optional(tenant, direction, kinds, valid_at, known_at, limit, cursor);
+
+    /// Searches the graph by `text`, an `embedding`, or `seeds` and their
+    /// neighbourhood, with the signals weighted by `weights`.
+    search, search_sync = api::SEARCH;
+    required();
+    optional(tenant, text, embedding, valid_at, known_at, seeds, depth, weights, limit);
+
+    /// The Episodes a Node or Edge Version cites, a page at a time.
+    citations, citations_sync = api::CITATIONS;
+    required(version_id);
+    optional(tenant, limit, cursor);
+
+    /// The Episodes that mention a Node, a page at a time.
+    list_node_episodes, list_node_episodes_sync = api::LIST_NODE_EPISODES;
+    required(node_id);
+    optional(tenant, limit, cursor);
+
+    /// Retracts an Episode: it stays in history, and what only it supported
+    /// stops being believed from now on.
+    retract_episode, retract_episode_sync = api::RETRACT_EPISODE;
+    required(episode_id);
+    optional(tenant);
+
+    /// Erases an Episode and everything only it supported. Fails with
+    /// `ForbiddenError` unless the deployment granted Erasure.
+    erase_episode, erase_episode_sync = api::ERASE_EPISODE;
+    required(episode_id);
+    optional(tenant);
+
+    /// Erases a Node, its Versions and its Edges. Needs the Erasure grant.
+    erase_node, erase_node_sync = api::ERASE_NODE;
+    required(node_id);
+    optional(tenant);
+
+    /// Erases an Edge and its Versions. Needs the Erasure grant.
+    erase_edge, erase_edge_sync = api::ERASE_EDGE;
+    required(edge_id);
+    optional(tenant);
+
+    /// Erases a whole Scope. Needs the Erasure grant.
+    erase_scope, erase_scope_sync = api::ERASE_SCOPE;
+    required(scope);
+    optional(tenant);
+
+    /// Registers a Node or Edge Kind. `of` is `{"type": "node"}`, or
+    /// `{"type": "edge", "source": [...], "target": [...]}`. Fails with
+    /// `ForbiddenError` unless the deployment granted Kind registration.
+    register_kind, register_kind_sync = api::REGISTER_KIND;
+    required(name, of);
+    optional(tenant, parent, properties, search);
+
+    /// Reads a Kind by name.
+    read_kind, read_kind_sync = api::READ_KIND;
+    required(name);
+    optional(tenant);
 }

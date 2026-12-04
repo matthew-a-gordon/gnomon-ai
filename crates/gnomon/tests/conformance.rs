@@ -136,37 +136,13 @@ impl Surface for Rust {
                 Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
                 _ => self.store.as_user(verified.into_claims()),
             };
+            assert!(
+                api::OPERATIONS.contains(&operation.as_str()),
+                "the Rust runner has no operation {operation}"
+            );
             // A body the request type refuses is `invalid_request`, as the
             // server answers it.
-            macro_rules! run {
-                ($f:path, $($before:expr),*) => {
-                    match serde_json::from_value(input) {
-                        Ok(request) => outcome($f($($before,)* &request).await),
-                        Err(e) => outcome::<Value>(Err(ApiError::InvalidRequest(e.to_string()))),
-                    }
-                };
-            }
-            let c = &claims;
-            match operation.as_str() {
-                api::ADD_EPISODE => run!(api::add_episode, &self.pipeline, c),
-                api::GET_AS_OF => run!(api::get_as_of, c),
-                api::CONTEXT => run!(api::context, &self.pipeline, c),
-                api::MAINTAIN => run!(api::maintain, &self.pipeline, c),
-                api::RUN_QUEUE => run!(api::run_queue, &self.pipeline, c),
-                api::COUNT_DUE => run!(api::count_due, c),
-                api::TRAVERSE => run!(api::traverse, c),
-                api::SEARCH => run!(api::search, c),
-                api::CITATIONS => run!(api::citations, c),
-                api::LIST_NODE_EPISODES => run!(api::list_node_episodes, c),
-                api::RETRACT_EPISODE => run!(api::retract_episode, c),
-                api::ERASE_EPISODE => run!(api::erase_episode, c),
-                api::ERASE_NODE => run!(api::erase_node, c),
-                api::ERASE_EDGE => run!(api::erase_edge, c),
-                api::ERASE_SCOPE => run!(api::erase_scope, c),
-                api::REGISTER_KIND => run!(api::register_kind, c),
-                api::READ_KIND => run!(api::read_kind, c),
-                other => panic!("the Rust runner has no operation {other}"),
-            }
+            outcome(api::call(&self.pipeline, &claims, &operation, input).await)
         }
     }
 }

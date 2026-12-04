@@ -606,6 +606,76 @@ pub async fn context(
     })
 }
 
+/// Every operation, in the order the bindings document them: the Pipeline
+/// calls first, then the Store calls beside them (ADR-0016).
+pub const OPERATIONS: [&str; 17] = [
+    ADD_EPISODE,
+    MAINTAIN,
+    CONTEXT,
+    RUN_QUEUE,
+    COUNT_DUE,
+    GET_AS_OF,
+    TRAVERSE,
+    SEARCH,
+    CITATIONS,
+    LIST_NODE_EPISODES,
+    RETRACT_EPISODE,
+    ERASE_EPISODE,
+    ERASE_NODE,
+    ERASE_EDGE,
+    ERASE_SCOPE,
+    REGISTER_KIND,
+    READ_KIND,
+];
+
+/// Runs the operation named `operation` as `caller`, with `request` as the
+/// JSON body its route takes, and returns the JSON body the route returns.
+///
+/// A surface that carries requests as JSON, such as a binding, calls this
+/// in place of matching on the name itself. A body the request type refuses,
+/// and a name that is not one of [`OPERATIONS`], are
+/// [`ApiError::InvalidRequest`], as the server answers them.
+pub async fn call(
+    pipeline: &Pipeline,
+    caller: &Caller<'_>,
+    operation: &str,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    macro_rules! run {
+        ($f:path, $($before:expr),*) => {{
+            let request = serde_json::from_value(request)
+                .map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
+            serde_json::to_value($f($($before,)* &request).await?)
+        }};
+    }
+    let (p, c) = (pipeline, caller);
+    let body = match operation {
+        ADD_EPISODE => run!(add_episode, p, c),
+        MAINTAIN => run!(maintain, p, c),
+        CONTEXT => run!(context, p, c),
+        RUN_QUEUE => run!(run_queue, p, c),
+        COUNT_DUE => run!(count_due, c),
+        GET_AS_OF => run!(get_as_of, c),
+        TRAVERSE => run!(traverse, c),
+        SEARCH => run!(search, c),
+        CITATIONS => run!(citations, c),
+        LIST_NODE_EPISODES => run!(list_node_episodes, c),
+        RETRACT_EPISODE => run!(retract_episode, c),
+        ERASE_EPISODE => run!(erase_episode, c),
+        ERASE_NODE => run!(erase_node, c),
+        ERASE_EDGE => run!(erase_edge, c),
+        ERASE_SCOPE => run!(erase_scope, c),
+        REGISTER_KIND => run!(register_kind, c),
+        READ_KIND => run!(read_kind, c),
+        other => {
+            return Err(ApiError::InvalidRequest(format!(
+                "there is no operation {other}"
+            )));
+        }
+    };
+    Ok(body.expect("a response serializes"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,6 +691,45 @@ mod tests {
             serde_json::from_value(serde_json::json!({"query": "q", "format": "json_compact"}))
                 .unwrap();
         assert_eq!(format.format.map(Format::from), Some(Format::JsonCompact));
+    }
+
+    /// A Pipeline whose models are never reached, on a Store that points at
+    /// nothing, for calls refused before they read anything.
+    async fn unreachable() -> (crate::Store, Pipeline) {
+        use crate::model::{ModelClient, ModelFuture, ModelRequest, Models};
+        struct Never;
+        impl ModelClient for Never {
+            fn complete<'a>(&'a self, _: &'a ModelRequest) -> ModelFuture<'a> {
+                unreachable!("no model call")
+            }
+        }
+        let never: std::sync::Arc<dyn ModelClient> = std::sync::Arc::new(Never);
+        let models = Models::new(never.clone(), never);
+        let options = crate::ConnectOptions::default().tls(crate::Tls::plaintext());
+        let store = crate::Store::connect("postgres://nobody@127.0.0.1:1/none", &options)
+            .await
+            .unwrap();
+        (
+            store,
+            Pipeline::new(models, crate::pipeline::Ontology::default()),
+        )
+    }
+
+    #[tokio::test]
+    async fn call_refuses_an_unknown_operation_and_an_unreadable_body() {
+        let (store, pipeline) = unreachable().await;
+        let caller = store.as_user(serde_json::Map::new());
+        let unknown = call(&pipeline, &caller, "drop_tables", serde_json::json!({})).await;
+        assert_eq!(unknown.unwrap_err().code(), ErrorCode::InvalidRequest);
+        for operation in OPERATIONS {
+            let body = serde_json::json!({ "no_such_field": 1 });
+            let refused = call(&pipeline, &caller, operation, body).await;
+            assert_eq!(
+                refused.unwrap_err().code(),
+                ErrorCode::InvalidRequest,
+                "{operation}"
+            );
+        }
     }
 
     /// The codes are a public contract: this list is the literal, so a
