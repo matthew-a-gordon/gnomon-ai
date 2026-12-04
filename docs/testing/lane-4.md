@@ -12,7 +12,9 @@ For each pooler in `LANE4_POOLERS` (default `pgbouncer supavisor`) it:
 
 1. starts the pooler. PgBouncer 1.26.1, pinned by digest, runs in front of a plain
    `pgvector/pgvector:pg17` container, both named with `GNOMON_TEST_CONTAINER_PREFIX` (default
-   `gnomon-t5`), on ports Docker picks. Supavisor runs in the Supabase CLI stack whose project id is
+   `gnomon-t5`), on ports Docker picks. That server allows 400 connections instead of 100, since
+   PgBouncer opens up to 20 server connections for each test database and nextest runs one test per
+   CPU. Supavisor runs in the Supabase CLI stack whose project id is
    `gnomon-t5`, with only the database and the pooler, on ports 56050 to 56059. The script checks
    that the block is free first;
 2. prints the pooler's settings, so the log shows they are the defaults: PgBouncer's `show config`,

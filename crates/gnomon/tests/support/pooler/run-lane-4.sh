@@ -88,9 +88,15 @@ wait_for() {
 start_pgbouncer() {
   stop_pgbouncer
   docker network create "$name-net" >/dev/null
+  # The server, not the pooler, gets more connections than its default of
+  # 100. PgBouncer opens up to default_pool_size (20) server connections for
+  # each test database, nextest runs one test per CPU, and the harness
+  # connects straight to the server for setup, so 100 runs out on a large
+  # machine. PgBouncer's own settings stay at their defaults.
   docker run -d --name "$name-postgres" --network "$name-net" \
     -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data \
-    -e POSTGRES_PASSWORD="$password" pgvector/pgvector:pg17 >/dev/null
+    -e POSTGRES_PASSWORD="$password" pgvector/pgvector:pg17 \
+    -c max_connections=400 >/dev/null
   wait_for "$name-net" "host=$name-postgres user=postgres dbname=postgres"
   # POOL_MODE is the one pooling setting the lane chooses. DB_* and
   # AUTH_TYPE only connect PgBouncer to the server: the image writes
@@ -111,6 +117,7 @@ start_pgbouncer() {
   psql_on "$name-net" "host=$name-pgbouncer user=postgres dbname=pgbouncer" -tA -F ' | ' -c 'show config' |
     grep -E '^(pool_mode|default_pool_size|min_pool_size|reserve_pool_size|max_client_conn|max_db_connections|max_user_connections|max_prepared_statements|server_reset_query|server_reset_query_always|server_check_query|server_idle_timeout|auth_type|auth_query|ignore_startup_parameters|track_extra_parameters) \| '
   psql_on "$name-net" "host=$name-postgres user=postgres dbname=postgres" -tAc 'select version()'
+  psql_on "$name-net" "host=$name-postgres user=postgres dbname=postgres" -tAc 'show max_connections'
 
   export GNOMON_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$(host_port "$name-pgbouncer")/postgres"
   export GNOMON_TEST_DIRECT_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$(host_port "$name-postgres")/postgres"
