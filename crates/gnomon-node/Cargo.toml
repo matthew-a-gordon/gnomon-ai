@@ -1,0 +1,30 @@
+[package]
+name = "gnomon-node"
+version = "0.0.0"
+description = "The Node binding of gnomon: a napi-rs addon, shipped as prebuilt npm packages."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# The addon is `gnomon.<platform>.node`; index.js wraps it.
+crate-type = ["cdylib"]
+# A cdylib addon cannot link a test harness: Node supplies the Node-API
+# symbols when it loads the addon.
+test = false
+doctest = false
+
+[dependencies]
+gnomon = { path = "../gnomon" }
+# napi4 is the Node-API level: it has the thread-safe functions the async
+# runtime needs, and every supported Node has it (ADR-0016).
+napi = { version = "3.16.3", default-features = false, features = ["napi4", "tokio_rt", "serde-json"] }
+napi-derive = "3.7.2"
+serde = "1"
+serde_json = "1"
+uuid = "1"
+
+[build-dependencies]
+napi-build = "2.7.0"

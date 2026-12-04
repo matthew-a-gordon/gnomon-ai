@@ -13,7 +13,8 @@
 //! Community Summary is [`SUMMARY`], which names no Node either. Every other
 //! step gets the empty answer: no property value and no Resolution
 //! judgement. A contradiction check labels every pair `unrelated`. A runner
-//! in another language answers its fake chat endpoint with the same rules.
+//! in another language reaches the same rules through
+//! [`crate::endpoint::ScriptedEndpoint`].
 
 use serde_json::{Value, json};
 

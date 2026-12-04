@@ -60,7 +60,9 @@
 //! [`script`]: a name in square brackets in an Episode is a Node, and the
 //! first Node mentioned gets an Edge to each of the others. So a case can
 //! assert on the graph an Episode writes, and every surface writes the same
-//! one.
+//! one. A surface that reaches its model over HTTP, such as a binding, is
+//! given [`endpoint::ScriptedEndpoint`], a fake chat endpoint that answers
+//! with the same rules.
 //!
 //! A new optional field on a case or a step is not a change of format: a
 //! runner that does not know it fails the case it appears in, and the files
@@ -126,6 +128,7 @@
 //! database in reach, can send a request that is then refused for its own
 //! reason, and expect `invalid_request`.
 
+pub mod endpoint;
 pub mod script;
 
 use std::future::Future;
