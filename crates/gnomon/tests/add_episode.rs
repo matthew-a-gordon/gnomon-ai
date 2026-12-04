@@ -793,3 +793,45 @@ impl V7 for uuid::Uuid {
         uuid::Uuid::from_bytes(bytes)
     }
 }
+
+#[tokio::test]
+async fn a_background_episode_that_moved_to_another_scope_after_the_check_fails_the_stage_unread() {
+    let w = world().await;
+    let background = w.episode(at(2024, 1, 1), None).await;
+    // The check of the call passes. Then, as the graph stage is claimed, the
+    // Episode is found in another Scope: a database trigger moves it, as a
+    // write that raced the call could.
+    w.db.admin()
+        .await
+        .batch_execute(&format!(
+            "create function public.move_background() returns trigger
+               language plpgsql security definer as $$
+               begin
+                 update gnomon.episode set scope = 'billing' where id = '{}';
+                 return new;
+               end $$;
+             create trigger move_background before update on gnomon.stage_record
+               for each row when (new.status = 'running' and new.stage = 'graph')
+               execute function public.move_background();",
+            background.0
+        ))
+        .await
+        .unwrap();
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    let caller = w.seeing(&[SCOPE, "billing"]);
+    let mut r = request(&w);
+    r.background = vec![background];
+
+    let result = pipeline.add_episode(&caller, r).await.unwrap();
+
+    // The text was not read into a prompt, and nothing was written.
+    let StageReport::Failed(error) = graph(&result) else {
+        panic!("{result:?}")
+    };
+    assert_eq!(error.code, "store.invalid_write");
+    assert!(model.requests().is_empty());
+    assert_eq!(count(&w, "node").await, 0);
+    let records = w.stage_records_of(SCOPE, result.episode).await;
+    assert_eq!(records[0].status, StageStatus::Failed);
+}
