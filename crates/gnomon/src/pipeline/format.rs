@@ -482,6 +482,7 @@ fn toon_quote(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push(' '),
             c => out.push(c),
         }
     }
@@ -540,18 +541,34 @@ fn toon_table(t: &Table) -> String {
 
 // Markdown
 
+/// Text safe inside a table cell, a header or a heading: the backslash
+/// first, so one before a `|` cannot undo its escape, then the pipe. A line
+/// break or other control character becomes a space.
+fn markdown_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\|"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn markdown_cell(v: &Value) -> String {
-    let s = match v {
+    match v {
         Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    };
-    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+        Value::String(s) => markdown_escape(s),
+        other => markdown_escape(&other.to_string()),
+    }
 }
 
 fn markdown_table(t: &Table) -> String {
-    let mut out = format!("### {}\n\n", t.name.replace(['\r', '\n'], " "));
-    out.push_str(&format!("| {} |\n", t.columns.join(" | ")));
+    let mut out = format!("### {}\n\n", markdown_escape(&t.name));
+    let header: Vec<String> = t.columns.iter().map(|c| markdown_escape(c)).collect();
+    out.push_str(&format!("| {} |\n", header.join(" | ")));
     out.push_str(&format!("|{}\n", "---|".repeat(t.columns.len())));
     let lines: Vec<String> = t
         .rows

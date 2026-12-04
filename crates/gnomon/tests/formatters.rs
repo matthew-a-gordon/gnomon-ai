@@ -234,3 +234,90 @@ fn a_property_named_like_a_fixed_column_gets_a_prefix() {
         "thing[1]{node,property.node,valid_from,valid_from_precision,valid_to,valid_to_precision,uncertain,same_as}:\n  n1,x,null,unknown,null,unknown,false,Other"
     );
 }
+
+const NASTY: [&str; 4] = ["a|b", "a\\|b", "line\nbreak\r\nx", "x\\"];
+const DELIMITED: &str = "k,\"q\":[{x}]\n\t\u{1}";
+
+fn nasty_rows(key: &str, kind: &str, value: &str) -> Vec<ContextRow> {
+    let row = |v: &str| {
+        ContextRow::Node(NodeRow {
+            node: "n1".into(),
+            kind: kind.into(),
+            name: None,
+            properties: props(json!({ key: v, "after": "z" })),
+            valid_from: bound(None, BoundPrecision::Unknown),
+            valid_to: bound(None, BoundPrecision::Unknown),
+            uncertain: false,
+            same_as: vec![],
+            citations: cite("ep|1\n", "p\\"),
+        })
+    };
+    vec![row(value), row("second")]
+}
+
+/// Splits a Markdown table line into cells, reading `\\` and `\|` as escapes.
+fn md_cells(line: &str) -> Vec<String> {
+    let mut cells = vec![String::new()];
+    let mut chars = line.trim().strip_prefix('|').unwrap().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let next = chars.next().unwrap();
+                cells.last_mut().unwrap().push(next);
+            }
+            '|' => cells.push(String::new()),
+            c => cells.last_mut().unwrap().push(c),
+        }
+    }
+    // The text after the closing pipe.
+    assert_eq!(cells.pop().unwrap().trim(), "");
+    cells.into_iter().map(|c| c.trim().to_owned()).collect()
+}
+
+#[test]
+fn markdown_keeps_its_table_when_a_value_key_or_kind_holds_pipes_backslashes_and_newlines() {
+    for nasty in NASTY.iter().copied().chain([DELIMITED]) {
+        let rows = nasty_rows(nasty, nasty, nasty);
+        let out = Format::Markdown.formatter().format(&rows);
+        let lines: Vec<&str> = out.lines().collect();
+        // Heading, blank, header, rule, two rows.
+        assert_eq!(lines.len(), 6, "{nasty:?}: {out}");
+        assert!(lines[0].starts_with("### "));
+        let header = md_cells(lines[2]);
+        let first = md_cells(lines[4]);
+        let second = md_cells(lines[5]);
+        assert_eq!(header.len(), first.len(), "{nasty:?}: {out}");
+        assert_eq!(header.len(), second.len(), "{nasty:?}: {out}");
+        assert_eq!(lines[3].matches("---|").count(), header.len());
+        let flat = |s: &str| {
+            s.replace(['\r', '\n', '\t', '\u{1}'], " ")
+                .trim()
+                .to_owned()
+        };
+        assert!(header.contains(&flat(nasty)), "{nasty:?}: {header:?}");
+        assert!(first.contains(&flat(nasty)), "{nasty:?}: {first:?}");
+        assert_eq!(
+            second[header.iter().position(|h| h == "after").unwrap()],
+            "z"
+        );
+    }
+}
+
+#[test]
+fn toon_keeps_its_table_when_a_value_key_or_kind_holds_delimiters_quotes_and_newlines() {
+    for nasty in NASTY.iter().copied().chain([DELIMITED]) {
+        let rows = nasty_rows(nasty, nasty, nasty);
+        let out = Format::Toon.formatter().format(&rows);
+        let lines: Vec<&str> = out.lines().collect();
+        // Header and two rows: no raw line break or control character.
+        assert_eq!(lines.len(), 3, "{nasty:?}: {out}");
+        assert!(lines[0].starts_with('"'), "the table name is quoted: {out}");
+        assert!(lines[0].contains("[2]{"), "{out}");
+        assert!(lines[1].starts_with("  ") && lines[2].starts_with("  "));
+        assert!(
+            !out.contains(|c: char| c.is_control() && c != '\n'),
+            "{out:?}"
+        );
+        assert!(out.contains("after"), "{out}");
+    }
+}
