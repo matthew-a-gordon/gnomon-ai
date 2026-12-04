@@ -80,6 +80,8 @@ fn canned(request: &ModelRequest) -> ModelReply {
             { "name": "Acme Ltd", "kind": "company" },
             { "name": "Jo's account", "kind": "account" }
         ] })
+    } else if request.schema["properties"].get("nodes").is_some() {
+        json!({ "nodes": [] })
     } else {
         json!({ "edges": [{ "source": 1, "target": 0, "kind": "owns" }] })
     };
@@ -190,7 +192,7 @@ async fn a_new_episode_becomes_nodes_an_edge_and_a_result_that_lists_them() {
 
     // What the model was told.
     let requests = model.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     let mentions = &requests[0];
     assert!(
         mentions
@@ -251,7 +253,7 @@ async fn a_retry_with_the_same_id_repeats_no_committed_work() {
     let again = pipeline.add_episode(&w.caller(), r).await.unwrap();
 
     assert_eq!(graph(&again), &StageReport::Unchanged);
-    assert_eq!(model.requests().len(), 2, "no second model call");
+    assert_eq!(model.requests().len(), 3, "no second model call");
     assert_eq!(count(&w, "node").await, 2);
     assert_eq!(count(&w, "edge").await, 1);
 }
@@ -396,8 +398,8 @@ async fn two_concurrent_calls_with_one_id_run_the_stage_once() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!second.is_finished(), "the second call waits for the stage");
 
-    // Let the two steps of the one running stage answer.
-    for _ in 0..2 {
+    // Let the three steps of the one running stage answer.
+    for _ in 0..3 {
         while model.requests().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -408,7 +410,7 @@ async fn two_concurrent_calls_with_one_id_run_the_stage_once() {
     let second = second.await.unwrap().unwrap();
     assert!(matches!(graph(&first), StageReport::Written(_)));
     assert_eq!(graph(&second), &StageReport::Unchanged);
-    assert_eq!(model.requests().len(), 2);
+    assert_eq!(model.requests().len(), 3);
     assert_eq!(count(&w, "node").await, 2);
 }
 
@@ -581,7 +583,7 @@ async fn a_conflict_in_the_stages_transaction_runs_it_again_with_no_second_model
         matches!(graph(&result), StageReport::Written(_)),
         "{result:?}"
     );
-    assert_eq!(model.requests().len(), 2, "the reruns made no model call");
+    assert_eq!(model.requests().len(), 3, "the reruns made no model call");
     assert_eq!(model.calls("mentions"), 1);
     assert_eq!(count(&w, "node").await, 2);
     let nextval: i64 = admin
@@ -623,7 +625,7 @@ async fn a_transaction_that_keeps_conflicting_fails_the_stage_and_stores_no_outp
     };
     assert_eq!(error.code, "store.conflict");
     assert_eq!(count(&w, "node").await, 0);
-    assert_eq!(model.requests().len(), 2);
+    assert_eq!(model.requests().len(), 3);
 }
 
 /// The suites' UUID v7 for an Episode ID, from the database's clock order

@@ -6,11 +6,12 @@
 //! transaction again with the output still in memory, so it costs no second
 //! model call, and the output is stored nowhere.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::properties::{self, Subject};
 use super::{GraphWrite, Ontology, Timing};
 use crate::model::{Call, ChatRequest, ModelError, Models};
 use crate::{
@@ -87,9 +88,9 @@ impl From<Error> for Failure {
 }
 
 /// A Kind of the Ontology with what the model is told about it.
-struct Described {
-    kind: Kind,
-    description: Option<String>,
+pub(super) struct Described {
+    pub kind: Kind,
+    pub description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +119,8 @@ struct EdgeReply {
 struct Mention {
     name: String,
     kind: String,
+    /// The property values the Episode states for the Node.
+    values: Map<String, Value>,
 }
 
 struct ExtractedEdge {
@@ -157,6 +160,10 @@ pub(super) async fn run(
     } else {
         Vec::new()
     };
+    let mut mentions = mentions;
+    for (i, values) in extract_values(&cx, &node_kinds, &mentions, &quoted).await? {
+        mentions[i].values = values;
+    }
 
     let mut rerun = 0;
     loop {
@@ -204,7 +211,7 @@ fn quote(content: &str) -> String {
     Value::String(content.to_owned()).to_string()
 }
 
-fn with_deployment(mut instructions: String, deployment: Option<&str>) -> String {
+pub(super) fn with_deployment(mut instructions: String, deployment: Option<&str>) -> String {
     if let Some(extra) = deployment.filter(|s| !s.trim().is_empty()) {
         instructions.push_str("\n\n");
         instructions.push_str(extra.trim());
@@ -277,8 +284,33 @@ async fn extract_mentions(
         .map(|m| Mention {
             name: m.name.trim().to_owned(),
             kind: m.kind,
+            values: Map::new(),
         })
         .collect())
+}
+
+/// The property values the Episode states for each mention, by index. Every
+/// mention is a new Node, so none holds a value yet.
+async fn extract_values(
+    cx: &Context<'_>,
+    kinds: &[Described],
+    mentions: &[Mention],
+    quoted: &str,
+) -> Result<BTreeMap<usize, Map<String, Value>>, Failure> {
+    let subjects: Vec<Subject> = mentions
+        .iter()
+        .enumerate()
+        .map(|(index, m)| Subject {
+            index,
+            name: &m.name,
+            kind: kinds
+                .iter()
+                .find(|k| k.kind.name == m.kind)
+                .expect("a mention has a listed Kind"),
+            current: Map::new(),
+        })
+        .collect();
+    properties::extract(cx.models, cx.instructions, quoted, &subjects).await
 }
 
 /// Whether a Node of `node` may be an endpoint of the kind `allowed`
@@ -428,7 +460,7 @@ async fn write(
     let mut out = GraphWrite::default();
     let mut ids: Vec<NodeId> = Vec::new();
     for m in mentions {
-        let mut values = Map::new();
+        let mut values = m.values.clone();
         values.insert("name".into(), Value::String(m.name.clone()));
         let (id, outcome) = tx
             .create_node(

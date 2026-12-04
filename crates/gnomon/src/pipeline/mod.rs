@@ -14,6 +14,7 @@
 //! them. Every mention becomes a new Node, because Resolution comes later.
 
 mod graph;
+mod properties;
 
 use std::time::Duration;
 
