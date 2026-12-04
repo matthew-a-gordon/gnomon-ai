@@ -363,3 +363,71 @@ async fn a_tracing_event_carries_the_fields_of_the_usage_row_and_no_text() {
     let all = format!("{events:?}");
     assert!(!all.contains("Acme"), "an event repeats the Episode: {all}");
 }
+
+/// What a meter totals after one call for each of `replies`, in order.
+async fn metered(replies: Vec<ReplyUsage>) -> Vec<StageUsage> {
+    let calls = replies.len();
+    let queue = Mutex::new(replies);
+    let models = models(move |_| {
+        let usage = queue.lock().unwrap().remove(0);
+        Ok(ModelReply {
+            text: "{}".into(),
+            usage: Some(usage),
+        })
+    });
+    let meter = gnomon::model::UsageMeter::default();
+    for _ in 0..calls {
+        let request = gnomon::model::ChatRequest::new("i", "x", json!({}));
+        let _: serde_json::Value = models
+            .call_metered(&meter, gnomon::model::Call::Sentence, request)
+            .await
+            .unwrap();
+    }
+    meter.usage()
+}
+
+fn reported(input: u64, output: u64, cost: Option<f64>) -> ReplyUsage {
+    ReplyUsage {
+        model: Some("m1".into()),
+        input_tokens: input,
+        output_tokens: output,
+        cost_usd: cost,
+    }
+}
+
+#[tokio::test]
+async fn a_cost_the_database_could_not_hold_is_dropped_and_the_rest_kept() {
+    for bad in [f64::NAN, f64::INFINITY, -1.0, 1e10, 1e300] {
+        let total = metered(vec![reported(10, 5, Some(bad))]).await;
+        assert_eq!(total, vec![usage("m1", 1, 10, 5, None)], "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_total_that_could_overflow_is_dropped_and_stays_dropped() {
+    let total = metered(vec![
+        reported(1, 1, Some(9e9)),
+        reported(1, 1, Some(9e9)),
+        reported(1, 1, Some(0.5)),
+    ])
+    .await;
+    assert_eq!(total, vec![usage("m1", 3, 3, 3, None)]);
+}
+
+#[tokio::test]
+async fn token_counts_stay_far_below_what_the_sql_addition_could_overflow() {
+    let total = metered(vec![
+        reported(u64::MAX, u64::MAX, None),
+        reported(u64::MAX, u64::MAX, None),
+    ])
+    .await;
+    let u = &total[0];
+    assert!(
+        u.input_tokens > 0 && u.input_tokens <= i64::MAX / 1000,
+        "{u:?}"
+    );
+    assert!(
+        u.output_tokens > 0 && u.output_tokens <= i64::MAX / 1000,
+        "{u:?}"
+    );
+}

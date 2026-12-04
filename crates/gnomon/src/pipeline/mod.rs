@@ -10,11 +10,14 @@
 //! The Pipeline writes only through a [`Caller`], as any other caller would,
 //! so row-level security applies to it.
 //!
-//! Stages so far: `graph`, which extracts mentions and Edges and writes
-//! them. Every mention becomes a new Node, because Resolution comes later.
+//! Stages so far: `graph`, which extracts mentions, resolves each to an
+//! existing Node or a new one, extracts Edges and writes them.
 
 mod graph;
+mod resolve;
 mod usage;
+
+pub use resolve::ResolutionSettings;
 
 use std::time::Duration;
 
@@ -115,6 +118,7 @@ pub struct Pipeline {
     ontology: Ontology,
     instructions: Option<String>,
     timing: Timing,
+    resolution: ResolutionSettings,
 }
 
 /// One Episode to add.
@@ -212,12 +216,19 @@ impl Pipeline {
             ontology,
             instructions: None,
             timing: Timing::default(),
+            resolution: ResolutionSettings::default(),
         }
     }
 
     /// Appends the deployment's `instructions` to each stage's prompt.
     pub fn with_config(mut self, config: &PipelineConfig) -> Pipeline {
         self.instructions = config.instructions.clone();
+        self
+    }
+
+    /// Sets how Resolution proposes candidates and records rejections.
+    pub fn with_resolution(mut self, settings: ResolutionSettings) -> Pipeline {
+        self.resolution = settings;
         self
     }
 
@@ -303,13 +314,22 @@ impl Pipeline {
             };
             // A failed attempt's calls cost money too.
             let spent = metered.usage();
-            match caller
+            let mut written = caller
                 .write_stages(
                     tenant,
-                    &[StageWrite::finish(&claim, outcome, spent.clone())],
+                    &[StageWrite::finish(&claim, outcome.clone(), spent.clone())],
                 )
-                .await
-            {
+                .await;
+            let mut spent = spent;
+            if matches!(written, Err(Error::InvalidWrite(_))) && !spent.is_empty() {
+                // The Store refused the usage counts. The record matters
+                // more, so write it without them.
+                spent.clear();
+                written = caller
+                    .write_stages(tenant, &[StageWrite::finish(&claim, outcome, vec![])])
+                    .await;
+            }
+            match written {
                 Ok(()) => {
                     usage::trace(episode, &claim.stage, &spent);
                     return Ok(wrote);
@@ -337,6 +357,7 @@ impl Pipeline {
                         ontology: &self.ontology,
                         instructions: self.instructions.as_deref(),
                         timing: &self.timing,
+                        resolution: &self.resolution,
                     },
                     caller,
                     tenant,

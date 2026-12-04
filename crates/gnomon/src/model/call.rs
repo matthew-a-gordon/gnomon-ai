@@ -1,7 +1,7 @@
 //! The calls the Pipeline makes, and how each reaches a model and is retried
 //! and repaired.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -345,6 +345,8 @@ fn read<T: DeserializeOwned>(reply: &str, schema: &Value) -> Result<T, String> {
 #[derive(Debug, Default)]
 pub struct UsageMeter {
     by_model: Mutex<BTreeMap<String, StageUsage>>,
+    /// The models whose cost total overflowed.
+    dropped: Mutex<BTreeSet<String>>,
 }
 
 impl UsageMeter {
@@ -363,6 +365,7 @@ impl UsageMeter {
                 }
             });
         let mut by_model = self.by_model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut dropped = self.dropped.lock().unwrap_or_else(|e| e.into_inner());
         let total = by_model.entry(model.clone()).or_insert_with(|| StageUsage {
             model,
             calls: 0,
@@ -370,16 +373,23 @@ impl UsageMeter {
             output_tokens: 0,
             cost_usd: None,
         });
-        total.calls = total.calls.saturating_add(1);
+        total.calls = total.calls.saturating_add(1).min(MAX_CALLS);
         if let Some(u) = reported {
-            total.input_tokens = total
-                .input_tokens
-                .saturating_add(i64::try_from(u.input_tokens).unwrap_or(i64::MAX));
-            total.output_tokens = total
-                .output_tokens
-                .saturating_add(i64::try_from(u.output_tokens).unwrap_or(i64::MAX));
-            if let Some(cost) = u.cost_usd {
-                total.cost_usd = Some(total.cost_usd.unwrap_or(0.0) + cost);
+            total.input_tokens = add_tokens(total.input_tokens, u.input_tokens);
+            total.output_tokens = add_tokens(total.output_tokens, u.output_tokens);
+            // A cost the database could not hold is not a cost. Once a
+            // total is dropped, it stays dropped.
+            let cost = u.cost_usd.filter(|c| (0.0..MAX_CALL_COST).contains(c));
+            if let Some(cost) = cost
+                && !dropped.contains(&total.model)
+            {
+                let sum = total.cost_usd.unwrap_or(0.0) + cost;
+                if sum < MAX_TOTAL_COST {
+                    total.cost_usd = Some(sum);
+                } else {
+                    total.cost_usd = None;
+                    dropped.insert(total.model.clone());
+                }
             }
         }
     }
@@ -389,6 +399,27 @@ impl UsageMeter {
         let by_model = self.by_model.lock().unwrap_or_else(|e| e.into_inner());
         by_model.values().cloned().collect()
     }
+}
+
+/// The most calls, and the most tokens of one kind, a total holds. Far below
+/// `i32::MAX` and `i64::MAX`, so the Store's addition of an attempt's total to
+/// the stored one cannot overflow.
+const MAX_CALLS: i32 = 1_000_000;
+const MAX_TOKENS: i64 = 1_000_000_000_000_000;
+
+/// A cost of one call at or above this is dropped. `cost_usd` is
+/// `numeric(20, 10)`, which holds less than 1e10.
+const MAX_CALL_COST: f64 = 1e10;
+
+/// A total at or above this is dropped, so that adding it to a stored total
+/// cannot overflow either.
+const MAX_TOTAL_COST: f64 = 1e9;
+
+fn add_tokens(total: i64, reported: u64) -> i64 {
+    let reported = i64::try_from(reported)
+        .unwrap_or(MAX_TOKENS)
+        .min(MAX_TOKENS);
+    total.saturating_add(reported).min(MAX_TOKENS)
 }
 
 /// Whether the Store accepts `name` (`gnomon.stage_usage`).
