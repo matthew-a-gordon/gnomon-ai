@@ -755,6 +755,7 @@ async fn erase_episode_is_a_tool_only_with_the_switch_on() {
     for absent in [
         "register_kind",
         "read_kind",
+        "kind_schemas",
         "maintain",
         "run_queue",
         "count_due",

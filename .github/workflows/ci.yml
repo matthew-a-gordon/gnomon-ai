@@ -85,6 +85,33 @@ jobs:
       TEST_IMAGE_REF: public.ecr.aws/supabase/postgres:17.12.0.000
       TEST_IMAGE_MIRROR_REF: ghcr.io/supabase/postgres@sha256:8630950b489ecc70563300180287a98c192a4a48f5ae00b4febdaeea1abe85de
 
+  # The type files of both bindings (#58, ADR-0016): the Python stub must be
+  # what `maturin generate-stubs` writes and must pass mypy's stubtest, and
+  # the Node `.d.ts` files must be what napi-rs and scripts/api-types.js
+  # write. Neither needs a database. This job is not a required check.
+  binding-types:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+          enable-cache: false
+
+      - run: scripts/test-python.sh stubs
+
+      # The napi-rs CLI, at the version the checked-in files were made with.
+      - run: npm install --global @napi-rs/cli@3.11.1
+
+      - run: scripts/test-node.sh types
+
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

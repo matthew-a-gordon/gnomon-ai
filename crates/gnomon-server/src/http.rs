@@ -181,6 +181,12 @@ pub static OPERATIONS: &[Operation] = &[
     ),
     store_operation!(REGISTER_KIND, RegisterKindRequest, KindView, register_kind),
     store_operation!(READ_KIND, ReadKindRequest, ReadKindResponse, read_kind),
+    store_operation!(
+        KIND_SCHEMAS,
+        KindSchemasRequest,
+        KindSchemasResponse,
+        kind_schemas
+    ),
 ];
 
 /// The body as the operation's request type. A field it does not have, a

@@ -78,6 +78,12 @@ they are ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds
 `uvx maturin`, installs it with pytest in a throwaway environment, and runs them with
 `GNOMON_TEST_PYTHON` set to that interpreter. It takes the usual `GNOMON_TEST_CONTAINER_PREFIX`.
 
+`scripts/test-python.sh stubs` runs only the stub checks (#58), which need no Docker: the checked-in
+`python/gnomon/_gnomon.pyi` must equal what `maturin generate-stubs` writes, mypy's `stubtest` must
+accept the installed module against it with no allowlist, and `tests/test_stubs.py` fails when a
+function or method in the stub returns or takes `Any` or `Incomplete`. After a change to the binding,
+`scripts/test-python.sh update-stubs` rewrites the stub, and the change is committed with it.
+
 ## The Node runner
 
 `crates/gnomon-node/tests/conformance.js` is the Node runner (#52). It reads one case file, applies
@@ -93,8 +99,10 @@ the package, so they are ignored in a plain `cargo nextest run`. `scripts/test-n
 addon with the napi-rs CLI, packs the main package and this platform's package, installs both
 tarballs with `npm install --offline` into a throwaway directory, and runs the tests with
 `GNOMON_TEST_NODE_MODULES` set to its `node_modules`. It also fails when the checked-in
-`native.js` or `native.d.ts` differ from what napi-rs generates. It takes the usual
-`GNOMON_TEST_CONTAINER_PREFIX`.
+`native.js`, `native.d.ts` or `api.d.ts` differ from what generates them (#58): napi-rs for the first
+two, and `crates/gnomon-node/scripts/api-types.js` for `api.d.ts`, which holds the request and
+response types from the server's OpenAPI document. `scripts/test-node.sh types` runs only those
+checks, with no Docker. It takes the usual `GNOMON_TEST_CONTAINER_PREFIX`.
 
 ## The HTTP runner
 
