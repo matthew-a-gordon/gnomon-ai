@@ -28,10 +28,11 @@ stable `code`. `OPERATIONS` lists every call.
 """
 
 from . import _gnomon
-from ._gnomon import Caller, Client
-from .errors import (
+from ._gnomon import (
     BackgroundOtherScopeError,
     BackgroundUnreadableError,
+    Caller,
+    Client,
     ConflictError,
     DatabaseError,
     EpisodeIdReusedError,
@@ -54,11 +55,16 @@ from .errors import (
     UnavailableError,
 )
 
+BY_CODE: dict[str, type[GnomonError]] = {cls.code: cls for cls in _gnomon.exception_classes()}
+"""The exception class of each stable error code, in the core's order. Every
+class is a subclass of `GnomonError` and carries its code as `code`."""
+
 OPERATIONS: tuple[str, ...] = tuple(_gnomon.operations())
 """Every operation, in the documented order. Each is a `Caller` method with a
 `_sync` twin."""
 
 __all__ = [
+    "BY_CODE",
     "OPERATIONS",
     "BackgroundOtherScopeError",
     "BackgroundUnreadableError",

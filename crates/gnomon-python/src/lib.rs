@@ -18,16 +18,30 @@ use pyo3::prelude::*;
 
 #[pymodule]
 mod _gnomon {
-    use pyo3::pyfunction;
+    use pyo3::prelude::*;
+    use pyo3::types::PyType;
 
     #[pymodule_export]
     use super::client::{Caller, Client};
 
-    /// The stable error codes, so that a test can check `gnomon.errors`
-    /// against the core's list.
+    #[pymodule_init]
+    fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        super::errors::register(module)
+    }
+
+    /// The stable error codes, in the core's order.
     #[pyfunction]
     fn error_codes() -> Vec<&'static str> {
-        super::errors::codes()
+        gnomon::api::ErrorCode::ALL
+            .iter()
+            .map(|c| c.as_str())
+            .collect()
+    }
+
+    /// The exception class of each code, in the order of `error_codes()`.
+    #[pyfunction]
+    fn exception_classes(py: Python<'_>) -> Vec<Bound<'_, PyType>> {
+        super::errors::classes(py)
     }
 
     /// Every operation, which is also the name of its `Caller` method, so

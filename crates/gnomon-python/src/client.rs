@@ -327,9 +327,10 @@ operations! {
 
     /// Repairs a Scope: fills the Sentences, embeddings, Node summaries and
     /// Communities that are missing or stale, as of `valid_at` (default now).
+    /// It stops with `UnavailableError` once `deadline_ms` passes.
     maintain, maintain_sync = api::MAINTAIN;
     required(scope);
-    optional(tenant, valid_at);
+    optional(tenant, valid_at, deadline_ms);
 
     /// The rows the caller may read that answer `query`, within a token
     /// budget, as of a valid time and a known time, with the rows rendered as

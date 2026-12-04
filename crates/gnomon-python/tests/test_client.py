@@ -84,16 +84,32 @@ EPISODE = {"scope": "support", "content": "Jo reported a billing problem.",
 
 def test_the_exception_classes_cover_the_core_error_codes_in_order():
     assert _gnomon.error_codes() == CODES
-    assert list(gnomon.errors.BY_CODE) == CODES
+    assert list(gnomon.BY_CODE) == CODES
 
 
 def test_each_exception_carries_its_code_and_is_a_gnomon_error():
-    for code, cls in gnomon.errors.BY_CODE.items():
+    assert issubclass(gnomon.GnomonError, Exception)
+    for code, cls in gnomon.BY_CODE.items():
+        assert cls.__module__ == "gnomon"
+        assert getattr(gnomon, cls.__name__) is cls
+        assert cls.code == code
         error = cls("boom")
         assert isinstance(error, gnomon.GnomonError)
         assert isinstance(error, Exception)
         assert error.code == code
+        assert error.message == "boom"
         assert str(error) == "boom"
+        with pytest.raises(gnomon.GnomonError) as raised:
+            raise error
+        assert raised.value is error
+
+
+def test_a_python_subclass_of_an_exception_keeps_its_code():
+    class Mine(gnomon.ForbiddenError):
+        pass
+
+    assert Mine("no").code == "forbidden"
+    assert isinstance(Mine("no"), gnomon.GnomonError)
 
 
 # The lifecycle
