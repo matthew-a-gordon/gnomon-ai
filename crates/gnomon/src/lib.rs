@@ -68,7 +68,10 @@ pub use resolution::{FullTextNameMatch, Mention, ResolutionCandidate, VectorName
 pub use search::{
     BranchRank, SearchHit, SearchRequest, SearchResult, SearchWeights, SignalRank, Versioned,
 };
-pub use stage::{StageError, StageOutcome, StageRecord, StageStatus, StageUsage, StageWrite};
+pub use stage::{
+    DueCount, MaintainClaim, MaintainOutcome, StageError, StageOutcome, StageRecord, StageStatus,
+    StageUsage, StageWrite,
+};
 pub use store::{Caller, Store};
 pub use summary::{
     Community, CommunityId, DerivedCitation, LastingCommunityId, NewCommunity, NewSummary, Summary,

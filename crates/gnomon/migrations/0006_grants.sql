@@ -175,6 +175,13 @@ grant update (error_code, recorded_at) on gnomon.gap_failure to gnomon_writer;
 grant delete on gnomon.gap_failure to gnomon_writer;
 grant select, delete on gnomon.gap_failure to gnomon_eraser;
 
+grant select on gnomon.maintain_request to authenticated, gnomon_worker;
+grant select on gnomon.maintain_request to gnomon_writer;
+grant insert (tenant_id, scope, due_at) on gnomon.maintain_request to gnomon_writer;
+grant update (due_at, lease_until, claimed_seq, attempts, last_error_code, last_run_at)
+  on gnomon.maintain_request to gnomon_writer;
+grant select, insert, update, delete on gnomon.maintain_request to gnomon_eraser;
+
 grant select on gnomon.node_name to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.node_name to gnomon_definer;
 grant select, delete on gnomon.node_name to gnomon_eraser;
@@ -403,6 +410,13 @@ grant execute on function gnomon.reset_gap_failures(uuid, text, text, uuid, text
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_gap_failures(uuid, text)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.schedule_maintain(uuid, interval)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.claim_maintain(uuid, interval)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.finish_maintain(uuid, text, integer, text, interval, interval)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.count_due(uuid) to authenticated, gnomon_worker;
 grant execute on function gnomon.erase_version_text(uuid, uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.erase_episode_rows(uuid, uuid)
@@ -457,6 +471,7 @@ begin
   alter function gnomon.erase_scope(uuid, text) owner to gnomon_eraser;
   alter function gnomon.maintain_search_index() owner to gnomon_definer;
   alter function gnomon.forget_gap_failure() owner to gnomon_eraser;
+  alter function gnomon.request_maintain_after_erasure() owner to gnomon_eraser;
   for f in
     select p.oid::regprocedure from pg_catalog.pg_proc p
     where p.pronamespace = 'gnomon'::regnamespace
@@ -466,7 +481,8 @@ begin
         'retract_version', 'retract_episode', 'stage_pending', 'claim_stage', 'finish_stage',
         'add_stage_usage', 'write_summary', 'write_community', 'end_community',
         'store_embedding',
-        'store_sentence', 'record_gap_failure', 'reset_gap_failures'])
+        'store_sentence', 'record_gap_failure', 'reset_gap_failures',
+        'schedule_maintain', 'claim_maintain', 'finish_maintain', 'count_due'])
   loop
     execute format('alter function %s owner to gnomon_writer', f);
   end loop;

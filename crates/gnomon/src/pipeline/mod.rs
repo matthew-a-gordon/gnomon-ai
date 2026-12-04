@@ -23,6 +23,9 @@
 //! `embeddings`, which stores a vector for each text of the Scope that has
 //! none, when the Pipeline has an embedder (ADR-0010, #36).
 
+//! The queue: [`Pipeline::run_queue`] claims due stage records and runs them, and
+//! [`Pipeline::work`] loops around it (#43, `queue.rs`).
+
 mod communities;
 mod context;
 mod contradict;
@@ -31,6 +34,7 @@ mod format;
 mod graph;
 mod maintain;
 mod properties;
+mod queue;
 mod resolve;
 mod sentences;
 mod summaries;
@@ -49,6 +53,7 @@ pub use format::{
     Format, Formatter, JsonFormatter, MarkdownFormatter, ToonFormatter, UnknownFormat,
 };
 pub use maintain::{MaintainFailure, MaintainReport, MaintainStep};
+pub use queue::{QueueReport, QueueSettings, QueueStop, Stop, WorkerReport, WorkerSettings};
 pub use resolve::ResolutionSettings;
 pub use summaries::{SummaryOutcome, SummaryRefresh};
 
@@ -186,6 +191,7 @@ pub struct Pipeline {
     instructions: Option<String>,
     max_background: usize,
     timing: Timing,
+    queue: QueueSettings,
     sentence_batch: usize,
     embedder: Option<Arc<dyn Embedder>>,
     reranker: Option<Arc<dyn Reranker>>,
@@ -342,6 +348,7 @@ impl Pipeline {
             instructions: None,
             max_background: PipelineConfig::default().max_background_episodes,
             timing: Timing::default(),
+            queue: QueueSettings::default(),
             sentence_batch: DEFAULT_SENTENCE_BATCH,
             embedder: None,
             reranker: None,
@@ -421,6 +428,13 @@ impl Pipeline {
 
     pub fn with_timing(mut self, timing: Timing) -> Pipeline {
         self.timing = timing;
+        self
+    }
+
+    /// Sets how [`run_queue`](Pipeline::run_queue) backs off a failed stage
+    /// and when it runs `maintain` (#43).
+    pub fn with_queue(mut self, queue: QueueSettings) -> Pipeline {
+        self.queue = queue;
         self
     }
 
@@ -599,41 +613,66 @@ impl Pipeline {
                 Ok(Err(failure)) => failure,
                 Err(_) => graph::Failure::Deadline,
             };
-            let (error, permanent) = failure.record();
-            let outcome = if permanent || claim.attempts >= self.timing.max_attempts {
-                StageOutcome::Failed { error }
-            } else {
-                StageOutcome::Retry {
-                    error,
-                    after: Duration::ZERO,
-                }
-            };
-            // A failed attempt's calls cost money too.
-            let spent = metered.usage();
-            let mut written = caller
-                .write_stages(
-                    tenant,
-                    &[StageWrite::finish(&claim, outcome.clone(), spent.clone())],
-                )
-                .await;
-            let mut spent = spent;
-            if matches!(written, Err(Error::InvalidWrite(_))) && !spent.is_empty() {
-                // The Store refused the usage counts. The record matters
-                // more, so write it without them.
-                spent.clear();
-                written = caller
-                    .write_stages(tenant, &[StageWrite::finish(&claim, outcome, vec![])])
-                    .await;
-            }
-            match written {
-                Ok(()) => {
-                    usage::trace(episode, &claim.stage, &spent);
-                    return Ok(wrote);
-                }
+            match self
+                .record_failure(caller, tenant, &claim, failure, &metered, Duration::ZERO)
+                .await?
+            {
+                Recorded::Recorded(_) => return Ok(wrote),
                 // Another call took the stage after our lease ended.
-                Err(Error::StageClaimLost(_)) => continue,
-                Err(e) => return Err(e.into()),
+                Recorded::ClaimLost => continue,
             }
+        }
+    }
+
+    /// Records a failed attempt on its claim: retry after `retry_after`, or
+    /// failed for good when the failure is permanent or the attempts are
+    /// used up. The attempt's usage is recorded with it.
+    async fn record_failure(
+        &self,
+        caller: &Caller<'_>,
+        tenant: TenantId,
+        claim: &StageRecord,
+        failure: graph::Failure,
+        metered: &usage::Metered<'_>,
+        retry_after: Duration,
+    ) -> Result<Recorded, PipelineError> {
+        let (error, permanent) = failure.record();
+        let outcome = if permanent || claim.attempts >= self.timing.max_attempts {
+            StageOutcome::Failed { error }
+        } else {
+            StageOutcome::Retry {
+                error,
+                after: retry_after,
+            }
+        };
+        let status = match outcome {
+            StageOutcome::Failed { .. } => StageStatus::Failed,
+            _ => StageStatus::Retry,
+        };
+        // A failed attempt's calls cost money too.
+        let spent = metered.usage();
+        let mut written = caller
+            .write_stages(
+                tenant,
+                &[StageWrite::finish(claim, outcome.clone(), spent.clone())],
+            )
+            .await;
+        let mut spent = spent;
+        if matches!(written, Err(Error::InvalidWrite(_))) && !spent.is_empty() {
+            // The Store refused the usage counts. The record matters
+            // more, so write it without them.
+            spent.clear();
+            written = caller
+                .write_stages(tenant, &[StageWrite::finish(claim, outcome, vec![])])
+                .await;
+        }
+        match written {
+            Ok(()) => {
+                usage::trace(claim.episode, &claim.stage, &spent);
+                Ok(Recorded::Recorded(status))
+            }
+            Err(Error::StageClaimLost(_)) => Ok(Recorded::ClaimLost),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -729,6 +768,14 @@ impl Pipeline {
             other => unreachable!("no stage is named {other}"),
         }
     }
+}
+
+/// How a failed attempt was recorded.
+enum Recorded {
+    /// The record is now retry or failed.
+    Recorded(StageStatus),
+    /// Another claim took the stage first.
+    ClaimLost,
 }
 
 /// What a stage this call ran committed.

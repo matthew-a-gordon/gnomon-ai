@@ -19,13 +19,13 @@ use crate::connect::ConnectOptions;
 use crate::migrations::{EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::{CLAIMS, Conn, Transaction};
 use crate::{
-    AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, EdgeId, EdgeVersion,
-    EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, GapCursor,
-    GapFailure, GapKey, GapPage, GraphErasure, Kind, Mention, MergeRule, NewCommunity, NewEdge,
-    NewEpisode, NewKind, NewNode, NewSummary, NodeEpisode, NodeId, NodeVersion, Patch,
-    ResolutionCandidate, Retraction, Scope, ScopeEdge, SearchRequest, SearchResult, StageRecord,
-    StageWrite, Step, Summary, SummaryId, TenantId, Traversal, UnavailableReason, VersionId,
-    WriteOutcome,
+    AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, EdgeId,
+    EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error,
+    GapCursor, GapFailure, GapKey, GapPage, GraphErasure, Kind, MaintainClaim, MaintainOutcome,
+    Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary,
+    NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction, Scope, ScopeEdge,
+    SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary, SummaryId, TenantId,
+    Traversal, UnavailableReason, VersionId, WriteOutcome,
 };
 
 /// How many times a single call runs again after an [`Error::Conflict`],
@@ -913,6 +913,49 @@ impl Caller<'_> {
         lease: Duration,
     ) -> Result<Option<StageRecord>, Error> {
         single!(self, tenant.into(), tx => tx.claim_stage(episode, lease))
+    }
+
+    /// Makes each writable Scope of the caller due for a `maintain` run now
+    /// when it has never run, and otherwise `every` after its last run,
+    /// unless it is due sooner. An Erasure asks for a run itself, in its own
+    /// transaction (#43).
+    pub async fn schedule_maintain(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        every: Duration,
+    ) -> Result<(), Error> {
+        single!(self, tenant.into(), tx => tx.schedule_maintain(every))
+    }
+
+    /// Claims one Scope with a `maintain` request that is due, among the
+    /// caller's writable Scopes, the one due longest first. It sets a lease
+    /// of `lease` from now, counts the attempt, commits and returns the
+    /// claim, or `None` when no request is due. Two concurrent claims never
+    /// return the same Scope (`FOR UPDATE SKIP LOCKED`).
+    pub async fn claim_maintain(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        lease: Duration,
+    ) -> Result<Option<MaintainClaim>, Error> {
+        single!(self, tenant.into(), tx => tx.claim_maintain(lease))
+    }
+
+    /// Finishes a claimed `maintain` run and sets when the Scope is due
+    /// next. It fails with [`Error::StageClaimLost`] once another claim has
+    /// taken the Scope.
+    pub async fn finish_maintain(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        claim: &MaintainClaim,
+        outcome: &MaintainOutcome,
+    ) -> Result<(), Error> {
+        single!(self, tenant.into(), tx => tx.finish_maintain(claim, outcome))
+    }
+
+    /// How many stage records and `maintain` requests a claim would take
+    /// now in the caller's writable Scopes.
+    pub async fn count_due(&self, tenant: impl Into<Option<TenantId>>) -> Result<DueCount, Error> {
+        single!(self, tenant.into(), tx => tx.count_due())
     }
 
     /// Reads every stage record of an Episode, with its usage counts, in the

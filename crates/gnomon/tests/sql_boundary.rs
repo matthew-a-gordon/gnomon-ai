@@ -521,6 +521,7 @@ const ERASERS: &[&str] = &[
     "gnomon.erase_edge(",
     "gnomon.erase_scope(",
     "gnomon.forget_gap_failure(",
+    "gnomon.request_maintain_after_erasure(",
 ];
 
 /// The tables of history that only Erasure deletes or rewrites. Neither
@@ -554,6 +555,10 @@ const WRITERS: &[&str] = &[
     "gnomon.retract_episode(uuid,uuid)",
     "gnomon.stage_pending(uuid,uuid,text)",
     "gnomon.claim_stage(uuid,uuid,interval)",
+    "gnomon.schedule_maintain(uuid,interval)",
+    "gnomon.claim_maintain(uuid,interval)",
+    "gnomon.finish_maintain(uuid,text,integer,text,interval,interval)",
+    "gnomon.count_due(uuid)",
     "gnomon.finish_stage(uuid,uuid,text,integer,gnomon.stage_status,text,integer,interval)",
     "gnomon.add_stage_usage(uuid,uuid,text,text,integer,bigint,bigint,numeric)",
     "gnomon.write_summary(uuid,text,uuid,text,timestamp with time zone,uuid[],text[],text[])",
@@ -2253,6 +2258,11 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         .await
         .unwrap();
     single.retract_episode(None, spare).await.unwrap();
+    // A request to run `maintain` (#43).
+    single
+        .schedule_maintain(None, std::time::Duration::from_secs(3600))
+        .await
+        .unwrap();
     // A stage record with usage counts (ADR-0011).
     single
         .write_stages(None, &[gnomon::StageWrite::pending(episode, "graph")])

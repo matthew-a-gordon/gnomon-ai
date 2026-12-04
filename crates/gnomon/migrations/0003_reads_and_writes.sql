@@ -2900,6 +2900,135 @@ create function gnomon.read_stage_usage(p_tenant_id uuid, p_episode_id uuid)
     order by u.stage, u.model
   $$;
 
+-- The `maintain` queue (#43). A request names a Scope and no Episode, so it
+-- survives the Erasure that asks for it (0005 has the trigger that asks).
+-- `schedule_maintain` makes each writable Scope of the caller due at the end
+-- of `p_every` after its last run, or now for a Scope never run, and leaves
+-- an earlier due time alone.
+create function gnomon.schedule_maintain(p_tenant_id uuid, p_every interval)
+  returns void
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.require_read_committed();
+    if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
+      raise exception using errcode = 'insufficient_privilege',
+        message = 'a schedule may be set only in the caller''s own Tenant';
+    end if;
+    if p_every is null or p_every <= interval '0' then
+      raise exception using errcode = 'GNW01', message = 'a schedule is longer than zero';
+    end if;
+    insert into gnomon.maintain_request as m (tenant_id, scope)
+      select p_tenant_id, s from pg_catalog.unnest(gnomon.writable_scopes()) s
+      on conflict (tenant_id, scope) do update
+        set due_at = least(m.due_at, coalesce(m.last_run_at, pg_catalog.now()) + p_every)
+        where m.due_at > coalesce(m.last_run_at, pg_catalog.now()) + p_every;
+  end
+  $$;
+
+-- Claims the Scope that has been due longest among the caller's writable
+-- Scopes: due, and with no lease or an expired one. It sets a lease of
+-- `p_lease` from now, by the database's clock, counts the attempt and notes
+-- the request count the run answers. It returns the Scope and the attempt,
+-- or no row. Two concurrent claims never return the same Scope.
+create function gnomon.claim_maintain(p_tenant_id uuid, p_lease interval)
+  returns table (scope text, attempts integer)
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.require_read_committed();
+    if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
+      raise exception using errcode = 'insufficient_privilege',
+        message = 'a claim may claim only in the caller''s own Tenant';
+    end if;
+    if p_lease is null or p_lease < interval '0' then
+      raise exception using errcode = 'GNW01', message = 'a lease is zero or longer';
+    end if;
+    return query
+      update gnomon.maintain_request r
+        set lease_until = pg_catalog.now() + p_lease,
+            claimed_seq = r.request_seq,
+            attempts = r.attempts + 1
+        where (r.tenant_id, r.scope) = (
+          select d.tenant_id, d.scope
+          from gnomon.maintain_request d
+          where d.tenant_id = p_tenant_id
+            and d.scope = any(gnomon.writable_scopes())
+            and d.due_at <= pg_catalog.now()
+            and (d.lease_until is null or d.lease_until <= pg_catalog.now())
+          order by d.due_at, d.scope
+          limit 1
+          for update skip locked)
+        returning r.scope, r.attempts;
+  end
+  $$;
+
+-- Finishes a claimed run. `p_attempt` is the attempt its claim returned. A
+-- run that succeeded (`p_error_code` null) is next due `p_next` from now, or
+-- never when `p_next` is null, and at once when an Erasure asked for a run
+-- since the claim. A run that failed is due `p_retry_after` from now. A
+-- finish after another claim took the Scope fails with SQLSTATE GNS01.
+create function gnomon.finish_maintain(
+  p_tenant_id uuid,
+  p_scope text,
+  p_attempt integer,
+  p_error_code text,
+  p_retry_after interval,
+  p_next interval
+) returns void
+  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.require_read_committed();
+    perform gnomon.check_write_scope(p_tenant_id, p_scope);
+    if (p_error_code is null) = (p_retry_after is not null)
+       or p_retry_after < interval '0' or p_next <= interval '0' then
+      raise exception using errcode = 'GNW01',
+        message = 'a run that failed records an error code and a retry delay, and one that succeeded neither';
+    end if;
+    update gnomon.maintain_request r
+      set lease_until = null,
+          last_error_code = p_error_code,
+          attempts = case when p_error_code is null then 0 else r.attempts end,
+          last_run_at = case when p_error_code is null then pg_catalog.now()
+                             else r.last_run_at end,
+          due_at = case
+            when p_error_code is not null then pg_catalog.now() + p_retry_after
+            when r.request_seq <> r.claimed_seq then pg_catalog.now()
+            when p_next is null then 'infinity'
+            else pg_catalog.now() + p_next end
+      where r.tenant_id = p_tenant_id and r.scope = p_scope
+        and r.attempts = p_attempt and r.lease_until is not null;
+    if not found then
+      raise exception using errcode = 'GNS01',
+        message = pg_catalog.format('Scope %s is no longer claimed at attempt %s', p_scope, p_attempt);
+    end if;
+  end
+  $$;
+
+-- How many stage records and `maintain` requests are due in the caller's
+-- writable Scopes: the ones a claim would take.
+create function gnomon.count_due(p_tenant_id uuid)
+  returns table (stages bigint, maintains bigint)
+  language plpgsql stable security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.require_read_committed();
+    return query
+      select (select pg_catalog.count(*) from gnomon.stage_record d
+              where d.tenant_id = p_tenant_id
+                and d.scope = any(gnomon.writable_scopes())
+                and (d.status = 'pending'
+                     or (d.status = 'retry' and d.retry_at <= pg_catalog.now())
+                     or (d.status = 'running' and d.lease_until <= pg_catalog.now()))),
+             (select pg_catalog.count(*) from gnomon.maintain_request m
+              where m.tenant_id = p_tenant_id
+                and m.scope = any(gnomon.writable_scopes())
+                and m.due_at <= pg_catalog.now()
+                and (m.lease_until is null or m.lease_until <= pg_catalog.now()));
+  end
+  $$;
+
 -- A refused write raises SQLSTATE GNW01 with a message that says why, as on
 -- every other table.
 
