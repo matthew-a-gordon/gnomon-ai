@@ -4,7 +4,8 @@
 use reqwest::header::{HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
-use super::{Ranked, RerankApi, RerankError};
+use super::{Ranked, RerankApi};
+use crate::model::HttpError;
 use crate::model::http::{HttpRequest, secret, status_code};
 
 /// The `authorization` header, when there is a key.
@@ -49,7 +50,7 @@ impl RerankApi for Cohere {
         }
     }
 
-    fn parse(&self, status: u16, body: &Value, count: usize) -> Result<Vec<Ranked>, RerankError> {
+    fn parse(&self, status: u16, body: &Value, count: usize) -> Result<Vec<Ranked>, HttpError> {
         ranked(status, body, &body["results"], "relevance_score", count)
     }
 }
@@ -89,7 +90,7 @@ impl RerankApi for Voyage {
         }
     }
 
-    fn parse(&self, status: u16, body: &Value, count: usize) -> Result<Vec<Ranked>, RerankError> {
+    fn parse(&self, status: u16, body: &Value, count: usize) -> Result<Vec<Ranked>, HttpError> {
         // Voyage's reference puts the ranking under `data`. Its guide
         // calls it `results`.
         let list = if body["data"].is_array() {
@@ -132,7 +133,7 @@ impl RerankApi for Jina {
         }
     }
 
-    fn parse(&self, status: u16, body: &Value, count: usize) -> Result<Vec<Ranked>, RerankError> {
+    fn parse(&self, status: u16, body: &Value, count: usize) -> Result<Vec<Ranked>, HttpError> {
         ranked(status, body, &body["results"], "relevance_score", count)
     }
 }
@@ -163,7 +164,7 @@ impl RerankApi for Tei {
         }
     }
 
-    fn parse(&self, status: u16, body: &Value, count: usize) -> Result<Vec<Ranked>, RerankError> {
+    fn parse(&self, status: u16, body: &Value, count: usize) -> Result<Vec<Ranked>, HttpError> {
         ranked(status, body, body, "score", count)
     }
 }
@@ -179,7 +180,7 @@ fn ranked(
     list: &Value,
     score_key: &str,
     count: usize,
-) -> Result<Vec<Ranked>, RerankError> {
+) -> Result<Vec<Ranked>, HttpError> {
     let error = &body["error"];
     let own_status = || u16::try_from(error["code"].as_u64()?).ok();
     let status = match (status, error.is_null()) {
@@ -189,22 +190,22 @@ fn ranked(
     };
     if let Some(status) = status {
         let codes = [&error["metadata"]["error_type"], &error["type"]];
-        return Err(RerankError::Status {
+        return Err(HttpError::Status {
             status,
             code: status_code(codes),
         });
     }
     if !error.is_null() {
-        return Err(RerankError::UnexpectedResponse(
+        return Err(HttpError::UnexpectedResponse(
             "it is a success that holds an error",
         ));
     }
 
     let Some(list) = list.as_array() else {
-        return Err(RerankError::UnexpectedResponse("it has no list of results"));
+        return Err(HttpError::UnexpectedResponse("it has no list of results"));
     };
     if list.len() != count {
-        return Err(RerankError::UnexpectedResponse(
+        return Err(HttpError::UnexpectedResponse(
             "it does not rank each document once",
         ));
     }
@@ -217,12 +218,12 @@ fn ranked(
             .filter(|index| *index < count);
         let score = item[score_key].as_f64().filter(|score| score.is_finite());
         let (Some(index), Some(score)) = (index, score) else {
-            return Err(RerankError::UnexpectedResponse(
+            return Err(HttpError::UnexpectedResponse(
                 "a result has no valid index and score",
             ));
         };
         if std::mem::replace(&mut seen[index], true) {
-            return Err(RerankError::UnexpectedResponse(
+            return Err(HttpError::UnexpectedResponse(
                 "it does not rank each document once",
             ));
         }
@@ -236,7 +237,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{Cohere, Jina, Tei, Voyage};
-    use crate::rerank::{Ranked, RerankApi, RerankError};
+    use crate::model::HttpError;
+    use crate::rerank::{Ranked, RerankApi};
 
     fn documents() -> Vec<String> {
         ["a", "b", "c"].map(str::to_owned).to_vec()
@@ -311,7 +313,7 @@ mod tests {
         let error = cohere().parse(200, &body(reply), 3).unwrap_err();
 
         let code = Some("insufficient_credits".to_owned());
-        assert_eq!(error, RerankError::Status { status: 402, code });
+        assert_eq!(error, HttpError::Status { status: 402, code });
     }
 
     #[test]
@@ -326,13 +328,13 @@ mod tests {
             .unwrap_err();
 
         let code = Some("rate_limit_error".to_owned());
-        assert_eq!(a, RerankError::Status { status: 429, code });
+        assert_eq!(a, HttpError::Status { status: 429, code });
         assert!(a.is_transient());
         // TEI's `Validation` is not an identifier, and its message would
         // quote the request.
         assert_eq!(
             b,
-            RerankError::Status {
+            HttpError::Status {
                 status: 413,
                 code: None
             }
@@ -340,7 +342,7 @@ mod tests {
         assert!(!b.is_transient());
         assert_eq!(
             c,
-            RerankError::Status {
+            HttpError::Status {
                 status: 502,
                 code: None
             }
@@ -460,10 +462,7 @@ mod tests {
         ];
         for case in cases {
             let error = cohere().parse(200, &case, 3).unwrap_err();
-            assert!(
-                matches!(error, RerankError::UnexpectedResponse(_)),
-                "{case}"
-            );
+            assert!(matches!(error, HttpError::UnexpectedResponse(_)), "{case}");
         }
     }
 }

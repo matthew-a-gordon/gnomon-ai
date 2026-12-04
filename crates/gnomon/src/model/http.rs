@@ -15,6 +15,41 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a request may take, from connecting to the end of the response.
 const TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Why a call to an embeddings or rerank endpoint failed. The caller keeps
+/// what it stored before and tries again later. An error leaves out what the
+/// endpoint wrote, because it can repeat the texts or the key that was sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HttpError {
+    /// The request did not reach the endpoint, or its response did not come
+    /// back whole.
+    #[error("the endpoint could not be reached: {reason}")]
+    Network { reason: String },
+    /// The endpoint answered with an HTTP status that is not a success.
+    #[error("the endpoint answered with status {status}{}", code.as_ref().map_or_else(String::new, |c| format!(" ({c})")))]
+    Status {
+        status: u16,
+        /// The vendor's name for the error, when it gave one that is an
+        /// identifier.
+        code: Option<String>,
+    },
+    /// The endpoint answered with a success whose body is not its API's
+    /// response.
+    #[error("the endpoint's response cannot be read: {0}")]
+    UnexpectedResponse(&'static str),
+}
+
+impl HttpError {
+    /// Whether the same call can succeed if it is sent again: after a
+    /// network error, a 429 or a 5xx.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            HttpError::Network { .. } => true,
+            HttpError::Status { status, .. } => *status == 429 || (500..600).contains(status),
+            HttpError::UnexpectedResponse(_) => false,
+        }
+    }
+}
+
 /// A request to a vendor, which is always a POST of JSON.
 pub(crate) struct HttpRequest {
     pub url: String,

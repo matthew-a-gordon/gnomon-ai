@@ -8,7 +8,7 @@ use super::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind, Limits, merg
 use crate::config::EmbedderConfig;
 use crate::model::ReplyUsage;
 use crate::model::http::{self, HttpRequest, secret, status_code};
-use crate::rerank::{BYTES_PER_TOKEN, trimmed};
+use crate::tokens::{BYTES_PER_TOKEN, trimmed};
 
 /// An [`Embedder`] that calls an OpenAI-shaped endpoint.
 pub(crate) struct OpenAiEmbedder {
