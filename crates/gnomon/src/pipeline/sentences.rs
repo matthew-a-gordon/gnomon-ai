@@ -7,10 +7,10 @@
 //! says, a batch of Versions at a time. The input holds no Valid time, so a
 //! Refinement, which changes only Valid time, gets the same Sentence.
 //!
-//! The Store records no link from an Episode to an Edge it stated without a
-//! property value, so the stage writes the Sentence of every Edge Version in
-//! the Episode's Scope that has none, up to a limit. `maintain` repairs the
-//! rest.
+//! The stage covers the Edge Versions the Episode cites: an Edge stated with
+//! no property value cites its Episode under `holds`, so each Edge the
+//! Episode stated is among them. A backlog of Versions without a Sentence
+//! elsewhere in the Scope costs the call nothing. `maintain` repairs those.
 //!
 //! Each batch commits in its own Store transaction, so a later batch that
 //! fails keeps the Sentences already stored, and a retry lists only the
@@ -125,8 +125,8 @@ pub(super) async fn run(
     Ok(out)
 }
 
-/// The Edge Versions of the Episode's Scope that have no Sentence, as the
-/// Store holds them now.
+/// The Edge Versions the Episode cites that have no Sentence, as the Store
+/// holds them now, up to the stage's limit.
 async fn gather(
     cx: &Context<'_>,
     caller: &Caller<'_>,
@@ -139,12 +139,22 @@ async fn gather(
             "Episode {episode} is not visible to the caller"
         ))));
     };
-    gather_in(cx, tx, &row.scope, row.reference_time).await
+    let gaps = tx
+        .list_episode_gaps(&row.scope, episode, MAX_VERSIONS as i32)
+        .await?;
+    let versions = gaps
+        .iter()
+        .filter_map(|g| match g {
+            Gap::Sentence { version, .. } => Some(*version),
+            _ => None,
+        })
+        .collect();
+    items_of(cx, tx, versions, row.reference_time).await
 }
 
 /// The Edge Versions of `scope` that have no Sentence, as the Store holds
-/// them now, with the names of their endpoints read at the Version's start or
-/// else at `fallback_time`. It ends `tx`.
+/// them now, up to the pass's limit, with the names of their endpoints read
+/// at the Version's start or else at `fallback_time`. It ends `tx`.
 async fn gather_in(
     cx: &Context<'_>,
     mut tx: crate::Transaction,
@@ -172,6 +182,17 @@ async fn gather_in(
             _ => break,
         }
     }
+    items_of(cx, tx, versions, fallback_time).await
+}
+
+/// Reads each Version of `versions` with the names of its endpoints, read at
+/// the Version's start or else at `fallback_time`. It ends `tx`.
+async fn items_of(
+    cx: &Context<'_>,
+    mut tx: crate::Transaction,
+    versions: Vec<VersionId>,
+    fallback_time: jiff::Timestamp,
+) -> Result<Vec<Item>, Failure> {
     let mut items = Vec::new();
     let mut names: HashMap<(NodeId, i64), String> = HashMap::new();
     for id in versions {

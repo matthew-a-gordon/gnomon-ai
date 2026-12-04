@@ -1313,6 +1313,30 @@ impl Transaction {
         };
         self.done(call, GapPage { gaps, next })
     }
+
+    /// As [`Caller::list_episode_gaps`](crate::Caller::list_episode_gaps), in
+    /// this transaction.
+    pub async fn list_episode_gaps(
+        &mut self,
+        scope: &Scope,
+        episode: EpisodeId,
+        limit: i32,
+    ) -> Result<Vec<Gap>, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select kind, id, text_hash, embed_text, edge_id
+                 from gnomon.list_episode_gaps($1, $2, $3, $4)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&scope.as_str(), Type::TEXT),
+                    (&episode.0, Type::UUID),
+                    (&limit, Type::INT4),
+                ],
+            )
+            .await?;
+        self.done(call, rows.iter().map(gap).collect())
+    }
 }
 
 /// Failure records of gaps (#39).

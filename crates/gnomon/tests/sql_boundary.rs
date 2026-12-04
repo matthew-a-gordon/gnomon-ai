@@ -585,6 +585,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.kind_search(uuid,text)",
     "gnomon.list_citations(uuid,uuid)",
     "gnomon.list_gaps(uuid,text,text,uuid,text,integer)",
+    "gnomon.list_episode_gaps(uuid,text,uuid,integer)",
     "gnomon.read_gap_failures(uuid,text)",
     "gnomon.list_node_episodes(uuid,uuid)",
     "gnomon.list_statements(uuid,uuid)",

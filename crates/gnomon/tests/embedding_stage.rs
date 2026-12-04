@@ -16,7 +16,7 @@ use gnomon::model::{
 use gnomon::pipeline::{
     AddEpisode, AddEpisodeResult, KindBrief, Ontology, Pipeline, StageReport, Timing,
 };
-use gnomon::{Gap, Scope, StageStatus};
+use gnomon::{Gap, Scope, StageStatus, ValidTime};
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
 
@@ -526,4 +526,40 @@ async fn a_reply_with_the_wrong_number_of_vectors_fails_the_stage() {
     };
     assert_eq!(error.code, "embedder.unexpected_response");
     assert_eq!(missing(&w).await.len(), 3, "nothing is stored");
+}
+
+#[tokio::test]
+async fn the_stage_embeds_this_episodes_texts_and_leaves_the_rest_of_the_scope_to_maintain() {
+    let w = World::new().await;
+    // Texts of another Episode, with no vector.
+    let other = w.episode(at(2024, 1, 1), None).await;
+    for i in 0..30 {
+        w.node(
+            "company",
+            other,
+            ValidTime::UNKNOWN,
+            json!({ "name": format!("Backlog {i}") }),
+        )
+        .await;
+    }
+    let embedder = Script::new(100);
+
+    let result = pipeline(&embedder)
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{result:?}");
+    // Only the texts of this Episode's Versions are embedded.
+    assert_eq!(
+        sorted(embedder.embedded_texts()),
+        sorted(vec![
+            "Acme Ltd".into(),
+            "Jo's account".into(),
+            "Jo's account owns Acme Ltd".into()
+        ])
+    );
+    let left = missing(&w).await;
+    assert_eq!(left.len(), 30, "{left:?}");
+    assert!(left.iter().all(|t| t.starts_with("Backlog ")));
 }

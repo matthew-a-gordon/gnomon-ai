@@ -3,8 +3,8 @@
 //!
 //! The stage runs after the Sentence stage, so a new Sentence has its vector
 //! when the call returns. It asks the Store's gap listing for the texts of
-//! the Scope that lack an embedding: Node names and Aliases, Node Version
-//! search texts, Sentences, Summaries and Community Summaries. The listing
+//! the Episode's Versions that lack an embedding: Node names and Aliases,
+//! Node Version search texts and Sentences. The listing
 //! names each text once, and leaves out a text whose vector the Scope
 //! already holds, so a repeated text costs no call and a retry skips what an
 //! earlier attempt stored.
@@ -17,9 +17,10 @@
 //! vectors still in memory, so it costs no second embedder call, and the
 //! vectors are stored nowhere else.
 //!
-//! The Store has no link from an Episode to the texts it gave, so the stage
-//! embeds the gaps of the whole Scope, up to a limit. `maintain` repairs the
-//! rest.
+//! The stage embeds the texts of the Versions the Episode cites, up to a
+//! limit: the names and Aliases of its Nodes, the search texts of its Node
+//! and Edge Versions, and so the Sentences of its Edges. A backlog of texts
+//! elsewhere in the Scope costs the call nothing. `maintain` repairs those.
 
 use super::graph::Failure;
 use super::usage::{self, Metered};
@@ -101,8 +102,8 @@ pub(super) async fn run(
     Ok(out)
 }
 
-/// The texts of the Episode's Scope that have no embedding, as the Store
-/// lists them now.
+/// The texts of the Versions the Episode cites that have no embedding, as
+/// the Store lists them now.
 async fn gather(
     caller: &Caller<'_>,
     tenant: TenantId,
@@ -114,7 +115,20 @@ async fn gather(
             "Episode {episode} is not visible to the caller"
         ))));
     };
-    let missing = gather_in(tx, &row.scope).await?;
+    let gaps = tx
+        .list_episode_gaps(&row.scope, episode, MAX_TEXTS as i32)
+        .await?;
+    tx.rollback().await?;
+    let missing = gaps
+        .into_iter()
+        .filter_map(|gap| match gap {
+            Gap::Embedding { text_hash, text } => Some(Missing {
+                hash: text_hash,
+                text,
+            }),
+            _ => None,
+        })
+        .collect();
     Ok((row.scope, missing))
 }
 

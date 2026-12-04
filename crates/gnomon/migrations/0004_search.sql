@@ -2823,6 +2823,119 @@ create function gnomon.list_gaps(
   end
   $$;
 
+-- The gaps of one Episode's own Versions (#35, #36). The Sentence and
+-- embeddings stages of `add_episode` repair these and no others, so a backlog
+-- elsewhere in the Scope costs the call nothing; `maintain` repairs the rest
+-- through `gnomon.list_gaps`. A Version is the Episode's when it cites the
+-- Episode, and an Edge stated with no property value cites its Episode under
+-- `holds`. The result holds at most `p_limit` gaps of each kind, in the order
+-- of `gnomon.list_gaps` (`sentence`, then `embedding`), and names a gap as it
+-- does. An embedding gap is a text of a Version of the Episode, or a current
+-- name or Alias of one, with no bits. A Summary or a Community is never the
+-- Episode's. The listing is an invoker under RLS and names one Scope of the
+-- caller's.
+create function gnomon.list_episode_gaps(
+  p_tenant_id uuid,
+  p_scope text,
+  p_episode_id uuid,
+  p_limit integer
+)
+  returns table (
+    kind text,
+    id uuid,
+    text_hash text,
+    embed_text text,
+    edge_id uuid
+  )
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  #variable_conflict use_column
+  declare
+    v_kinds constant text[] := array['sentence', 'embedding'];
+  begin
+    if p_limit is null or p_limit < 1 then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a listing holds at least one gap, not %s', p_limit);
+    end if;
+    if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
+      raise exception using errcode = 'insufficient_privilege',
+        message = 'the gaps are listed only in the caller''s own Tenant';
+    end if;
+    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
+      raise exception using errcode = 'GNW01',
+        message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
+    end if;
+    return query
+      with cited as materialized (
+        select distinct c.version_id
+        from gnomon.citation c
+        where c.tenant_id = p_tenant_id and c.scope = p_scope and c.episode_id = p_episode_id
+      ),
+      page as materialized (
+        select g.*
+        from (
+          (select 1 as ord, v.id, ''::text as hash, v.edge_id
+           from gnomon.version v
+           where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
+             and v.id in (select version_id from cited)
+             and not exists (select from gnomon.sentence s
+                             where s.tenant_id = v.tenant_id and s.scope = v.scope
+                               and s.version_id = v.id)
+             and not exists (select from gnomon.gap_failure f
+                             where f.tenant_id = v.tenant_id and f.scope = v.scope
+                               and f.version_id = v.id)
+           order by v.id
+           limit p_limit)
+          union all
+          (select 2, null, m.text_hash, null
+           from (
+             select t.text_hash from gnomon.search_text t
+             where t.tenant_id = p_tenant_id and t.scope = p_scope
+               and t.version_id in (select version_id from cited)
+               and t.text_hash is not null and t.q is null
+             union
+             select n.text_hash from gnomon.node_name n
+             where n.tenant_id = p_tenant_id and n.scope = p_scope
+               and n.version_id in (select version_id from cited)
+               and n.recorded_to = 'infinity' and n.q is null
+             offset 0
+           ) m
+           where not exists (select from gnomon.gap_failure f
+                             where f.tenant_id = p_tenant_id and f.scope = p_scope
+                               and f.text_hash = m.text_hash)
+           order by m.text_hash collate "C"
+           limit p_limit)
+          offset 0
+        ) g(ord, id, hash, edge_id)
+      )
+      -- The text of each missing embedding, read as `gnomon.list_gaps` reads it.
+      select v_kinds[p.ord], p.id, nullif(p.hash, ''), coalesce(n.name, t.embed_text),
+             p.edge_id
+      from page p
+      left join lateral (
+        select x.name from gnomon.node_name x
+        where x.tenant_id = p_tenant_id and x.scope = p_scope and x.text_hash = p.hash
+          and x.q is null
+        offset 0 limit 1
+      ) n on true
+      left join lateral (
+        select b.embed_text
+        from (
+          select case when x.version_id is not null then 'version'
+                      when x.summary_id is not null then 'summary'
+                      else 'community' end as source, x.id
+          from gnomon.search_text x
+          where n.name is null and x.tenant_id = p_tenant_id and x.scope = p_scope
+            and x.text_hash = p.hash and x.q is null
+          offset 0 limit 1
+        ) s
+        cross join lateral gnomon.search_texts(p_tenant_id, s.source, array[s.id]) b
+        offset 0
+      ) t on true
+      order by p.ord, p.id, p.hash collate "C";
+  end
+  $$;
+
 -- Records that the last attempt to repair a gap failed for a reason a retry
 -- cannot change, so `gnomon.list_gaps` skips it (#39). The gap is an Edge
 -- Version without a Sentence (`sentence`, `p_id` the Version), a Node

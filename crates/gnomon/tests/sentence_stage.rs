@@ -122,6 +122,9 @@ fn canned(request: &ModelRequest) -> ModelReply {
     } else if request.schema["properties"].get("judgements").is_some() {
         // Doubt makes a new Node.
         json!({ "judgements": [] })
+    } else if request.schema["properties"].get("summary").is_some() {
+        // `maintain` also writes Summaries.
+        json!({ "summary": "A summary." })
     } else {
         assert_eq!(request.role, ModelRole::Small);
         let sentences: Vec<Value> = versions_of(request)
@@ -351,11 +354,14 @@ async fn a_sentence_states_no_valid_time_and_a_refinement_gets_the_same_input() 
     let (month_version, none) = sentence_of_current(&w, edge).await;
     assert_eq!(none, None);
 
-    // The next call writes it. Its input names no time at all.
-    let mut next = request(&w);
-    next.content = "Nothing else.".into();
+    // The Version cites the Episode that stated the bound, not the one the
+    // call added, so `maintain` writes its Sentence. Its input names no time
+    // at all.
     let before = model.sentence_requests().len();
-    pipeline.add_episode(&w.caller(), next).await.unwrap();
+    pipeline
+        .maintain(&w.caller(), w.tenant, &Scope::new(SCOPE), at(2024, 6, 1))
+        .await
+        .unwrap();
     let month_input = &model.sentence_requests()[before];
     let month = versions_of(month_input);
     let month_text = month_input.messages[0].text.clone();
@@ -390,9 +396,10 @@ async fn a_sentence_states_no_valid_time_and_a_refinement_gets_the_same_input() 
     assert_eq!(none, None, "a Refinement is a new Version with no Sentence");
 
     let before = model.sentence_requests().len();
-    let mut third = request(&w);
-    third.content = "Still nothing.".into();
-    pipeline.add_episode(&w.caller(), third).await.unwrap();
+    pipeline
+        .maintain(&w.caller(), w.tenant, &Scope::new(SCOPE), at(2024, 6, 1))
+        .await
+        .unwrap();
     let day = versions_of(&model.sentence_requests()[before]);
     let (_, day_sentence) = sentence_of_current(&w, edge).await;
     assert_eq!(
@@ -406,9 +413,16 @@ async fn a_sentence_states_no_valid_time_and_a_refinement_gets_the_same_input() 
 #[tokio::test]
 async fn sentences_are_written_in_batches_and_a_failed_batch_keeps_the_stored_ones() {
     let w = World::new().await;
-    // Three Edges the call did not write, each between its own Nodes, so
-    // four Versions lack a Sentence.
-    let e = w.episode(at(2024, 1, 1), None).await;
+    // The Episode is stored first, so Edges the call did not extract can
+    // cite it: three Edges, each between its own Nodes, so four Versions of
+    // the Episode lack a Sentence.
+    let mut stored = request(&w);
+    stored.wait = false;
+    let e = Pipeline::new(Script::steady().models(), ontology())
+        .add_episode(&w.caller(), stored)
+        .await
+        .unwrap()
+        .episode;
     for i in 0..3 {
         let a = w
             .node(
@@ -444,10 +458,9 @@ async fn sentences_are_written_in_batches_and_a_failed_batch_keeps_the_stored_on
         .with_timing(fast())
         .with_sentence_batch(2);
 
-    let failed = pipeline
-        .add_episode(&w.caller(), request(&w))
-        .await
-        .unwrap();
+    let mut first = request(&w);
+    first.id = Some(e);
+    let failed = pipeline.add_episode(&w.caller(), first).await.unwrap();
     assert!(
         matches!(sentences(&failed), StageReport::Failed(_)),
         "{failed:?}"
@@ -634,4 +647,72 @@ async fn until_a_sentence_exists_an_edge_version_is_found_by_its_searchable_prop
         vec![Versioned::Edge(rates)]
     );
     assert_eq!(sentence_of_current(&w, rates).await.1, None);
+}
+
+#[tokio::test]
+async fn the_stage_covers_this_episodes_edges_whatever_backlog_the_scope_holds() {
+    let w = World::new().await;
+    // More Edge Versions without a Sentence than one run of the stage may
+    // write (200), all stated by another Episode.
+    let other = w.episode(at(2024, 1, 1), None).await;
+    let hub = w
+        .node(
+            "account",
+            other,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Hub" }),
+        )
+        .await;
+    for i in 0..230 {
+        let leaf = w
+            .node(
+                "company",
+                other,
+                ValidTime::UNKNOWN,
+                json!({ "name": format!("Leaf{i}") }),
+            )
+            .await;
+        w.edge(hub, leaf, other, ValidTime::UNKNOWN, json!({}))
+            .await;
+    }
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{result:?}");
+    // The Episode's own Edge has its Sentence, and no other does.
+    let StageReport::Sentences(write) = sentences(&result) else {
+        panic!("{result:?}")
+    };
+    assert_eq!(write.versions.len(), 1);
+    let mine = w
+        .caller()
+        .read_edge_version(w.tenant, write.versions[0])
+        .await;
+    assert_eq!(
+        mine.unwrap().unwrap().sentence.as_deref(),
+        Some("Jo's account owns Acme Ltd")
+    );
+    let stored: i64 =
+        w.db.admin()
+            .await
+            .query_one("select count(*) from gnomon.sentence", &[])
+            .await
+            .unwrap()
+            .get(0);
+    assert_eq!(stored, 1);
+    // One call for one Version, and the stage record's usage counts only it.
+    assert_eq!(model.sentence_requests().len(), 1);
+    let records = w
+        .caller()
+        .stage_records(w.tenant, result.episode)
+        .await
+        .unwrap();
+    let record = records.iter().find(|r| r.stage == "sentences").unwrap();
+    assert_eq!(record.usage.len(), 1);
+    assert_eq!(record.usage[0].calls, 1);
 }
