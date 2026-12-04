@@ -24,6 +24,14 @@
 //! - `GNOMON_TEST_PROMPT_SET_BUDGET_USD`: stops when the cost reaches this,
 //!   default 4.
 //! - `GNOMON_TEST_PROMPT_SET_MAIN` and `_SMALL`: the OpenRouter model names.
+//! - `GNOMON_TEST_PROMPT_SET_NO_EMBEDDER`: any value runs the Resolution
+//!   section with no embedder, as the first recorded run did.
+//!
+//! The Resolution section has a live embedder (`openai/text-embedding-3-small`
+//! through OpenRouter, 1536 dimensions), so candidates come by vector as well
+//! as by text, as in a Pipeline that has one. The seeded names and Aliases are
+//! embedded before the Episode is added. Embedding calls cost a few
+//! thousandths of a cent and are not counted against the budget.
 
 mod support;
 
@@ -164,6 +172,37 @@ fn live_models() -> Arc<Models> {
     );
     let config = Config::from_toml(&toml, []).unwrap();
     Arc::new(Models::from_config(&config.models, |name| std::env::var(name).ok()).unwrap())
+}
+
+/// The live embedder of the Resolution section, or `None` when
+/// `GNOMON_TEST_PROMPT_SET_NO_EMBEDDER` is set.
+fn live_embedder() -> Option<Arc<dyn gnomon::embed::Embedder>> {
+    if var("NO_EMBEDDER").is_some() {
+        return None;
+    }
+    let toml = r#"
+        [models.main]
+        adapter = "openai"
+        base_url = "https://openrouter.ai/api/v1"
+        model = "unused"
+
+        [models.small]
+        adapter = "openai"
+        base_url = "https://openrouter.ai/api/v1"
+        model = "unused"
+
+        [models.embedder]
+        adapter = "openai"
+        base_url = "https://openrouter.ai/api/v1"
+        model = "openai/text-embedding-3-small"
+        api_key_env = "OPENROUTER_API_KEY"
+        dimensions = 1536
+        max_batch = 64
+        max_input_tokens = 512
+        "#;
+    let config = Config::from_toml(toml, []).unwrap();
+    let embedder = config.models.embedder.expect("an embedder is configured");
+    Some(gnomon::embed::embedder(&embedder, |name| std::env::var(name).ok()).unwrap())
 }
 
 fn tap(live: &Arc<Models>, case: &str) -> Arc<Tap> {
@@ -370,10 +409,36 @@ async fn run_resolution(live: &Arc<Models>, case: &ResolutionCase) -> Resolution
             .await;
         seeded.push((s.key.clone(), id));
     }
+    let embedder = live_embedder();
+    if let Some(embedder) = &embedder {
+        // The Pipeline's embeddings stage would give the seeded names a
+        // vector. They are stored directly, as the Episode that wrote them
+        // is not run here.
+        let texts: Vec<String> = case
+            .seeded
+            .iter()
+            .flat_map(|s| std::iter::once(s.name.clone()).chain(s.aliases.iter().cloned()))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let embedded = embedder
+            .embed(&texts, gnomon::embed::InputKind::Document)
+            .await
+            .unwrap();
+        for (text, vector) in texts.iter().zip(&embedded.vectors) {
+            support::vectors::embed_text(&w, SCOPE, text, vector)
+                .await
+                .unwrap();
+        }
+    }
     let tap = tap(live, &case.id);
     let mut request = AddEpisode::new(Scope::new(SCOPE), &case.text, ts(&case.reference_time));
     request.tenant = Some(w.tenant);
-    let result = pipeline(&tap).add_episode(&w.caller(), request).await;
+    let mut pipeline = pipeline(&tap);
+    if let Some(embedder) = embedder {
+        pipeline = pipeline.with_embedder(embedder);
+    }
+    let result = pipeline.add_episode(&w.caller(), request).await;
     let actual = match result
         .as_ref()
         .ok()
