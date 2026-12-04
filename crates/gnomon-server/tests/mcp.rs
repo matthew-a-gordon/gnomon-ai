@@ -22,8 +22,8 @@ use gnomon::model::Models;
 use gnomon::pipeline::{ContextRequest, Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
 use gnomon_conformance::{
-    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, load_cases,
-    run_case, tokens_dir,
+    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, default_token,
+    load_cases, run_case, tokens_dir,
 };
 use gnomon_server::{App, Components};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
@@ -122,7 +122,8 @@ fn header(response: &reqwest::Response, name: &str) -> Option<String> {
 }
 
 /// RFC 9728: the metadata names the endpoint as the resource and lists the
-/// deployment's issuers as its authorization servers.
+/// deployment's user issuers as its authorization servers. The server also
+/// trusts a worker issuer, which is not listed: MCP refuses its tokens.
 #[tokio::test]
 async fn the_metadata_lists_the_issuers_as_authorization_servers() {
     let server = Running::start(no_database(), Components::all()).await;
@@ -240,6 +241,10 @@ async fn every_refused_token_gets_the_challenge() {
         "alg_none",
         "signed_with_public_key",
         "rotated_key",
+        // A worker token, and a user token that claims a worker's role
+        // (ADR-0018).
+        "worker",
+        "user_with_worker_role",
     ] {
         refused.push((kind, server.issuer.mcp_token(kind, &tenant, &scopes)));
     }
@@ -866,7 +871,7 @@ impl Mcp {
 /// `operation` as a tool call on `server`, as `caller`. A token the server
 /// refuses is the 401 challenge, which is the code `unauthenticated`.
 async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input: Value) -> Outcome {
-    let kind = caller.token.as_deref().unwrap_or("valid");
+    let kind = caller.token.as_deref().unwrap_or(default_token(operation));
     let token = server
         .issuer
         .mcp_token(kind, &caller.tenant, &caller.scopes);
@@ -902,7 +907,7 @@ async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input:
 
 /// `operation` over the HTTP API of `server`, as `caller`.
 async fn http_outcome(server: &Running, caller: &Caller, operation: &str, input: Value) -> Outcome {
-    let kind = caller.token.as_deref().unwrap_or("valid");
+    let kind = caller.token.as_deref().unwrap_or(default_token(operation));
     let token = server.issuer.token(kind, &caller.tenant, &caller.scopes);
     let reply = server
         .post(operation, Some(&token), &input.to_string())

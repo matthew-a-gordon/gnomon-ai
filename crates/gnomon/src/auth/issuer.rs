@@ -6,6 +6,7 @@ use std::time::Duration;
 use jsonwebtoken::Algorithm;
 use serde::Deserialize;
 
+use super::worker::PublicKeyPem;
 use crate::config::{ConfigError, KeyVariable};
 
 /// The shortest shared secret an HS256 issuer may have, in bytes. RFC 8725
@@ -148,6 +149,30 @@ fn is_loopback(url: &reqwest::Url) -> bool {
 /// shared secret, for a deployment that has nothing else. It names the
 /// environment variable that holds the secret, never the secret, and an
 /// entry that has it allows HS256 and nothing else.
+///
+/// # A worker issuer
+///
+/// An entry with `worker = true` issues worker tokens, which the queue
+/// routes accept and no other route does (ADR-0018). Its key source is
+/// `public_key`, the public half of an Ed25519 or P-256 key that the
+/// deployment signs with and no user issuer shares, and only a worker issuer
+/// has one. It names a `typ` that no user issuer names, audiences that no
+/// user issuer accepts, and no `mcp_audience`, since MCP refuses worker
+/// tokens:
+///
+/// ```toml
+/// [[issuers]]
+/// iss = "https://gnomon.example/worker"
+/// worker = true
+/// public_key = """
+/// -----BEGIN PUBLIC KEY-----
+/// MCowBQYDK2VwAyEA...
+/// -----END PUBLIC KEY-----
+/// """
+/// audiences = ["gnomon-queue"]
+/// algorithms = ["EdDSA"]
+/// typ = "gnomon-worker+jwt"
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IssuerConfig {
@@ -161,12 +186,22 @@ pub struct IssuerConfig {
     /// [`MIN_SECRET_BYTES`] bytes. Setting it is the opt-in to HS256.
     #[serde(default)]
     pub hs256_secret_env: Option<KeyVariable>,
-    /// The `aud` values an API route accepts. A token must name one.
+    /// A worker issuer's public key, as PEM. Only a worker issuer has one.
+    #[serde(default)]
+    pub public_key: Option<PublicKeyPem>,
+    /// Whether the entry issues worker tokens, for the queue routes, rather
+    /// than user tokens, for every other route. Defaults to `false`.
+    #[serde(default)]
+    pub worker: bool,
+    /// The `aud` values the entry's routes accept: the API's for a user
+    /// issuer, the queue routes' for a worker issuer. A token must name one.
     pub audiences: Vec<String>,
     /// The `aud` value the MCP route accepts, the server's own resource
-    /// identifier (ADR-0019). It is not in `audiences`, so a token issued
-    /// for one is not accepted on the other's routes.
-    pub mcp_audience: String,
+    /// identifier (ADR-0019). A user issuer needs one, and it is not in
+    /// `audiences`, so a token issued for one is not accepted on the other's
+    /// routes. A worker issuer has none.
+    #[serde(default)]
+    pub mcp_audience: Option<String>,
     /// The algorithms the issuer's tokens may use. Each key is used with one
     /// algorithm family (RFC 8725 section 3.1): a JWKS issuer lists
     /// asymmetric algorithms, a secret issuer lists `HS256`.
@@ -219,6 +254,12 @@ impl IssuerConfig {
         if self.iss.trim().is_empty() {
             return fail("`iss` is empty");
         }
+        if self.worker {
+            return self.check_worker();
+        }
+        if self.public_key.is_some() {
+            return fail("`public_key` is for a worker issuer, one with `worker = true`");
+        }
         match (&self.jwks_url, &self.hs256_secret_env) {
             (Some(_), Some(_)) => {
                 return fail("name one key source, `jwks_url` or `hs256_secret_env`, not both");
@@ -245,19 +286,73 @@ impl IssuerConfig {
         if self.audiences.is_empty() || self.audiences.iter().any(|a| a.is_empty()) {
             return fail("`audiences` needs at least one non-empty audience");
         }
-        if self.mcp_audience.is_empty() {
+        let Some(mcp_audience) = &self.mcp_audience else {
+            return fail("`mcp_audience` is missing");
+        };
+        if mcp_audience.is_empty() {
             return fail("`mcp_audience` is empty");
         }
-        if self.audiences.contains(&self.mcp_audience) {
+        if self.audiences.contains(mcp_audience) {
             return fail("`mcp_audience` is also in `audiences`, so one token would serve both");
         }
         if self.typ.as_deref().is_some_and(str::is_empty) {
             return fail("`typ` is empty");
         }
+        self.check_tenant_claim()
+    }
+
+    fn check_tenant_claim(&self) -> Result<(), &'static str> {
         if self.tenant_claim.is_empty() || self.tenant_claim.split('.').any(str::is_empty) {
-            return fail("`tenant_claim` is a path of keys joined by dots");
+            return Err("`tenant_claim` is a path of keys joined by dots");
         }
         Ok(())
+    }
+
+    /// The rules of a worker issuer on its own. [`validate_issuers`] checks
+    /// that it shares nothing with a user issuer.
+    fn check_worker(&self) -> Result<(), &'static str> {
+        let fail = Err;
+        if self.jwks_url.is_some() || self.hs256_secret_env.is_some() {
+            return fail("a worker issuer's key source is `public_key`, not a JWKS or a secret");
+        }
+        let Some(key) = &self.public_key else {
+            return fail("a worker issuer needs `public_key`");
+        };
+        if self.algorithms != [key.algorithm()] {
+            return fail(
+                "a worker issuer allows exactly the algorithm of its key: \
+                 `EdDSA` for an Ed25519 key, `ES256` for a P-256 key",
+            );
+        }
+        if self.audiences.is_empty() || self.audiences.iter().any(|a| a.is_empty()) {
+            return fail("`audiences` needs at least one non-empty audience");
+        }
+        if self.mcp_audience.is_some() {
+            return fail("a worker issuer has no `mcp_audience`: MCP refuses worker tokens");
+        }
+        if self.typ.as_deref().is_none_or(str::is_empty) {
+            return fail("a worker issuer needs a `typ` of its own");
+        }
+        self.check_tenant_claim()
+    }
+
+    /// Why this worker issuer's tokens could pass for the user issuer
+    /// `user`'s: a `typ` or an audience they share.
+    fn overlaps(&self, user: &IssuerConfig) -> Option<&'static str> {
+        let same_typ = match (&self.typ, &user.typ) {
+            (Some(ours), Some(theirs)) => ours.eq_ignore_ascii_case(theirs),
+            _ => false,
+        };
+        if same_typ {
+            return Some("a worker issuer's `typ` is also a user issuer's");
+        }
+        let theirs = user.audiences.iter().chain(user.mcp_audience.as_ref());
+        for audience in theirs {
+            if self.audiences.contains(audience) {
+                return Some("a worker issuer's audience is also a user issuer's");
+            }
+        }
+        None
     }
 }
 
@@ -272,6 +367,14 @@ pub fn validate_issuers(issuers: &[IssuerConfig]) -> Result<(), ConfigError> {
             return Err(ConfigError::new(format_args!(
                 "issuers[{i}]: its `iss` is the same as an earlier issuer's"
             )));
+        }
+    }
+    // The two trust sets share no `typ` and no audience (ADR-0018).
+    for (i, worker) in issuers.iter().enumerate().filter(|(_, e)| e.worker) {
+        for user in issuers.iter().filter(|e| !e.worker) {
+            if let Some(reason) = worker.overlaps(user) {
+                return Err(ConfigError::new(format_args!("issuers[{i}]: {reason}")));
+            }
         }
     }
     Ok(())

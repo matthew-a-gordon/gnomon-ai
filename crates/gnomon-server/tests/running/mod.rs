@@ -11,7 +11,7 @@ use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
 use gnomon_conformance::script::scripted_reply;
 use gnomon_server::{App, Components, RateLimiter};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::issuer::TestIssuer;
 
@@ -91,8 +91,8 @@ impl Running {
         limiter: Option<Arc<dyn RateLimiter>>,
     ) -> Running {
         let issuer = TestIssuer::start().await;
-        let issuers: Vec<IssuerConfig> =
-            serde_json::from_value(json!([issuer.entry.clone()])).unwrap();
+        // The user issuer and the worker issuer.
+        let issuers: Vec<IssuerConfig> = serde_json::from_value(issuer.entries()).unwrap();
         let verifier = Verifier::with_env(&issuers, |_| None).unwrap();
         let store = Store::connect(url, &ConnectOptions::default().tls(Tls::plaintext()))
             .await
@@ -166,6 +166,11 @@ impl Running {
     pub fn mcp_token(&self, tenant: &str, scopes: &[&str]) -> String {
         let scopes: Vec<String> = scopes.iter().map(|s| s.to_string()).collect();
         self.issuer.mcp_token("valid", tenant, &scopes)
+    }
+
+    /// A worker token for `tenant` and `scope`, for the queue routes.
+    pub fn worker_token(&self, tenant: &str, scope: &str) -> String {
+        self.issuer.worker_token("worker", tenant, scope)
     }
 
     /// A user token for `tenant` with `scopes`.

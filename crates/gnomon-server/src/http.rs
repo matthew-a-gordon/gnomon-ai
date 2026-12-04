@@ -1,5 +1,6 @@
 //! The routes of the HTTP API: one `POST /v1/<operation>` for each entry of
-//! [`OPERATIONS`].
+//! [`OPERATIONS`]. An entry's [`Operation::route`] says whose token it takes:
+//! a user's, or a worker's on a queue route (ADR-0018).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -38,6 +39,11 @@ pub struct Operation {
     pub request: fn(&mut SchemaGenerator) -> Schema,
     /// The JSON Schema of a `200` answer's body.
     pub response: fn(&mut SchemaGenerator) -> Schema,
+    /// The tokens the route takes: [`Route::Api`], a user's, which the call
+    /// runs as with `Store::as_user`, or [`Route::Queue`], a worker's, which
+    /// it runs as with `Store::as_worker_with_claims`. A token of the other
+    /// trust set is refused (ADR-0018).
+    pub route: Route,
     /// Reads the body and runs the call as the verified caller.
     run: for<'a> fn(&'a App, &'a Caller<'a>, Value) -> Answer<'a>,
 }
@@ -50,10 +56,14 @@ fn schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
 /// `gnomon::api`, and `api::<function>(caller, &request)`.
 macro_rules! store_operation {
     ($name:ident, $request:ident, $response:ident, $function:ident) => {
+        store_operation!($name, $request, $response, $function, Route::Api)
+    };
+    ($name:ident, $request:ident, $response:ident, $function:ident, $route:expr) => {
         Operation {
             name: api::$name,
             request: schema::<api::$request>,
             response: schema::<api::$response>,
+            route: $route,
             run: |_, caller, body| {
                 Box::pin(async move {
                     let request: api::$request = read(body)?;
@@ -68,10 +78,14 @@ macro_rules! store_operation {
 /// server's Pipeline as the function's first argument.
 macro_rules! pipeline_operation {
     ($name:ident, $request:ident, $response:ident, $function:ident) => {
+        pipeline_operation!($name, $request, $response, $function, Route::Api)
+    };
+    ($name:ident, $request:ident, $response:ident, $function:ident, $route:expr) => {
         Operation {
             name: api::$name,
             request: schema::<api::$request>,
             response: schema::<api::$response>,
+            route: $route,
             run: |app, caller, body| {
                 Box::pin(async move {
                     let request: api::$request = read(body)?;
@@ -89,6 +103,7 @@ pub static OPERATIONS: &[Operation] = &[
         name: api::ADD_EPISODE,
         request: schema::<AddEpisodeRequest>,
         response: schema::<AddEpisodeResponse>,
+        route: Route::Api,
         run: |app, caller, body| {
             Box::pin(async move {
                 let request: AddEpisodeRequest = read(body)?;
@@ -100,6 +115,7 @@ pub static OPERATIONS: &[Operation] = &[
         name: api::GET_AS_OF,
         request: schema::<GetAsOfRequest>,
         response: schema::<GetAsOfResponse>,
+        route: Route::Api,
         run: |_, caller, body| {
             Box::pin(async move {
                 let request: GetAsOfRequest = read(body)?;
@@ -109,10 +125,16 @@ pub static OPERATIONS: &[Operation] = &[
     },
     pipeline_operation!(CONTEXT, ContextRequest, ContextResponse, context),
     pipeline_operation!(MAINTAIN, MaintainRequest, MaintainResponse, maintain),
-    // The queue routes. Until the worker issuer exists (#64) they take a
-    // user token, and run in the Scopes it may write.
-    pipeline_operation!(RUN_QUEUE, RunQueueRequest, RunQueueResponse, run_queue),
-    store_operation!(COUNT_DUE, CountDueRequest, DueView, count_due),
+    // The queue routes take a worker token, and run as the worker in the
+    // Tenant and Scope its claims name (ADR-0018).
+    pipeline_operation!(
+        RUN_QUEUE,
+        RunQueueRequest,
+        RunQueueResponse,
+        run_queue,
+        Route::Queue
+    ),
+    store_operation!(COUNT_DUE, CountDueRequest, DueView, count_due, Route::Queue),
     store_operation!(TRAVERSE, TraverseRequest, TraverseResponse, traverse),
     store_operation!(SEARCH, SearchRequest, SearchResponse, search),
     store_operation!(CITATIONS, CitationsRequest, CitationsResponse, citations),
@@ -169,8 +191,9 @@ fn answer<T: Serialize>(result: Result<T, ApiError>) -> Result<Value, ApiError> 
     Ok(serde_json::to_value(result?).expect("a response serializes"))
 }
 
-/// The router of the server: the API's routes when `components.api` is on,
-/// and a problem details `404` for any other path.
+/// The router of the server: the API's routes, the queue routes among them,
+/// when `components.api` is on, and a problem details `404` for any other
+/// path.
 pub fn router(app: Arc<App>, components: Components) -> Router {
     let mut router = Router::new();
     if components.api {
@@ -212,9 +235,11 @@ fn json(body: Value) -> Response {
     response
 }
 
-/// Verifies the token, asks the rate limiter, checks a named Tenant against
-/// the token, reads the body and runs the call as the verified caller, in that
-/// order (ADR-0017, ADR-0018).
+/// Verifies the token for the operation's route, asks the rate limiter,
+/// checks a named Tenant against the token, reads the body and runs the call
+/// as the verified caller, in that order (ADR-0017, ADR-0018). A queue route
+/// runs as the worker its token describes, and every other route as the
+/// user.
 async fn call(
     app: &App,
     operation: &Operation,
@@ -229,7 +254,7 @@ async fn call(
     })?;
     let verified = app
         .verifier
-        .verify(token, Route::Api)
+        .verify(token, operation.route)
         .await
         .map_err(refused)?;
     app.admit(&verified, operation.name)
@@ -248,7 +273,10 @@ async fn call(
         .and_then(|t| t.parse().ok())
         .map(TenantId);
     verified.check_tenant(named).map_err(refused)?;
-    let caller = app.store.as_user(verified.into_claims());
+    let caller = match operation.route {
+        Route::Queue => app.store.as_worker_with_claims(verified.into_claims()),
+        Route::Api | Route::Mcp => app.store.as_user(verified.into_claims()),
+    };
     (operation.run)(app, &caller, body)
         .await
         .map_err(Problem::from)

@@ -78,8 +78,9 @@
 //! `token`, and a runner mints it from a test issuer of its own, whose key
 //! the deployment's configuration trusts. The kinds are:
 //!
-//! - `valid`, the default: signed by the issuer's current key, for the
-//!   case's Tenant and Scopes, for the audience of the API routes.
+//! - `valid`, the default for a user operation: signed by the issuer's
+//!   current key, for the case's Tenant and Scopes, for the audience of the
+//!   API routes.
 //! - `expired`: valid, but `exp` was an hour ago.
 //! - `wrong_audience`: valid, but for an audience that no route accepts.
 //! - `unknown_issuer`: valid, but its `iss` is not a configured issuer.
@@ -90,6 +91,30 @@
 //! - `retired_key` and `rotated_key`: valid, signed by the issuer's first
 //!   key and by its second. The issuer publishes the first until the case's
 //!   `rotate_keys` step, and the second after it.
+//! - `user_with_worker_role`: valid, but its `role` is `gnomon_worker`.
+//!
+//! The runner's deployment also trusts a worker issuer (ADR-0018): an
+//! Ed25519 key of its own, a `typ` and an audience no user issuer has. Its
+//! tokens are for the queue routes, `run_queue`, and the kinds are:
+//!
+//! - `worker`: signed by the worker key, with the worker `typ`, for the
+//!   case's Tenant and its first Scope, the role `gnomon_worker`, and an
+//!   `exp` 15 minutes ahead.
+//! - `worker_expired`: `exp` was an hour ago.
+//! - `worker_too_long`: `exp` is a day ahead, longer than a worker token
+//!   may last.
+//! - `worker_without_role`: its `role` is `authenticated`.
+//! - `worker_without_tenant`: it carries no Tenant.
+//! - `worker_wrong_type`: its `typ` is `JWT`.
+//! - `worker_signed_by_user_key`: the claims of a `worker` token, signed by
+//!   the user issuer's current key.
+//!
+//! A runner sends a queue operation ([`QUEUE_OPERATIONS`]: `run_queue` and
+//! `count_due`) to its queue route and every other operation to its user
+//! route, so a token of the other set is refused. A step that names no
+//! token authenticates with `worker` on a queue operation and `valid` on
+//! any other ([`default_token`]), so a case in `cases/` runs the queue as a
+//! worker of its Tenant and first Scope.
 //!
 //! The operation `rotate_keys` is not a gnomon operation. The runner
 //! answers it itself by changing which key its test issuer publishes, and
@@ -178,8 +203,27 @@ pub struct Caller {
     pub tenant: String,
     pub scopes: Vec<String>,
     /// The kind of token this call authenticates with, from the step's
-    /// `token`. `None` is `valid`.
+    /// `token`. `None` is [`default_token`] of the operation.
     pub token: Option<String>,
+}
+
+/// The queue operations, whose routes take a worker token (ADR-0018).
+pub const QUEUE_OPERATIONS: [&str; 2] = ["run_queue", "count_due"];
+
+/// Whether `operation` is a queue operation, sent to a route that takes a
+/// worker token and no user token.
+pub fn is_queue_operation(operation: &str) -> bool {
+    QUEUE_OPERATIONS.contains(&operation)
+}
+
+/// The kind of token a step that names none authenticates with: `worker`
+/// for a queue operation, and `valid` for any other.
+pub fn default_token(operation: &str) -> &'static str {
+    if is_queue_operation(operation) {
+        "worker"
+    } else {
+        "valid"
+    }
 }
 
 /// A way in to gnomon. A runner for a surface implements this once, and

@@ -17,10 +17,11 @@ mod support;
 use std::future::Future;
 use std::time::Duration;
 
+use gnomon::auth::Route;
 use gnomon::config::WorkerConfig;
 use gnomon_conformance::{
-    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, load_cases,
-    run_case, tokens_dir,
+    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, default_token,
+    load_cases, run_case, tokens_dir,
 };
 use gnomon_server::Components;
 use running::Running;
@@ -44,7 +45,7 @@ impl Surface for Http {
                 server.issuer.rotate();
                 return Outcome::Ok(json!({}));
             }
-            let kind = caller.token.as_deref().unwrap_or("valid");
+            let kind = caller.token.as_deref().unwrap_or(default_token(&operation));
             let token = server.issuer.token(kind, &caller.tenant, &caller.scopes);
             let reply = server
                 .post(&operation, Some(&token), &input.to_string())
@@ -92,7 +93,7 @@ async fn every_case_passes_over_http() {
 #[tokio::test]
 async fn every_token_case_passes_over_http() {
     let cases = load_cases(&tokens_dir()).unwrap();
-    assert!(cases.len() >= 5, "the token cases were lost");
+    assert!(cases.len() >= 8, "the token cases were lost");
     for (file, case) in cases {
         let surface = Http(Running::without_database().await);
         let tenant = support::tenant();
@@ -394,5 +395,99 @@ async fn the_openapi_document_is_served_without_a_token() {
         // 404.
         let reply = server.post(operation, None, "{}").await;
         assert_eq!(reply.status, 401, "{path}");
+    }
+}
+
+/// A separate worker replica drains the queue over `POST /v1/run_queue`
+/// with a worker token (ADR-0018): the call runs as the worker its claims
+/// describe, so it runs the stages of its own Scope and none of another's.
+#[tokio::test]
+async fn a_worker_token_runs_the_queue_in_its_own_scope() {
+    let db = TestDb::migrated().await;
+    let tenant = db.default_tenant().await.to_string();
+    let no_worker = Components {
+        worker: false,
+        ..Components::all()
+    };
+    let server = Running::start(&db.login_url(), no_worker).await;
+    let user = server.token(&tenant, &["support"]);
+    let added = server
+        .post("add_episode", Some(&user), &episode(Some(&tenant)))
+        .await;
+    assert_eq!(added.status, 200, "{}", added.body);
+    assert_eq!(added.body["complete"], false, "{}", added.body);
+
+    let run = |token: String, body: Value| {
+        let server = &server;
+        async move {
+            server
+                .post("run_queue", Some(&token), &body.to_string())
+                .await
+        }
+    };
+    let elsewhere = run(
+        server.worker_token(&tenant, "sales"),
+        json!({"tenant": tenant}),
+    )
+    .await;
+    assert_eq!(elsewhere.status, 200, "{}", elsewhere.body);
+    assert_eq!(elsewhere.body["stages"], 0, "{}", elsewhere.body);
+    assert_eq!(elsewhere.body["stopped"], "empty");
+
+    // The user's token is refused here, before anything is claimed.
+    let refused = run(user.clone(), json!({"tenant": tenant})).await;
+    assert_eq!(refused.status, 401, "{}", refused.body);
+    assert_eq!(refused.body["code"], "unauthenticated");
+
+    let worked = run(
+        server.worker_token(&tenant, "support"),
+        json!({"tenant": tenant, "deadline_ms": 20000}),
+    )
+    .await;
+    assert_eq!(worked.status, 200, "{}", worked.body);
+    assert!(
+        worked.body["succeeded"].as_u64().unwrap() >= 2,
+        "{}",
+        worked.body
+    );
+    assert_eq!(worked.body["left_due"]["stages"], 0, "{}", worked.body);
+
+    let mut again: Value = serde_json::from_str(&episode(Some(&tenant))).unwrap();
+    again["episode_id"] = added.body["episode_id"].clone();
+    let done = server
+        .post("add_episode", Some(&user), &again.to_string())
+        .await;
+    assert_eq!(done.body["complete"], true, "{}", done.body);
+}
+
+/// A worker token is refused on every user route, and a user token on each
+/// queue route, `run_queue` and `count_due`. The token is read first, so no
+/// database is needed.
+#[tokio::test]
+async fn the_two_trust_sets_are_refused_on_each_others_routes() {
+    let server = Running::without_database().await;
+    let tenant = support::tenant().to_string();
+    let worker = server.worker_token(&tenant, "support");
+    let user = server.token(&tenant, &["support"]);
+    let mut queue = Vec::new();
+    for operation in gnomon_server::OPERATIONS {
+        let refused = match operation.route {
+            Route::Queue => {
+                queue.push(operation.name);
+                &user
+            }
+            _ => &worker,
+        };
+        let reply = server.post(operation.name, Some(refused), PROBE).await;
+        assert_eq!(reply.status, 401, "{}: {}", operation.name, reply.body);
+        assert_eq!(reply.body["code"], "unauthenticated", "{}", operation.name);
+    }
+    assert_eq!(queue, ["run_queue", "count_due"]);
+    // An accepted worker token reaches the body, which is refused for its
+    // own reason before the database is reached.
+    for body in [r#"{"deadline_ms": 0}"#, r#"{"max_stages": 0}"#] {
+        let reply = server.post("run_queue", Some(&worker), body).await;
+        assert_eq!(reply.status, 400, "{body}: {}", reply.body);
+        assert_eq!(reply.body["code"], "invalid_request");
     }
 }

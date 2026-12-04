@@ -1,0 +1,48 @@
+{
+  "name": "a worker token needs its issuer's key and typ, the worker role, a Tenant and a short expiry",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "run_queue",
+      "token": "worker",
+      "input": { "tenant": "${tenant}", "deadline_ms": 0 },
+      "expect": { "error": "invalid_request" }
+    },
+    {
+      "operation": "run_queue",
+      "token": "worker_expired",
+      "input": { "tenant": "${tenant}", "deadline_ms": 0 },
+      "expect": { "error": "unauthenticated" }
+    },
+    {
+      "operation": "run_queue",
+      "token": "worker_too_long",
+      "input": { "tenant": "${tenant}", "deadline_ms": 0 },
+      "expect": { "error": "unauthenticated" }
+    },
+    {
+      "operation": "run_queue",
+      "token": "worker_without_role",
+      "input": { "tenant": "${tenant}", "deadline_ms": 0 },
+      "expect": { "error": "unauthenticated" }
+    },
+    {
+      "operation": "run_queue",
+      "token": "worker_without_tenant",
+      "input": { "deadline_ms": 0 },
+      "expect": { "error": "unauthenticated" }
+    },
+    {
+      "operation": "run_queue",
+      "token": "worker_wrong_type",
+      "input": { "tenant": "${tenant}", "deadline_ms": 0 },
+      "expect": { "error": "unauthenticated" }
+    },
+    {
+      "operation": "run_queue",
+      "token": "worker_signed_by_user_key",
+      "input": { "tenant": "${tenant}", "deadline_ms": 0 },
+      "expect": { "error": "unauthenticated" }
+    }
+  ]
+}

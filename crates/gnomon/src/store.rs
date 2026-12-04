@@ -180,6 +180,23 @@ impl Store {
         }
     }
 
+    /// Acts as the worker a verified worker token describes, under
+    /// `gnomon_worker` as [`as_worker`](Self::as_worker) does. `claims` are
+    /// the token's claims, which a worker issuer writes in the shape
+    /// `as_worker` gives (`gnomon::auth::mint_worker_token`); they go to
+    /// `request.jwt.claims` unchanged.
+    ///
+    /// Only a server's queue route calls this, with the claims of a token
+    /// that `Verifier::verify` accepted for `Route::Queue`. A binding or the
+    /// server's own worker holds no token and calls `as_worker` (ADR-0018).
+    pub fn as_worker_with_claims(&self, claims: Map<String, Value>) -> Caller<'_> {
+        Caller {
+            store: self,
+            role: CallerRole::Worker,
+            claims: Value::Object(claims).to_string(),
+        }
+    }
+
     /// Takes a free connection from the pool, or opens one.
     async fn connection(&self) -> Result<Conn, Error> {
         use deadpool_postgres::PoolError;

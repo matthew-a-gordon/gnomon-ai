@@ -35,7 +35,7 @@
 //!    (`mcp.allowed_origins`) is refused with 403, before its token is read.
 //! 2. The bearer token is verified for the MCP route, so its `aud` must be
 //!    an issuer's `mcp_audience`. A token issued for the HTTP API is not
-//!    accepted here. A missing or refused token gets 401 with the challenge
+//!    accepted here, and neither is a worker token. A missing or refused token gets 401 with the challenge
 //!    `WWW-Authenticate: Bearer resource_metadata="..."`, which names the
 //!    protected resource metadata (RFC 9728 section 5.1). Keys that cannot be
 //!    fetched get 503 and no challenge.
@@ -46,8 +46,8 @@
 //!    under row-level security.
 //!
 //! `GET /.well-known/oauth-protected-resource/mcp` serves the metadata: the
-//! resource, which is `mcp.resource`, and the configured issuers as its
-//! authorization servers.
+//! resource, which is `mcp.resource`, and the configured user issuers as its
+//! authorization servers. A worker issuer is not listed.
 //!
 //! The server keeps no session: each request stands alone, as 2026-07-28
 //! has it, and a client of an earlier revision, which starts with
@@ -161,7 +161,12 @@ pub(crate) fn router(app: Arc<App>, listening: SocketAddr, worker: bool) -> Rout
         challenge: format!(r#"Bearer resource_metadata="{metadata}""#),
         refused: format!(r#"Bearer error="invalid_token", resource_metadata="{metadata}""#),
     });
-    let mut issuers: Vec<String> = app.verifier.issuers().map(str::to_owned).collect();
+    // A worker issuer is not one: MCP refuses worker tokens (ADR-0018).
+    let mut issuers: Vec<String> = app
+        .verifier
+        .issuers_for(Route::Mcp)
+        .map(str::to_owned)
+        .collect();
     issuers.sort();
     let document = json!({
         "resource": resource,

@@ -66,7 +66,7 @@
 //! the overlay leaves them alone. Give a variable that holds a model's key a
 //! name that does not start with `GNOMON_`, or the overlay reads it as a
 //! setting. The overlay also leaves [`DATABASE_URL_VARIABLE`] and
-//! [`MCP_TOKEN_VARIABLE`] alone.
+//! [`WORKER_SIGNING_KEY_VARIABLE`] and [`MCP_TOKEN_VARIABLE`] alone.
 //!
 //! A value that is JSON is read as JSON, such as `5`, `true` or
 //! `{"sentence": "main"}`. Any other is a string. Put double quotes around a
@@ -104,6 +104,11 @@ pub const DATABASE_URL_VARIABLE: &str = "GNOMON_DATABASE_URL";
 /// credential, so it is never a setting, and the overlay leaves this
 /// variable alone.
 pub const MCP_TOKEN_VARIABLE: &str = "GNOMON_MCP_TOKEN";
+
+/// The variable that holds a worker issuer's private key, as PEM, for
+/// `gnomon token mint-worker` (ADR-0018). The server never reads it, and the
+/// overlay leaves it alone.
+pub const WORKER_SIGNING_KEY_VARIABLE: &str = "GNOMON_WORKER_SIGNING_KEY";
 
 /// The configuration of one deployment.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -673,7 +678,10 @@ pub fn process_env() -> Result<Vec<(String, String)>, ConfigError> {
 /// The path part of a variable's name, or `None` when the overlay leaves the
 /// variable alone.
 fn overlay_path(name: &str) -> Option<&str> {
-    if name.starts_with(TEST_PREFIX) || [DATABASE_URL_VARIABLE, MCP_TOKEN_VARIABLE].contains(&name)
+    if name.starts_with(TEST_PREFIX)
+        || name == DATABASE_URL_VARIABLE
+        || name == WORKER_SIGNING_KEY_VARIABLE
+        || name == MCP_TOKEN_VARIABLE
     {
         return None;
     }
