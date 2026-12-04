@@ -134,7 +134,7 @@ async def handle(token: str, query: str) -> str:
 
 gnomon records `recorded_by` on each Episode: the caller's `sub` when the Episode is stored. Each edit a person makes is a new Episode, recorded by them, so every Version, Summary and Community leads through its Citations to the people who stated it. gnomon keeps no other record of who made a write, so log what else you need in your application.
 
-A background job that works for a person, such as an import of their upload, should record that person. With the Rust crate, it passes their user ID to `Store::as_worker(tenant, scope, Some(user))`, and the Episodes it records name them. Without a user, `recorded_by` is null. The bindings' worker caller takes no user yet, so Episodes a binding's worker records have a null `recorded_by`. The README's section on [claims](../README.md#claims-scopes-and-who-recorded-an-episode) has the details.
+A background job that works for a person, such as an import of their upload, should record that person. It passes their user ID to the worker caller, and the Episodes it records name them: `as_worker(tenant, scope, user=user)` in Python, `asWorker(tenant, scope, user)` in Node, and `Store::as_worker(tenant, scope, Some(user))` with the Rust crate. Without a user, `recorded_by` is null. The README's section on [claims](../README.md#claims-scopes-and-who-recorded-an-episode) has the details.
 
 ## Grants for Erasure and Kind registration
 

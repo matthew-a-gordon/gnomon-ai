@@ -350,6 +350,19 @@ def test_a_worker_needs_a_uuid_tenant(model):
 
 
 @needs_database
+def test_a_worker_that_works_for_a_user_records_them(model):
+    # A background job for a person passes their user ID, and the Episodes
+    # it records name them in `recorded_by`; without one it is null.
+    tenant = str(uuid.uuid4())
+    client = client_for(model)
+    for user, expected in [("user-7", "user-7"), (None, None)]:
+        worker = client.as_worker(tenant, "support", user=user)
+        added = worker.add_episode_sync(**EPISODE, tenant=tenant, wait=False)
+        read = worker.get_as_of_sync({"type": "episode", "id": added["episode_id"]}, tenant=tenant)
+        assert read["episode"]["recorded_by"] == expected, user
+
+
+@needs_database
 def test_the_pipeline_calls_work_in_both_forms(model):
     caller, tenant = as_new_tenant(model)
     added = caller.add_episode_sync(**EPISODE, tenant=tenant)

@@ -116,6 +116,28 @@ test('the Pipeline calls work', async () => {
   })
 })
 
+// A background job for a person passes their user ID, and the Episodes it
+// records name them in recorded_by; without one it is null.
+test('a worker that works for a user records them', async () => {
+  const databaseUrl = needsDatabase()
+  await withModel({}, async (model) => {
+    const client = new Client(model.config(), { databaseUrl, tls: 'plaintext' })
+    const tenant = crypto.randomUUID()
+    for (const [user, expected] of [['user-7', 'user-7'], [undefined, null]]) {
+      const worker = client.asWorker(tenant, 'support', user)
+      const added = await worker.addEpisode({
+        tenant,
+        scope: 'support',
+        content: 'Jo reported a billing problem.',
+        reference_time: '2026-03-01T09:00:00Z',
+        wait: false,
+      })
+      const read = await worker.getAsOf({ tenant, target: { type: 'episode', id: added.episode_id } })
+      assert.equal(read.episode.recorded_by, expected, String(user))
+    }
+  })
+})
+
 test('the Store calls work', async () => {
   const databaseUrl = needsDatabase()
   await withModel({}, async (model) => {

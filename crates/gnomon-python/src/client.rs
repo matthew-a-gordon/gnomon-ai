@@ -219,9 +219,16 @@ impl Client {
 
     /// A caller that runs the queue (`run_queue`, `count_due`) in one Tenant
     /// and Scope, as `gnomon_worker`. A `tenant` of `None` is the default
-    /// Tenant of a single-tenant deployment.
-    #[pyo3(signature = (tenant, scope))]
-    fn as_worker(&self, tenant: Option<String>, scope: String) -> PyResult<Caller> {
+    /// Tenant of a single-tenant deployment. `user` is the person a
+    /// background job works for, if any: an Episode the worker records names
+    /// them in `recorded_by`, which is null without one.
+    #[pyo3(signature = (tenant, scope, user = None))]
+    fn as_worker(
+        &self,
+        tenant: Option<String>,
+        scope: String,
+        user: Option<String>,
+    ) -> PyResult<Caller> {
         let tenant = tenant
             .map(|t| t.parse().map(TenantId))
             .transpose()
@@ -231,6 +238,7 @@ impl Client {
             who: Who::Worker {
                 tenant,
                 scope: Scope::new(scope),
+                user,
             },
         })
     }
@@ -243,6 +251,7 @@ enum Who {
     Worker {
         tenant: Option<TenantId>,
         scope: Scope,
+        user: Option<String>,
     },
 }
 
@@ -266,7 +275,11 @@ async fn execute(
 ) -> Result<Value, ApiError> {
     let caller = match who {
         Who::User(claims) => inner.store.as_user(claims),
-        Who::Worker { tenant, scope } => inner.store.as_worker(tenant, scope, None),
+        Who::Worker {
+            tenant,
+            scope,
+            user,
+        } => inner.store.as_worker(tenant, scope, user.as_deref()),
     };
     api::call(&inner.pipeline, &caller, operation, request).await
 }

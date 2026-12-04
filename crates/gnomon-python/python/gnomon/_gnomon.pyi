@@ -230,11 +230,13 @@ class Client:
         row-level security. `claims` are the verified claims of the user, such
         as the claims of a JWT that the application has checked.
         """
-    def as_worker(self, /, tenant: str | None, scope: str) -> Caller:
+    def as_worker(self, /, tenant: str | None, scope: str, user: str | None = None) -> Caller:
         """
         A caller that runs the queue (`run_queue`, `count_due`) in one Tenant
         and Scope, as `gnomon_worker`. A `tenant` of `None` is the default
-        Tenant of a single-tenant deployment.
+        Tenant of a single-tenant deployment. `user` is the person a
+        background job works for, if any: an Episode the worker records names
+        them in `recorded_by`, which is null without one.
         """
 
 class ConflictError(GnomonError):

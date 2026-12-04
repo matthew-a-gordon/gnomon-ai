@@ -328,12 +328,15 @@ impl Client {
 
     /// A caller that runs the queue (`run_queue`, `count_due`) in one Tenant
     /// and Scope, as `gnomon_worker`. Left out, the Tenant is the default
-    /// Tenant of a single-tenant deployment.
+    /// Tenant of a single-tenant deployment. `user` is the person a
+    /// background job works for, if any: an Episode the worker records names
+    /// them in `recorded_by`, which is null without one.
     #[napi]
     pub fn as_worker(
         &self,
         tenant: Option<String>,
         scope: String,
+        user: Option<String>,
     ) -> std::result::Result<Caller, Error<String>> {
         let tenant = tenant
             .map(|t| t.parse().map(TenantId))
@@ -344,6 +347,7 @@ impl Client {
             who: Who::Worker {
                 tenant,
                 scope: Scope::new(scope),
+                user,
             },
         })
     }
@@ -355,6 +359,7 @@ enum Who {
     Worker {
         tenant: Option<TenantId>,
         scope: Scope,
+        user: Option<String>,
     },
 }
 
@@ -374,7 +379,13 @@ async fn execute(
 ) -> std::result::Result<Value, ApiError> {
     let caller = match who {
         Who::User(claims) => inner.store.as_user(claims.clone()),
-        Who::Worker { tenant, scope } => inner.store.as_worker(*tenant, scope.clone(), None),
+        Who::Worker {
+            tenant,
+            scope,
+            user,
+        } => inner
+            .store
+            .as_worker(*tenant, scope.clone(), user.as_deref()),
     };
     // A body the request type refuses, or an operation that does not
     // exist, is `invalid_request`, as the server answers it.

@@ -23,10 +23,10 @@
 // readKind). Erasure and Kind registration fail with the code `forbidden`
 // until the deployment grants them.
 //
-// client.asWorker(tenant, scope) gives a caller for the queue: runQueue runs
-// queued stages within a deadline and countDue says how many are due. The
-// binding starts no worker of its own, so a consumer calls runQueue from its
-// own scheduler. A stage still running at the deadline gets the
+// client.asWorker(tenant, scope, user?) gives a caller for the queue:
+// runQueue runs queued stages within a deadline and countDue says how many
+// are due. The binding starts no worker of its own, so a consumer calls
+// runQueue from its own scheduler. A stage still running at the deadline gets the
 // `pipeline.queue_grace` setting to finish, then is abandoned and another
 // worker finishes it once its lease ends. In a binding it is 0 unless set,
 // so the call returns by its deadline.
@@ -234,8 +234,10 @@ class Client {
 
   // A caller that runs the queue (runQueue, countDue) in one Tenant and
   // Scope. A null Tenant is the default Tenant of a single-tenant deployment.
-  asWorker(tenant, scope) {
-    return new Caller(this._inner.asWorker(tenant ?? null, scope))
+  // `user` is the person a background job works for, if any: an Episode the
+  // worker records names them in `recorded_by`, which is null without one.
+  asWorker(tenant, scope, user) {
+    return new Caller(this._inner.asWorker(tenant ?? null, scope, user ?? null))
   }
 }
 
