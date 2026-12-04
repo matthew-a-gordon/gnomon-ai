@@ -165,3 +165,36 @@ impl StageWrite {
         }
     }
 }
+
+/// A claimed `maintain` request: the Scope to run it on, and the attempt
+/// the claim counted, which the finish names (#43).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintainClaim {
+    pub scope: Scope,
+    pub attempt: i32,
+}
+
+/// How a claimed `maintain` run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MaintainOutcome {
+    /// The run finished. The Scope is next due `next` from now, by the
+    /// database's clock, or not until something asks for it when `None`. An
+    /// Erasure that asked since the claim makes it due at once.
+    Succeeded { next: Option<Duration> },
+    /// The run failed. The Scope is due again `retry_after` from now. The
+    /// error code stays on the request until a run succeeds.
+    Failed {
+        error_code: String,
+        retry_after: Duration,
+    },
+}
+
+/// What a claim would take now in the caller's writable Scopes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DueCount {
+    /// Stage records that are pending, retry-due or running with an expired
+    /// lease.
+    pub stages: u64,
+    /// Scopes with a `maintain` request that is due and not leased.
+    pub maintains: u64,
+}
