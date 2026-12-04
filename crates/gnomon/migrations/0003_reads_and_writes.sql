@@ -398,7 +398,9 @@ create function gnomon.record_episode(
 -- Records an Episode under an ID the caller chose, so that a retry of a
 -- Pipeline call can find the Episode again. It fails with a unique violation
 -- when the Tenant has an Episode of that ID already. The caller reads the
--- Episode and compares it before it records again.
+-- Episode and compares it before it records again. A caller that cannot see
+-- the Episode that holds the ID learns only that the ID is taken, which a
+-- chosen ID reveals whatever the error says.
 create function gnomon.record_episode_with_id(
   p_tenant_id uuid,
   p_scope text,
@@ -414,9 +416,11 @@ create function gnomon.record_episode_with_id(
   begin
     perform gnomon.require_read_committed();
     perform gnomon.refuse_read_only_scope(p_scope);
+    if p_id is null then
+      raise exception using errcode = 'GNW01', message = 'an Episode ID is required';
+    end if;
     insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
-      values (p_tenant_id, p_scope, coalesce(p_id, gnomon.uuid_v7()), p_content,
-              p_reference_time, p_authority)
+      values (p_tenant_id, p_scope, p_id, p_content, p_reference_time, p_authority)
       returning id into v_id;
     return v_id;
   end

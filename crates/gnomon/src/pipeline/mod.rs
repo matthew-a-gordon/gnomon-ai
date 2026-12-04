@@ -369,7 +369,6 @@ async fn store_episode(
         reference_time: request.reference_time,
         authority: request.authority,
     };
-    let mut last = None;
     for _ in 0..3 {
         let mut tx = caller.transaction(request.tenant).await?;
         let tenant = tx.tenant();
@@ -382,7 +381,6 @@ async fn store_episode(
                     Ok(id) => id,
                     // A concurrent call recorded it first. Read it again.
                     Err(e) if is_unique_violation(&e) => {
-                        last = Some(e);
                         let _ = tx.rollback().await;
                         continue;
                     }
@@ -395,7 +393,12 @@ async fn store_episode(
         tx.commit().await?;
         return Ok((id, tenant));
     }
-    Err(last.expect("the loop ran").into())
+    // The ID is taken, and the caller cannot read the Episode that holds it:
+    // it is in another Scope. Say what is said of an Episode the caller can
+    // read with other content, so the caller learns nothing of that Scope.
+    Err(PipelineError::EpisodeMismatch(
+        request.id.expect("only a chosen ID collides"),
+    ))
 }
 
 fn is_unique_violation(e: &Error) -> bool {

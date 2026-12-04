@@ -334,6 +334,34 @@ async fn a_retry_with_the_same_id_and_other_content_fails() {
 }
 
 #[tokio::test]
+async fn an_id_taken_in_a_scope_the_caller_cannot_see_fails_as_a_mismatch_does() {
+    let w = world().await;
+    let id = EpisodeId(uuid::Uuid::now_v7_for_test());
+    let other = w.store.as_worker(w.tenant, Scope::new("billing"), None);
+    other
+        .record_episode_with_id(
+            id,
+            &gnomon::NewEpisode {
+                tenant: Some(w.tenant),
+                scope: Scope::new("billing"),
+                content: "a hidden Episode".into(),
+                reference_time: at(2024, 1, 1),
+                authority: None,
+            },
+        )
+        .await
+        .unwrap();
+    let pipeline = Pipeline::new(Script::steady().models(), ontology()).with_timing(fast());
+    let mut r = request(&w);
+    r.id = Some(id);
+
+    // The caller learns no more than from an Episode it can see with other
+    // content: no database error, and no word about the other Scope.
+    let err = pipeline.add_episode(&w.caller(), r).await.unwrap_err();
+    assert!(matches!(err, PipelineError::EpisodeMismatch(_)), "{err:?}");
+}
+
+#[tokio::test]
 async fn two_concurrent_calls_with_one_id_run_the_stage_once() {
     let w = world().await;
     let gate = Arc::new(tokio::sync::Notify::new());
