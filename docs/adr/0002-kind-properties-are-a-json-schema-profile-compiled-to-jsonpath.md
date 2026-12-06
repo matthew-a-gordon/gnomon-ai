@@ -19,3 +19,21 @@ A Kind declares its properties in a profile of JSON Schema 2020-12: `type`, `pro
 - No property type refers to a Node. Anything that points at a Node is an Edge, so it gets its own Valid time, traversal, endpoint rules, Citations and Erasure.
 - `like_regex` is POSIX and JSON Schema `pattern` is ECMA-262, so `pattern` is left out or restricted to a subset both read the same way. `oneOf` has no clean jsonpath form and is left out.
 - Anthropic's structured output rejects numeric and length bounds, so the Pipeline strips them from the request and checks them on the reply. The Store enforces them on every write.
+
+## Amendment: what the adapters change in a Kind's schema (#159)
+
+"The same document" above means the same profile of JSON Schema. The Pipeline's two HTTP adapters, Anthropic and OpenAI, send a changed copy of the schema, built in `crates/gnomon/src/model/schema.rs`. A model callback is sent the schema as it stands.
+
+Both adapters make these changes:
+
+- A keyword beside an `anyOf`, except `description`, moves into each schema of that `anyOf`. Anthropic refuses `type` or `properties` beside one, and once objects are closed, an object that names some properties beside the `anyOf` and others inside it could hold neither set. A copy stops at 256 KiB. An `anyOf` that would pass that stays as it is, and no object inside it is closed.
+- Every object, meaning one with `type` object or with `properties`, gets `additionalProperties: false`, because both vendors refuse an open object.
+
+The Anthropic adapter also removes `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems` and `maxItems`. This is the removal the Consequences above name, and it includes the bounds on an array's length. The OpenAI adapter keeps them.
+
+The OpenAI adapter, which asks for strict mode, also makes these changes:
+
+- Every property is required. An optional property becomes an `anyOf` of its schema and `{"type": "null"}`.
+- A schema with an `anyOf` at its root is sent as the one property, `reply`, of an object that requires it, because OpenAI's root must be an object. The adapter takes the reply out of that object, and leaves out each optional property that is null, because to the Store a null would end the property.
+
+The reply is always checked against the original schema, whichever adapter or callback answered. The Pipeline passes the schema it was given, not the copy that was sent, to `schema::check` on the first reply and again on the repaired one. The check closes the top level of the original schema where it, or a schema of its root `anyOf`, has `properties`, because the Store refuses a property the Kind does not have and a Kind cannot close itself. The Store still enforces every rule on every write.
