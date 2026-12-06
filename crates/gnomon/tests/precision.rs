@@ -158,6 +158,59 @@ impl World {
             .await
             .unwrap()
     }
+
+    /// A Node named "Acme" from 2020 until March 2024 and "Acme Corp" from
+    /// March 2024 on, with both March bounds stated at `month`. A later
+    /// Episode writes "Acme Corp", so the two Contributions meet at 1 March
+    /// and the later one wins wherever they overlap.
+    async fn renamed_in_march(&self) -> NodeId {
+        let (node, _) = self
+            .node(
+                "Acme",
+                ValidTime {
+                    from: Bound::At(at(2020, 1, 1, 0)),
+                    to: period(Precision::Month, at(2024, 3, 1, 0)),
+                },
+            )
+            .await;
+        let ep = self.episode(at(2024, 7, 1, 0)).await;
+        self.caller()
+            .write_node(
+                self.tenant,
+                node,
+                &Patch::new(
+                    ep,
+                    ValidTime::since_bound(period(Precision::Month, at(2024, 3, 1, 0))),
+                    values(json!({ "name": "Acme Corp" })),
+                ),
+            )
+            .await
+            .unwrap();
+        node
+    }
+
+    /// Asserts that "Acme" holds until 15 March 2024 and "Acme Corp" from
+    /// then on, and that each of those bounds reads at `day`.
+    async fn assert_renamed_on_the_15th(&self, node: NodeId) {
+        let before = self
+            .read(node, AsOf::current(at(2024, 3, 14, 12)))
+            .await
+            .unwrap();
+        assert_eq!(before.values["name"], "Acme");
+        assert_eq!(
+            before.valid_time.to,
+            period(Precision::Day, at(2024, 3, 15, 0))
+        );
+        let after = self
+            .read(node, AsOf::current(at(2024, 3, 15, 12)))
+            .await
+            .unwrap();
+        assert_eq!(after.values["name"], "Acme Corp");
+        assert_eq!(
+            after.valid_time.from,
+            period(Precision::Day, at(2024, 3, 15, 0))
+        );
+    }
 }
 
 fn period(precision: Precision, when: Timestamp) -> Bound {
@@ -732,60 +785,6 @@ async fn a_start_a_cut_gave_can_be_refined_within_its_period() {
     assert!(refined.uncertain);
 }
 
-impl World {
-    /// A Node named "Acme" until March 2024, at `month`, and "Acme Corp"
-    /// from then on, written by a later Episode. The two Contributions meet
-    /// at March 2024, and the later one wins wherever they overlap.
-    async fn renamed_in_march(&self) -> NodeId {
-        let (node, _) = self
-            .node(
-                "Acme",
-                ValidTime {
-                    from: Bound::At(at(2020, 1, 1, 0)),
-                    to: period(Precision::Month, at(2024, 3, 1, 0)),
-                },
-            )
-            .await;
-        let ep = self.episode(at(2024, 7, 1, 0)).await;
-        self.caller()
-            .write_node(
-                self.tenant,
-                node,
-                &Patch::new(
-                    ep,
-                    ValidTime::since_bound(period(Precision::Month, at(2024, 3, 1, 0))),
-                    values(json!({ "name": "Acme Corp" })),
-                ),
-            )
-            .await
-            .unwrap();
-        node
-    }
-
-    /// Checks that "Acme" holds until 15 March 2024 and "Acme Corp" from
-    /// then on, each bound at `day`.
-    async fn renamed_on_the_15th(&self, node: NodeId) {
-        let before = self
-            .read(node, AsOf::current(at(2024, 3, 14, 12)))
-            .await
-            .unwrap();
-        assert_eq!(before.values["name"], "Acme");
-        assert_eq!(
-            before.valid_time.to,
-            period(Precision::Day, at(2024, 3, 15, 0))
-        );
-        let after = self
-            .read(node, AsOf::current(at(2024, 3, 15, 12)))
-            .await
-            .unwrap();
-        assert_eq!(after.values["name"], "Acme Corp");
-        assert_eq!(
-            after.valid_time.from,
-            period(Precision::Day, at(2024, 3, 15, 0))
-        );
-    }
-}
-
 #[tokio::test]
 async fn refining_an_end_where_two_contributions_meet_moves_the_end_and_the_neighbours_start() {
     let w = World::new().await;
@@ -807,7 +806,7 @@ async fn refining_an_end_where_two_contributions_meet_moves_the_end_and_the_neig
         )
         .await;
     assert_eq!(outcome.change, BoundChange::Refinement);
-    w.renamed_on_the_15th(node).await;
+    w.assert_renamed_on_the_15th(node).await;
 }
 
 #[tokio::test]
@@ -831,7 +830,7 @@ async fn refining_a_start_where_two_contributions_meet_moves_the_start_and_the_n
         )
         .await;
     assert_eq!(outcome.change, BoundChange::Refinement);
-    w.renamed_on_the_15th(node).await;
+    w.assert_renamed_on_the_15th(node).await;
 }
 
 #[tokio::test]
