@@ -28,11 +28,21 @@
 # The PgBouncer containers and their network are named with
 # GNOMON_TEST_CONTAINER_PREFIX (default gnomon-t5), and publish on loopback
 # with ports Docker picks. The CLI stack's project id is gnomon-t5, in
-# supabase/config.toml beside this script. The CLI stack uses ports 56050 to 56059 only. The
-# script removes what it started, and nothing else, whether the run passed or
-# not. Needs Docker, npx, and the images edoburu/pgbouncer (pinned below),
-# pgvector/pgvector:pg17 and supabase/supavisor:2.10.1, which the pinned CLI
-# runs.
+# supabase/config.toml beside this script. The CLI stack uses ports 30050 to 30059 only.
+# The block lies below Linux's range for outgoing connections (32768 to 60999
+# by default), so an outgoing connection cannot take one of its ports between
+# the check and the bind (#138). The script removes what it started, and
+# nothing else, whether the run passed or not. Needs Docker, npx, ss, and the
+# images edoburu/pgbouncer (pinned below), pgvector/pgvector:pg17 and
+# supabase/supavisor:2.10.1, which the pinned CLI runs.
+#
+# Before it starts anything the script stops if a container named for the
+# stack or for GNOMON_TEST_CONTAINER_PREFIX exists, running or not, and, when
+# the Supavisor run is chosen, if a socket holds a port of the block in any
+# state. It then touches nothing, since what it found is not its own.
+# LANE_BLOCK_WAIT (default 90) is the seconds to wait for a closing connection
+# to release a port before it stops. LANE_PREFLIGHT_ONLY=1 stops after the
+# checks, with status 0 if they pass.
 set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
@@ -46,6 +56,46 @@ cli=(npx --yes supabase@3.2.0)
 password=gnomon-test
 poolers=${LANE4_POOLERS:-pgbouncer supavisor}
 bindings=${LANE4_BINDINGS-node python}
+first_port=30050
+last_port=30059
+block="( sport >= :$first_port and sport <= :$last_port )"
+block_wait=${LANE_BLOCK_WAIT:-90}
+
+# Every state counts: a connection that holds a port stops the bind as a
+# listener does. A listener stays until its owner stops it, so it stops the
+# script at once. A closing connection goes within a minute, so wait for it.
+check_block() {
+  local waited=0
+  if ss -Htln "$block" | grep -q .; then
+    ss -Htln "$block" >&2
+    echo "a port in $first_port to $last_port is in use; lane 4's Supavisor needs the block free" >&2
+    exit 1
+  fi
+  while ss -Htan "$block" | grep -q .; do
+    if [ "$waited" -ge "$block_wait" ]; then
+      ss -Htan "$block" >&2
+      echo "a port in $first_port to $last_port is in use; lane 4's Supavisor needs the block free" >&2
+      exit 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+# A container that exists, stopped or not, is not this run's. Removing it
+# here could end another worker's stack. The checks run before the cleanup
+# trap below, which would remove them.
+if docker ps -a --filter "name=$project" --filter "name=$name" --format '{{.Names}}' | grep -q .; then
+  docker ps -a --filter "name=$project" --filter "name=$name" --format '{{.Names}} {{.Status}}' >&2
+  echo "containers of the $project stack or the $name prefix already exist; wait for their owner, or remove them if they are yours" >&2
+  exit 1
+fi
+case " $poolers " in
+  *" supavisor "*) check_block ;;
+esac
+if [ "${LANE_PREFLIGHT_ONLY:-}" = 1 ]; then
+  exit 0
+fi
 
 stop_pgbouncer() {
   docker rm -f "$name-pgbouncer" "$name-postgres" >/dev/null 2>&1 || true
@@ -126,19 +176,10 @@ start_pgbouncer() {
 
 start_supavisor() {
   stop_supavisor
-  local block='( sport >= :56050 and sport <= :56059 )'
-  if ss -ltnH "$block" | grep -q .; then
-    ss -ltnH "$block" >&2
-    echo "a port in 56050 to 56059 is in use; lane 4's Supavisor needs the block free" >&2
-    exit 1
-  fi
-  # The block is inside Linux's ephemeral port range, so a client connection
-  # of the suite's last run can still hold one of its ports, in TIME_WAIT
-  # for up to a minute. Docker cannot publish a port then.
-  for _ in $(seq 1 90); do
-    ss -tanH "$block" | grep -q . || break
-    sleep 1
-  done
+  # The block lies below the range for outgoing connections, but a client
+  # connection of an earlier run can still hold one of its ports, in
+  # TIME_WAIT for up to a minute, and the wait is in check_block.
+  check_block
   "${cli[@]}" start --workdir "$workdir"
 
   echo "== Supavisor settings"
@@ -153,8 +194,8 @@ start_supavisor() {
   PGPASSWORD=postgres psql_on "supabase_network_$project" \
     "host=supabase_db_$project user=supabase_admin dbname=postgres" -tAc 'select version()'
 
-  export GNOMON_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:56053/postgres"
-  export GNOMON_TEST_DIRECT_DATABASE_URL="postgres://supabase_admin:postgres@127.0.0.1:56052/postgres"
+  export GNOMON_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:30053/postgres"
+  export GNOMON_TEST_DIRECT_DATABASE_URL="postgres://supabase_admin:postgres@127.0.0.1:30052/postgres"
   export GNOMON_TEST_MIGRATION_ROLE=postgres
   export GNOMON_TEST_MIGRATION_PASSWORD=postgres
   # Supavisor reads its own tenant, not a gnomon Tenant, from the user name:

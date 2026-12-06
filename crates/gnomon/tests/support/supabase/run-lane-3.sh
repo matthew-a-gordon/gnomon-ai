@@ -12,8 +12,18 @@
 #    what the files created.
 # 3. Stops the stack, and only this stack, whether the run passed or not.
 #
-# The stack is named gnomon-t3 and uses ports 56030 to 56039 only, so it never
-# touches another project's stack. Needs Docker and npx.
+# The stack is named gnomon-t3 and uses ports 30030 to 30039 only, so it never
+# touches another project's stack. The block lies below Linux's range for
+# outgoing connections (32768 to 60999 by default), so an outgoing connection
+# cannot take one of its ports between the check below and the bind (#138).
+# Needs Docker, npx and ss.
+#
+# Before it starts anything the script stops if a socket holds a port of the
+# block, in any state, or if a container of the stack exists, running or not.
+# It then touches nothing, since what it found is not its own. LANE_BLOCK_WAIT
+# (default 90) is the seconds to wait for a closing connection to release a
+# port before it stops. LANE_PREFLIGHT_ONLY=1 stops after the checks, with
+# status 0 if they pass.
 set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
@@ -21,12 +31,41 @@ project=gnomon-t3
 workdir=crates/gnomon/tests/support/supabase
 cli=(npx --yes supabase@3.2.0)
 
-for port in $(seq 56030 56039); do
-  if ss -ltnH "sport = :$port" | grep -q .; then
-    echo "port $port is in use; lane 3 needs 56030 to 56039 free" >&2
+first_port=30030
+last_port=30039
+block="( sport >= :$first_port and sport <= :$last_port )"
+block_wait=${LANE_BLOCK_WAIT:-90}
+
+# Every state counts: a connection that holds a port stops the bind as a
+# listener does. A listener stays until its owner stops it, so it stops the
+# script at once. A closing connection goes within a minute, so wait for it.
+if ss -Htln "$block" | grep -q .; then
+  ss -Htln "$block" >&2
+  echo "a port in $first_port to $last_port is in use; lane 3 needs the block free" >&2
+  exit 1
+fi
+waited=0
+while ss -Htan "$block" | grep -q .; do
+  if [ "$waited" -ge "$block_wait" ]; then
+    ss -Htan "$block" >&2
+    echo "a port in $first_port to $last_port is in use; lane 3 needs the block free" >&2
     exit 1
   fi
+  sleep 1
+  waited=$((waited + 1))
 done
+
+# A container of the stack that exists, stopped or not, is not this run's.
+# Stopping it here could end another worker's stack.
+if docker ps -a --filter "name=$project" --format '{{.Names}}' | grep -q .; then
+  docker ps -a --filter "name=$project" --format '{{.Names}} {{.Status}}' >&2
+  echo "containers of the $project stack already exist; wait for their owner, or remove them if they are yours" >&2
+  exit 1
+fi
+
+if [ "${LANE_PREFLIGHT_ONLY:-}" = 1 ]; then
+  exit 0
+fi
 
 stop() {
   "${cli[@]}" stop --workdir "$workdir" --project-id "$project" --no-backup >/dev/null 2>&1 || true
@@ -43,10 +82,10 @@ for file in crates/gnomon/migrations/*.sql; do
 done
 "${cli[@]}" start --workdir "$workdir"
 
-export GNOMON_TEST_DATABASE_URL=postgres://supabase_admin:postgres@127.0.0.1:56032/postgres
+export GNOMON_TEST_DATABASE_URL=postgres://supabase_admin:postgres@127.0.0.1:30032/postgres
 export GNOMON_TEST_MIGRATION_ROLE=postgres
 export GNOMON_TEST_MIGRATION_PASSWORD=postgres
-export GNOMON_TEST_SUPABASE_API_URL=http://127.0.0.1:56031
+export GNOMON_TEST_SUPABASE_API_URL=http://127.0.0.1:30031
 
 echo "== lane 3: the CLI stack and PostgREST"
 cargo nextest run --workspace --test supabase_cli --run-ignored only "$@"
