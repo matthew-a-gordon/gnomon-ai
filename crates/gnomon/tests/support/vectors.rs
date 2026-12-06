@@ -10,7 +10,6 @@ use tokio_postgres::types::Type;
 use uuid::Uuid;
 
 use super::erasure::World;
-use super::timestamptz::Timestamptz;
 
 /// The embedding dimension the suites use.
 pub const DIM: usize = super::DEFAULT_DIMENSION as usize;
@@ -347,10 +346,10 @@ pub async fn load(
             ids.push(id);
             node_of.push(node);
             props.push(serde_json::json!({ "name": format!("{scope} text {text}") }).to_string());
-            vf.push(valid_from.map(Timestamptz));
-            vt.push(valid_to.map(Timestamptz));
-            rf.push(Timestamptz(at));
-            rt.push(next.map(Timestamptz));
+            vf.push(valid_from);
+            vt.push(valid_to);
+            rf.push(at);
+            rt.push(next);
             if let Some(n) = next {
                 at = n;
             }
@@ -543,12 +542,9 @@ pub async fn load_derived(
             .iter()
             .map(|d| format!("{scope} {table} {}", d.text))
             .collect();
-        let valid: Vec<Timestamptz> = rows.iter().map(|d| Timestamptz(d.as_of_valid)).collect();
-        let from: Vec<Timestamptz> = rows.iter().map(|d| Timestamptz(d.recorded_from)).collect();
-        let to: Vec<Option<Timestamptz>> = rows
-            .iter()
-            .map(|d| d.recorded_to.map(Timestamptz))
-            .collect();
+        let valid: Vec<Timestamp> = rows.iter().map(|d| d.as_of_valid).collect();
+        let from: Vec<Timestamp> = rows.iter().map(|d| d.recorded_from).collect();
+        let to: Vec<Option<Timestamp>> = rows.iter().map(|d| d.recorded_to).collect();
 
         let tx = admin.transaction().await.unwrap();
         tx.batch_execute("set local session_replication_role = replica")
@@ -797,18 +793,14 @@ pub async fn load_names(
                 })
                 .to_string(),
             );
-            vf.push(valid_from.map(Timestamptz));
-            vt.push(valid_to.map(Timestamptz));
+            vf.push(valid_from);
+            vt.push(valid_to);
             if is_current {
-                rf.push(Timestamptz(if only {
-                    utc(2024, 1, 1)
-                } else {
-                    replaced_at
-                }));
+                rf.push(if only { utc(2024, 1, 1) } else { replaced_at });
                 rt.push(None);
             } else {
-                rf.push(Timestamptz(utc(2023, 6, 1)));
-                rt.push(Some(Timestamptz(replaced_at)));
+                rf.push(utc(2023, 6, 1));
+                rt.push(Some(replaced_at));
             }
         }
     }

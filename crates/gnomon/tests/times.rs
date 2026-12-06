@@ -82,6 +82,27 @@ impl World {
         tx.commit().await.unwrap();
         rows
     }
+
+    /// Runs one statement as `sql` does, with a `Timestamp` as `$2` that the
+    /// statement's own parameter type decides how to send, the way a caller's
+    /// own code binds one.
+    async fn sql_binding(&self, statement: &str, time: Timestamp) -> Vec<Row> {
+        let claims = serde_json::Value::Object(support::user(self.tenant, &[SCOPE])).to_string();
+        let mut client = self.db.login().await;
+        let tx = client.transaction().await.unwrap();
+        tx.batch_execute("set local role authenticated")
+            .await
+            .unwrap();
+        tx.query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&claims, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        let rows = tx.query(statement, &[&self.tenant.0, &time]).await.unwrap();
+        tx.commit().await.unwrap();
+        rows
+    }
 }
 
 /// The read failed because a stored time does not fit a `jiff::Timestamp`,
@@ -153,6 +174,36 @@ async fn a_time_is_written_and_read_as_the_microsecond_the_server_counts() {
             "read of {time}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_caller_binds_and_reads_a_timestamp_in_their_own_sql() {
+    let w = World::new().await;
+    let time = instant("2024-03-14T09:30:00.123456Z");
+
+    // A `Timestamp` as a parameter, and a `Timestamp` read from a column,
+    // each through `tokio-postgres` alone, which ADR-0001 once ruled out.
+    let rows = w
+        .sql_binding(
+            &format!("select gnomon.record_episode($1, '{SCOPE}', 'from SQL', $2, null)"),
+            time,
+        )
+        .await;
+    let id = EpisodeId(rows[0].get(0));
+
+    // The same `Timestamp` as a filter, and the column read back as one.
+    let rows = w
+        .sql_binding(
+            &format!(
+                "select reference_time from gnomon.read_episode($1, '{}')
+                 where reference_time = $2",
+                id.0
+            ),
+            time,
+        )
+        .await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, Timestamp>(0), time);
 }
 
 #[tokio::test]

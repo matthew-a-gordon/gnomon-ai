@@ -17,7 +17,6 @@ use jiff::SignedDuration;
 use serde_json::{Value, json};
 use support::branches::{self, VECTOR};
 use support::erasure::{SCOPE, World, assert_no_unused_full_vector, at, values};
-use support::timestamptz::Timestamptz;
 use support::vectors::{ResultType, Rng, cosine_distance, embed_every_gap, embed_text, text_hash};
 use tokio_postgres::types::Type;
 
@@ -1174,14 +1173,8 @@ async fn the_re_rank_reads_each_candidates_full_vector_by_one_primary_key_probe(
                 &[
                     (&w.tenant.0, tokio_postgres::types::Type::UUID),
                     (&query, tokio_postgres::types::Type::FLOAT4_ARRAY),
-                    (
-                        &Timestamptz(as_of.valid_at),
-                        tokio_postgres::types::Type::TIMESTAMPTZ,
-                    ),
-                    (
-                        &as_of.known_at.map(Timestamptz),
-                        tokio_postgres::types::Type::TIMESTAMPTZ,
-                    ),
+                    (&as_of.valid_at, tokio_postgres::types::Type::TIMESTAMPTZ),
+                    (&as_of.known_at, tokio_postgres::types::Type::TIMESTAMPTZ),
                 ],
             )
             .await
@@ -1219,7 +1212,7 @@ async fn one_pool_of_candidates_covers_every_source_and_grows_with_the_limit() {
             &[
                 (&w.tenant.0, Type::UUID),
                 (&query, Type::FLOAT4_ARRAY),
-                (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+                (&at(2024, 6, 1), Type::TIMESTAMPTZ),
                 (&limit, Type::INT4),
             ],
         )
@@ -1279,7 +1272,7 @@ async fn the_vector_branch_reads_the_search_text_and_source_of_each_result_by_ke
                 &[
                     (&w.tenant.0, Type::UUID),
                     (query, Type::FLOAT4_ARRAY),
-                    (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+                    (&at(2024, 6, 1), Type::TIMESTAMPTZ),
                 ],
             )
             .await;
@@ -1946,8 +1939,8 @@ async fn the_vector_branch_scans_the_covering_index_when_every_row_has_bits() {
         &[
             (&w.tenant.0, Type::UUID),
             (&rng.near(&centres[0], 0.6), Type::FLOAT4_ARRAY),
-            (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-            (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+            (&as_of.valid_at, Type::TIMESTAMPTZ),
+            (&as_of.known_at, Type::TIMESTAMPTZ),
         ],
     )
     .await

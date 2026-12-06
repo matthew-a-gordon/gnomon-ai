@@ -29,8 +29,6 @@ pub mod perf;
 pub mod plans;
 pub mod server;
 pub mod texts;
-#[path = "../../src/timestamptz.rs"]
-pub mod timestamptz;
 pub mod tls;
 pub mod vectors;
 pub mod wire;

@@ -11,7 +11,6 @@ use jiff::SignedDuration;
 use serde_json::json;
 use support::branches::{self, Found};
 use support::erasure::{SCOPE, World, assert_search_counts_match_the_token_rows, at, values};
-use support::timestamptz::Timestamptz;
 use tokio_postgres::Client;
 use tokio_postgres::types::Type;
 
@@ -370,7 +369,7 @@ async fn a_batch_is_indexed_in_its_own_transaction_and_a_replaced_version_leaves
             "select count(*) from gnomon.search_full_text($1, 'vandelay', $2, null, 10)",
             &[
                 (&w.tenant.0, Type::UUID),
-                (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+                (&at(2024, 6, 1), Type::TIMESTAMPTZ),
             ],
         )
         .await
@@ -995,7 +994,7 @@ async fn branch_reads(
         &[
             (&w.tenant.0, Type::UUID),
             (&query, Type::TEXT),
-            (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+            (&at(2024, 6, 1), Type::TIMESTAMPTZ),
         ],
     )
     .await
@@ -1160,7 +1159,7 @@ async fn the_full_text_branch_reads_only_its_transactions_count_changes_of_the_q
                 "select count(*) from gnomon.search_full_text($1, 'alpha3 beta7', $2, null, 10)",
                 &[
                     (&w.tenant.0, Type::UUID),
-                    (&Timestamptz(at(2024, 6, 1)), Type::TIMESTAMPTZ),
+                    (&at(2024, 6, 1), Type::TIMESTAMPTZ),
                 ],
             )
             .await
