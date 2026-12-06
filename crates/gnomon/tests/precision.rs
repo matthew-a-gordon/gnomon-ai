@@ -96,6 +96,18 @@ impl World {
         bound: Bound,
     ) -> gnomon::BoundOutcome {
         let episode = self.episode(at(2024, 6, 1, 0)).await;
+        self.state_citing(episode, node, version, side, bound).await
+    }
+
+    /// States `bound` for one side of `version`, citing `episode`.
+    async fn state_citing(
+        &self,
+        episode: EpisodeId,
+        node: NodeId,
+        version: gnomon::VersionId,
+        side: BoundSide,
+        bound: Bound,
+    ) -> gnomon::BoundOutcome {
         self.caller()
             .state_bound(
                 self.tenant,
@@ -937,4 +949,118 @@ async fn erasing_an_unrelated_episode_keeps_the_precisions_of_cuts_and_ends() {
         period(Precision::Month, at(2024, 3, 1, 0))
     );
     assert_eq!(w.read(node, AsOf::current(at(2024, 3, 1, 0))).await, None);
+}
+
+#[tokio::test]
+async fn a_bound_a_retracted_episode_stated_does_not_hide_the_bound_the_version_has() {
+    let w = World::new().await;
+    let (node, _) = w
+        .node(
+            "Acme",
+            ValidTime {
+                from: Bound::At(at(2020, 1, 1, 0)),
+                to: period(Precision::Month, at(2024, 3, 1, 0)),
+            },
+        )
+        .await;
+    let version = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    // An Episode states the end as 15 March and is then retracted, so the
+    // Version ends at March again.
+    let retracted = w.episode(at(2024, 6, 1, 0)).await;
+    let first = w
+        .state_citing(
+            retracted,
+            node,
+            version.id,
+            BoundSide::End,
+            period(Precision::Day, at(2024, 3, 15, 0)),
+        )
+        .await;
+    w.caller()
+        .retract_episode(w.tenant, retracted)
+        .await
+        .unwrap();
+    let restored = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(first.change, BoundChange::Refinement);
+    assert_eq!(
+        restored.valid_time.to,
+        period(Precision::Month, at(2024, 3, 1, 0))
+    );
+
+    let outcome = w
+        .state(
+            node,
+            restored.id,
+            BoundSide::End,
+            period(Precision::Day, at(2024, 3, 20, 0)),
+        )
+        .await;
+
+    assert_eq!(outcome.change, BoundChange::Refinement);
+    let refined = w
+        .read(node, AsOf::current(at(2024, 3, 19, 12)))
+        .await
+        .unwrap();
+    assert_eq!(refined.values["name"], "Acme");
+    assert_eq!(
+        refined.valid_time.to,
+        period(Precision::Day, at(2024, 3, 20, 0))
+    );
+    assert_eq!(w.read(node, AsOf::current(at(2024, 3, 20, 0))).await, None);
+}
+
+#[tokio::test]
+async fn refining_where_two_contributions_meet_leaves_out_a_retracted_episodes_correction() {
+    let w = World::new().await;
+    let node = w.renamed_in_march().await;
+    // A Correction from March to 10 March, from an Episode older than the
+    // rename, so it loses to the rename, and its Episode is then retracted.
+    // It begins where the two Versions meet, and its 10 March end is before
+    // the bound stated below.
+    let retracted = w.episode(at(2024, 6, 15, 0)).await;
+    w.caller()
+        .correct_node(
+            w.tenant,
+            node,
+            &Patch::new(
+                retracted,
+                ValidTime {
+                    from: period(Precision::Month, at(2024, 3, 1, 0)),
+                    to: period(Precision::Day, at(2024, 3, 10, 0)),
+                },
+                values(json!({ "name": "Acme Inc" })),
+            ),
+        )
+        .await
+        .unwrap();
+    w.caller()
+        .retract_episode(w.tenant, retracted)
+        .await
+        .unwrap();
+    let ended = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(
+        ended.valid_time.to,
+        period(Precision::Month, at(2024, 3, 1, 0))
+    );
+
+    let outcome = w
+        .state(
+            node,
+            ended.id,
+            BoundSide::End,
+            period(Precision::Day, at(2024, 3, 15, 0)),
+        )
+        .await;
+
+    assert_eq!(outcome.change, BoundChange::Refinement);
+    w.assert_renamed_on_the_15th(node).await;
 }

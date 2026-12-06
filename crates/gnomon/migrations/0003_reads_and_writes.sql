@@ -1137,6 +1137,7 @@ create function gnomon.state_bound_of(
     v_of constant text := case when p_is_edge then 'Edge' else 'Node' end;
     v_precision gnomon.time_precision;
     v_scope text;
+    v_ranked boolean;
     v_reference_time timestamptz;
     v_recorded_at timestamptz;
     v gnomon.version;
@@ -1145,6 +1146,8 @@ create function gnomon.state_bound_of(
     v_earlier_precision gnomon.time_precision;
     v_contributions bigint[];
     v_stated_sides text[];
+    v_recompute_from timestamptz;
+    v_recompute_to timestamptz;
     step record;
   begin
     if p_episode_id is null then
@@ -1163,7 +1166,9 @@ create function gnomon.state_bound_of(
     v_precision := p_precision::gnomon.time_precision;
     v_at := gnomon.period_start(p_bound_at, v_precision);
 
-    select l.scope into v_scope from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
+    select l.scope, gnomon.kind_merge_rule(p_tenant_id, l.kind) = 'ranked'
+      into v_scope, v_ranked
+      from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
     perform gnomon.refuse_read_only_scope(v_scope);
     select e.reference_time, e.recorded_at into v_reference_time, v_recorded_at
       from gnomon.episode e
@@ -1206,15 +1211,61 @@ create function gnomon.state_bound_of(
     -- neighbour's start move together, and a Contribution that begins there
     -- cannot keep winning where the Version's end has moved past it (#164).
     -- A start works the same way round.
-    select coalesce(array_agg(c.id order by c.id), '{}'),
-           coalesce(array_agg(s.side order by c.id), '{}')
-      into v_contributions, v_stated_sides
+    --
+    -- The Contributions and bounds are those the merge reads. Like the
+    -- merge, this leaves out an Episode retracted by now: the Contributions
+    -- of its statements, apart from the Retractions Retract Episode made,
+    -- and its bound statements. So a retracted Episode's statement is not
+    -- stated again, and a bound it stated does not hide the bound the
+    -- Version has (#165). Each Contribution's bound is the bound statement
+    -- the merge takes for it, else its own.
+    with bounds as (
+      select c.id, s.side,
+             coalesce(x.bound_at,
+                      case s.side when 'from' then c.valid_from else c.valid_to end) as bound_at,
+             coalesce(x.bound_precision,
+                      case s.side when 'from' then c.valid_from_precision
+                                  else c.valid_to_precision end) as bound_precision
       from gnomon.contribution c
-      cross join (values (p_side), (case p_side when 'from' then 'to' else 'from' end)) s(side)
-      cross join lateral gnomon.contribution_bound(c.tenant_id, c.id, s.side) b
+      join gnomon.episode ce on ce.tenant_id = c.tenant_id and ce.id = c.episode_id
+      cross join (values ('from'), ('to')) s(side)
+      left join lateral (
+        select b.bound_at, b.bound_precision from gnomon.bound_statement b
+        join gnomon.episode se on se.tenant_id = b.tenant_id and se.id = b.episode_id
+        where b.tenant_id = c.tenant_id and b.contribution_id = c.id and b.side = s.side
+          and not exists (select from gnomon.episode_retraction r
+                          where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
+                            and r.recorded_at <= t)
+          and (not v_ranked or coalesce(se.authority, 0) >= coalesce(ce.authority, 0))
+        order by case when v_ranked then coalesce(se.authority, 0) else 0 end desc,
+                 case when v_ranked then b.episode_reference_time end desc nulls last,
+                 case when v_ranked then b.recorded_at end desc nulls last,
+                 b.id desc
+        limit 1
+      ) x on true
       where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
-        and b.bound_at = v_earlier_at
-        and not (b.bound_at = v_at and b.bound_precision = v_precision);
+        and not exists (select from gnomon.statement st
+                        join gnomon.episode_retraction r
+                          on r.tenant_id = st.tenant_id and r.episode_id = st.episode_id
+                        where st.tenant_id = c.tenant_id and st.id = c.statement_id
+                          and not st.retracts_episode and r.recorded_at <= t)
+    ), stated as (
+      select b.id, b.side from bounds b
+      where b.bound_at = v_earlier_at
+        and not (b.bound_at = v_at and b.bound_precision = v_precision)
+    )
+    -- The recompute covers the stated Contributions whole. The merge leaves
+    -- out a Contribution that only touches its window, so a window that
+    -- ended where the stated Contributions now begin would miss them, and
+    -- with them the precision of the Version's new end.
+    select coalesce(array_agg(s.id order by s.id), '{}'),
+           coalesce(array_agg(s.side order by s.id), '{}'),
+           (select least(v.valid_from, v_at, min(b.bound_at)) from bounds b
+             where b.side = 'from' and b.id in (select id from stated)),
+           (select greatest(v.valid_to, v_at, max(b.bound_at)) from bounds b
+             where b.side = 'to' and b.id in (select id from stated))
+      into v_contributions, v_stated_sides, v_recompute_from, v_recompute_to
+      from stated s;
     if cardinality(v_contributions) = 0 then
       raise exception using errcode = 'GNW01',
         message = format('no Contribution gave Version %s its %s bound', p_version_id, p_side);
@@ -1229,18 +1280,8 @@ create function gnomon.state_bound_of(
            p_episode_id, x.c, x.side, v_at, v_precision, v_reference_time, v_recorded_at
     from unnest(v_contributions, v_stated_sides) x(c, side);
 
-    -- The recompute covers the stated Contributions whole. The merge leaves
-    -- out a Contribution that only touches its window, so a window that
-    -- ended where the stated Contributions now begin would miss them, and
-    -- with them the precision of the Version's new end.
     select * into step from gnomon.recompute_versions(
-      p_tenant_id, p_id, p_is_edge,
-      (select least(v.valid_from, v_at, min(f.bound_at))
-         from unnest(v_contributions) x(id)
-         cross join lateral gnomon.contribution_bound(p_tenant_id, x.id, 'from') f),
-      (select greatest(v.valid_to, v_at, max(u.bound_at))
-         from unnest(v_contributions) x(id)
-         cross join lateral gnomon.contribution_bound(p_tenant_id, x.id, 'to') u));
+      p_tenant_id, p_id, p_is_edge, v_recompute_from, v_recompute_to);
     versions := step.opened;
     return next;
   end
