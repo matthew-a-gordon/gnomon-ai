@@ -66,13 +66,9 @@ block_wait=${LANE_BLOCK_WAIT:-90}
 # script at once. A closing connection goes within a minute, so wait for it.
 check_block() {
   local waited=0
-  if ss -Htln "$block" | grep -q .; then
-    ss -Htln "$block" >&2
-    echo "a port in $first_port to $last_port is in use; lane 4's Supavisor needs the block free" >&2
-    exit 1
-  fi
-  while ss -Htan "$block" | grep -q .; do
-    if [ "$waited" -ge "$block_wait" ]; then
+  # A listener stops the script at once. Any other socket gets block_wait seconds.
+  while ss -Htln "$block" | grep -q . || ss -Htan "$block" | grep -q .; do
+    if [ "$waited" -ge "$block_wait" ] || ss -Htln "$block" | grep -q .; then
       ss -Htan "$block" >&2
       echo "a port in $first_port to $last_port is in use; lane 4's Supavisor needs the block free" >&2
       exit 1

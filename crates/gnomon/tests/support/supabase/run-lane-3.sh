@@ -36,6 +36,14 @@ last_port=30039
 block="( sport >= :$first_port and sport <= :$last_port )"
 block_wait=${LANE_BLOCK_WAIT:-90}
 
+# A container of the stack that exists, stopped or not, is not this run's.
+# Stopping it here could end another worker's stack.
+if docker ps -a --filter "name=$project" --format '{{.Names}}' | grep -q .; then
+  docker ps -a --filter "name=$project" --format '{{.Names}} {{.Status}}' >&2
+  echo "containers of the $project stack already exist; wait for their owner, or remove them if they are yours" >&2
+  exit 1
+fi
+
 # Every state counts: a connection that holds a port stops the bind as a
 # listener does. A listener stays until its owner stops it, so it stops the
 # script at once. A closing connection goes within a minute, so wait for it.
@@ -54,14 +62,6 @@ while ss -Htan "$block" | grep -q .; do
   sleep 1
   waited=$((waited + 1))
 done
-
-# A container of the stack that exists, stopped or not, is not this run's.
-# Stopping it here could end another worker's stack.
-if docker ps -a --filter "name=$project" --format '{{.Names}}' | grep -q .; then
-  docker ps -a --filter "name=$project" --format '{{.Names}} {{.Status}}' >&2
-  echo "containers of the $project stack already exist; wait for their owner, or remove them if they are yours" >&2
-  exit 1
-fi
 
 if [ "${LANE_PREFLIGHT_ONLY:-}" = 1 ]; then
   exit 0

@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The lanes under test: the script, the CLI project's `config.toml` and the
+/// One lane under test: the script, the CLI project's `config.toml` and the
 /// stack's name.
 struct Lane {
     script: &'static str,
@@ -129,7 +129,7 @@ const FREE: Host = Host {
     container: false,
 };
 
-const SS: &str = r#"#!/usr/bin/env bash
+const SS_STUB: &str = r#"#!/usr/bin/env bash
 # The flags are one word such as -Htan: a is every state, l is listening only.
 flags=""; filter=""
 for arg in "$@"; do
@@ -148,7 +148,7 @@ esac
 echo "ESTAB 0 0 127.0.0.1:$LANE_FIRST_PORT 127.0.0.1:40000"
 "#;
 
-const DOCKER: &str = r#"#!/usr/bin/env bash
+const DOCKER_STUB: &str = r#"#!/usr/bin/env bash
 case " $* " in *" ps "*) ;; *) exit 0 ;; esac
 case " $* " in *" -a "*) ;; *) exit 0 ;; esac
 case " $* " in *"name=$LANE_STACK"*) ;; *) exit 0 ;; esac
@@ -156,7 +156,8 @@ case " $* " in *"name=$LANE_STACK"*) ;; *) exit 0 ;; esac
 exit 0
 "#;
 
-const STARTS_SOMETHING: &str = "#!/usr/bin/env bash\necho \"$0 $*\" >> \"$STUB_STARTED\"\nexit 1\n";
+const RECORDS_START_STUB: &str =
+    "#!/usr/bin/env bash\necho \"$0 $*\" >> \"$STUB_STARTED\"\nexit 1\n";
 
 struct Run {
     output: Output,
@@ -173,10 +174,10 @@ impl Run {
 fn run_preflight(lane: &Lane, host: &Host) -> Run {
     let dir = tempfile::tempdir().expect("a temp dir");
     for (name, body) in [
-        ("ss", SS),
-        ("docker", DOCKER),
-        ("npx", STARTS_SOMETHING),
-        ("cargo", STARTS_SOMETHING),
+        ("ss", SS_STUB),
+        ("docker", DOCKER_STUB),
+        ("npx", RECORDS_START_STUB),
+        ("cargo", RECORDS_START_STUB),
     ] {
         let path = dir.path().join(name);
         fs::write(&path, body).unwrap();

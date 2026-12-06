@@ -41,8 +41,11 @@ Lanes 3 and 4 use fixed port blocks, so one run of either at a time.
 
 The block used to be 56050 to 56059, inside Linux's range for outgoing connections, 32768 to 60999
 by default (`/proc/sys/net/ipv4/ip_local_port_range`). An outgoing connection can take any port in
-that range, which is how lane 3's block failed to bind (#138). The block now lies below the start of
-the range, as lane 3's does. A host that lowers the start of its range below 30059 needs a different
+that range, and a closing connection likely held the port that lane 3 failed to bind (#138). The
+block now lies below the start of the range, as lane 3's does. The block check runs only when
+`LANE4_POOLERS` includes `supavisor`, since PgBouncer publishes on ports Docker picks. The container
+check always runs. `LANE_PREFLIGHT_ONLY=1` runs the checks and stops, which `tests/lane_ports.rs`
+uses. A host that lowers the start of its range below 30059 needs a different
 block, or a reservation in `net.ipv4.ip_local_reserved_ports`. `tests/lane_ports.rs` reads the range
 and fails if a lane's ports are inside it.
 

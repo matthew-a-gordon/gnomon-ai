@@ -29,11 +29,13 @@ To check that nothing is left: `docker ps -a --filter name=gnomon-t3`.
 
 The block used to be 56030 to 56039, inside Linux's range for outgoing connections, 32768 to 60999
 by default (`/proc/sys/net/ipv4/ip_local_port_range`). An outgoing connection can take any port in
-that range, so a port the script had found free could be held again before Docker bound it, and a
-run failed with `address already in use` (#138). The block now lies below the start of the range, so
-no outgoing connection takes one of its ports. The check looks at sockets in every state and at the
-stack's containers, since a check of listening sockets alone cannot see a connection or a container
-that holds a port. A host that lowers the start of its range below 30039 needs a different block, or
+that range. A run failed to bind port 56032 with `address already in use` (#138), and the likely
+reason is that a closing connection held it. The cause was not shown. The block now lies below the
+start of the range, so no outgoing connection takes one of its ports. The check looks at sockets in
+every state, because a check of listening sockets alone cannot see a connection that holds a port.
+It also looks at the stack's containers, so a stack that another run owns stops the script before it
+starts or removes anything. `LANE_PREFLIGHT_ONLY=1` runs the checks and stops, which
+`tests/lane_ports.rs` uses. A host that lowers the start of its range below 30039 needs a different block, or
 a reservation in `net.ipv4.ip_local_reserved_ports`. `tests/lane_ports.rs` reads the range and fails
 if a lane's ports are inside it.
 
