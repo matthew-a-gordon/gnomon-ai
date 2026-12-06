@@ -15,8 +15,11 @@ For each pooler in `LANE4_POOLERS` (default `pgbouncer supavisor`) it:
    `gnomon-t5`), on ports Docker picks. That server allows 400 connections instead of 100, since
    PgBouncer opens up to 20 server connections for each test database and nextest runs one test per
    CPU. Supavisor runs in the Supabase CLI stack whose project id is
-   `gnomon-t5`, with only the database and the pooler, on ports 56050 to 56059. The script checks
-   that the block is free first;
+   `gnomon-t5`, with only the database and the pooler, on ports 30050 to 30059. Before it starts
+   anything, the script checks that no container of `gnomon-t5` or of the prefix exists, running or
+   not, and that the block is free in every socket state. If either check fails it stops without
+   removing anything, since what it found is not its own. A closing connection gets
+   `LANE_BLOCK_WAIT` seconds (default 90) to release a port;
 2. prints the pooler's settings, so the log shows they are the defaults: PgBouncer's `show config`,
    and Supavisor's image, tenant and environment without secrets. The one setting the lane chooses
    is the pool mode, `transaction`;
@@ -33,6 +36,18 @@ For each pooler in `LANE4_POOLERS` (default `pgbouncer supavisor`) it:
 
 To check that nothing is left: `docker ps -a --filter name=gnomon-t5`, or the prefix you set.
 Lanes 3 and 4 use fixed port blocks, so one run of either at a time.
+
+## Why the block is 30050 to 30059
+
+The block used to be 56050 to 56059, inside Linux's range for outgoing connections, 32768 to 60999
+by default (`/proc/sys/net/ipv4/ip_local_port_range`). An outgoing connection can take any port in
+that range, and a closing connection likely held the port that lane 3 failed to bind (#138). The
+block now lies below the start of the range, as lane 3's does. The block check runs only when
+`LANE4_POOLERS` includes `supavisor`, since PgBouncer publishes on ports Docker picks. The container
+check always runs. `LANE_PREFLIGHT_ONLY=1` runs the checks and stops, which `tests/lane_ports.rs`
+uses. A host that lowers the start of its range below 30059 needs a different
+block, or a reservation in `net.ipv4.ip_local_reserved_ports`. `tests/lane_ports.rs` reads the range
+and fails if a lane's ports are inside it.
 
 ## Statements
 
