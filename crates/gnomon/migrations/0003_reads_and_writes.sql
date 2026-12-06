@@ -202,7 +202,8 @@
 -- Contributions of an Episode's statements and its bound statements once the
 -- row exists, apart from the Retractions Retract Episode itself made
 -- (`statement.retracts_episode`). The statements stay in their tables, so
--- history stays readable; only the merge stops reading them. Contributions of
+-- history stays readable; only the merge stops reading them, and
+-- `gnomon.state_bound_of` with it. Contributions of
 -- values, not of statements, still count: they are what the Versions cite, and
 -- the Retractions above are what ends the Versions that only the Episode
 -- cited.
@@ -1212,13 +1213,16 @@ create function gnomon.state_bound_of(
     -- cannot keep winning where the Version's end has moved past it (#164).
     -- A start works the same way round.
     --
-    -- The Contributions and bounds are those the merge reads. Like the
-    -- merge, this leaves out an Episode retracted by now: the Contributions
-    -- of its statements, apart from the Retractions Retract Episode made,
-    -- and its bound statements. So a retracted Episode's statement is not
-    -- stated again, and a bound it stated does not hide the bound the
-    -- Version has (#165). Each Contribution's bound is the bound statement
-    -- the merge takes for it, else its own.
+    -- The Contributions and bounds are those the merge reads at the start
+    -- of this transaction. Each Contribution's bound is the bound statement
+    -- the merge takes for it, else its own. Like the merge, this leaves out
+    -- the bound statements of an Episode retracted by then, so a bound a
+    -- retracted Episode stated does not hide the bound the Version has. It
+    -- also leaves out the Contributions of that Episode's statements, so
+    -- none of them is stated again. The Retractions that Retract Episode
+    -- made still count, as they do in the merge (#165). The order of the
+    -- bound statements is the merge's: keep it in step with
+    -- `gnomon.merge_versions` and `gnomon.contribution_bound`.
     with bounds as (
       select c.id, s.side,
              coalesce(x.bound_at,
@@ -1233,6 +1237,7 @@ create function gnomon.state_bound_of(
         select b.bound_at, b.bound_precision from gnomon.bound_statement b
         join gnomon.episode se on se.tenant_id = b.tenant_id and se.id = b.episode_id
         where b.tenant_id = c.tenant_id and b.contribution_id = c.id and b.side = s.side
+          and b.recorded_at <= t
           and not exists (select from gnomon.episode_retraction r
                           where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
                             and r.recorded_at <= t)
@@ -1244,6 +1249,7 @@ create function gnomon.state_bound_of(
         limit 1
       ) x on true
       where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
+        and c.recorded_at <= t
         and not exists (select from gnomon.statement st
                         join gnomon.episode_retraction r
                           on r.tenant_id = st.tenant_id and r.episode_id = st.episode_id

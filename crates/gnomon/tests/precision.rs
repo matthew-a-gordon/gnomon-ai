@@ -970,7 +970,7 @@ async fn a_bound_a_retracted_episode_stated_does_not_hide_the_bound_the_version_
     // An Episode states the end as 15 March and is then retracted, so the
     // Version ends at March again.
     let retracted = w.episode(at(2024, 6, 1, 0)).await;
-    let first = w
+    let stated_then_retracted = w
         .state_citing(
             retracted,
             node,
@@ -987,7 +987,7 @@ async fn a_bound_a_retracted_episode_stated_does_not_hide_the_bound_the_version_
         .read(node, AsOf::current(at(2023, 6, 1, 0)))
         .await
         .unwrap();
-    assert_eq!(first.change, BoundChange::Refinement);
+    assert_eq!(stated_then_retracted.change, BoundChange::Refinement);
     assert_eq!(
         restored.valid_time.to,
         period(Precision::Month, at(2024, 3, 1, 0))
