@@ -10,7 +10,7 @@ backend.
 
 ## 1. Pick and load the backend
 
-Use the backend the human names. When they name none, use Herdr if `HERDR_ENV` is `1` and Orca if
+Use the backend the human names. When they name none, use Herdr if `HC_TERMINAL_ID` is set (the Herdr app) and Orca if
 the session was started in an Orca terminal. When both or neither apply, ask. Use one backend for
 the whole run.
 
@@ -19,9 +19,7 @@ get orchestration` for the run, wait loop, `worker_done` handling and release. R
 orchestration --reference references/coordinator-loop.md` before building a DAG. This step is done
 when both guides have printed and the executable is fixed for the run.
 
-**Herdr.** Load the `herdr` skill, confirm `HERDR_ENV` is `1`, and read `herdr.md` in this skill's
-directory. If the check fails, stop: Herdr commands do not work from outside a Herdr pane. This step
-is done when the skill and `herdr.md` are read and the check passed.
+**Herdr.** Load the `herdr-orchestrate` skill (user scope, `~/.claude/skills/herdr-orchestrate`), which drives the Herdr app through `hc` and `herdr-app`. Confirm `HC_TERMINAL_ID` is set and `herdr-app status` answers. Do not test `HERDR_ENV`: the app does not set it. If the check fails, stop: these commands do not work outside the Herdr app. This step is done when the skill is read and the check passed.
 
 ## 2. Build the DAG
 
@@ -61,7 +59,7 @@ says, and stop and tell the human when a worker starts in chat mode. This step i
 ready worker has a start receipt in `terminal` mode whose model matches its requested tier and its
 `terminal send` receipt shows the turn started.
 
-**Herdr.** Follow *Launch* in `herdr.md`: one worktree and one named Claude agent per ready ticket,
+**Herdr.** Follow *Launch* in the `herdr-orchestrate` skill: one worktree and one named Claude agent per ready ticket,
 the briefing prompt, then the typed `/mattpocock-skills:implement`. This step is done when every
 ready worker's agent reports `working` after that prompt.
 
@@ -71,10 +69,10 @@ ready worker's agent reports `working` after that prompt.
 source, and send everything else to the human. This step is done when every dispatched worker has
 sent `worker_done`.
 
-**Herdr.** Follow *Coordinate* in `herdr.md`. A worker that turns `blocked` is the equivalent of an
+**Herdr.** Follow *Coordinate* in the `herdr-orchestrate` skill. A worker that turns `blocked` is the equivalent of an
 `ask`, and the same rule answers it. This step is done when every dispatched worker's final message
 carries the report fields. An agent that settles without them is still working or stalled: see
-*Coordinate* in `herdr.md`.
+*Coordinate* in the `herdr-orchestrate` skill.
 
 ## 6. Verify each settled worker
 
@@ -85,7 +83,7 @@ worker as *Cleanup and follow-ups* says for the backend. The human merges.
 ## 7. Report
 
 Every ticket now has a PR link or a named blocker, and no worker is still running. On Orca,
-`worker-list --run <run_id> --terminal-state reclaimable` returns none. On Herdr, `herdr agent list`
+`worker-list --run <run_id> --terminal-state reclaimable` returns none. On Herdr, `hc ls --table`
 shows none of the run's agents `working` or `blocked`. Report, per ticket: outcome, PR link, review
 evidence, tier used, database time against total time, and the follow-up issues filed as *Cleanup
 and follow-ups* says. When the tickets came from a parent spec, name it in the report. No commit
