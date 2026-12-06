@@ -73,7 +73,7 @@ async fn stack_database() -> Client {
     client
 }
 
-/// The stack's API gateway, such as `http://127.0.0.1:56031`.
+/// The stack's API gateway, such as `http://127.0.0.1:30031`.
 fn api() -> (String, u16) {
     let url =
         std::env::var("GNOMON_TEST_SUPABASE_API_URL").expect("GNOMON_TEST_SUPABASE_API_URL is set");
