@@ -13,8 +13,8 @@ use gnomon::{
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use support::TestDb;
-use tokio_postgres::Row;
 use tokio_postgres::types::Type;
+use tokio_postgres::{Client, Row, Transaction};
 
 const SCOPE: &str = "support";
 
@@ -60,11 +60,9 @@ impl World {
             .unwrap()
     }
 
-    /// Runs one statement from SQL, as an end user who sees the Scope, with
-    /// the Tenant as `$1`.
-    async fn sql(&self, statement: &str) -> Vec<Row> {
+    /// Opens a transaction as an end user who sees the Scope.
+    async fn user_transaction<'c>(&self, client: &'c mut Client) -> Transaction<'c> {
         let claims = serde_json::Value::Object(support::user(self.tenant, &[SCOPE])).to_string();
-        let mut client = self.db.login().await;
         let tx = client.transaction().await.unwrap();
         tx.batch_execute("set local role authenticated")
             .await
@@ -75,6 +73,14 @@ impl World {
         )
         .await
         .unwrap();
+        tx
+    }
+
+    /// Runs one statement from SQL, as an end user who sees the Scope, with
+    /// the Tenant as `$1`.
+    async fn sql(&self, statement: &str) -> Vec<Row> {
+        let mut client = self.db.login().await;
+        let tx = self.user_transaction(&mut client).await;
         let rows = tx
             .query_typed(statement, &[(&self.tenant.0, Type::UUID)])
             .await
@@ -83,22 +89,12 @@ impl World {
         rows
     }
 
-    /// Runs one statement as `sql` does, with a `Timestamp` as `$2` that the
-    /// statement's own parameter type decides how to send, the way a caller's
-    /// own code binds one.
+    /// Runs one statement as `sql` does, with `time` as `$2`. It declares no
+    /// type for `$2`, so the statement picks the encoding, as a caller's own
+    /// code would.
     async fn sql_binding(&self, statement: &str, time: Timestamp) -> Vec<Row> {
-        let claims = serde_json::Value::Object(support::user(self.tenant, &[SCOPE])).to_string();
         let mut client = self.db.login().await;
-        let tx = client.transaction().await.unwrap();
-        tx.batch_execute("set local role authenticated")
-            .await
-            .unwrap();
-        tx.query_typed(
-            "select set_config('request.jwt.claims', $1, true)",
-            &[(&claims, Type::TEXT)],
-        )
-        .await
-        .unwrap();
+        let tx = self.user_transaction(&mut client).await;
         let rows = tx.query(statement, &[&self.tenant.0, &time]).await.unwrap();
         tx.commit().await.unwrap();
         rows
