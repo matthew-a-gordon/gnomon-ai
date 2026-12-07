@@ -24,3 +24,5 @@ pyo3 = { version = "0.30.1", features = ["abi3-py312", "experimental-inspect"] }
 pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
 serde = "1"
 serde_json = "1"
+# For the runtime bridge (src/runtime.rs): its task handles and task-local.
+tokio = { version = "1", features = ["rt"] }

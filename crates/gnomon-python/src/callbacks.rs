@@ -105,9 +105,10 @@ impl Callback for PyCallback {
                 let returned = returned.into_bound(py);
                 if returned.hasattr("__await__")? {
                     // It runs on the loop of the task that made this call.
-                    Ok(Started::Awaiting(pyo3_async_runtimes::tokio::into_future(
-                        returned,
-                    )?))
+                    let locals = crate::runtime::current_locals(py)?;
+                    Ok(Started::Awaiting(
+                        pyo3_async_runtimes::into_future_with_locals(&locals, returned)?,
+                    ))
                 } else {
                     Ok(Started::Done(result(&returned)))
                 }
