@@ -203,7 +203,7 @@
 -- row exists, apart from the Retractions Retract Episode itself made
 -- (`statement.retracts_episode`). The statements stay in their tables, so
 -- history stays readable; only the merge stops reading them, and
--- `gnomon.state_bound_of` with it. Contributions of
+-- `gnomon.state_bound_of` and `gnomon.contribution_bound` with it. Contributions of
 -- values, not of statements, still count: they are what the Versions cite, and
 -- the Retractions above are what ends the Versions that only the Episode
 -- cited.
@@ -1015,7 +1015,12 @@ create function gnomon.contribution_kind(p_tenant_id uuid, p_node_id uuid, p_edg
   $$;
 
 -- The bound a Contribution has now, for the Contribution of a Node or of
--- an Edge.
+-- an Edge: the bound statement the merge takes for it, else its own. Like
+-- the merge, it leaves out the bound statements of an Episode retracted by
+-- the start of this transaction, so the bound statement insert check judges
+-- a new statement against the bound the merge uses (#181). The order of the
+-- bound statements is the merge's: keep it in step with
+-- `gnomon.merge_versions` and `gnomon.state_bound_of`.
 create function gnomon.contribution_bound(
   p_tenant_id uuid,
   p_contribution_id bigint,
@@ -1039,6 +1044,9 @@ create function gnomon.contribution_bound(
       select x.bound_at, x.bound_precision from gnomon.bound_statement x
       join gnomon.episode se on se.tenant_id = x.tenant_id and se.id = x.episode_id
       where x.tenant_id = c.tenant_id and x.contribution_id = c.id and x.side = p_side
+        and not exists (select from gnomon.episode_retraction er
+                        where er.tenant_id = x.tenant_id and er.episode_id = x.episode_id
+                          and er.recorded_at <= transaction_timestamp())
         and (not r.ranked or coalesce(se.authority, 0) >= coalesce(ce.authority, 0))
       order by case when r.ranked then coalesce(se.authority, 0) else 0 end desc,
                case when r.ranked then x.episode_reference_time end desc nulls last,
