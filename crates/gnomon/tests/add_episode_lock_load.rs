@@ -35,12 +35,21 @@
 //!   was run again by the Store's single call or the Pipeline's rerun
 //!   instead of being returned.
 //!
+//! Each case prints the holds too (#194): how many graph writes took the
+//! Scope's lock, the mean of their repeated lookup and of the write after
+//! it, and the longest whole hold. `hold_of_each_write` prints the hold of
+//! every write in order, split by part, with the Nodes in the Scope before
+//! it, to show whether the hold grows with the Scope.
+//!
 //! It is ignored by default. Run it with
 //!
 //! ```text
 //! GNOMON_TEST_CONTAINER_PREFIX=gnomon-t32 cargo test -p gnomon \
 //!     --test add_episode_lock_load -- --ignored --nocapture
 //! ```
+//!
+//! and add `hold_of_each_write` or `bulk_load_into_one_scope` after
+//! `--ignored` to run one of the two. Timed numbers need `--release`.
 //!
 //! `LOAD_EPISODES`, `LOAD_WORKERS`, `LOAD_MODEL_MS` and `LOAD_SWAPS` change
 //! the size, the number of concurrent workers, the time of each model call
@@ -55,7 +64,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gnomon::embed::{EmbedFuture, Embedded, Embedder, InputKind};
 use gnomon::model::{AttemptBudget, ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{
-    AddEpisode, KindBrief, Ontology, Pipeline, PipelineError, StageReport, Timing,
+    AddEpisode, HoldOutcome, KindBrief, Ontology, Pipeline, PipelineError, ScopeLockHold,
+    StageReport, Timing,
 };
 use gnomon::{EpisodeId, Scope, ValidTime};
 use serde_json::json;
@@ -191,6 +201,9 @@ struct Case {
     erasers: usize,
     vectors: bool,
     seeds: Seeds,
+    /// Companies seeded before the load beyond the `SEEDED` ones, to make
+    /// the Scope larger (#194).
+    bulk: usize,
 }
 
 #[derive(Default)]
@@ -213,6 +226,11 @@ struct Outcome {
     /// The full vectors stored before the load and after it.
     vectors_before: i64,
     vectors_after: i64,
+    /// The Nodes in the Scope when the load started.
+    nodes_before: i64,
+    /// Each graph write's hold of the Scope's lock, in the order the holds
+    /// ended (#194).
+    holds: Vec<ScopeLockHold>,
 }
 
 async fn stat(w: &World, column: &str) -> i64 {
@@ -225,6 +243,34 @@ async fn stat(w: &World, column: &str) -> i64 {
         .await
         .unwrap()
         .get(0)
+}
+
+async fn nodes_stored(w: &World) -> i64 {
+    w.db.admin()
+        .await
+        .query_one("select count(*) from gnomon.node", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Seeds `n` companies named `corp-bulk<i>`. Their names share the word
+/// `corp` with the load's companies, so Resolution's lookup finds them as it
+/// finds the seeded ones, and the Scope grows where the lookup reads.
+async fn seed_bulk(w: &World, n: usize) {
+    if n == 0 {
+        return;
+    }
+    let e = w.episode(at(2024, 1, 1), None).await;
+    for i in 0..n {
+        w.node(
+            "company",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": format!("corp-bulk{i}") }),
+        )
+        .await;
+    }
 }
 
 async fn vectors_stored(w: &World) -> i64 {
@@ -358,6 +404,7 @@ async fn embed_gaps(w: &World) {
 async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
     let w = Arc::new(World::new().await);
     let erasable = seed(&w, case.seeds).await;
+    seed_bulk(&w, case.bulk).await;
     if case.vectors {
         embed_gaps(&w).await;
     }
@@ -385,6 +432,7 @@ async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
     }
     let pipeline = Arc::new(pipeline);
     let vectors_before = vectors_stored(&w).await;
+    let nodes_before = nodes_stored(&w).await;
     let deadlocks_before = stat(&w, "deadlocks").await;
     let next = Arc::new(AtomicUsize::new(0));
     let since = SystemTime::now();
@@ -490,6 +538,8 @@ async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
         vectors_before,
         vectors_after: vectors_stored(&w).await,
         replacements: 0,
+        nodes_before,
+        holds: pipeline.scope_lock_holds(),
     }
 }
 
@@ -583,7 +633,7 @@ async fn sentence_swaps(rounds: usize) -> Outcome {
 
 fn header() {
     println!(
-        "{:<36} {:>7} {:>8} {:>6} {:>6} {:>9} {:>8} {:>8} {:>8} {:>9} {:>8} {:>7} {:>9} {:>6}",
+        "{:<36} {:>7} {:>8} {:>6} {:>6} {:>9} {:>8} {:>8} {:>6} {:>9} {:>9} {:>9} {:>8} {:>9} {:>8} {:>7} {:>9} {:>6}",
         "case",
         "vectors",
         "wall ms",
@@ -592,6 +642,10 @@ fn header() {
         "wait ms",
         "mean ms",
         "max ms",
+        "holds",
+        "lookup ms",
+        "write ms",
+        "hold max",
         "incompl.",
         "done",
         "deadlock",
@@ -599,6 +653,20 @@ fn header() {
         "returned",
         "rerun"
     );
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// The mean in milliseconds, 0 for none.
+fn mean_ms(ds: impl Iterator<Item = Duration>) -> f64 {
+    let (n, total) = ds.fold((0u32, Duration::ZERO), |(n, t), d| (n + 1, t + d));
+    if n == 0 {
+        0.0
+    } else {
+        ms(total) / f64::from(n)
+    }
 }
 
 fn row(name: &str, o: &Outcome) {
@@ -613,7 +681,7 @@ fn row(name: &str, o: &Outcome) {
         None => ("-".into(), "-".into()),
     };
     println!(
-        "{:<36} {:>7} {:>8} {:>6} {:>6} {:>9.1} {:>8.2} {:>8.1} {:>8} {:>9} {:>8} {:>7} {:>9} {:>6}",
+        "{:<36} {:>7} {:>8} {:>6} {:>6} {:>9.1} {:>8.2} {:>8.1} {:>6} {:>9.2} {:>9.2} {:>9.1} {:>8} {:>9} {:>8} {:>7} {:>9} {:>6}",
         name,
         format!("{}>{}", o.vectors_before, o.vectors_after),
         o.wall.as_millis(),
@@ -622,6 +690,10 @@ fn row(name: &str, o: &Outcome) {
         o.total_wait.as_secs_f64() * 1000.0,
         mean,
         o.longest_wait.as_secs_f64() * 1000.0,
+        o.holds.len(),
+        mean_ms(o.holds.iter().map(|h| h.lookup)),
+        mean_ms(o.holds.iter().map(ScopeLockHold::write)),
+        o.holds.iter().map(|h| ms(h.total)).fold(0.0, f64::max),
         o.not_complete,
         format!("{}+{}", o.erasures + o.replacements, o.erasure_conflicts),
         o.deadlocks,
@@ -653,6 +725,7 @@ async fn bulk_load_into_one_scope() {
         erasers,
         vectors,
         seeds,
+        bulk: 0,
     };
     for case in [
         case("1 worker", 1, 0, false, Seeds::Kept),
@@ -685,7 +758,145 @@ async fn bulk_load_into_one_scope() {
     row(&format!("Sentence swaps ({swaps} rounds)"), &o);
     println!(
         "vectors: stored before > after the case. done: Erasures, or for the Sentence swaps \
-         the replacements, that committed, + those that returned Error::Conflict."
+         the replacements, that committed, + those that returned Error::Conflict. holds: \
+         graph writes that took the Scope's lock; lookup ms and write ms are their means, \
+         hold max the longest whole hold."
     );
     println!("load average at end: {}", load_average().trim());
+}
+
+/// Each graph write's hold of the Scope's lock, in order (#194): whether the
+/// hold of a write that creates a Node grows with the Nodes in the Scope.
+/// One worker and 100 Episodes by default, with no Erasures and no vectors.
+/// `LOAD_EPISODES`, `LOAD_WORKERS`, `LOAD_MODEL_MS` and `LOAD_BULK` (Nodes
+/// seeded before the load) change the case.
+///
+/// `nodes` is the Nodes in the Scope before the write: the Nodes when the
+/// load started plus those that earlier holds created. It is exact with one
+/// worker; with several it counts only the writes whose holds ended first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "a measurement: run it on demand"]
+async fn hold_of_each_write() {
+    let episodes = env("LOAD_EPISODES", 100) as usize;
+    let workers = env("LOAD_WORKERS", 1) as usize;
+    let model = Duration::from_millis(env("LOAD_MODEL_MS", 100));
+    let bulk = env("LOAD_BULK", 0) as usize;
+    let load_average = || std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    println!(
+        "{episodes} Episodes into one Scope, {workers} workers, {bulk} Nodes seeded beyond the \
+         {SEEDED} companies, {} ms per model call, image key {}, container {}",
+        model.as_millis(),
+        std::env::var("GNOMON_TEST_IMAGE").unwrap_or_else(|_| "pgvector".into()),
+        container().unwrap_or_else(|| "none".into()),
+    );
+    println!("load average at start: {}", load_average().trim());
+    let case = Case {
+        name: "holds",
+        workers,
+        erasers: 0,
+        vectors: false,
+        seeds: Seeds::Kept,
+        bulk,
+    };
+    let o = run(&case, episodes, model).await;
+    println!(
+        "{:>5} {:>6} {:>7} {:>10} {:>10} {:>9} {:>9} {:>9} {:>9} {:>9}",
+        "write",
+        "nodes",
+        "created",
+        "outcome",
+        "lookup ms",
+        "nodes ms",
+        "edges ms",
+        "stage ms",
+        "end ms",
+        "hold ms"
+    );
+    let mut nodes = o.nodes_before;
+    for (i, h) in o.holds.iter().enumerate() {
+        println!(
+            "{:>5} {:>6} {:>7} {:>10} {:>10.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2}",
+            i,
+            nodes,
+            h.nodes_created,
+            format!("{:?}", h.outcome),
+            ms(h.lookup),
+            ms(h.nodes),
+            ms(h.edges),
+            ms(h.stage),
+            ms(h.end),
+            ms(h.total),
+        );
+        nodes += h.nodes_created as i64;
+    }
+    header();
+    row(&format!("holds ({workers})"), &o);
+    println!("load average at end: {}", load_average().trim());
+}
+
+/// The control for the holds the load prints (#194): a graph write whose
+/// Node insert waits behind another session's table lock records that wait
+/// in the write part of its hold, not in the lookup, and the hold covers both.
+#[tokio::test]
+async fn the_graph_write_records_its_hold_split_into_lookup_and_write() {
+    const BLOCKED: Duration = Duration::from_millis(300);
+    let w = World::new().await;
+    let script = Arc::new(Script {
+        latency: Duration::ZERO,
+        calls: AtomicUsize::new(0),
+    });
+    let models = Models::new(script.clone(), script.clone()).with_budget(AttemptBudget {
+        retries: 0,
+        first_wait: Duration::ZERO,
+        longest_wait: Duration::ZERO,
+    });
+    let pipeline = Pipeline::new(models, ontology());
+    // SHARE lets the lookup read Nodes and makes the first Node insert wait.
+    let mut blocker = w.db.admin().await;
+    let holder = blocker.transaction().await.unwrap();
+    holder
+        .batch_execute("lock table gnomon.node in share mode")
+        .await
+        .unwrap();
+    let watcher = w.db.admin().await;
+    let caller = w.caller();
+    let mut request = AddEpisode::new(Scope::new(SCOPE), "acct-1 owns corp-held", at(2024, 3, 1));
+    request.tenant = Some(w.tenant);
+
+    let (result, ()) = tokio::join!(pipeline.add_episode(&caller, request), async {
+        // Release the table only once the write is seen waiting on it.
+        loop {
+            let waiting: i64 = watcher
+                .query_one(
+                    "select count(*) from pg_locks \
+                     where relation = 'gnomon.node'::regclass and not granted",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(BLOCKED).await;
+        holder.commit().await.unwrap();
+    });
+
+    assert!(result.unwrap().is_complete());
+    let holds = pipeline.scope_lock_holds();
+    assert_eq!(holds.len(), 1, "one graph write: {holds:?}");
+    let hold = holds[0];
+    assert_eq!(hold.outcome, HoldOutcome::Committed);
+    assert_eq!(hold.nodes_created, 2, "the account and the company");
+    assert!(
+        hold.nodes >= BLOCKED,
+        "the wait is in the Node part: {hold:?}"
+    );
+    assert!(hold.lookup < BLOCKED, "and not in the lookup: {hold:?}");
+    assert!(
+        hold.total >= hold.lookup + hold.write(),
+        "the hold covers the lookup and the write: {hold:?}"
+    );
 }

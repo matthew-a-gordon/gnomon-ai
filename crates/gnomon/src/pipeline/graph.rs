@@ -11,6 +11,7 @@
 //! model call, and the output is stored nowhere.
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -21,7 +22,7 @@ use super::rerun::Reruns;
 use super::resolve::{self, ResolutionSettings, Resolved};
 use super::usage::{self, Metered};
 use super::valid_time::{self, StatedBound};
-use super::{GraphWrite, Ontology, Timing};
+use super::{GraphWrite, HoldOutcome, Ontology, ScopeLockHold, Timing};
 use crate::embed::{EmbedError, Embedder};
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
@@ -741,17 +742,23 @@ async fn write(
         Err(_) => cx.scope_lock_timeout,
     });
     waited?;
+    // Declared after `tx`, so a failed write records its hold before the
+    // transaction rolls back on drop.
+    let mut hold = Hold::start(cx.lock_stats);
     let rechecked = resolve::recheck(cx, &mut tx, scope, reads.as_of, mentions, resolution).await?;
+    hold.mark(|h| &mut h.lookup);
     if may_rejudge && (!rechecked.again.is_empty() || rechecked.changed) {
         // Mentions that gained candidates go back through the judgement, and
         // every pass that changed a resolution plans the contradictions again.
         tx.rollback().await?;
+        hold.end(HoldOutcome::Rejudge);
         return Ok(Written::Rejudge(rechecked.again));
     }
     if rechecked.changed {
         // The last pass: the plan is for the old resolution, and there is no
         // pass left to plan again.
         tx.rollback().await?;
+        hold.end(HoldOutcome::StalePlan);
         return Err(Failure::StalePlan);
     }
     let resolved = &resolution.resolved;
@@ -811,6 +818,7 @@ async fn write(
             }
         }
     }
+    hold.mark(|h| &mut h.nodes);
     for (e, plan) in edges.iter().zip(plans) {
         if ids[e.source] == ids[e.target] {
             continue;
@@ -843,13 +851,65 @@ async fn write(
             .await?;
         out.edges.push((id, outcome.status));
     }
+    hold.mark(|h| &mut h.edges);
     tx.write_stages(&[
         StageWrite::finish(claim, StageOutcome::Succeeded, usage.to_vec()),
         StageWrite::pending(episode, super::Stage::Sentences.name()),
     ])
     .await?;
+    hold.mark(|h| &mut h.stage);
     tx.commit().await?;
+    hold.hold.nodes_created = resolved
+        .iter()
+        .filter(|r| matches!(r, Resolved::New { .. }))
+        .count();
+    hold.end(HoldOutcome::Committed);
     Ok(Written::Done(out))
+}
+
+/// Times one graph write's hold of the Scope's lock (#194), part by part,
+/// and records it in the Pipeline's [`super::LockStats`] when dropped, so a
+/// write that fails under the lock records its hold too, as
+/// [`HoldOutcome::Failed`]. It only reads the clock, and changes nothing the
+/// write does.
+struct Hold<'a> {
+    stats: &'a super::LockStats,
+    started: Instant,
+    last: Instant,
+    hold: ScopeLockHold,
+}
+
+impl<'a> Hold<'a> {
+    /// Starts the hold: called right after the lock is granted.
+    fn start(stats: &'a super::LockStats) -> Hold<'a> {
+        let now = Instant::now();
+        Hold {
+            stats,
+            started: now,
+            last: now,
+            hold: ScopeLockHold::default(),
+        }
+    }
+
+    /// Adds the time since the last mark to one part.
+    fn mark(&mut self, part: impl FnOnce(&mut ScopeLockHold) -> &mut Duration) {
+        let now = Instant::now();
+        *part(&mut self.hold) += now - self.last;
+        self.last = now;
+    }
+
+    /// The commit or rollback has returned, so the lock is released.
+    fn end(&mut self, outcome: HoldOutcome) {
+        self.mark(|h| &mut h.end);
+        self.hold.outcome = outcome;
+    }
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.hold.total = self.started.elapsed();
+        self.stats.record_hold(self.hold);
+    }
 }
 
 /// Adds `alias` to the Node's Aliases, keeping those it has. A Node that
