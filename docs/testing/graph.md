@@ -42,7 +42,11 @@
   none in another Tenant, each Edge Version's Sentence or none until the Store stores one, traversal
   As-of an instant with the neighbours' Versions then, a Node with no Versions staying while an Edge
   joins it, the batch As-of read of many Nodes, same-transaction replacement, and ranked merge and
-  bound statements on Edges.
+  bound statements on Edges. Last, a plan test (#221): a traversal reads its Node's Edges by one
+  index scan of each endpoint's key and no other Edge of the Scope, then each Edge's Version, its
+  Sentence and the neighbour's Version by key, with nested loops on or off. Its cost follows the
+  Node's Edges, not the Scope's Nodes and Edges. The Node reads are not counted: on tables with no
+  statistics the planner reads every Node of the Scope for each, as `traverse`'s comment records.
 - `crates/gnomon/tests/reserved_edge_kinds.rs` is seam 1 for the reserved Edge Kinds `same_as` and
   `different_from` (ADR-0012). A fresh deployment, which has granted no one Kind registration, reads
   both as Edge Kinds below `edge`. Each joins `node` to `node` and is symmetric. They read the same
