@@ -13,11 +13,11 @@
 - `crates/gnomon/tests/times.rs` is seam 1 for the times of the public API (ADR-0001). A time with
   digits below the microsecond is stored truncated toward 2000-01-01. A write and a read are each
   checked against the server's own count of microseconds, up to the last one a `Timestamp` holds.
-  Tests that bind or read a time in their own SQL compile gnomon's conversion,
-  `crates/gnomon/src/timestamptz.rs`, into the harness. A time outside the range of a
-  `jiff::Timestamp`, written from SQL, fails each call that reads it with an error and no panic, and
-  a failed read leaves its transaction unable to commit. A retry delay that ends past that range is
-  refused and saves nothing.
+  `tokio-postgres` converts the `Timestamp` itself (its `with-jiff-1` feature), and one test binds a
+  `Timestamp` as a parameter in a caller's own SQL and reads one back from a column. A time outside
+  the range of a `jiff::Timestamp`, written from SQL, fails each call that reads it with an error
+  and no panic, and a failed read leaves its transaction unable to commit. A retry delay that ends
+  past that range is refused and saves nothing.
 - `crates/gnomon/tests/connect.rs` is seam 1 for connecting: TLS with certificate verification by
   default, no fallback to plain text when the server refuses TLS, `sslmode=disable` refused,
   `sslmode=verify-full` accepted with the default verification and refused with verification off,
