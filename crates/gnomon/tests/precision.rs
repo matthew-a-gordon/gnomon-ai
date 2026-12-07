@@ -1064,3 +1064,200 @@ async fn refining_where_two_contributions_meet_leaves_out_a_retracted_episodes_c
     assert_eq!(outcome.change, BoundChange::Refinement);
     w.assert_renamed_on_the_15th(node).await;
 }
+
+// The bound statement insert check reads a Contribution's bound as the
+// merge does, leaving out the bound statements of a retracted Episode
+// (#181).
+
+#[tokio::test]
+async fn a_live_episode_can_state_the_bound_a_retracted_episode_stated() {
+    let w = World::new().await;
+    let (node, _) = w
+        .node(
+            "Acme",
+            ValidTime {
+                from: Bound::At(at(2020, 1, 1, 0)),
+                to: period(Precision::Month, at(2024, 3, 1, 0)),
+            },
+        )
+        .await;
+    let version = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    // An Episode states the end as 15 March and is then retracted, so the
+    // Version ends at March again.
+    let retracted = w.episode(at(2024, 6, 1, 0)).await;
+    w.state_citing(
+        retracted,
+        node,
+        version.id,
+        BoundSide::End,
+        period(Precision::Day, at(2024, 3, 15, 0)),
+    )
+    .await;
+    w.caller()
+        .retract_episode(w.tenant, retracted)
+        .await
+        .unwrap();
+    let restored = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(
+        restored.valid_time.to,
+        period(Precision::Month, at(2024, 3, 1, 0))
+    );
+
+    let outcome = w
+        .state(
+            node,
+            restored.id,
+            BoundSide::End,
+            period(Precision::Day, at(2024, 3, 15, 0)),
+        )
+        .await;
+
+    assert_eq!(outcome.change, BoundChange::Refinement);
+    let refined = w
+        .read(node, AsOf::current(at(2024, 3, 14, 12)))
+        .await
+        .unwrap();
+    assert_eq!(
+        refined.valid_time.to,
+        period(Precision::Day, at(2024, 3, 15, 0))
+    );
+    assert_eq!(w.read(node, AsOf::current(at(2024, 3, 15, 0))).await, None);
+}
+
+#[tokio::test]
+async fn a_live_episode_can_state_the_bound_a_retracted_episode_stated_of_an_edge() {
+    let w = World::new().await;
+    let (edge, _) = w
+        .edge(ValidTime {
+            from: Bound::At(at(2020, 1, 1, 0)),
+            to: period(Precision::Month, at(2024, 3, 1, 0)),
+        })
+        .await;
+    let state_end_on_the_15th = |episode, version| {
+        let caller = w.caller();
+        async move {
+            caller
+                .state_edge_bound(
+                    w.tenant,
+                    edge,
+                    &BoundStatement {
+                        episode,
+                        version,
+                        side: BoundSide::End,
+                        bound: period(Precision::Day, at(2024, 3, 15, 0)),
+                    },
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let version = w
+        .read_edge(edge, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    // An Episode states the end as 15 March and is then retracted, so the
+    // Edge holds until March again.
+    let retracted = w.episode(at(2024, 6, 1, 0)).await;
+    state_end_on_the_15th(retracted, version.id).await;
+    w.caller()
+        .retract_episode(w.tenant, retracted)
+        .await
+        .unwrap();
+    let restored = w
+        .read_edge(edge, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(
+        restored.valid_time.to,
+        period(Precision::Month, at(2024, 3, 1, 0))
+    );
+
+    let live = w.episode(at(2024, 9, 1, 0)).await;
+    let outcome = state_end_on_the_15th(live, restored.id).await;
+
+    assert_eq!(outcome.change, BoundChange::Refinement);
+    let refined = w
+        .read_edge(edge, AsOf::current(at(2024, 3, 14, 12)))
+        .await
+        .unwrap();
+    assert_eq!(
+        refined.valid_time.to,
+        period(Precision::Day, at(2024, 3, 15, 0))
+    );
+    assert_eq!(
+        w.read_edge(edge, AsOf::current(at(2024, 3, 15, 0))).await,
+        None
+    );
+}
+
+// The empty-Valid-time refusal reads the other bound through the same
+// function, `gnomon.contribution_bound`, for a Node and for an Edge alike,
+// so the Node case covers both.
+#[tokio::test]
+async fn a_start_a_retracted_episode_stated_does_not_make_a_new_end_empty() {
+    let w = World::new().await;
+    let (node, _) = w
+        .node(
+            "Acme",
+            ValidTime {
+                from: Bound::At(at(2020, 1, 1, 0)),
+                to: period(Precision::Month, at(2024, 3, 1, 0)),
+            },
+        )
+        .await;
+    let version = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    // An Episode corrects the start to 1 February 2024 and is then
+    // retracted, so the Version starts in 2020 again.
+    let retracted = w.episode(at(2024, 6, 1, 0)).await;
+    let moved = w
+        .state_citing(
+            retracted,
+            node,
+            version.id,
+            BoundSide::Start,
+            Bound::At(at(2024, 2, 1, 0)),
+        )
+        .await;
+    assert_eq!(moved.change, BoundChange::Correction);
+    w.caller()
+        .retract_episode(w.tenant, retracted)
+        .await
+        .unwrap();
+    let restored = w
+        .read(node, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(restored.valid_time.from, Bound::At(at(2020, 1, 1, 0)));
+
+    // An end on 1 January 2023 is before the retracted start but after the
+    // start the Version has.
+    let outcome = w
+        .state(
+            node,
+            restored.id,
+            BoundSide::End,
+            period(Precision::Day, at(2023, 1, 1, 0)),
+        )
+        .await;
+
+    assert_eq!(outcome.change, BoundChange::Correction);
+    let corrected = w
+        .read(node, AsOf::current(at(2022, 6, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(corrected.valid_time.from, Bound::At(at(2020, 1, 1, 0)));
+    assert_eq!(
+        corrected.valid_time.to,
+        period(Precision::Day, at(2023, 1, 1, 0))
+    );
+    assert_eq!(w.read(node, AsOf::current(at(2023, 6, 1, 0))).await, None);
+}
