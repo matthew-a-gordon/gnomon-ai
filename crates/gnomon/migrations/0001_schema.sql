@@ -855,6 +855,11 @@ create table gnomon.bound_statement (
   episode_recorded_at timestamptz not null,
   edge_id uuid,
   versioned_id uuid generated always as (coalesce(node_id, edge_id)) stored,
+  -- The group of statements one statement of a Version's bound wrote: one
+  -- row for each Contribution that gives the Version that bound (#164).
+  -- Under ranked merge a group takes effect on all of them or is held whole
+  -- (ADR-0007, #182). A row inserted alone is a group of one.
+  statement_group uuid not null default gnomon.uuid_v7(),
   primary key (tenant_id, id),
   foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id),
   foreign key (tenant_id, scope, contribution_id)
@@ -870,6 +875,11 @@ create index bound_statement_contribution
   on gnomon.bound_statement (tenant_id, contribution_id, side, id);
 
 create index bound_statement_episode on gnomon.bound_statement (tenant_id, episode_id);
+
+-- The merge reads a Node's or an Edge's bound statements by `versioned_id`,
+-- to find the groups ranked merge holds (#182) and those of retracted
+-- Episodes.
+create index bound_statement_versioned on gnomon.bound_statement (tenant_id, scope, versioned_id);
 
 alter table gnomon.bound_statement enable row level security;
 

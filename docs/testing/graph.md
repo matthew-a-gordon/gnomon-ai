@@ -31,7 +31,11 @@
   statement losing and staying held. These tests predate Erasure: the ones that show a held
   statement taking effect delete the higher-Authority Episode's rows as the operator and let the
   Node's next write recompute its current Versions. `erase_episode.rs` shows the same through
-  Erasure itself.
+  Erasure itself. A bound stated where Contributions meet ranks as one group (#182), on a Node and
+  on an Edge: an Episode whose Authority falls between those of two Contributions that meet, or of
+  two properties that end together, moves nothing, whether it states the bound earlier or later.
+  Erasing or retracting the higher Episode lets the held statement take effect, and an Episode with
+  Authority at least each Contribution's moves both bounds.
 - `crates/gnomon/tests/edges.rs` is seam 1 for Edges: an Edge with no property values holding over
   its Valid time and citing its Episode, its values going through Contributions and Versions as a
   Node's do, endpoint Kinds the Edge Kind refuses, endpoints in any Scope the caller can see and
