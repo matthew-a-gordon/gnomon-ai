@@ -1628,6 +1628,13 @@ create function gnomon.traverse(
       raise exception using errcode = 'invalid_parameter_value',
         message = 'a traversal follows Edges out, in or both';
     end if;
+    -- Each step looks up a row by its key in a lateral subquery with
+    -- `offset 0`: the origin's Edges by each endpoint's key, then each
+    -- Edge's Version, its Sentence, the neighbour and the neighbour's
+    -- Version. A join of the origin to `edge` let the planner, which
+    -- estimates one row for every scan under RLS, read every Edge of the
+    -- Scope for every Node of it: 14,400 index entries for an account's 4
+    -- Edges among 120 (#221, ADR-0010).
     return query
       with origin as (
         select o.tenant_id, o.id from gnomon.node o
@@ -1636,19 +1643,32 @@ create function gnomon.traverse(
         -- An Edge of a symmetric Kind is followed whichever end the Node is,
         -- in the direction asked for, and once, as `out`, for `both`. It
         -- never joins a Node to itself.
-        select case when p_direction = 'in' and gnomon.is_symmetric_kind(e.kind)
-                    then 'in' else 'out' end as direction,
-               e.tenant_id, e.scope, e.id, e.kind,
-               e.source_id, e.target_id, e.target_id as neighbour
-        from origin o join gnomon.edge e on e.tenant_id = o.tenant_id and e.source_id = o.id
-        where p_direction in ('out', 'both') or gnomon.is_symmetric_kind(e.kind)
+        select e.*
+        from origin o
+        cross join lateral (
+          select case when p_direction = 'in' and gnomon.is_symmetric_kind(x.kind)
+                      then 'in' else 'out' end as direction,
+                 x.tenant_id, x.scope, x.id, x.kind,
+                 x.source_id, x.target_id, x.target_id as neighbour
+          from gnomon.edge x
+          where x.tenant_id = o.tenant_id and x.source_id = o.id
+            and (p_direction in ('out', 'both') or gnomon.is_symmetric_kind(x.kind))
+          offset 0
+        ) e
         union all
-        select case when p_direction <> 'in' and gnomon.is_symmetric_kind(e.kind)
-                    then 'out' else 'in' end,
-               e.tenant_id, e.scope, e.id, e.kind, e.source_id, e.target_id, e.source_id
-        from origin o join gnomon.edge e on e.tenant_id = o.tenant_id and e.target_id = o.id
-        where (p_direction in ('in', 'both') or gnomon.is_symmetric_kind(e.kind))
-          and not (p_direction = 'both' and e.source_id = e.target_id)
+        select e.*
+        from origin o
+        cross join lateral (
+          select case when p_direction <> 'in' and gnomon.is_symmetric_kind(x.kind)
+                      then 'out' else 'in' end as direction,
+                 x.tenant_id, x.scope, x.id, x.kind,
+                 x.source_id, x.target_id, x.source_id as neighbour
+          from gnomon.edge x
+          where x.tenant_id = o.tenant_id and x.target_id = o.id
+            and (p_direction in ('in', 'both') or gnomon.is_symmetric_kind(x.kind))
+            and not (p_direction = 'both' and x.source_id = x.target_id)
+          offset 0
+        ) e
       )
       select s.direction, v.id, s.id, s.scope, s.kind, s.source_id, s.target_id, v.props,
              v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
@@ -1661,16 +1681,26 @@ create function gnomon.traverse(
              case when nv.id is not null
                   then gnomon.uncertain_at(p_valid_at, nv.valid_from, nv.valid_from_precision) end
       from steps s
-      join gnomon.node nb on nb.tenant_id = s.tenant_id and nb.id = s.neighbour
-      join gnomon.version v
-        on v.tenant_id = s.tenant_id and v.scope = s.scope and v.edge_id = s.id
-       and v.valid_from <= p_valid_at and v.valid_to > p_valid_at
-       and case
-             when p_known_at is null then v.recorded_to = 'infinity'
-             else v.recorded_from <= p_known_at and v.recorded_to > p_known_at
-           end
-      left join gnomon.sentence st
-        on st.tenant_id = v.tenant_id and st.scope = v.scope and st.version_id = v.id
+      cross join lateral (
+        select x.tenant_id, x.scope, x.id, x.kind from gnomon.node x
+        where x.tenant_id = s.tenant_id and x.id = s.neighbour
+        offset 0
+      ) nb
+      cross join lateral (
+        select x.* from gnomon.version x
+        where x.tenant_id = s.tenant_id and x.scope = s.scope and x.edge_id = s.id
+          and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
+          and case
+                when p_known_at is null then x.recorded_to = 'infinity'
+                else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
+              end
+        offset 0
+      ) v
+      left join lateral (
+        select x.sentence from gnomon.sentence x
+        where x.tenant_id = v.tenant_id and x.scope = v.scope and x.version_id = v.id
+        offset 0
+      ) st on true
       left join lateral (
         select x.* from gnomon.version x
         where x.tenant_id = nb.tenant_id and x.scope = nb.scope and x.node_id = nb.id

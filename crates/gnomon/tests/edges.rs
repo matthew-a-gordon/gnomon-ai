@@ -1118,3 +1118,68 @@ async fn ranked_merge_and_bound_statements_apply_to_edges_as_to_nodes() {
     let before = "2023-12-31T00:00:00Z".parse().unwrap();
     assert_eq!(w.read_edge(edge, AsOf::current(before)).await, None);
 }
+
+#[tokio::test]
+async fn a_traversal_reads_only_its_nodes_edges_by_key() {
+    // Under RLS the planner estimates one row for every scan, so a traversal
+    // that joins its Node to the Edges can read every Edge of the Scope for
+    // it: 380 ms and 18,458 buffer hits for one row at 42 Nodes and 99 Edges
+    // (#221). A Scope of 60 Nodes holds 120 Edges, each of 30 accounts
+    // owning 4 of 30 companies. A traversal both ways from an account must
+    // read its 4 Edges, and one from a company the 4 to it, by one index
+    // scan of each endpoint's key, and no other Edge, at the default
+    // settings and with nested loops off. No timing is asserted.
+    use support::erasure::World;
+    let w = World::new().await;
+    let episode = w.episode(day(1), None).await;
+    let mut accounts = vec![];
+    let mut companies = vec![];
+    for i in 0..30 {
+        let name = json!({ "name": format!("n{i}") });
+        accounts.push(
+            w.node("account", episode, ValidTime::UNKNOWN, name.clone())
+                .await,
+        );
+        companies.push(w.node("company", episode, ValidTime::UNKNOWN, name).await);
+    }
+    for (i, account) in accounts.iter().enumerate() {
+        for k in 0..4 {
+            w.edge(
+                *account,
+                companies[(i + k) % companies.len()],
+                episode,
+                ValidTime::UNKNOWN,
+                json!({}),
+            )
+            .await;
+        }
+    }
+
+    for (origin, of) in [(accounts[0], "account"), (companies[0], "company")] {
+        let reads = support::texts::reads_of_call(
+            &w,
+            "gnomon.edge",
+            "select count(*) from gnomon.traverse($1, $2, now(), null, 'both', null)",
+            &[
+                (&w.tenant.0, tokio_postgres::types::Type::UUID),
+                (&origin.0, tokio_postgres::types::Type::UUID),
+            ],
+        )
+        .await;
+        for (setting, r, found) in reads {
+            assert_eq!(found, 4, "with {setting:?}, from the {of}");
+            assert_eq!(
+                (
+                    r.sequential_scans,
+                    r.index_scans,
+                    r.index_entries,
+                    r.rows_fetched
+                ),
+                (0, 2, 4, 4),
+                "with {setting:?}, a traversal from the {of} read gnomon.edge by {r:?}, where one \
+                 index scan of each endpoint's key, finding the {of}'s 4 Edges among the Scope's \
+                 120, is the plan"
+            );
+        }
+    }
+}
