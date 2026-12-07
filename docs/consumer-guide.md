@@ -204,6 +204,26 @@ Search's neighbourhood branch follows Edges from the seed Nodes. It counts the E
 
 In one measurement, over 50,000 Nodes with 5 hub Nodes of 5,000 Edges each, a hub seed took 110 to 126 ms in the neighbourhood branch alone, and five hub seeds took about 555 ms. Connectedness over hub candidates took about 210 ms. So a Search that names a hub as a seed, or reaches one at depth 2, can miss its budget. A hub seed cost the same at depth 1 and at depth 2. Depth 1 only avoids expanding a hub that a seed's neighbour leads to, which cost about 110 ms in the same measurement. If your graph has such a Node, keep it out of the seeds, use depth 1 when a seed sits next to it, and measure with your own data. ADR-0010 has the measurement and its limits, and issue #72 tracks the fix.
 
+## Many workers writing to one Scope
+
+An application can run many model-driven workers at once: one step finds sources, many workers read them in parallel, others check what the readers found, and a last step reads the result. gnomon can be the memory they share. The test `crates/gnomon/tests/concurrent_writers.rs` runs this pattern with ten workers and four Retractions, and checks each promise below.
+
+- **One Scope per run or phase.** Every worker of the run writes to it and the last step reads it. It keeps one run's findings apart from another's, and `erase_scope` removes a run whole.
+- **One Episode per worker output.** Pass each output to `add_episode`, with the Reference time of what the worker read.
+- **Authority to rank workers.** Give a more trusted worker's Episode a higher `authority`, and turn ranked merge on for the Kinds the workers write (`set_merge_rule` with `MergeRule::Ranked`, in the Rust crate). Without ranked merge, Authority decides nothing. With it, a value that several Episodes state for the same property over overlapping Valid times is chosen by Authority, then Reference time, then Recorded time (ADR-0007). Concurrent workers record their Episodes in no fixed order, so two Episodes with the same Authority and Reference time that state different values leave the choice to whichever was recorded last.
+- **Retract Episode when a check disproves a finding.** Call `retract_episode` only after the Episode's `add_episode` has returned. A Retraction that lands while the Episode's graph stage is still running does not cover the Versions the stage writes afterwards. They stay current with the retracted Episode as their only Citation, and calling `retract_episode` again does not retract them (#196).
+- **An As-of read to see what the system believed when a worker decided.** Keep the instant the worker read the graph, and pass it as the known-at instant of `get_as_of` or `context`. Retract Episode leaves that history readable.
+
+What Retract Episode changes:
+
+- It records a Retraction for every current Version that only the retracted Episode cites. Those Versions stop being current, so As-of reads at a later known-at instant, Search and Context no longer return them.
+- The Episode's own Corrections, Ends of validity and Retractions stop counting.
+- It deletes nothing. The Episode, its Contributions and its Citations stay, and an As-of read at a known-at instant before the Retraction still returns the retracted Versions.
+
+What Retract Episode leaves current:
+
+- Every Version that an Episode still standing also cites stays current, with all its values. That includes a value the retracted Episode supplied, because its value Contributions still count in ranked merge. So retracting the highest-Authority Episode does not change a property whose Version another Episode also cites, such as a Node that another Episode named first: its value stays the one the retracted Episode stated. To remove an Episode's values from every Version, erase the Episode instead (`erase_episode`). Erasure recomputes each Version from the Contributions that remain.
+
 ## Errors
 
 Every failed call carries one of the stable error codes, such as `forbidden`, `tenant_mismatch` or `unavailable`. The Python package raises a subclass of `gnomon.GnomonError` for each code (`gnomon.BY_CODE` maps a code to its class). The npm package throws a `GnomonError` whose `code` is the code. The HTTP API returns RFC 9457 problem details with the same `code`.
