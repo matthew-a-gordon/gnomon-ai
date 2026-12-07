@@ -19,7 +19,7 @@ get orchestration` for the run, wait loop, `worker_done` handling and release. R
 orchestration --reference references/coordinator-loop.md` before building a DAG. This step is done
 when both guides have printed and the executable is fixed for the run.
 
-**Herdr.** Load the `herdr-orchestrate` skill (user scope, `~/.claude/skills/herdr-orchestrate`), which drives the Herdr app through `hc` and `herdr-app`. Confirm `HC_TERMINAL_ID` is set and `herdr-app status` answers. Do not test `HERDR_ENV`: the app does not set it. If the check fails, stop: these commands do not work outside the Herdr app. This step is done when the skill is read and the check passed.
+**Herdr.** Load the `herdr-orchestrate` skill (user scope, `~/.claude/skills/herdr-orchestrate`), which drives the Herdr app through `hc`. Confirm `HC_TERMINAL_ID` is set and `hc ls` answers. The Herdr window may be on another machine, so do not require `herdr-app status`. Do not test `HERDR_ENV`: the app does not set it. If the check fails, stop: these commands do not work outside the Herdr app. This step is done when the skill is read and the check passed.
 
 ## 2. Build the DAG
 
@@ -59,8 +59,8 @@ says, and stop and tell the human when a worker starts in chat mode. This step i
 ready worker has a start receipt in `terminal` mode whose model matches its requested tier and its
 `terminal send` receipt shows the turn started.
 
-**Herdr.** Follow *Launch* in the `herdr-orchestrate` skill: one worktree and one named Claude agent per ready ticket,
-the briefing prompt, then the typed `/mattpocock-skills:implement`. This step is done when every
+**Herdr.** Follow *Launch* in the `herdr-orchestrate` skill: one worktree and one Claude worker per ready ticket,
+started with the briefing and `/mattpocock-skills:implement #N` as its launch prompt. This step is done when every
 ready worker's agent reports `working` after that prompt.
 
 ## 5. Coordinate

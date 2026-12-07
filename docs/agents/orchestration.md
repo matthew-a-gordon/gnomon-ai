@@ -66,7 +66,7 @@ A group is one branch and one PR, built the way a spec run builds its integratio
 
 ## Model tier per worker
 
-The coordinator passes `--agent claude --model <tier>` on every Orca `worker-start`, and `--model <tier>` in the `claude` argv of every Herdr `space.new`. This table is the human naming the model, which
+The coordinator passes `--agent claude --model <tier>` on every Orca `worker-start`, and `--model <tier>` in the `claude` argv of every Herdr `hc run`. This table is the human naming the model, which
 Orca's guide requires before the coordinator passes `--model`. The coordinator may raise a tier for
 one ticket. The table is the floor.
 
@@ -102,7 +102,7 @@ types it instead.
 On Orca, start workers without `--terminal`: `--model` and `--effort` cannot combine with it, and
 every `worker-start` passes a model tier.
 
-On Herdr there is no step 2 and no `hc send`: Claude Code refuses a user-only skill that arrives as a relayed message. The coordinator passes the briefing with `--append-system-prompt` and `/mattpocock-skills:implement #N` as the last element of the `claude` argv, which Claude Code runs as typed input, and it leaves the "end your turn" sentence out of the briefing. A new worktree path first shows a trust prompt that only the human answers. The `herdr-orchestrate` skill has the sequence.
+On Herdr there is no step 2 and no `hc send`: Claude Code refuses a user-only skill that arrives as a relayed message. The coordinator passes the briefing with `--append-system-prompt` and `/mattpocock-skills:implement #N` as the last element of the `claude` argv, which Claude Code runs as typed input, and it leaves the "end your turn" sentence out of the briefing. A new worktree path may first show a trust prompt, which only the human answers. The `herdr-orchestrate` skill has the sequence.
 
 ## Postgres lanes
 
