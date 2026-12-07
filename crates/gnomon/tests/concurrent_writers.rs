@@ -396,8 +396,9 @@ async fn a_retraction_that_lands_while_the_episodes_graph_stage_runs_leaves_no_v
         Some(StageStatus::Failed)
     );
 
-    // The promise itself, over every current Version of the Tenant: none has
-    // the retracted Episode as its only Citation.
+    // The promise itself, over every current Version of every Tenant the
+    // test database holds: none has the retracted Episode as its only
+    // Citation.
     let only_it_cites: i64 =
         w.db.admin()
             .await

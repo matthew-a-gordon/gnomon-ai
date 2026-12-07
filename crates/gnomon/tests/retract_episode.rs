@@ -786,14 +786,14 @@ async fn a_write_that_cites_an_already_retracted_episode_beside_a_standing_one_c
     let node = w
         .account(standing, ValidTime::since(at(2024, 1, 1)), "gold")
         .await;
-    let e = w.episode(at(2024, 2, 1), None).await;
-    w.retract_episode(e).await;
+    let retracted = w.episode(at(2024, 2, 1), None).await;
+    w.retract_episode(retracted).await;
 
     // The same value again: no new Version, and the Version the standing
     // Episode cites gains the retracted Episode's Citation.
     w.write(
         node,
-        e,
+        retracted,
         ValidTime::since(at(2024, 1, 1)),
         json!({ "plan": "gold" }),
     )
@@ -806,9 +806,9 @@ async fn a_write_that_cites_an_already_retracted_episode_beside_a_standing_one_c
         .into_iter()
         .map(|c| c.0)
         .collect();
-    cited.sort_by_key(|e| e.0);
+    cited.sort_by_key(|v| v.0);
     cited.dedup();
-    let mut expected = vec![standing, e];
-    expected.sort_by_key(|e| e.0);
+    let mut expected = vec![standing, retracted];
+    expected.sort_by_key(|v| v.0);
     assert_eq!(cited, expected);
 }
