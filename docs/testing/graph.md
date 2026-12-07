@@ -16,7 +16,9 @@
   both neighbours at its own precisions and marking a read inside the new start period `uncertain`,
   `state_bound` refining such an end or start as a Refinement, and an Erasure of an unrelated
   Episode keeping those precisions. Where one Contribution ends and another begins, refining the end
-  or the start moves the Version's bound and its neighbour's together (#164).
+  or the start moves the Version's bound and its neighbour's together (#164). A bound a retracted
+  Episode stated, or a Correction of a retracted Episode that begins at the bound, is left out of
+  what `state_bound` states, as the merge leaves it out (#165).
 - `crates/gnomon/tests/ranked_merge.rs` is seam 1 for ranked merge and Authority (ADR-0007): a
   higher-Authority Contribution beating a later lower one where Valid times overlap and each period
   keeping its own winner where they do not, equal Authority falling back to Reference time then
