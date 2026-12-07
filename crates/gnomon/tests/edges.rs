@@ -1120,17 +1120,21 @@ async fn ranked_merge_and_bound_statements_apply_to_edges_as_to_nodes() {
 }
 
 #[tokio::test]
-async fn a_traversal_reads_only_its_nodes_edges_by_key() {
+async fn a_traversal_reads_its_nodes_edges_and_their_rows_by_key() {
     // Under RLS the planner estimates one row for every scan, so a traversal
     // that joins its Node to the Edges can read every Edge of the Scope for
-    // it: 380 ms and 18,458 buffer hits for one row at 42 Nodes and 99 Edges
-    // (#221). A Scope of 60 Nodes holds 120 Edges, each of 30 accounts
-    // owning 4 of 30 companies. A traversal both ways from an account must
-    // read its 4 Edges, and one from a company the 4 to it, by one index
-    // scan of each endpoint's key, and no other Edge, at the default
-    // settings and with nested loops off. No timing is asserted.
-    use support::erasure::World;
-    let w = World::new().await;
+    // every Node of it: 380 ms and 18,458 buffer hits for one row at 42 Nodes
+    // and 99 Edges (#221), and here 14,400 index entries for 4 Edges. A Scope
+    // of 60 Nodes holds 120 Edges, each of 30 accounts owning 4 of 30
+    // companies. A traversal both ways from an account must find its 4 Edges,
+    // and one from a company the 4 to it, by one index scan of each
+    // endpoint's key. Then, for each Edge, one probe each of its Version, its
+    // Sentence (it has none) and the neighbour's Version, by key: no other
+    // row, at the default settings and with nested loops off. The Node reads
+    // are not counted: `traverse`'s comment says why. No timing is asserted.
+    use support::erasure::World as PlanWorld;
+    use tokio_postgres::types::Type;
+    let w = PlanWorld::new().await;
     let episode = w.episode(day(1), None).await;
     let mut accounts = vec![];
     let mut companies = vec![];
@@ -1155,31 +1159,36 @@ async fn a_traversal_reads_only_its_nodes_edges_by_key() {
         }
     }
 
+    // (table, (sequential scans, index scans, index entries, rows fetched)).
+    let plan = [
+        ("gnomon.edge", (0, 2, 4, 4)),
+        ("gnomon.version", (0, 8, 8, 8)),
+        ("gnomon.sentence", (0, 4, 0, 0)),
+    ];
     for (origin, of) in [(accounts[0], "account"), (companies[0], "company")] {
-        let reads = support::texts::reads_of_call(
-            &w,
-            "gnomon.edge",
-            "select count(*) from gnomon.traverse($1, $2, now(), null, 'both', null)",
-            &[
-                (&w.tenant.0, tokio_postgres::types::Type::UUID),
-                (&origin.0, tokio_postgres::types::Type::UUID),
-            ],
-        )
-        .await;
-        for (setting, r, found) in reads {
-            assert_eq!(found, 4, "with {setting:?}, from the {of}");
-            assert_eq!(
-                (
-                    r.sequential_scans,
-                    r.index_scans,
-                    r.index_entries,
-                    r.rows_fetched
-                ),
-                (0, 2, 4, 4),
-                "with {setting:?}, a traversal from the {of} read gnomon.edge by {r:?}, where one \
-                 index scan of each endpoint's key, finding the {of}'s 4 Edges among the Scope's \
-                 120, is the plan"
-            );
+        for (table, expected) in plan {
+            let reads = support::texts::reads_of_call(
+                &w,
+                table,
+                "select count(*) from gnomon.traverse($1, $2, now(), null, 'both', null)",
+                &[(&w.tenant.0, Type::UUID), (&origin.0, Type::UUID)],
+            )
+            .await;
+            for (setting, r, found) in reads {
+                assert_eq!(found, 4, "with {setting:?}, from the {of}");
+                assert_eq!(
+                    (
+                        r.sequential_scans,
+                        r.index_scans,
+                        r.index_entries,
+                        r.rows_fetched
+                    ),
+                    expected,
+                    "with {setting:?}, a traversal from the {of} read {table} by {r:?}, where \
+                     reading the {of}'s 4 Edges, and each one's rows, by key is the plan; the \
+                     Scope holds 60 Nodes and 120 Edges"
+                );
+            }
         }
     }
 }

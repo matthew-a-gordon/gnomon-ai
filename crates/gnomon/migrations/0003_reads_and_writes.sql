@@ -1634,7 +1634,17 @@ create function gnomon.traverse(
     -- Version. A join of the origin to `edge` let the planner, which
     -- estimates one row for every scan under RLS, read every Edge of the
     -- Scope for every Node of it: 14,400 index entries for an account's 4
-    -- Edges among 120 (#221, ADR-0010).
+    -- Edges among 120 (#221, ADR-0010). A Version is also found by
+    -- `versioned_id`, which its Node or Edge ID implies, so the probe has a
+    -- key on every index of `version`: without it, on tables with no
+    -- statistics, each probe read every Version of the Tenant.
+    --
+    -- The Node lookups depart from the rule. On tables with no statistics
+    -- the planner still takes `node_tenant_scope`, which serves the policy's
+    -- Tenant and Scope, over the primary key, and each probe reads every Node
+    -- of the Scope: 300 index entries for the origin and 4 neighbours among
+    -- 60 Nodes. The neighbour's Scope is not known before the read, so no
+    -- condition here can lead to a narrower index.
     return query
       with origin as (
         select o.tenant_id, o.id from gnomon.node o
@@ -1689,6 +1699,7 @@ create function gnomon.traverse(
       cross join lateral (
         select x.* from gnomon.version x
         where x.tenant_id = s.tenant_id and x.scope = s.scope and x.edge_id = s.id
+          and x.versioned_id = s.id
           and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
           and case
                 when p_known_at is null then x.recorded_to = 'infinity'
@@ -1704,6 +1715,7 @@ create function gnomon.traverse(
       left join lateral (
         select x.* from gnomon.version x
         where x.tenant_id = nb.tenant_id and x.scope = nb.scope and x.node_id = nb.id
+          and x.versioned_id = nb.id
           and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
           and case
                 when p_known_at is null then x.recorded_to = 'infinity'
