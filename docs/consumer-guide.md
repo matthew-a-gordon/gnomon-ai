@@ -198,6 +198,14 @@ A binding may replace the chat model, the embedder and the reranker with an asyn
 - Every callback call runs under a deadline. A callback that has not returned by then is cut off and counts as a network error, which the Pipeline retries within its attempt budget. Neither binding can stop your function: it runs to its end, and its result is not read. So make the function stop its own work, for example with its HTTP client's timeout.
 - What a callback raises becomes a typed error by the same rules as a built-in adapter's failure: an error with HTTP status 429 or 5xx is retried, and other statuses and refusals are not.
 
+## Search on a Node with many Edges
+
+Search's neighbourhood branch follows Edges from the seed Nodes. It counts the Episodes that cite every Edge joining a Node before it keeps the 50 most-mentioned, so its cost grows with the Edges a Node has, and the limit of 50 bounds the result and not the work. The performance suite's budgets for the fused Search (p95 under 100 ms at 50,000 visible rows and under 250 ms at 200,000) hold for graphs where no Node has more than 2 Edges. They have not been shown to hold for a Node with thousands of Edges.
+
+In one measurement, over 50,000 Nodes with 5 hub Nodes of 5,000 Edges each, a hub seed took 110 to 126 ms in the neighbourhood branch alone, and five hub seeds took about 555 ms. Connectedness over hub candidates took about 210 ms. So a Search that names a hub as a seed, or reaches one at depth 2, can miss its budget. A hub seed cost the same at depth 1 and at depth 2. Depth 1 only avoids expanding a hub that a seed's neighbour leads to, which cost about 110 ms in the same measurement. If your graph has such a Node, keep it out of the seeds, use depth 1 when a seed sits next to it, and measure with your own data. ADR-0010 has the measurement and its limits, and issue #72 tracks the fix.
+
 ## Errors
 
 Every failed call carries one of the stable error codes, such as `forbidden`, `tenant_mismatch` or `unavailable`. The Python package raises a subclass of `gnomon.GnomonError` for each code (`gnomon.BY_CODE` maps a code to its class). The npm package throws a `GnomonError` whose `code` is the code. The HTTP API returns RFC 9457 problem details with the same `code`.
+
+A call that conflicts with a concurrent transaction fails with `conflict` (HTTP 409). The Store runs a single call again, up to 8 times, before it returns `conflict`, so a call that returns it has lost each time. Run the call again. Two Erasures, or an Erasure and a write that share a stored text, can deadlock on its full vector and cause this, and PostgreSQL rolls one back in full (ADR-0007, #131). By reading, no erased value is left. A Rust caller that holds a Store transaction gets `conflict` from the transaction and must run the whole transaction again. A caller of raw SQL gets the deadlock error, SQLSTATE 40P01, and must do the same.
