@@ -16,7 +16,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio_postgres::types::Type;
 
-use super::timestamptz::Timestamptz;
 use super::vectors::Rng;
 use super::{DEFAULT_DIMENSION, Server, TestDb, plans};
 
@@ -529,7 +528,7 @@ impl Branches {
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&text, Type::TEXT),
-                    (&Timestamptz(valid_at()), Type::TIMESTAMPTZ),
+                    (&valid_at(), Type::TIMESTAMPTZ),
                     (&limit, Type::INT4),
                 ],
             )
@@ -575,7 +574,7 @@ impl Branches {
                 &[
                     (&self.tenant.0, Type::UUID),
                     query,
-                    (&Timestamptz(valid_at()), Type::TIMESTAMPTZ),
+                    (&valid_at(), Type::TIMESTAMPTZ),
                     (&limit, Type::INT4),
                 ],
             )
@@ -689,7 +688,7 @@ impl Dataset {
                                          and recorded_to = 'infinity'),
                         count(*)
                  from gnomon.version where node_id is not null",
-                &[(&Timestamptz(valid_at()), Type::TIMESTAMPTZ)],
+                &[(&valid_at(), Type::TIMESTAMPTZ)],
             )
             .await
             .unwrap();

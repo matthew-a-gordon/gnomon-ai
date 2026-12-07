@@ -43,7 +43,6 @@ mod search;
 mod stage;
 mod store;
 mod summary;
-mod timestamptz;
 mod tokens;
 mod transaction;
 

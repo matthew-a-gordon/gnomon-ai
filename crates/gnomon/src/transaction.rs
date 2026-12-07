@@ -29,7 +29,6 @@ use std::time::Duration;
 use tokio_postgres::Row;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::timestamptz::Timestamptz;
 use crate::{
     AsOf, Bound, BoundChange, BoundOutcome, BoundSide, BoundStatement, BranchRank, Citation,
     Community, CommunityId, DerivedCitation, Direction, DueCount, EdgeId, EdgeVersion,
@@ -298,7 +297,7 @@ impl Transaction {
                     (&self.tenant.0, Type::UUID),
                     (&episode.scope.as_str(), Type::TEXT),
                     (&episode.content, Type::TEXT),
-                    (&Timestamptz(episode.reference_time), Type::TIMESTAMPTZ),
+                    (&episode.reference_time, Type::TIMESTAMPTZ),
                     (&episode.authority, Type::INT4),
                 ],
             )
@@ -323,7 +322,7 @@ impl Transaction {
                     (&episode.scope.as_str(), Type::TEXT),
                     (&id.0, Type::UUID),
                     (&episode.content, Type::TEXT),
-                    (&Timestamptz(episode.reference_time), Type::TIMESTAMPTZ),
+                    (&episode.reference_time, Type::TIMESTAMPTZ),
                     (&episode.authority, Type::INT4),
                 ],
             )
@@ -654,7 +653,7 @@ impl Transaction {
                     (&statement.episode.0, Type::UUID),
                     (&statement.version.0, Type::UUID),
                     (&side, Type::TEXT),
-                    (&at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&at, Type::TIMESTAMPTZ),
                     (&precision, Type::TEXT),
                 ],
             )
@@ -738,7 +737,7 @@ impl Transaction {
                         (&id, Type::UUID),
                         (&is_edge, Type::BOOL),
                         (&end.episode.0, Type::UUID),
-                        (&at.map(Timestamptz), Type::TIMESTAMPTZ),
+                        (&at, Type::TIMESTAMPTZ),
                         (&precision, Type::TEXT),
                     ],
                 )
@@ -891,8 +890,8 @@ impl Transaction {
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&node.0, Type::UUID),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&as_of.valid_at, Type::TIMESTAMPTZ),
+                    (&as_of.known_at, Type::TIMESTAMPTZ),
                 ],
             )
             .await?;
@@ -920,8 +919,8 @@ impl Transaction {
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&ids, Type::UUID_ARRAY),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&as_of.valid_at, Type::TIMESTAMPTZ),
+                    (&as_of.known_at, Type::TIMESTAMPTZ),
                 ],
             )
             .await?;
@@ -951,8 +950,8 @@ impl Transaction {
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&edge.0, Type::UUID),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&as_of.valid_at, Type::TIMESTAMPTZ),
+                    (&as_of.known_at, Type::TIMESTAMPTZ),
                 ],
             )
             .await?;
@@ -1012,8 +1011,8 @@ impl Transaction {
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&node.0, Type::UUID),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&as_of.valid_at, Type::TIMESTAMPTZ),
+                    (&as_of.known_at, Type::TIMESTAMPTZ),
                     (&direction, Type::TEXT),
                     (&kinds, Type::TEXT_ARRAY),
                 ],
@@ -1179,7 +1178,7 @@ impl Transaction {
                     (&self.tenant.0, Type::UUID),
                     (&mention.text, Type::TEXT),
                     (&embedding, Type::FLOAT4_ARRAY),
-                    (&mention.valid_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&mention.valid_at, Type::TIMESTAMPTZ),
                     (&limit, Type::INT4),
                 ],
             )
@@ -1237,8 +1236,8 @@ impl Transaction {
                     (&self.tenant.0, Type::UUID),
                     (&request.text, Type::TEXT),
                     (&embedding, Type::FLOAT4_ARRAY),
-                    (&Timestamptz(request.as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&request.as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&request.as_of.valid_at, Type::TIMESTAMPTZ),
+                    (&request.as_of.known_at, Type::TIMESTAMPTZ),
                     (&seeds, Type::UUID_ARRAY),
                     (&request.depth, Type::INT4),
                     (&w.vector, Type::FLOAT8),
@@ -1655,7 +1654,7 @@ impl Transaction {
             (&summary.scope.as_str(), Type::TEXT),
             (&summary.node.0, Type::UUID),
             (&summary.content, Type::TEXT),
-            (&Timestamptz(summary.as_of_valid), Type::TIMESTAMPTZ),
+            (&summary.as_of_valid, Type::TIMESTAMPTZ),
             (&episodes, Type::UUID_ARRAY),
             (&properties, Type::TEXT_ARRAY),
             (&places, Type::TEXT_ARRAY),
@@ -1685,7 +1684,7 @@ impl Transaction {
             (&inherits, Type::UUID),
             (&members, Type::UUID_ARRAY),
             (&community.content, Type::TEXT),
-            (&Timestamptz(community.as_of_valid), Type::TIMESTAMPTZ),
+            (&community.as_of_valid, Type::TIMESTAMPTZ),
             (&episodes, Type::UUID_ARRAY),
             (&properties, Type::TEXT_ARRAY),
             (&places, Type::TEXT_ARRAY),
@@ -1729,8 +1728,8 @@ impl Transaction {
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&node.0, Type::UUID),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&as_of.valid_at, Type::TIMESTAMPTZ),
+                    (&as_of.known_at, Type::TIMESTAMPTZ),
                 ],
             )
             .await?;
@@ -1768,8 +1767,8 @@ impl Transaction {
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&node.0, Type::UUID),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&as_of.valid_at, Type::TIMESTAMPTZ),
+                    (&as_of.known_at, Type::TIMESTAMPTZ),
                 ],
             )
             .await?;
@@ -1829,8 +1828,8 @@ impl Transaction {
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&scope.as_str(), Type::TEXT),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&as_of.valid_at, Type::TIMESTAMPTZ),
+                    (&as_of.known_at, Type::TIMESTAMPTZ),
                 ],
             )
             .await?;
@@ -1867,8 +1866,8 @@ impl Transaction {
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&scope.as_str(), Type::TEXT),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&as_of.valid_at, Type::TIMESTAMPTZ),
+                    (&as_of.known_at, Type::TIMESTAMPTZ),
                 ],
             )
             .await?;
@@ -1905,8 +1904,8 @@ impl Transaction {
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&id.0, Type::UUID),
-                    (&Timestamptz(as_of.valid_at), Type::TIMESTAMPTZ),
-                    (&as_of.known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+                    (&as_of.valid_at, Type::TIMESTAMPTZ),
+                    (&as_of.known_at, Type::TIMESTAMPTZ),
                 ],
             )
             .await?;
@@ -2029,9 +2028,9 @@ async fn write_patch(
                 (&tx.tenant.0, Type::UUID),
                 (&id, Type::UUID),
                 (&patch.episode.0, Type::UUID),
-                (&from.map(Timestamptz), Type::TIMESTAMPTZ),
+                (&from, Type::TIMESTAMPTZ),
                 (&from_precision, Type::TEXT),
-                (&to.map(Timestamptz), Type::TIMESTAMPTZ),
+                (&to, Type::TIMESTAMPTZ),
                 (&to_precision, Type::TEXT),
                 (&values, Type::JSONB),
                 (&places, Type::JSONB),
@@ -2112,14 +2111,12 @@ fn object(values: Value) -> Map<String, Value> {
 /// of a `Timestamp`, and `Row::get` panics on a value it cannot convert, so
 /// every time is decoded here or in [`optional_time`].
 fn time(row: &Row, at: usize) -> Result<Timestamp, Error> {
-    Ok(row.try_get::<_, Timestamptz>(at)?.0)
+    row.try_get(at).map_err(Error::from)
 }
 
 /// A column that holds a time or a null, as [`time`] decodes one.
 fn optional_time(row: &Row, at: usize) -> Result<Option<Timestamp>, Error> {
-    Ok(row
-        .try_get::<_, Option<Timestamptz>>(at)?
-        .map(|stored| stored.0))
+    row.try_get(at).map_err(Error::from)
 }
 
 /// A Valid-time bound as the Store returns it: unknown, or an instant.

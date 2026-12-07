@@ -5,8 +5,6 @@
 use tokio_postgres::types::Type;
 use uuid::Uuid;
 
-use super::timestamptz::Timestamptz;
-
 /// The full-text branch of Search.
 pub const BRANCH: &str = "gnomon.search_full_text";
 /// The reference.
@@ -42,8 +40,8 @@ pub async fn ranked(
         &[
             (&tenant.0, Type::UUID),
             (&query, Type::TEXT),
-            (&Timestamptz(valid_at), Type::TIMESTAMPTZ),
-            (&known_at.map(Timestamptz), Type::TIMESTAMPTZ),
+            (&valid_at, Type::TIMESTAMPTZ),
+            (&known_at, Type::TIMESTAMPTZ),
             (&limit, Type::INT4),
         ],
     )

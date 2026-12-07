@@ -13,14 +13,13 @@ use gnomon::{
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value, json};
 use support::TestDb;
-use support::timestamptz::Timestamptz;
 use tokio_postgres::Row;
 
 const SCOPE: &str = "support";
 
 /// A `timestamptz` column that may hold a null.
 fn stored(row: &Row, at: usize) -> Option<Timestamp> {
-    row.get::<_, Option<Timestamptz>>(at).map(|t| t.0)
+    row.get::<_, Option<Timestamp>>(at)
 }
 
 fn day(d: i8) -> Timestamp {
