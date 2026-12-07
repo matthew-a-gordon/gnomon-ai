@@ -10,11 +10,14 @@
 //!
 //! The binding owns one process-global tokio runtime, built on first use. It
 //! starts no timer, worker or keepalive: everything happens inside a call.
+//! At exit it waits for the runtime to leave Python (`runtime`), so that no
+//! thread of it runs Python code while the interpreter finalizes.
 
 mod callbacks;
 mod client;
 mod errors;
 mod hints;
+mod runtime;
 
 use pyo3::prelude::*;
 

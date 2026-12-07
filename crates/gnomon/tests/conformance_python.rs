@@ -40,10 +40,28 @@ async fn succeeds(mut command: Command) {
         .expect("the Python interpreter starts");
     assert!(
         output.status.success(),
-        "{}\n{}",
+        "{}\n{}\n{}",
+        exit(&output.status),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// How a process ended: its exit code, or on unix the signal that killed it.
+fn exit(status: &std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            let core = if status.core_dumped() {
+                ", core dumped"
+            } else {
+                ""
+            };
+            return format!("the process was killed by signal {signal}{core} ({status})");
+        }
+    }
+    format!("the process exited with {status}")
 }
 
 async fn grant(db: &TestDb, grants: &[String]) {
@@ -109,4 +127,31 @@ async fn the_python_tests_pass() {
         .env("GNOMON_TEST_PYTHON_DATABASE_URL", db.login_url())
         .env("GNOMON_TEST_SCRIPTED_MODEL_URL", endpoint.base_url());
     succeeds(command).await;
+}
+
+/// A script whose last act is an async call exits 0. The call's result
+/// reaches the event loop from a thread of the binding's runtime, which used
+/// to be still inside Python when the interpreter finalized, and about one
+/// run in twenty (one in five on two cores) died with SIGSEGV. The runs go
+/// eight at a time, so they compete for the cores as on a CI runner.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the wheel: run scripts/test-python.sh"]
+async fn a_script_exits_cleanly_after_an_async_call() {
+    const RUNS: usize = 192;
+    const AT_ONCE: usize = 8;
+    let db = TestDb::migrated().await;
+    let python = python();
+    for _ in 0..RUNS / AT_ONCE {
+        let mut runs = tokio::task::JoinSet::new();
+        for _ in 0..AT_ONCE {
+            let mut command = Command::new(&python);
+            command.arg(tests_dir().join("exit.py")).arg(db.login_url());
+            runs.spawn(succeeds(command));
+        }
+        while let Some(run) = runs.join_next().await {
+            if let Err(failed) = run {
+                std::panic::resume_unwind(failed.into_panic());
+            }
+        }
+    }
 }

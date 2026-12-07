@@ -1261,11 +1261,7 @@ async fn the_vector_branch_reads_the_search_text_and_source_of_each_result_by_ke
         }
     }
     // Takes the index entries of the rows as they stood without bits away.
-    w.db.admin()
-        .await
-        .batch_execute("vacuum analyze gnomon.search_text")
-        .await
-        .unwrap();
+    support::texts::vacuum_until_clean(&w.db, "gnomon.search_text").await;
 
     for (query, table) in [
         (&versions, "gnomon.version"),
@@ -1928,11 +1924,7 @@ async fn the_vector_branch_scans_the_covering_index_when_every_row_has_bits() {
     )
     .await;
     // The scan fetches no row from a page marked all-visible.
-    w.db.admin()
-        .await
-        .batch_execute("vacuum analyze gnomon.search_text")
-        .await
-        .unwrap();
+    support::texts::vacuum_until_clean(&w.db, "gnomon.search_text").await;
     let with_bits = count(
         &w,
         "select count(*) from gnomon.search_text where q is not null",
