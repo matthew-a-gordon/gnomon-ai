@@ -33,7 +33,7 @@ use gnomon::{
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, oneshot, watch};
 
 /// The account every worker writes about. The seed Episode names it first.
 const SHARED: &str = "Jo's account";
@@ -60,6 +60,16 @@ impl Finding {
     fn reference_time(&self) -> Timestamp {
         let (y, m, d) = self.reference_time;
         at(y, m, d)
+    }
+
+    /// Where ranked merge puts this Episode's value: by Authority, then
+    /// Reference time (ADR-0007).
+    fn rank(&self) -> (i32, Timestamp) {
+        (self.authority, self.reference_time())
+    }
+
+    fn names_a_company(&self) -> bool {
+        !self.company.is_empty()
     }
 }
 
@@ -151,29 +161,40 @@ const FINDINGS: [Finding; 10] = [
     },
 ];
 
-/// The plan ranked merge chooses for the shared account from these
-/// Contributions, by Authority, then Reference time (ADR-0007). The Recorded
-/// time never decides here, as [`FINDINGS`] says. A retracted Episode's value
-/// Contribution still counts, so the caller passes every Episode.
-fn ranked_choice(contributions: &[Finding]) -> &'static str {
+/// The Finding whose plan ranked merge chooses for the shared account from
+/// these Contributions, by Authority, then Reference time (ADR-0007). The
+/// Recorded time never decides here, as [`FINDINGS`] says. A retracted
+/// Episode's value Contribution still counts, so the caller passes every
+/// Episode.
+fn ranked_choice(contributions: &[Finding]) -> &Finding {
     contributions
         .iter()
-        .max_by_key(|f| (f.authority, f.reference_time()))
+        .max_by_key(|f| f.rank())
         .expect("at least the seed")
-        .plan
+}
+
+/// Every Episode that states a plan for the shared account: the seed and the
+/// workers.
+fn every_contribution() -> Vec<Finding> {
+    let mut all = vec![SEED];
+    all.extend(FINDINGS);
+    all
 }
 
 /// Answers each call of one Episode's graph and Sentence stages from its
 /// Finding. With a gate, the Edge call, which is the graph stage's last model
-/// call before its write, says it has arrived and waits to be released.
+/// call before its write, waits there until the gate opens.
 struct Script {
     finding: Finding,
     gate: Option<Gate>,
 }
 
 struct Gate {
-    arrived: Arc<Notify>,
-    release: Arc<Notify>,
+    /// Told each time the Edge call reaches the gate.
+    arrived: Option<Arc<Notify>>,
+    /// The gate is open once this holds `true`. It stays open, so a stage
+    /// that runs again after a conflict passes it at once.
+    open: watch::Receiver<bool>,
 }
 
 impl Script {
@@ -185,10 +206,6 @@ impl Script {
             longest_wait: Duration::ZERO,
         })
     }
-
-    fn has_company(&self) -> bool {
-        !self.finding.company.is_empty()
-    }
 }
 
 impl ModelClient for Script {
@@ -198,7 +215,7 @@ impl ModelClient for Script {
             let f = self.finding;
             let text = if props.get("mentions").is_some() {
                 let mut mentions = vec![json!({ "name": SHARED, "kind": "account" })];
-                if self.has_company() {
+                if f.names_a_company() {
                     mentions.push(json!({ "name": f.company, "kind": "company" }));
                 }
                 json!({ "mentions": mentions })
@@ -207,10 +224,15 @@ impl ModelClient for Script {
                 json!({ "nodes": [{ "index": 0, "values": { "plan": f.plan } }] })
             } else if props.get("edges").is_some() {
                 if let Some(gate) = &self.gate {
-                    gate.arrived.notify_one();
-                    gate.release.notified().await;
+                    if let Some(arrived) = &gate.arrived {
+                        arrived.notify_one();
+                    }
+                    let mut open = gate.open.clone();
+                    open.wait_for(|o| *o)
+                        .await
+                        .expect("the test holds the sender");
                 }
-                if self.has_company() {
+                if f.names_a_company() {
                     json!({ "edges": [{
                         "source": 0, "target": 1, "kind": "owns",
                         "valid_from": { "value": "", "precision": "unknown" },
@@ -255,13 +277,13 @@ fn pipeline(finding: Finding, gate: Option<Gate>) -> Pipeline {
 }
 
 fn request(w: &World, finding: Finding) -> AddEpisode {
-    let text = if finding.company.is_empty() {
-        format!("{SHARED} is on the {} plan.", finding.plan)
-    } else {
+    let text = if finding.names_a_company() {
         format!(
             "{SHARED} is on the {} plan and owns {}.",
             finding.plan, finding.company
         )
+    } else {
+        format!("{SHARED} is on the {} plan.", finding.plan)
     };
     let mut r = AddEpisode::new(Scope::new(SCOPE), text, finding.reference_time());
     r.tenant = Some(w.tenant);
@@ -325,12 +347,12 @@ async fn a_retraction_that_lands_while_the_episodes_graph_stage_runs_leaves_no_v
     let w = World::new().await;
     let finding = FINDINGS[0];
     let arrived = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
+    let (release, open) = watch::channel(false);
     let gated = pipeline(
         finding,
         Some(Gate {
-            arrived: arrived.clone(),
-            release: release.clone(),
+            arrived: Some(arrived.clone()),
+            open,
         }),
     );
     let episode = EpisodeId(uuid::Uuid::new_v4());
@@ -340,9 +362,9 @@ async fn a_retraction_that_lands_while_the_episodes_graph_stage_runs_leaves_no_v
 
     let (added, retraction) = tokio::join!(gated.add_episode(&writer, r), async {
         arrived.notified().await;
-        let done = checker.retract_episode(w.tenant, episode).await;
-        release.notify_one();
-        done
+        let retraction = checker.retract_episode(w.tenant, episode).await;
+        release.send_replace(true);
+        retraction
     });
 
     let retraction = retraction.unwrap();
@@ -396,8 +418,13 @@ struct Added {
 struct Retracted {
     episode: EpisodeId,
     before: Timestamp,
-    done: EpisodeRetraction,
+    retraction: EpisodeRetraction,
 }
+
+/// The worker whose graph stage waits until a checker's Retraction has
+/// committed, so that at least one Retraction lands while a worker is still
+/// writing. It is a standing worker, so no checker waits for it.
+const HELD_BACK: &str = "Juniper";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_writers_and_checkers_in_one_scope_leave_what_ranked_merge_and_retract_episode_promise()
@@ -416,14 +443,20 @@ async fn concurrent_writers_and_checkers_in_one_scope_leave_what_ranked_merge_an
 
     // The workers, all at once. Each that a checker disproves hands its
     // Episode to that checker once its `add_episode` has returned.
+    let (retracted_once, after_a_retraction) = watch::channel(false);
+    let retracted_once = Arc::new(retracted_once);
     let mut workers = tokio::task::JoinSet::new();
     let mut checkers = tokio::task::JoinSet::new();
     for finding in FINDINGS {
         let (to_checker, from_worker) = oneshot::channel::<EpisodeId>();
-        let ww = w.clone();
+        let world = w.clone();
+        let gate = (finding.company == HELD_BACK).then(|| Gate {
+            arrived: None,
+            open: after_a_retraction.clone(),
+        });
         workers.spawn(async move {
-            let result = pipeline(finding, None)
-                .add_episode(&ww.caller(), request(&ww, finding))
+            let result = pipeline(finding, gate)
+                .add_episode(&world.caller(), request(&world, finding))
                 .await
                 .unwrap();
             let write = written(&result);
@@ -440,19 +473,21 @@ async fn concurrent_writers_and_checkers_in_one_scope_leave_what_ranked_merge_an
             added
         });
         if finding.retract {
-            let wc = w.clone();
+            let world = w.clone();
+            let retracted_once = retracted_once.clone();
             checkers.spawn(async move {
                 let episode = from_worker.await.unwrap();
-                let before = database_now(&wc).await;
-                let done = wc
+                let before = database_now(&world).await;
+                let retraction = world
                     .caller()
-                    .retract_episode(wc.tenant, episode)
+                    .retract_episode(world.tenant, episode)
                     .await
                     .unwrap();
+                retracted_once.send_replace(true);
                 Retracted {
                     episode,
                     before,
-                    done,
+                    retraction,
                 }
             });
         }
@@ -467,11 +502,28 @@ async fn concurrent_writers_and_checkers_in_one_scope_leave_what_ranked_merge_an
         added.iter().all(|a| a.account == account),
         "every worker found the seed's account"
     );
+    let held_back = added
+        .iter()
+        .find(|a| a.finding.company == HELD_BACK)
+        .unwrap();
+    let first_retraction = retracted
+        .iter()
+        .map(|r| r.retraction.recorded_at)
+        .min()
+        .unwrap();
+    assert!(
+        current_node(&w, held_back.company)
+            .await
+            .unwrap()
+            .recorded_from
+            > first_retraction,
+        "the control: a Retraction committed while {HELD_BACK}'s graph stage was still running"
+    );
 
     retract_episode_ends_only_the_versions_that_retracted_episodes_alone_cite(
         &w,
-        &added,
         &retracted,
+        &by_episode,
         &retracted_episodes,
         seed_episode,
         account,
@@ -487,6 +539,7 @@ async fn concurrent_writers_and_checkers_in_one_scope_leave_what_ranked_merge_an
         &w,
         &retracted,
         &by_episode,
+        account,
     )
     .await;
     context_returns_no_row_cited_only_by_retracted_episodes(
@@ -503,8 +556,8 @@ async fn concurrent_writers_and_checkers_in_one_scope_leave_what_ranked_merge_an
 /// (as retract_episode.rs defines).
 async fn retract_episode_ends_only_the_versions_that_retracted_episodes_alone_cite(
     w: &World,
-    added: &[Added],
     retracted: &[Retracted],
+    by_episode: &HashMap<EpisodeId, &Added>,
     retracted_episodes: &HashSet<EpisodeId>,
     seed: EpisodeId,
     account: NodeId,
@@ -514,9 +567,9 @@ async fn retract_episode_ends_only_the_versions_that_retracted_episodes_alone_ci
     // each was retracted, by a Retraction of that Episode, and none is
     // current.
     for r in retracted {
-        let a = added.iter().find(|a| a.episode == r.episode).unwrap();
+        let a = by_episode[&r.episode];
         assert_eq!(
-            r.done.retracted.len(),
+            r.retraction.retracted.len(),
             2,
             "{name}: {} retracted its company's Version and its Edge's",
             a.finding.company
@@ -544,7 +597,7 @@ async fn retract_episode_ends_only_the_versions_that_retracted_episodes_alone_ci
         for s in node_statements.iter().chain(&edge_statements) {
             assert_eq!(s.kind, StatementKind::Retraction, "{name}");
             assert_eq!(s.episode, r.episode, "{name}");
-            assert_eq!(s.recorded_at, r.done.recorded_at, "{name}");
+            assert_eq!(s.recorded_at, r.retraction.recorded_at, "{name}");
         }
         assert_eq!(
             (node_statements.len(), edge_statements.len()),
@@ -554,7 +607,7 @@ async fn retract_episode_ends_only_the_versions_that_retracted_episodes_alone_ci
         );
     }
     // A standing worker's company and Edge stay current, cited by it.
-    for a in added.iter().filter(|a| !a.finding.retract) {
+    for a in by_episode.values().filter(|a| !a.finding.retract) {
         let company = current_node(w, a.company).await.unwrap_or_else(|| {
             panic!("{name}: {} stays current", a.finding.company);
         });
@@ -577,7 +630,7 @@ async fn retract_episode_ends_only_the_versions_that_retracted_episodes_alone_ci
     // And no Node or Edge any worker wrote has a current Version whose
     // Citations are all of retracted Episodes.
     let mut versions = vec![shared.id];
-    for a in added {
+    for a in by_episode.values() {
         if let Some(v) = current_node(w, a.company).await {
             versions.push(v.id);
         }
@@ -606,38 +659,61 @@ async fn the_shared_accounts_plan_is_the_one_ranked_merge_chooses_from_every_con
     seed: EpisodeId,
 ) {
     let name = "check 2, ranked merge";
-    let mut contributions = vec![SEED];
-    contributions.extend(FINDINGS);
+    let contributions = every_contribution();
     let expected = ranked_choice(&contributions);
-    let top = FINDINGS
-        .iter()
-        .max_by_key(|f| (f.authority, f.reference_time()))
-        .unwrap();
-    assert!(
-        top.retract,
-        "{name}: the control, the winning Episode is one a checker retracts"
-    );
     let shared = current_node(w, account).await.unwrap();
     assert_eq!(
         shared.values["plan"],
-        Value::from(expected),
+        Value::from(expected.plan),
         "{name}: the plan of {SHARED}"
+    );
+    assert!(
+        expected.retract,
+        "{name}: the control, the winning Episode is one a checker retracts"
     );
     assert!(citing(w, shared.id).await.contains(&seed), "{name}");
 }
 
 /// Check 3: an As-of read at a known-at instant taken just before each
-/// Retraction returns the Versions the retracted Episode wrote, which were
-/// current then, and a current read returns none.
+/// Retraction returns what was current then: the Versions the retracted
+/// Episode wrote, which a current read no longer returns, and a plan for the
+/// shared account that ranked merge chose from Contributions that included
+/// the retracted Episode's. Which other workers had written by then the
+/// concurrent run decides, so the plan then ranks at least as high as the
+/// retracted Episode's, and is exactly the overall winner's when that is the
+/// Episode retracted.
 async fn an_as_of_read_from_before_each_retraction_returns_what_was_current_then(
     w: &World,
     retracted: &[Retracted],
     by_episode: &HashMap<EpisodeId, &Added>,
+    account: NodeId,
 ) {
     let name = "check 3, As-of read";
+    let contributions = every_contribution();
+    let winner = ranked_choice(&contributions);
     for r in retracted {
         let a = by_episode[&r.episode];
         let then = AsOf::at(valid_at(), r.before);
+        let shared = w
+            .caller()
+            .read_node(w.tenant, account, then)
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("{name}: {SHARED} was current then"));
+        let plan_then = contributions
+            .iter()
+            .find(|f| shared.values["plan"] == f.plan)
+            .unwrap_or_else(|| panic!("{name}: a scripted plan: {:?}", shared.values));
+        assert!(
+            plan_then.rank() >= a.finding.rank(),
+            "{name}: before {} was retracted, {SHARED}'s plan was {}, which ranks below its {}",
+            a.finding.company,
+            plan_then.plan,
+            a.finding.plan
+        );
+        if a.finding.company == winner.company {
+            assert_eq!(plan_then.plan, winner.plan, "{name}");
+        }
         let company = w
             .caller()
             .read_node(w.tenant, a.company, then)
@@ -645,7 +721,11 @@ async fn an_as_of_read_from_before_each_retraction_returns_what_was_current_then
             .unwrap()
             .unwrap_or_else(|| panic!("{name}: {} was current then", a.finding.company));
         assert_eq!(company.values["name"], a.finding.company, "{name}");
-        assert_eq!(company.recorded_to, Some(r.done.recorded_at), "{name}");
+        assert_eq!(
+            company.recorded_to,
+            Some(r.retraction.recorded_at),
+            "{name}"
+        );
         let owns = w
             .caller()
             .read_edge(w.tenant, a.owns, then)
@@ -654,7 +734,7 @@ async fn an_as_of_read_from_before_each_retraction_returns_what_was_current_then
             .unwrap_or_else(|| {
                 panic!("{name}: the Edge to {} was current then", a.finding.company)
             });
-        assert_eq!(owns.recorded_to, Some(r.done.recorded_at), "{name}");
+        assert_eq!(owns.recorded_to, Some(r.retraction.recorded_at), "{name}");
         assert!(current_node(w, a.company).await.is_none(), "{name}");
     }
 }
