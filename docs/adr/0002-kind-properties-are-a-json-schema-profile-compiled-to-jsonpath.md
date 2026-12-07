@@ -19,3 +19,27 @@ A Kind declares its properties in a profile of JSON Schema 2020-12: `type`, `pro
 - No property type refers to a Node. Anything that points at a Node is an Edge, so it gets its own Valid time, traversal, endpoint rules, Citations and Erasure.
 - `like_regex` is POSIX and JSON Schema `pattern` is ECMA-262, so `pattern` is left out or restricted to a subset both read the same way. `oneOf` has no clean jsonpath form and is left out.
 - Anthropic's structured output rejects numeric and length bounds, so the Pipeline strips them from the request and checks them on the reply. The Store enforces them on every write.
+
+## Amendment: what the adapters change in a Kind's schema (#159)
+
+"The same document" above means the same profile of JSON Schema. The Pipeline's two HTTP adapters, Anthropic and OpenAI, send a changed copy of a Kind's schema. The changes are made in `crates/gnomon/src/model/schema.rs`. A model callback, which is a chat model the caller supplies as a function, is sent the schema as it stands.
+
+Both adapters make these changes:
+
+- A keyword beside an `anyOf`, except `description`, is merged into each schema of that `anyOf`. `properties`, `required` and `items` are combined. For any other keyword, the schema inside keeps its own value.
+- This is done because Anthropic refuses `type` or `properties` beside an `anyOf`. It is also done because an object that names some properties beside the `anyOf` and others inside it could hold neither set once it is closed.
+- The copies add at most 256 KiB to a schema in all. An `anyOf` that would pass that is left as it is. The schemas inside it also get none of the other changes below.
+- Every schema for objects gets `additionalProperties: false`, because the code records that both vendors refuse an open object.
+
+The Anthropic adapter also removes `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems` and `maxItems`. The Consequences above name the numeric and length bounds. The bounds on an array's length go too. The OpenAI adapter keeps all of them.
+
+The OpenAI adapter asks for strict mode, and also makes these changes:
+
+- Every property is required, and a `required` entry that names no property is dropped. An optional property becomes an `anyOf` of its schema and `{"type": "null"}`.
+- A schema with an `anyOf` at its root is sent as the one property, `reply`, of an object that requires it, because OpenAI's root must be an object.
+- The adapter reads the model's reply back into the shape of the original schema. It takes the reply out of that object. It leaves out each optional property that is null, because to the Store a null would end the property. It also leaves out a null on an optional property whose own schema allows null, because strict mode cannot tell the two apart.
+
+The Pipeline checks each reply it accepts against the original schema, not the copy that was sent. `Models::call` in `crates/gnomon/src/model/call.rs` gives `request.schema` to `read`, which calls `schema::check`. It does so for the first reply and for the second one, which the model writes after the Pipeline tells it what the first broke. Which client answered makes no difference. The check goes beyond the original schema in two ways:
+
+- It closes the top level of the original schema, and of each schema of an `anyOf` there, where `properties` is named. The Store refuses a property the Kind does not have, and a Kind cannot close itself.
+- It refuses a value that fits one schema of an `anyOf` only because that schema is open, when the value was written for another and breaks a bound there. An adapter may have sent that bound or left it out.
