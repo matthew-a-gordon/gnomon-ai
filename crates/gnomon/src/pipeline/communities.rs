@@ -91,9 +91,11 @@ pub struct GraphEdge {
 /// of that.
 pub trait CommunityDetector: Send + Sync {
     /// `previous`, when there is one, is a partition of `graph.nodes`: the
-    /// stored Communities' members that are still in the graph, and every
+    /// stored Communities' members that are still in the graph, or the
+    /// Communities an earlier detection of the same refresh kept, and every
     /// other Node on its own. The same `graph`, `previous` and `seed` should
-    /// give the same partition.
+    /// give the same partition. A refresh may detect more than once, until
+    /// what it keeps would be detected again from itself.
     fn detect(
         &self,
         graph: &CommunityGraph,
@@ -426,16 +428,13 @@ impl Pipeline {
             .map(|c| c.members.iter().copied().collect())
             .collect();
 
-        let previous = (!stored.is_empty()).then(|| previous_partition(&graph, &stored_members));
-        let detected = match &self.community_detector {
-            Some(detector) => detector.detect(&graph, previous.as_deref(), SEED),
-            None => LeidenDetector::new(self.community_size_cap).detect(
-                &graph,
-                previous.as_deref(),
-                SEED,
-            ),
-        };
-        let parts = connected_parts(&graph, detected);
+        let parts = settled_parts(&graph, &stored_members, |previous| {
+            let detected = match &self.community_detector {
+                Some(detector) => detector.detect(&graph, previous, SEED),
+                None => LeidenDetector::new(self.community_size_cap).detect(&graph, previous, SEED),
+            };
+            connected_parts(&graph, detected)
+        });
 
         // Both sides are partitions, so a stored Community matches at most one
         // new one. A detector that breaks that loses the second match.
@@ -773,6 +772,46 @@ fn previous_partition(
     }
     groups.extend(left.into_iter().map(|n| vec![n]));
     groups
+}
+
+/// The most detections one refresh runs to settle its partition.
+const MAX_DETECTIONS: usize = 16;
+
+/// Detects until the Communities a refresh keeps would be detected again
+/// from themselves, so a second refresh of the same graph keeps the same ones.
+///
+/// A warm start begins from the stored Communities with every other Node on
+/// its own. It does not begin from the whole partition that produced them,
+/// because the parts of fewer than three Nodes were dropped, so on the same
+/// graph it can move Nodes and detect other Communities. Each round therefore
+/// warm-starts from the parts the round before it kept, as the next refresh
+/// would, until a round keeps what it started from. When the rounds come back
+/// to an earlier result without settling, the least result of that cycle is
+/// kept, which a refresh that starts anywhere on the cycle also keeps.
+/// `detect` returns the kept parts for a previous partition, or for none when
+/// no Community is stored.
+fn settled_parts(
+    graph: &CommunityGraph,
+    stored_members: &[BTreeSet<NodeId>],
+    mut detect: impl FnMut(Option<&[Vec<NodeId>]>) -> Vec<BTreeSet<NodeId>>,
+) -> Vec<BTreeSet<NodeId>> {
+    let mut start: Vec<BTreeSet<NodeId>> = stored_members.to_vec();
+    start.sort_by_key(|p| p.iter().next().copied());
+    let mut seen: Vec<Vec<BTreeSet<NodeId>>> = vec![start];
+    for _ in 0..MAX_DETECTIONS {
+        let last = seen.last().expect("the start is seen");
+        let next = if last.is_empty() {
+            detect(None)
+        } else {
+            detect(Some(&previous_partition(graph, last)))
+        };
+        if let Some(i) = seen.iter().position(|p| *p == next) {
+            // The rounds came back to `seen[i]`: keep the least of the cycle.
+            return seen.drain(i..).min().expect("the cycle holds seen[i]");
+        }
+        seen.push(next);
+    }
+    seen.pop().expect("a detection ran")
 }
 
 /// Splits each detected group into the parts its Edges connect, and drops the
