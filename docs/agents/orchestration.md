@@ -83,7 +83,7 @@ A worker cannot invoke `/mattpocock-skills:implement`: it is user-invocation onl
 (`disable-model-invocation`), so a spec line saying "invoke the skill" cannot run. The coordinator
 types it instead.
 
-1. The worker's first prompt is a briefing spec, not the procedure. It carries the branch name, the
+1. The worker's first prompt (on Herdr, `--append-system-prompt`) is a briefing spec, not the procedure. It carries the branch name, the
    database flag, ownership, the report format, and this instruction: "Read the issue, then end your
    turn with no further tool calls. `/mattpocock-skills:implement #N` will be typed into this
    terminal. Do not substitute `/mattpocock-skills:tdd` plus `/mattpocock-skills:code-review`."
@@ -100,7 +100,9 @@ types it instead.
    that one.
 
 On Orca, start workers without `--terminal`: `--model` and `--effort` cannot combine with it, and
-every `worker-start` passes a model tier. On Herdr, the `herdr-orchestrate` skill has the sequence.
+every `worker-start` passes a model tier.
+
+On Herdr there is no step 2 and no `hc send`: Claude Code refuses a user-only skill that arrives as a relayed message. The coordinator passes the briefing with `--append-system-prompt` and `/mattpocock-skills:implement #N` as the last element of the `claude` argv, which Claude Code runs as typed input, and it leaves the "end your turn" sentence out of the briefing. A new worktree path first shows a trust prompt that only the human answers. The `herdr-orchestrate` skill has the sequence.
 
 ## Postgres lanes
 
