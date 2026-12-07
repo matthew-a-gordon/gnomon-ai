@@ -858,12 +858,12 @@ async fn write(
     ])
     .await?;
     hold.mark(|h| &mut h.stage);
-    tx.commit().await?;
-    hold.hold.nodes_created = resolved
+    let created = resolved
         .iter()
         .filter(|r| matches!(r, Resolved::New { .. }))
         .count();
-    hold.end(HoldOutcome::Committed);
+    tx.commit().await?;
+    hold.committed(created);
     Ok(Written::Done(out))
 }
 
@@ -887,7 +887,17 @@ impl<'a> Hold<'a> {
             stats,
             started: now,
             last: now,
-            hold: ScopeLockHold::default(),
+            hold: ScopeLockHold {
+                lookup: Duration::ZERO,
+                nodes: Duration::ZERO,
+                edges: Duration::ZERO,
+                stage: Duration::ZERO,
+                end: Duration::ZERO,
+                total: Duration::ZERO,
+                nodes_created: 0,
+                // Until `end` says otherwise: a drop on an error path.
+                outcome: HoldOutcome::Failed,
+            },
         }
     }
 
@@ -902,6 +912,12 @@ impl<'a> Hold<'a> {
     fn end(&mut self, outcome: HoldOutcome) {
         self.mark(|h| &mut h.end);
         self.hold.outcome = outcome;
+    }
+
+    /// The commit has returned, and the write created `nodes` Nodes.
+    fn committed(&mut self, nodes: usize) {
+        self.end(HoldOutcome::Committed);
+        self.hold.nodes_created = nodes;
     }
 }
 

@@ -198,7 +198,7 @@ pub struct ScopeLockWaits {
 /// contradiction labels, restatements and new Edges with theirs. The Store
 /// writes Contributions, statements and Citations inside each Node or Edge
 /// call, so they are not split further.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScopeLockHold {
     /// The repeated Resolution lookup for the mentions that resolved to new
     /// Nodes.
@@ -224,7 +224,7 @@ impl ScopeLockHold {
 }
 
 /// How a graph write that held its Scope's lock ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldOutcome {
     Committed,
     /// The lookup found new candidates, and the write rolled back to send
@@ -234,7 +234,6 @@ pub enum HoldOutcome {
     /// rolled back.
     StalePlan,
     /// A Store call failed under the lock.
-    #[default]
     Failed,
 }
 

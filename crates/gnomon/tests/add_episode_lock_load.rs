@@ -1,5 +1,7 @@
-//! A measurement of the Scope's lock (#32) and of the deadlocks on stored
-//! full vectors (#131, #178), not a pass or fail suite.
+//! A measurement of the Scope's lock (#32, #194) and of the deadlocks on
+//! stored full vectors (#131, #178), not a pass or fail suite. Its one test
+//! that runs by default is the control for the holds it prints, and asserts
+//! no time budget.
 //!
 //! It loads one Scope with `add_episode` calls through one worker and then
 //! through several, with a scripted model that takes a fixed time per call,
@@ -41,7 +43,7 @@
 //! every write in order, split by part, with the Nodes in the Scope before
 //! it, to show whether the hold grows with the Scope.
 //!
-//! It is ignored by default. Run it with
+//! The loads are ignored by default. Run them with
 //!
 //! ```text
 //! GNOMON_TEST_CONTAINER_PREFIX=gnomon-t32 cargo test -p gnomon \
@@ -51,9 +53,12 @@
 //! and add `hold_of_each_write` or `bulk_load_into_one_scope` after
 //! `--ignored` to run one of the two. Timed numbers need `--release`.
 //!
-//! `LOAD_EPISODES`, `LOAD_WORKERS`, `LOAD_MODEL_MS` and `LOAD_SWAPS` change
-//! the size, the number of concurrent workers, the time of each model call
-//! and the rounds of Sentence replacements.
+//! `LOAD_EPISODES`, `LOAD_WORKERS`, `LOAD_MODEL_MS`, `LOAD_SWAPS` and
+//! `LOAD_BULK` change the size, the number of concurrent workers, the time
+//! of each model call, the rounds of Sentence replacements and the Nodes
+//! seeded before `hold_of_each_write`. The Store's pool keeps its default of
+//! 10 connections, so above 10 workers the rest queue for a connection
+//! before they reach the lock, and at most 10 writes run at once.
 
 mod support;
 
@@ -245,10 +250,13 @@ async fn stat(w: &World, column: &str) -> i64 {
         .get(0)
 }
 
-async fn nodes_stored(w: &World) -> i64 {
+async fn nodes_in_scope(w: &World) -> i64 {
     w.db.admin()
         .await
-        .query_one("select count(*) from gnomon.node", &[])
+        .query_one(
+            "select count(*) from gnomon.node where scope = $1",
+            &[&SCOPE],
+        )
         .await
         .unwrap()
         .get(0)
@@ -432,7 +440,7 @@ async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
     }
     let pipeline = Arc::new(pipeline);
     let vectors_before = vectors_stored(&w).await;
-    let nodes_before = nodes_stored(&w).await;
+    let nodes_before = nodes_in_scope(&w).await;
     let deadlocks_before = stat(&w, "deadlocks").await;
     let next = Arc::new(AtomicUsize::new(0));
     let since = SystemTime::now();
@@ -687,9 +695,9 @@ fn row(name: &str, o: &Outcome) {
         o.wall.as_millis(),
         o.model_calls,
         o.waits,
-        o.total_wait.as_secs_f64() * 1000.0,
+        ms(o.total_wait),
         mean,
-        o.longest_wait.as_secs_f64() * 1000.0,
+        ms(o.longest_wait),
         o.holds.len(),
         mean_ms(o.holds.iter().map(|h| h.lookup)),
         mean_ms(o.holds.iter().map(ScopeLockHold::write)),
@@ -864,7 +872,9 @@ async fn the_graph_write_records_its_hold_split_into_lookup_and_write() {
     request.tenant = Some(w.tenant);
 
     let (result, ()) = tokio::join!(pipeline.add_episode(&caller, request), async {
-        // Release the table only once the write is seen waiting on it.
+        // Release the table only once the write is seen waiting on it. The
+        // catalog read is a sync point, not an assertion: no public call
+        // shows that a write is waiting.
         loop {
             let waiting: i64 = watcher
                 .query_one(
@@ -894,7 +904,7 @@ async fn the_graph_write_records_its_hold_split_into_lookup_and_write() {
         hold.nodes >= BLOCKED,
         "the wait is in the Node part: {hold:?}"
     );
-    assert!(hold.lookup < BLOCKED, "and not in the lookup: {hold:?}");
+    assert!(hold.nodes > hold.lookup, "and not in the lookup: {hold:?}");
     assert!(
         hold.total >= hold.lookup + hold.write(),
         "the hold covers the lookup and the write: {hold:?}"
