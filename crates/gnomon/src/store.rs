@@ -678,6 +678,14 @@ impl Caller<'_> {
     /// outside that period, or a coarser one, contradicts the Version and is
     /// recorded as a Correction. Either way the earlier Version stays
     /// readable As-of before the statement.
+    ///
+    /// The statement states the bound of every Contribution that gives the
+    /// Version that bound. Under ranked merge it takes effect on all of them
+    /// only when its Episode's Authority is at least each one's, and is
+    /// otherwise held whole (ADR-0007). A held statement is stored and opens
+    /// no Versions, so an empty `opened` list with a `change` other than
+    /// [`BoundChange::Unchanged`](crate::BoundChange::Unchanged) means it
+    /// was held. `change` compares the bound with the Version's either way.
     pub async fn state_bound(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -793,7 +801,11 @@ impl Caller<'_> {
     /// erased later (ADR-0007). A Retraction that Retract Episode makes
     /// from a lower-Authority Episode does not end values a higher-Authority
     /// Episode supplied where their Valid times overlap, with ranked merge
-    /// on. Retracting an Episode twice retracts nothing the second time.
+    /// on. Under ranked merge the Episode's Contributions no longer hold a
+    /// bound another Episode stated about them together with other
+    /// Contributions, such as where two Contributions meet, so such a
+    /// statement can take effect on the others. Retracting an Episode twice
+    /// retracts nothing the second time.
     pub async fn retract_episode(
         &self,
         tenant: impl Into<Option<TenantId>>,

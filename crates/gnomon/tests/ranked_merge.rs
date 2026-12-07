@@ -6,9 +6,9 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, BoundChange, BoundSide, BoundStatement, EpisodeId, Error, KindOf, MergeRule,
-    NewEpisode, NewKind, NewNode, NodeId, NodeVersion, Patch, Precision, Scope, Store, TenantId,
-    ValidTime, VersionId,
+    AsOf, Bound, BoundChange, BoundOutcome, BoundSide, BoundStatement, EdgeId, EpisodeId, Error,
+    KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, NodeVersion, Patch,
+    Precision, Scope, Store, TenantId, ValidTime, VersionId,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -715,4 +715,399 @@ async fn a_version_starting_where_an_imprecise_end_falls_takes_its_start_precisi
     );
     assert_eq!(first.values["plan"], "gold");
     assert_eq!(second.values["plan"], "basic");
+}
+
+// Bound statements stated where Contributions meet (#182). One `state_bound`
+// call states the end of every Contribution that ends at the bound and the
+// start of every one that begins there (#164). Under ranked merge those
+// statements rank as one group: they take effect on all of them, or are held
+// for all of them. Each case runs on a Node and on an Edge, whose `holds`
+// Contributions the call states too.
+
+/// What a case runs on.
+#[derive(Clone, Copy, Debug)]
+enum On {
+    Node,
+    Edge,
+}
+
+/// The Node or Edge a case states bounds of.
+#[derive(Clone, Copy, Debug)]
+enum Subject {
+    Node(NodeId),
+    Edge(EdgeId),
+}
+
+impl Subject {
+    fn id(self) -> uuid::Uuid {
+        match self {
+            Subject::Node(n) => n.0,
+            Subject::Edge(e) => e.0,
+        }
+    }
+}
+
+/// The ID, Valid time and values of a Version of the subject, as a read
+/// returns them.
+#[derive(Debug)]
+struct ReadVersion {
+    id: VersionId,
+    valid_time: ValidTime,
+    values: Map<String, Value>,
+}
+
+impl World {
+    /// A World for the cases where Contributions meet: the ranking Node Kind
+    /// `contract` and Edge Kind
+    /// `subscribes`, each declaring `plan` and `seats`, where the worker may
+    /// erase Episodes.
+    async fn meeting() -> World {
+        let w = World::new().await;
+        w.db.grant_erasure("gnomon_worker").await;
+        let properties = json!({
+            "type": "object",
+            "properties": {
+                "plan": { "type": "string" },
+                "seats": { "type": "integer" },
+            },
+        });
+        for (name, of) in [
+            ("contract", KindOf::Node),
+            (
+                "subscribes",
+                KindOf::Edge {
+                    source: vec![],
+                    target: vec![],
+                },
+            ),
+        ] {
+            w.caller()
+                .register_kind(&NewKind {
+                    tenant: Some(w.tenant),
+                    name: name.to_owned(),
+                    of,
+                    parent: None,
+                    properties: properties.clone(),
+                    search: vec![],
+                })
+                .await
+                .unwrap();
+            w.set_rule(name, MergeRule::Ranked).await.unwrap();
+        }
+        w
+    }
+
+    /// A new subject whose first patch `episode` writes.
+    async fn subject(&self, on: On, episode: EpisodeId, vt: ValidTime, v: Value) -> Subject {
+        match on {
+            On::Node => Subject::Node(self.create("contract", episode, vt, v).await),
+            On::Edge => {
+                let endpoints = self.episode(at(2020, 1, 1), Some(0)).await;
+                let source = self
+                    .create(
+                        "account",
+                        endpoints,
+                        ValidTime::UNKNOWN,
+                        json!({ "plan": "a" }),
+                    )
+                    .await;
+                let target = self
+                    .create(
+                        "account",
+                        endpoints,
+                        ValidTime::UNKNOWN,
+                        json!({ "plan": "b" }),
+                    )
+                    .await;
+                let (edge, _) = self
+                    .caller()
+                    .create_edge(
+                        &NewEdge {
+                            tenant: Some(self.tenant),
+                            scope: Scope::new(SCOPE),
+                            kind: "subscribes".to_owned(),
+                            source,
+                            target,
+                        },
+                        &Patch::new(episode, vt, values(v)),
+                    )
+                    .await
+                    .unwrap();
+                Subject::Edge(edge)
+            }
+        }
+    }
+
+    async fn write_to(&self, s: Subject, episode: EpisodeId, vt: ValidTime, v: Value) {
+        let patch = Patch::new(episode, vt, values(v));
+        match s {
+            Subject::Node(n) => {
+                self.caller()
+                    .write_node(self.tenant, n, &patch)
+                    .await
+                    .unwrap();
+            }
+            Subject::Edge(e) => {
+                self.caller()
+                    .write_edge(self.tenant, e, &patch)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    async fn read_at(&self, s: Subject, valid_at: Timestamp) -> Option<ReadVersion> {
+        let as_of = AsOf::current(valid_at);
+        match s {
+            Subject::Node(n) => self
+                .caller()
+                .read_node(self.tenant, n, as_of)
+                .await
+                .unwrap()
+                .map(|v| ReadVersion {
+                    id: v.id,
+                    valid_time: v.valid_time,
+                    values: v.values,
+                }),
+            Subject::Edge(e) => self
+                .caller()
+                .read_edge(self.tenant, e, as_of)
+                .await
+                .unwrap()
+                .map(|v| ReadVersion {
+                    id: v.id,
+                    valid_time: v.valid_time,
+                    values: v.values,
+                }),
+        }
+    }
+
+    /// States `side` of `version` at `bound`, citing `episode`.
+    async fn state_on(
+        &self,
+        s: Subject,
+        version: VersionId,
+        episode: EpisodeId,
+        side: BoundSide,
+        bound: Timestamp,
+    ) -> BoundOutcome {
+        let statement = BoundStatement {
+            episode,
+            version,
+            side,
+            bound: Bound::At(bound),
+        };
+        match s {
+            Subject::Node(n) => self.caller().state_bound(self.tenant, n, &statement).await,
+            Subject::Edge(e) => {
+                self.caller()
+                    .state_edge_bound(self.tenant, e, &statement)
+                    .await
+            }
+        }
+        .unwrap()
+    }
+
+    /// How many bound statements the subject holds, which a held one stays
+    /// among.
+    async fn bound_statements(&self, s: Subject) -> i64 {
+        self.db
+            .admin()
+            .await
+            .query_typed(
+                "select count(*) from gnomon.bound_statement where versioned_id = $1",
+                &[(&s.id(), tokio_postgres::types::Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0)
+    }
+}
+
+/// A gold plan from an Episode of Authority 1 over [Jan, Apr), and a basic
+/// one from an Episode of Authority 3 from April on, so the two
+/// Contributions meet on 1 April. It returns the subject, the first
+/// Version's ID and the higher Episode.
+async fn gold_then_basic(w: &World, on: On) -> (Subject, VersionId, EpisodeId) {
+    let low = w.episode(at(2024, 1, 1), Some(1)).await;
+    let high = w.episode(at(2024, 2, 1), Some(3)).await;
+    let s = w
+        .subject(
+            on,
+            low,
+            ValidTime::between(at(2024, 1, 1), at(2024, 4, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    w.write_to(
+        s,
+        high,
+        ValidTime::since(at(2024, 4, 1)),
+        json!({ "plan": "basic" }),
+    )
+    .await;
+    let first = w.read_at(s, at(2024, 2, 1)).await.unwrap();
+    assert_eq!(first.valid_time.to, Bound::At(at(2024, 4, 1)), "{on:?}");
+    (s, first.id, high)
+}
+
+/// Asserts that gold holds over [Jan, Apr) in `version` and basic from April.
+async fn assert_meeting_on_april(w: &World, on: On, s: Subject, version: VersionId) {
+    for day in [at(2024, 2, 15), at(2024, 3, 15)] {
+        let gold = w.read_at(s, day).await;
+        let gold = gold.unwrap_or_else(|| panic!("{on:?}: no Version on {day}: a gap opened"));
+        assert_eq!(gold.id, version, "{on:?}: the first Version stays current");
+        assert_eq!(gold.values["plan"], "gold", "{on:?}");
+        assert_eq!(gold.valid_time.to, Bound::At(at(2024, 4, 1)), "{on:?}");
+    }
+    let basic = w.read_at(s, at(2024, 4, 15)).await.unwrap();
+    assert_eq!(basic.values["plan"], "basic", "{on:?}");
+    assert_eq!(basic.valid_time.from, Bound::At(at(2024, 4, 1)), "{on:?}");
+}
+
+#[tokio::test]
+async fn a_bound_where_contributions_meet_is_held_whole_when_its_authority_falls_between_theirs() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, first, _) = gold_then_basic(&w, on).await;
+        let before = w.bound_statements(s).await;
+
+        // Earlier: moving the end to March would leave basic's start, which
+        // Authority 3 holds, in April, and open a gap.
+        let middle = w.episode(at(2024, 6, 1), Some(2)).await;
+        let outcome = w
+            .state_on(s, first, middle, BoundSide::End, at(2024, 3, 1))
+            .await;
+        assert!(
+            outcome.opened.is_empty(),
+            "{on:?}: the held statement opened no Version"
+        );
+        assert_meeting_on_april(&w, on, s, first).await;
+        // One statement for each Contribution: gold's end and basic's start,
+        // and on an Edge the end and start of `holds` too.
+        let per_call = match on {
+            On::Node => 2,
+            On::Edge => 4,
+        };
+        let stored = w.bound_statements(s).await;
+        assert_eq!(
+            stored,
+            before + per_call,
+            "{on:?}: the statements about both Contributions are stored"
+        );
+
+        // Later: moving the end to May is held the same way.
+        let middle = w.episode(at(2024, 6, 2), Some(2)).await;
+        let outcome = w
+            .state_on(s, first, middle, BoundSide::End, at(2024, 5, 1))
+            .await;
+        assert!(
+            outcome.opened.is_empty(),
+            "{on:?}: the held statement opened no Version"
+        );
+        assert_meeting_on_april(&w, on, s, first).await;
+        assert_eq!(w.bound_statements(s).await, stored + per_call, "{on:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_end_two_properties_share_is_held_whole_when_its_authority_falls_between_theirs() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        // The plan from Authority 1 and the seats from Authority 3 both end
+        // on 1 April, so one Version holds both.
+        let low = w.episode(at(2024, 1, 1), Some(1)).await;
+        let high = w.episode(at(2024, 2, 1), Some(3)).await;
+        let quarter = ValidTime::between(at(2024, 1, 1), at(2024, 4, 1));
+        let s = w.subject(on, low, quarter, json!({ "plan": "gold" })).await;
+        w.write_to(s, high, quarter, json!({ "seats": 5 })).await;
+        let version = w.read_at(s, at(2024, 2, 1)).await.unwrap();
+        assert_eq!(version.values["seats"], 5, "{on:?}");
+
+        // Earlier, then later: neither moves the plan's end without the
+        // seats' end.
+        for (day, end) in [(1, at(2024, 3, 1)), (2, at(2024, 5, 1))] {
+            let middle = w.episode(at(2024, 6, day), Some(2)).await;
+            let outcome = w.state_on(s, version.id, middle, BoundSide::End, end).await;
+            assert!(
+                outcome.opened.is_empty(),
+                "{on:?}: the held statement opened no Version"
+            );
+            for day in [at(2024, 3, 15), at(2024, 3, 31)] {
+                let after = w.read_at(s, day).await.unwrap();
+                assert_eq!(after.id, version.id, "{on:?}: the Version did not split");
+                assert_eq!(after.values["plan"], "gold", "{on:?}");
+                assert_eq!(after.values["seats"], 5, "{on:?}");
+                assert_eq!(after.valid_time.to, Bound::At(at(2024, 4, 1)), "{on:?}");
+            }
+            assert!(
+                w.read_at(s, at(2024, 4, 15)).await.is_none(),
+                "{on:?}: nothing holds after April"
+            );
+        }
+    }
+}
+
+/// States the end of gold's Version in March, citing an Episode of
+/// Authority 2, which the higher Episode's basic plan holds.
+async fn held_march_end(w: &World, s: Subject, first: VersionId) {
+    let middle = w.episode(at(2024, 6, 1), Some(2)).await;
+    w.state_on(s, first, middle, BoundSide::End, at(2024, 3, 1))
+        .await;
+}
+
+/// Asserts that gold holds until 1 March and nothing holds after it.
+async fn assert_gold_ends_in_march(w: &World, on: On, s: Subject) {
+    let gold = w.read_at(s, at(2024, 2, 15)).await.unwrap();
+    assert_eq!(gold.values["plan"], "gold", "{on:?}");
+    assert_eq!(
+        gold.valid_time.to,
+        Bound::At(at(2024, 3, 1)),
+        "{on:?}: the held statement took effect"
+    );
+    for day in [at(2024, 3, 15), at(2024, 4, 15)] {
+        assert!(w.read_at(s, day).await.is_none(), "{on:?}: {day}");
+    }
+}
+
+#[tokio::test]
+async fn erasing_the_higher_episode_lets_a_held_bound_where_contributions_meet_take_effect() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, first, high) = gold_then_basic(&w, on).await;
+        held_march_end(&w, s, first).await;
+        w.caller().erase_episode(w.tenant, high).await.unwrap();
+        assert_gold_ends_in_march(&w, on, s).await;
+    }
+}
+
+#[tokio::test]
+async fn retracting_the_higher_episode_lets_a_held_bound_where_contributions_meet_take_effect() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, first, high) = gold_then_basic(&w, on).await;
+        held_march_end(&w, s, first).await;
+        w.caller().retract_episode(w.tenant, high).await.unwrap();
+        assert_gold_ends_in_march(&w, on, s).await;
+    }
+}
+
+#[tokio::test]
+async fn a_bound_where_contributions_meet_moves_both_when_its_authority_is_at_least_theirs() {
+    for authority in [3, 5] {
+        for on in [On::Node, On::Edge] {
+            let w = World::meeting().await;
+            let (s, first, _) = gold_then_basic(&w, on).await;
+            let strong = w.episode(at(2024, 6, 1), Some(authority)).await;
+            let outcome = w
+                .state_on(s, first, strong, BoundSide::End, at(2024, 3, 1))
+                .await;
+            assert!(!outcome.opened.is_empty(), "{on:?}");
+            let gold = w.read_at(s, at(2024, 2, 15)).await.unwrap();
+            assert_eq!(gold.valid_time.to, Bound::At(at(2024, 3, 1)), "{on:?}");
+            let basic = w.read_at(s, at(2024, 3, 15)).await.unwrap();
+            assert_eq!(basic.values["plan"], "basic", "{on:?}");
+            assert_eq!(basic.valid_time.from, Bound::At(at(2024, 3, 1)), "{on:?}");
+        }
+    }
 }
