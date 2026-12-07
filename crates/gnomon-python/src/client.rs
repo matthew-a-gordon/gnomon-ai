@@ -14,7 +14,7 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::inspect::PyStaticExpr;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
+use pyo3_async_runtimes::tokio::get_runtime;
 use serde_json::{Map, Value, json};
 
 use crate::callbacks::PyCallback;
@@ -24,6 +24,7 @@ use crate::hints::{
     JSON_OBJECT, JsonObject, ModelFunction, NumberMap, Numbers, RerankerFunction, Response, Text,
     TextMap, Texts, TlsMode,
 };
+use crate::runtime;
 
 /// What a call needs: the Store and the Pipeline. A `Client` and every
 /// `Caller` made from it share one.
@@ -286,7 +287,7 @@ fn start<'py>(
     request: Value,
 ) -> PyResult<Bound<'py, PyAny>> {
     let call = execute(caller.inner.clone(), caller.who.clone(), operation, request);
-    future_into_py(py, async move {
+    runtime::future_into_py(py, async move {
         call.await.map(Json).map_err(|e| to_py_err(&e))
     })
 }
@@ -314,7 +315,7 @@ fn finish(
     }
     let call = execute(caller.inner.clone(), caller.who.clone(), operation, request);
     if caller.inner.callbacks {
-        return pyo3_async_runtimes::tokio::run(py, async move {
+        return runtime::run(py, async move {
             call.await.map(Json).map_err(|e| to_py_err(&e))
         });
     }

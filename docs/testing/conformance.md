@@ -83,8 +83,12 @@ dict, so the cases run through the real HTTP adapter. It does not yet run the St
 scripted model or `grants`, so the cases those use fail on it until the binding exposes them (#57).
 
 `crates/gnomon/tests/conformance_python.rs` replays every case through the runner, once for each
-form, on a fresh database. It also runs the binding's pytest suite. Both tests need the wheel, so
-they are ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds the wheel with
+form, on a fresh database. It also runs the binding's pytest suite, and runs
+`crates/gnomon-python/tests/exit.py`, a script whose last act is an async call, 192 times, eight at
+once, checking that each exits 0. That catches a thread of the binding's runtime still inside
+Python while the interpreter finalizes, which killed about one run in twenty with SIGSEGV before
+the binding waited for it at exit. A failed run's message names its exit code or signal. These
+tests need the wheel, so they are ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds the wheel with
 `uvx maturin`, installs it with pytest in a throwaway environment, and runs them with
 `GNOMON_TEST_PYTHON` set to that interpreter. It takes the usual `GNOMON_TEST_CONTAINER_PREFIX`.
 

@@ -264,7 +264,7 @@ jobs:
         if: matrix.libc == 'gnu'
         run: |
           docker run --rm --network host -v "$PWD:/src:ro" -w /src \
-            -e SMOKE_PYTHON="python$SMOKE_PYTHON_VERSION" \
+            -e SMOKE_PYTHON="python$SMOKE_PYTHON_VERSION" -e SMOKE_PYTHON_VERSION \
             amazonlinux:2023@sha256:3d8551cc614021b91b8079a8924cc32b8e95c556da686740db2ac38dec438987 sh -euc '
               dnf install -y -q "python$SMOKE_PYTHON_VERSION" "python$SMOKE_PYTHON_VERSION-pip" \
                 nodejs20 nodejs20-npm openssl tar gzip findutils >/dev/null
@@ -308,14 +308,21 @@ jobs:
         with:
           name: npm
           path: dist/npm
-      # The runner has no Docker, so Postgres 17 and pgvector come from
-      # Homebrew, set up as scripts/smoke/database.sh sets up its container.
+      # The runner has no Docker, so Postgres 17 comes from Homebrew, set up
+      # as scripts/smoke/database.sh sets up its container. Homebrew's pgvector
+      # bottle follows the newest Postgres and installs nothing for 17, so
+      # pgvector is built from a pinned tag against this Postgres.
       - name: Start the database
         id: db
+        env:
+          PGVECTOR_TAG: v0.8.7
         run: |
-          brew install --quiet postgresql@17 pgvector
-          brew services start postgresql@17
+          brew install --quiet postgresql@17
           bin="$(brew --prefix postgresql@17)/bin"
+          git clone --quiet --depth 1 --branch "$PGVECTOR_TAG" https://github.com/pgvector/pgvector.git "$RUNNER_TEMP/pgvector"
+          make -C "$RUNNER_TEMP/pgvector" OPTFLAGS="" PG_CONFIG="$bin/pg_config"
+          make -C "$RUNNER_TEMP/pgvector" OPTFLAGS="" PG_CONFIG="$bin/pg_config" install
+          brew services start postgresql@17
           for _ in $(seq 60); do "$bin/pg_isready" -q -h 127.0.0.1 && break; sleep 1; done
           SMOKE_PSQL="$bin/psql -h 127.0.0.1 -d postgres" scripts/smoke/database.sh setup
           echo "url=postgres://gnomon_smoke:gnomon-smoke@127.0.0.1:5432/postgres" >> "$GITHUB_OUTPUT"

@@ -66,8 +66,7 @@ A group is one branch and one PR, built the way a spec run builds its integratio
 
 ## Model tier per worker
 
-The coordinator passes `--agent claude --model <tier>` on every Orca `worker-start`, and `--model
-<tier>` after `--` on every Herdr `agent start`. This table is the human naming the model, which
+The coordinator passes `--agent claude --model <tier>` on every Orca `worker-start`, and `--model <tier>` in the `claude` argv of every Herdr `hc run`. This table is the human naming the model, which
 Orca's guide requires before the coordinator passes `--model`. The coordinator may raise a tier for
 one ticket. The table is the floor.
 
@@ -84,7 +83,7 @@ A worker cannot invoke `/mattpocock-skills:implement`: it is user-invocation onl
 (`disable-model-invocation`), so a spec line saying "invoke the skill" cannot run. The coordinator
 types it instead.
 
-1. The worker's first prompt is a briefing spec, not the procedure. It carries the branch name, the
+1. The worker's first prompt (on Herdr, `--append-system-prompt`) is a briefing spec, not the procedure. It carries the branch name, the
    database flag, ownership, the report format, and this instruction: "Read the issue, then end your
    turn with no further tool calls. `/mattpocock-skills:implement #N` will be typed into this
    terminal. Do not substitute `/mattpocock-skills:tdd` plus `/mattpocock-skills:code-review`."
@@ -101,7 +100,9 @@ types it instead.
    that one.
 
 On Orca, start workers without `--terminal`: `--model` and `--effort` cannot combine with it, and
-every `worker-start` passes a model tier. On Herdr, `orchestrate-tickets/herdr.md` has the sequence.
+every `worker-start` passes a model tier.
+
+On Herdr there is no step 2 and no `hc send`: Claude Code refuses a user-only skill that arrives as a relayed message. The coordinator passes the briefing with `--append-system-prompt` and `/mattpocock-skills:implement #N` as the last element of the `claude` argv, which Claude Code runs as typed input, and it leaves the "end your turn" sentence out of the briefing. A new worktree path may first show a trust prompt, which only the human answers. The `herdr-orchestrate` skill has the sequence.
 
 ## Postgres lanes
 
@@ -255,5 +256,4 @@ Before `worker-stop` or removing a worktree, run `git status` in it. A worker th
 hold uncommitted edits, and a stop leaves them on disk with no session to finish them.
 
 On Orca, the coordinator releases a settled worker's terminal and marks its worktree `in-review`.
-Herdr has no release, so the coordinator leaves the agent and workspace alone and reports the
-workspace ID. On both, the worktree stays until the human merges the PR and removes it.
+Herdr has no release, so the coordinator leaves the agent and space alone and reports the space ID and terminal address. On both, the worktree stays until the human merges the PR and removes it.
