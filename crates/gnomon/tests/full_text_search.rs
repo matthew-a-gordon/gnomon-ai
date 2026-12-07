@@ -1185,11 +1185,7 @@ async fn the_full_text_branch_reads_only_the_counts_of_the_query_words() {
     // and no index entry of an old row version is left to read.
     let w = World::new().await;
     support::texts::load_plan_texts(&w).await;
-    let admin = w.db.admin().await;
-    admin
-        .batch_execute("vacuum analyze gnomon.search_token_frequency")
-        .await
-        .unwrap();
+    support::texts::vacuum_until_clean(&w.db, "gnomon.search_token_frequency").await;
     for (setting, r, found) in
         branch_reads(&w, "gnomon.search_token_frequency", "alpha3 beta7").await
     {

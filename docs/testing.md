@@ -22,6 +22,7 @@ only on demand: see [The performance suite](testing/performance.md).
 | [Full-text Search](testing/full-text-search.md) | `full_text_search.rs`, the BM25 counts and how tests store Sentences. |
 | [Vector Search](testing/vector-search.md) | `vector_search.rs`, embeddings and how tests load many of them. |
 | [Resolution](testing/resolution.md) | `resolution.rs`, name rows and how tests load many of them. |
+| [The recorded model client](testing/recorded-model-client.md) | `RecordedClient`, the `GNOMON_TEST_RECORD` flag that records again, and the test files `models.rs` and `config.rs` (#27, #144). No database. |
 | `add_episode.rs` | The Pipeline's `add_episode` (#28): a scripted model client, so no network and no key. Resume, lease, concurrency, conflict reruns and the prompts the model gets. |
 | `valid_time.rs` | Valid-time extraction and conversion (#29): recorded model replies in `tests/recordings/valid_time/cases.json` (relative phrases, years, months, days, instants, an unstated time, disagreements), the string and precision check, and the Store's Refinement and Correction of a converted bound. |
 | `sentence_stage.rs` | The Sentence stage (#35): batches, a Sentence written from the merged Version, no Valid time in the input, conflict reruns, and a backlog of other Episodes' gaps beyond the stage's limit that the stage leaves alone. A scripted model client. |

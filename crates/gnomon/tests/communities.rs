@@ -940,3 +940,93 @@ fn the_default_detector_is_repeatable_keeps_the_size_cap_and_warm_starts() {
     };
     assert_eq!(norm(&again), norm(&first));
 }
+
+/// Asserts that a second refresh found every Community fresh and called no
+/// model.
+async fn assert_settled(pipe: &Pipeline, w: &World, model: &Script) {
+    let calls = model.calls();
+    let rows = count(w, "select count(*) from gnomon.community").await;
+    let again = refresh(pipe, w, SCOPE).await;
+    assert!(!again.communities.is_empty(), "{again:?}");
+    assert!(
+        again
+            .communities
+            .iter()
+            .all(|c| c.outcome == CommunityOutcome::Fresh),
+        "{again:?}"
+    );
+    assert!(again.ended.is_empty(), "{again:?}");
+    assert_eq!(model.calls(), calls);
+    assert_eq!(
+        count(w, "select count(*) from gnomon.community").await,
+        rows
+    );
+}
+
+#[tokio::test]
+async fn a_second_refresh_keeps_what_the_first_wrote_when_a_dropped_part_held_the_partition() {
+    // A path of seven Nodes, in this order of ID: 0-1-4-3-2-6-5. A cold run
+    // detects {0,1,4}, {3,2} and {6,5}, and keeps {0,1,4} alone. Warm-started
+    // from {0,1,4} with every other Node apart, Leiden moves 4 to 3, because
+    // the pair that held 3 was dropped. The refresh settles that before it
+    // writes, so the next refresh has nothing to do.
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let mut nodes = Vec::new();
+    for i in 0..7 {
+        let node = account(&w, ep, &format!("p{i}")).await;
+        summary_for(&w, node, &format!("About p{i}"), ep).await;
+        nodes.push(node);
+    }
+    let nodes = sorted(nodes);
+    let path = [0, 1, 4, 3, 2, 6, 5];
+    for pair in path.windows(2) {
+        let (a, b) = (nodes[pair[0]], nodes[pair[1]]);
+        join(&w, a, b, ep, &format!("{a:?} is {b:?}")).await;
+    }
+    let model = Script::new();
+    let pipe = pipeline(&model);
+    let first = refresh(&pipe, &w, SCOPE).await;
+    assert!(!first.communities.is_empty(), "{first:?}");
+
+    assert_settled(&pipe, &w, &model).await;
+}
+
+/// A detector whose warm start always moves away from where it started:
+/// from no previous partition, or one that holds `b`, it returns `a`, and
+/// from one that holds `a` it returns `b`.
+struct Flip {
+    a: Vec<NodeId>,
+    b: Vec<NodeId>,
+}
+
+impl CommunityDetector for Flip {
+    fn detect(
+        &self,
+        _graph: &CommunityGraph,
+        previous: Option<&[Vec<NodeId>]>,
+        _seed: u64,
+    ) -> Vec<Vec<NodeId>> {
+        let holds_a = previous.is_some_and(|p| p.iter().any(|g| sorted(g.clone()) == self.a));
+        vec![if holds_a {
+            self.b.clone()
+        } else {
+            self.a.clone()
+        }]
+    }
+}
+
+#[tokio::test]
+async fn a_detector_that_never_settles_still_gives_a_second_refresh_nothing_to_do() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let six = sorted(clique(&w, ep, "f", 6).await);
+    let model = Script::new();
+    let pipe = pipeline(&model).with_community_detector(Arc::new(Flip {
+        a: six[..3].to_vec(),
+        b: six[3..].to_vec(),
+    }));
+    refresh(&pipe, &w, SCOPE).await;
+
+    assert_settled(&pipe, &w, &model).await;
+}
