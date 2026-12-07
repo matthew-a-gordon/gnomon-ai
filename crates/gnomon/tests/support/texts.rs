@@ -161,6 +161,48 @@ pub async fn reads(tx: &tokio_postgres::Transaction<'_>, table: &str) -> Reads {
     }
 }
 
+/// Vacuums and analyzes `table` until every page of it is all-visible, so
+/// no dead row version and no index entry of one is left for a plan test to
+/// read, and an index-only scan fetches no row.
+///
+/// One `vacuum analyze` does not promise that. A backend of the test's
+/// database that holds a snapshot, such as an autovacuum worker analyzing
+/// another of the tables the test just loaded, keeps the row versions that
+/// died after it took the snapshot: they stay with their index entries, and
+/// their pages are not all-visible. And when only a few pages hold dead row
+/// versions, as when autovacuum has already cleaned the table while the test
+/// was still updating it, VACUUM skips the indexes and leaves the entries of
+/// those versions to be read once by the next scan. So this asks for the
+/// index pass every time and tries again until `pg_class` counts as many
+/// all-visible pages as pages, which needs both done.
+pub async fn vacuum_until_clean(db: &TestDb, table: &str) {
+    let admin = db.admin().await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        admin
+            .batch_execute(&format!("vacuum (index_cleanup on, analyze) {table}"))
+            .await
+            .unwrap();
+        let r = admin
+            .query_typed(
+                "select relpages, relallvisible from pg_class where oid = $1::regclass",
+                &[(&table, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+        let (pages, visible): (i32, i32) = (r[0].get(0), r[0].get(1));
+        if visible == pages {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{table} still has {} of {pages} pages not all-visible after vacuuming for 60s",
+            pages - visible
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 /// The settings a plan test runs its call under: the defaults, and nested
 /// loops off, which stands in for the planner's misestimates under RLS
 /// (ADR-0010) by pushing it off the plan a lookup by key needs.
