@@ -189,14 +189,76 @@ pub struct ScopeLockWaits {
     pub longest: Duration,
 }
 
+/// How long one graph write held its Scope's lock (#194): from the moment
+/// the lock was granted until the transaction committed or rolled back.
+///
+/// The parts follow the write's order. `nodes` covers the Nodes, their
+/// Aliases, the `different_from` Edges of new Nodes, and the Contributions,
+/// statements and Citations the Store writes with each; `edges` covers the
+/// contradiction labels, restatements and new Edges with theirs. The Store
+/// writes Contributions, statements and Citations inside each Node or Edge
+/// call, so they are not split further.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScopeLockHold {
+    /// The repeated Resolution lookup for the mentions that resolved to new
+    /// Nodes.
+    pub lookup: Duration,
+    pub nodes: Duration,
+    pub edges: Duration,
+    /// The stage record, and the pending record of the next stage.
+    pub stage: Duration,
+    /// The commit, or the rollback of a write that did not commit.
+    pub end: Duration,
+    /// The whole hold.
+    pub total: Duration,
+    /// The Nodes the write created, 0 if it did not commit.
+    pub nodes_created: usize,
+    pub outcome: HoldOutcome,
+}
+
+impl ScopeLockHold {
+    /// The part of the hold after the lookup.
+    pub fn write(&self) -> Duration {
+        self.nodes + self.edges + self.stage + self.end
+    }
+}
+
+/// How a graph write that held its Scope's lock ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldOutcome {
+    Committed,
+    /// The lookup found new candidates, and the write rolled back to send
+    /// mentions to the judgement again.
+    Rejudge,
+    /// The lookup changed a resolution on the last pass, and the write
+    /// rolled back.
+    StalePlan,
+    /// A Store call failed under the lock.
+    Failed,
+}
+
+/// How many holds a Pipeline keeps: the most recent, so that a Pipeline
+/// that runs for long keeps a bounded list, about 300 KB at most. A load of
+/// a few hundred Episodes keeps all of its holds.
+pub(crate) const HOLDS_KEPT: usize = 4096;
+
 #[derive(Default)]
 pub(crate) struct LockStats {
     waits: std::sync::atomic::AtomicU64,
     total_micros: std::sync::atomic::AtomicU64,
     longest_micros: std::sync::atomic::AtomicU64,
+    holds: std::sync::Mutex<std::collections::VecDeque<ScopeLockHold>>,
 }
 
 impl LockStats {
+    pub(crate) fn record_hold(&self, hold: ScopeLockHold) {
+        let mut holds = self.holds.lock().unwrap_or_else(|e| e.into_inner());
+        if holds.len() == HOLDS_KEPT {
+            holds.pop_front();
+        }
+        holds.push_back(hold);
+    }
+
     pub(crate) fn record(&self, wait: Duration) {
         use std::sync::atomic::Ordering::Relaxed;
         let micros = u64::try_from(wait.as_micros()).unwrap_or(u64::MAX);
@@ -452,6 +514,18 @@ impl Pipeline {
             total: Duration::from_micros(self.lock_stats.total_micros.load(Relaxed)),
             longest: Duration::from_micros(self.lock_stats.longest_micros.load(Relaxed)),
         }
+    }
+
+    /// How long recent graph writes held a Scope's lock, oldest first: the
+    /// last 4,096 writes that took the lock. A wait that timed out held
+    /// nothing and is not listed.
+    pub fn scope_lock_holds(&self) -> Vec<ScopeLockHold> {
+        let holds = self
+            .lock_stats
+            .holds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        holds.iter().copied().collect()
     }
 
     pub fn with_timing(mut self, timing: Timing) -> Pipeline {
