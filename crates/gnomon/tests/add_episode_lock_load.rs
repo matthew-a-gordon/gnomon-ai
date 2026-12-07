@@ -11,7 +11,14 @@
 //! searched text has a stored full vector, and adds the shapes of #131's
 //! table: Erasures of Episodes that share a name, beside writes that state
 //! the same name, and two Sentence replacements on different Edges at once,
-//! each taking the vector the other drops.
+//! each taking the vector the other drops. Two Erasures run at once in the
+//! last load cases, as in #131's first row.
+//!
+//! The shared-name case reaches a stored vector from both sides only in a
+//! race: a write whose mention resolves to an existing company writes no
+//! name, so it takes the name's vector only when an Erasure has just dropped
+//! the company and the mention resolves to a new one. A count of 0 there
+//! says the shape is rare in this load, not that it cannot happen.
 //!
 //! For each case it prints:
 //!
@@ -154,7 +161,7 @@ fn env(name: &str, default: u64) -> u64 {
 }
 
 /// Which companies the seeded Episodes name, and so what an Erasure drops.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Seeds {
     /// Each company is cited by one Episode that stays and four that an
     /// Erasure removes, so erasing them leaves the Node and its name.
@@ -166,9 +173,22 @@ enum Seeds {
     Shared,
 }
 
+impl Seeds {
+    /// The name of seeded company `i`.
+    fn company(self, i: usize) -> String {
+        match self {
+            Seeds::Kept => format!("corp-seed{i}"),
+            Seeds::Shared => format!("corp-share{i}"),
+        }
+    }
+}
+
 struct Case {
+    name: &'static str,
     workers: usize,
-    erase: bool,
+    /// How many Erasure tasks run beside the load at once, 0 for none. Two
+    /// at once is the shape of #131's first row.
+    erasers: usize,
     vectors: bool,
     seeds: Seeds,
 }
@@ -182,10 +202,17 @@ struct Outcome {
     not_complete: usize,
     erasures: usize,
     erasure_conflicts: usize,
+    /// The Sentence replacements that committed.
+    replacements: usize,
     call_conflicts: usize,
     deadlocks: i64,
     raised: Option<usize>,
-    vectors: i64,
+    /// The model calls the load made, which grow when a mention gains
+    /// candidates and Resolution asks for a judgement.
+    model_calls: usize,
+    /// The full vectors stored before the load and after it.
+    vectors_before: i64,
+    vectors_after: i64,
 }
 
 async fn stat(w: &World, column: &str) -> i64 {
@@ -261,10 +288,7 @@ fn conflicts_logged(since: SystemTime, until: SystemTime) -> Option<usize> {
 /// is already there, the rest a new one that two Episodes name together.
 fn company(i: usize, seeds: Seeds) -> String {
     if i.is_multiple_of(2) {
-        match seeds {
-            Seeds::Kept => format!("corp-seed{}", (i / 2) % SEEDED),
-            Seeds::Shared => format!("corp-share{}", (i / 2) % SEEDED),
-        }
+        seeds.company((i / 2) % SEEDED)
     } else {
         format!("corp-new{}", i / 4)
     }
@@ -275,10 +299,7 @@ fn company(i: usize, seeds: Seeds) -> String {
 async fn seed(w: &World, seeds: Seeds) -> Vec<EpisodeId> {
     let mut erasable: Vec<EpisodeId> = Vec::new();
     for i in 0..SEEDED {
-        let name = match seeds {
-            Seeds::Kept => format!("corp-seed{i}"),
-            Seeds::Shared => format!("corp-share{i}"),
-        };
+        let name = seeds.company(i);
         let first = w.episode(at(2024, 1, 1), None).await;
         let node = w
             .node(
@@ -344,7 +365,7 @@ async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
         latency: model,
         calls: AtomicUsize::new(0),
     });
-    let models = Models::new(script.clone(), script).with_budget(AttemptBudget {
+    let models = Models::new(script.clone(), script.clone()).with_budget(AttemptBudget {
         retries: 0,
         first_wait: Duration::ZERO,
         longest_wait: Duration::ZERO,
@@ -363,6 +384,7 @@ async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
         pipeline = pipeline.with_embedder(Arc::new(Embed));
     }
     let pipeline = Arc::new(pipeline);
+    let vectors_before = vectors_stored(&w).await;
     let deadlocks_before = stat(&w, "deadlocks").await;
     let next = Arc::new(AtomicUsize::new(0));
     let since = SystemTime::now();
@@ -409,12 +431,21 @@ async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
             }
         });
     }
-    let eraser = case.erase.then(|| {
+    // Each eraser takes every `erasers`th Episode of the list, so two run
+    // on different companies at once.
+    let mut erasers = tokio::task::JoinSet::new();
+    for k in 0..case.erasers {
         let (w, next) = (w.clone(), next.clone());
-        tokio::spawn(async move {
+        let mine: Vec<EpisodeId> = erasable
+            .iter()
+            .skip(k)
+            .step_by(case.erasers)
+            .copied()
+            .collect();
+        erasers.spawn(async move {
             let caller = w.caller();
             let (mut done, mut conflicts) = (0, 0);
-            for e in erasable {
+            for e in mine {
                 if next.load(Ordering::SeqCst) >= episodes {
                     break;
                 }
@@ -426,8 +457,8 @@ async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             (done, conflicts)
-        })
-    });
+        });
+    }
     let (mut not_complete, mut call_conflicts) = (0, 0);
     while let Some(n) = load.join_next().await {
         let (n, c) = n.unwrap();
@@ -435,10 +466,12 @@ async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
         call_conflicts += c;
     }
     let wall = started.elapsed();
-    let (erasures, erasure_conflicts) = match eraser {
-        Some(h) => h.await.unwrap(),
-        None => (0, 0),
-    };
+    let (mut erasures, mut erasure_conflicts) = (0, 0);
+    while let Some(n) = erasers.join_next().await {
+        let (d, c) = n.unwrap();
+        erasures += d;
+        erasure_conflicts += c;
+    }
     // The server reports a deadlock to its statistics a moment later.
     tokio::time::sleep(Duration::from_secs(2)).await;
     let waits = pipeline.scope_lock_waits();
@@ -453,7 +486,10 @@ async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
         call_conflicts,
         deadlocks: stat(&w, "deadlocks").await - deadlocks_before,
         raised: conflicts_logged(since, SystemTime::now()),
-        vectors: vectors_stored(&w).await,
+        model_calls: script.calls.load(Ordering::SeqCst),
+        vectors_before,
+        vectors_after: vectors_stored(&w).await,
+        replacements: 0,
     }
 }
 
@@ -493,6 +529,8 @@ async fn sentence_swaps(rounds: usize) -> Outcome {
     ];
     w.store_sentence(versions[0], texts[0]).await;
     w.store_sentence(versions[1], texts[1]).await;
+    embed_gaps(&w).await;
+    let vectors_before = vectors_stored(&w).await;
     let deadlocks_before = stat(&w, "deadlocks").await;
     let since = SystemTime::now();
     let started = Instant::now();
@@ -529,30 +567,33 @@ async fn sentence_swaps(rounds: usize) -> Outcome {
         }
     }
     let wall = started.elapsed();
+    // The server reports a deadlock to its statistics a moment later.
     tokio::time::sleep(Duration::from_secs(2)).await;
     Outcome {
         wall,
-        erasures: done,
+        replacements: done,
         call_conflicts: conflicts,
         deadlocks: stat(&w, "deadlocks").await - deadlocks_before,
         raised: conflicts_logged(since, SystemTime::now()),
-        vectors: vectors_stored(&w).await,
+        vectors_before,
+        vectors_after: vectors_stored(&w).await,
         ..Outcome::default()
     }
 }
 
 fn header() {
     println!(
-        "{:<34} {:>7} {:>8} {:>6} {:>9} {:>8} {:>8} {:>8} {:>9} {:>8} {:>7} {:>9} {:>6}",
+        "{:<36} {:>7} {:>8} {:>6} {:>6} {:>9} {:>8} {:>8} {:>8} {:>9} {:>8} {:>7} {:>9} {:>6}",
         "case",
         "vectors",
         "wall ms",
+        "calls",
         "waits",
         "wait ms",
         "mean ms",
         "max ms",
         "incompl.",
-        "erasures",
+        "done",
         "deadlock",
         "raised",
         "returned",
@@ -572,16 +613,17 @@ fn row(name: &str, o: &Outcome) {
         None => ("-".into(), "-".into()),
     };
     println!(
-        "{:<34} {:>7} {:>8} {:>6} {:>9.1} {:>8.2} {:>8.1} {:>8} {:>9} {:>8} {:>7} {:>9} {:>6}",
+        "{:<36} {:>7} {:>8} {:>6} {:>6} {:>9.1} {:>8.2} {:>8.1} {:>8} {:>9} {:>8} {:>7} {:>9} {:>6}",
         name,
-        o.vectors,
+        format!("{}>{}", o.vectors_before, o.vectors_after),
         o.wall.as_millis(),
+        o.model_calls,
         o.waits,
         o.total_wait.as_secs_f64() * 1000.0,
         mean,
         o.longest_wait.as_secs_f64() * 1000.0,
         o.not_complete,
-        format!("{}+{}", o.erasures, o.erasure_conflicts),
+        format!("{}+{}", o.erasures + o.replacements, o.erasure_conflicts),
         o.deadlocks,
         raised,
         format!("{}/{}", o.erasure_conflicts, o.call_conflicts),
@@ -597,55 +639,53 @@ async fn bulk_load_into_one_scope() {
     let model = Duration::from_millis(env("LOAD_MODEL_MS", 100));
     let swaps = env("LOAD_SWAPS", 30) as usize;
     println!(
-        "{episodes} Episodes into one Scope, {} ms per model call (3 calls an Episode), \
-         image {}, container {}",
+        "{episodes} Episodes into one Scope, {} ms per model call, image key {}, container {}",
         model.as_millis(),
         std::env::var("GNOMON_TEST_IMAGE").unwrap_or_else(|_| "pgvector".into()),
         container().unwrap_or_else(|| "none".into()),
     );
-    if let Ok(load) = std::fs::read_to_string("/proc/loadavg") {
-        println!("load average at start: {}", load.trim());
-    }
+    let load_average = || std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    println!("load average at start: {}", load_average().trim());
     header();
-    for (name, workers, erase, vectors, seeds) in [
-        ("1 worker", 1, false, false, Seeds::Kept),
-        ("workers", workers, false, false, Seeds::Kept),
-        ("1 worker + Erasures", 1, true, false, Seeds::Kept),
-        ("workers + Erasures", workers, true, false, Seeds::Kept),
-        ("vectors, 1 worker", 1, false, true, Seeds::Kept),
-        ("vectors, workers", workers, false, true, Seeds::Kept),
-        ("vectors, 1 worker + Erasures", 1, true, true, Seeds::Kept),
-        (
-            "vectors, workers + Erasures",
+    let case = |name, workers, erasers, vectors, seeds| Case {
+        name,
+        workers,
+        erasers,
+        vectors,
+        seeds,
+    };
+    for case in [
+        case("1 worker", 1, 0, false, Seeds::Kept),
+        case("workers", workers, 0, false, Seeds::Kept),
+        case("1 worker + Erasures", 1, 1, false, Seeds::Kept),
+        case("workers + Erasures", workers, 1, false, Seeds::Kept),
+        case("vectors, 1 worker", 1, 0, true, Seeds::Kept),
+        case("vectors, workers", workers, 0, true, Seeds::Kept),
+        case("vectors, 1 worker + Erasures", 1, 1, true, Seeds::Kept),
+        case("vectors, workers + Erasures", workers, 1, true, Seeds::Kept),
+        case(
+            "vectors, workers + 2 Erasures",
             workers,
-            true,
+            2,
             true,
             Seeds::Kept,
         ),
-        (
-            "vectors, shared names + Erasures",
+        case(
+            "vectors, shared names + 2 Erasures",
             workers,
-            true,
+            2,
             true,
             Seeds::Shared,
         ),
     ] {
-        let case = Case {
-            workers,
-            erase,
-            vectors,
-            seeds,
-        };
         let o = run(&case, episodes, model).await;
-        row(&format!("{name} ({workers})"), &o);
+        row(&format!("{} ({})", case.name, case.workers), &o);
     }
     let o = sentence_swaps(swaps).await;
     row(&format!("Sentence swaps ({swaps} rounds)"), &o);
     println!(
-        "Sentence swaps: `erasures` counts the replacements that committed, and \
-         `returned` the ones that returned Error::Conflict."
+        "vectors: stored before > after the case. done: Erasures, or for the Sentence swaps \
+         the replacements, that committed, + those that returned Error::Conflict."
     );
-    if let Ok(load) = std::fs::read_to_string("/proc/loadavg") {
-        println!("load average at end: {}", load.trim());
-    }
+    println!("load average at end: {}", load_average().trim());
 }
