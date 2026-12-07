@@ -18,7 +18,10 @@
   Episode keeping those precisions. Where one Contribution ends and another begins, refining the end
   or the start moves the Version's bound and its neighbour's together (#164). A bound a retracted
   Episode stated, or a Correction of a retracted Episode that begins at the bound, is left out of
-  what `state_bound` states, as the merge leaves it out (#165).
+  what `state_bound` states, as the merge leaves it out (#165). The bound statement insert check
+  leaves out a retracted Episode's bound statements too (#181): a live Episode can state, of a Node
+  or of an Edge, the bound a retracted Episode stated, as a Refinement, and a start a retracted
+  Episode stated does not make a new end empty.
 - `crates/gnomon/tests/ranked_merge.rs` is seam 1 for ranked merge and Authority (ADR-0007): a
   higher-Authority Contribution beating a later lower one where Valid times overlap and each period
   keeping its own winner where they do not, equal Authority falling back to Reference time then
