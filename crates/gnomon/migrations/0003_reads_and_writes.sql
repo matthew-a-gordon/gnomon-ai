@@ -2015,32 +2015,58 @@ create trigger episode_retraction_check_insert before insert on gnomon.episode_r
 -- and a statement that retracts an Episode belongs to an Episode retracted in
 -- the same transaction. A row inserted directly, without Retract Episode's
 -- Retractions, fails here.
+--
+-- The check fires for the Retraction's row, and for every Contribution,
+-- Citation and statement a transaction inserts, by the Episode the row
+-- names (ADR-0028). Run at commit and at READ COMMITTED (ADR-0026), its
+-- query reads the `episode_retraction` row of a Retraction that committed
+-- while the write ran, so a write that cites an Episode retracted since,
+-- such as the Pipeline's graph stage, cannot leave a current Version that
+-- only that Episode cites. It takes no lock. Erasure's replay is let past,
+-- as it is past the other checks of a write (ADR-0009).
 create function gnomon.episode_retraction_check_complete() returns trigger
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
   as $$
   begin
-    if tg_table_name = 'episode_retraction' then
-      if exists (
-        select from gnomon.version x
-        where x.tenant_id = new.tenant_id and x.recorded_to = 'infinity'
-          and exists (select from gnomon.citation c
-                      where c.tenant_id = x.tenant_id and c.version_id = x.id
-                        and c.episode_id = new.episode_id)
-          and not exists (select from gnomon.citation c
-                          where c.tenant_id = x.tenant_id and c.version_id = x.id
-                            and c.episode_id <> new.episode_id)
-      ) then
+    -- `new` of another table has no `retracts_episode`, and PL/pgSQL
+    -- resolves every field an expression names, so the test is nested.
+    if tg_table_name = 'statement' then
+      if new.retracts_episode then
+        if not exists (
+          select from gnomon.episode_retraction r
+          where r.tenant_id = new.tenant_id and r.episode_id = new.episode_id
+            and r.recorded_at = new.recorded_at
+        ) then
+          raise exception using errcode = 'GNW01',
+            message = 'only Retract Episode makes a Retraction that retracts its Episode';
+        end if;
+        return null;
+      end if;
+    end if;
+    if tg_table_name <> 'episode_retraction' and not exists (
+      select from gnomon.episode_retraction r
+      where r.tenant_id = new.tenant_id and r.episode_id = new.episode_id
+    ) then
+      return null;
+    end if;
+    if exists (
+      select from gnomon.version x
+      where x.tenant_id = new.tenant_id and x.recorded_to = 'infinity'
+        and exists (select from gnomon.citation c
+                    where c.tenant_id = x.tenant_id and c.version_id = x.id
+                      and c.episode_id = new.episode_id)
+        and not exists (select from gnomon.citation c
+                        where c.tenant_id = x.tenant_id and c.version_id = x.id
+                          and c.episode_id <> new.episode_id)
+    ) then
+      if tg_table_name = 'episode_retraction' then
         raise exception using errcode = 'GNW01',
           message = format('Episode %s still has a current Version that only it cites; '
             'retract it with gnomon.retract_episode', new.episode_id);
       end if;
-    elsif new.retracts_episode and not exists (
-      select from gnomon.episode_retraction r
-      where r.tenant_id = new.tenant_id and r.episode_id = new.episode_id
-        and r.recorded_at = new.recorded_at
-    ) then
       raise exception using errcode = 'GNW01',
-        message = 'only Retract Episode makes a Retraction that retracts its Episode';
+        message = format('Episode %s is retracted, and the write would leave a current Version '
+          'that only it cites', new.episode_id);
     end if;
     return null;
   end
@@ -2055,6 +2081,24 @@ create constraint trigger statement_retracts_episode
   after insert on gnomon.statement
   deferrable initially deferred
   for each row when (new.retracts_episode)
+  execute function gnomon.episode_retraction_check_complete();
+
+create constraint trigger statement_of_retracted_episode
+  after insert on gnomon.statement
+  deferrable initially deferred
+  for each row when (not new.retracts_episode and not gnomon.running_as_eraser())
+  execute function gnomon.episode_retraction_check_complete();
+
+create constraint trigger contribution_of_retracted_episode
+  after insert on gnomon.contribution
+  deferrable initially deferred
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.episode_retraction_check_complete();
+
+create constraint trigger citation_of_retracted_episode
+  after insert on gnomon.citation
+  deferrable initially deferred
+  for each row when (not gnomon.running_as_eraser())
   execute function gnomon.episode_retraction_check_complete();
 
 -- An End of validity or a Retraction, with the flag that marks a Retraction

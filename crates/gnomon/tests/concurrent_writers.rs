@@ -28,7 +28,8 @@ use gnomon::pipeline::{
     Pipeline, StageReport, Timing,
 };
 use gnomon::{
-    AsOf, EdgeId, EpisodeId, EpisodeRetraction, MergeRule, NodeId, Scope, StatementKind, VersionId,
+    AsOf, EdgeId, EpisodeId, EpisodeRetraction, MergeRule, NodeId, Scope, StageError, StageStatus,
+    StatementKind, VersionId,
 };
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -338,10 +339,11 @@ async fn database_now(w: &World) -> Timestamp {
 /// retracted Episode has no current Version that only it cites
 /// (`gnomon.episode_retraction_check_complete`). Here the Retraction commits
 /// while the Episode's graph stage is blocked in its last model call, before
-/// it has written anything, and the stage then commits. It fails: the stage
-/// commits Versions that only the retracted Episode cites (#196).
+/// it has written anything. The stage's write cites the Episode, so the check
+/// at its commit reads the Retraction and refuses it (#196, ADR-0028). The
+/// stage fails for good, with no retry, and leaves no Version that only the
+/// retracted Episode cites.
 #[tokio::test]
-#[ignore = "#196"]
 async fn a_retraction_that_lands_while_the_episodes_graph_stage_runs_leaves_no_version_only_it_cites()
  {
     let w = World::new().await;
@@ -374,34 +376,46 @@ async fn a_retraction_that_lands_while_the_episodes_graph_stage_runs_leaves_no_v
     );
     let added = added.unwrap();
     assert_eq!(added.episode, episode);
-    let write = written(&added);
-    let touched: Vec<(String, Option<VersionId>)> = {
-        let mut out = Vec::new();
-        for (node, _) in &write.nodes {
-            out.push((
-                format!("Node {}", node.0),
-                current_node(&w, *node).await.map(|v| v.id),
-            ));
-        }
-        for (edge, _) in &write.edges {
-            out.push((
-                format!("Edge {}", edge.0),
-                current_edge(&w, *edge).await.map(|v| v.id),
-            ));
-        }
-        out
-    };
-    let mut only_it_cites = Vec::new();
-    for (what, version) in touched {
-        if let Some(version) = version
-            && citing(&w, version).await == HashSet::from([episode])
-        {
-            only_it_cites.push(what);
-        }
-    }
-    assert!(
-        only_it_cites.is_empty(),
-        "the retracted Episode is the only Citation of the current Version of {only_it_cites:?}"
+    assert_eq!(
+        added.stages[0].report,
+        StageReport::Failed(StageError {
+            code: "store.invalid_write".into(),
+            status: None,
+        }),
+        "the graph stage's write is refused, and the stage is not run again"
+    );
+    assert!(!added.is_complete());
+    assert_eq!(
+        w.caller()
+            .stage_records(w.tenant, episode)
+            .await
+            .unwrap()
+            .iter()
+            .find(|r| r.stage == added.stages[0].stage)
+            .map(|r| r.status),
+        Some(StageStatus::Failed)
+    );
+
+    // The promise itself, over every current Version of the Tenant: none has
+    // the retracted Episode as its only Citation.
+    let only_it_cites: i64 =
+        w.db.admin()
+            .await
+            .query_one(
+                "select count(*) from gnomon.version x
+             where x.recorded_to = 'infinity'
+               and exists (select from gnomon.citation c
+                           where c.version_id = x.id and c.episode_id = $1)
+               and not exists (select from gnomon.citation c
+                               where c.version_id = x.id and c.episode_id <> $1)",
+                &[&episode.0],
+            )
+            .await
+            .unwrap()
+            .get(0);
+    assert_eq!(
+        only_it_cites, 0,
+        "the retracted Episode is the only Citation of a current Version"
     );
 }
 

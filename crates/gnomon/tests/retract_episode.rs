@@ -740,3 +740,75 @@ async fn with_ranked_merge_on_retracting_a_lower_authority_episode_leaves_the_ve
     assert_eq!(w.plan(node, at(2024, 2, 1)).await, None);
     assert_eq!(w.plan(node, at(2024, 10, 1)).await, None);
 }
+
+// A write that cites an Episode after its Retraction (#196, ADR-0028).
+
+#[tokio::test]
+async fn a_write_that_cites_an_already_retracted_episode_alone_is_refused_at_commit() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    assert!(
+        w.retract_episode(e).await.retracted.is_empty(),
+        "the Episode cites nothing yet"
+    );
+
+    let refused = w
+        .caller()
+        .create_node(
+            &NewNode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "account".into(),
+            },
+            &Patch::new(
+                e,
+                ValidTime::since(at(2024, 1, 1)),
+                values(json!({ "plan": "gold" })),
+            ),
+        )
+        .await;
+
+    match refused {
+        Err(Error::InvalidWrite(m)) => assert!(m.contains("retracted"), "{m}"),
+        other => panic!("the write committed: {other:?}"),
+    }
+    assert_eq!(
+        w.rows_of(e).await,
+        (0, 0, 0, 1),
+        "the refused write left no Contribution or Citation of the Episode"
+    );
+}
+
+#[tokio::test]
+async fn a_write_that_cites_an_already_retracted_episode_beside_a_standing_one_commits() {
+    let w = World::new().await;
+    let standing = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .account(standing, ValidTime::since(at(2024, 1, 1)), "gold")
+        .await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    w.retract_episode(e).await;
+
+    // The same value again: no new Version, and the Version the standing
+    // Episode cites gains the retracted Episode's Citation.
+    w.write(
+        node,
+        e,
+        ValidTime::since(at(2024, 1, 1)),
+        json!({ "plan": "gold" }),
+    )
+    .await;
+
+    let current = w.read(node, at(2024, 3, 1)).await.unwrap();
+    let mut cited: Vec<EpisodeId> = w
+        .citing(current.id)
+        .await
+        .into_iter()
+        .map(|c| c.0)
+        .collect();
+    cited.sort_by_key(|e| e.0);
+    cited.dedup();
+    let mut expected = vec![standing, e];
+    expected.sort_by_key(|e| e.0);
+    assert_eq!(cited, expected);
+}
