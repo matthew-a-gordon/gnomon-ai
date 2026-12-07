@@ -1144,7 +1144,7 @@ create function gnomon.state_bound_of(
     v_earlier_at timestamptz;
     v_earlier_precision gnomon.time_precision;
     v_contributions bigint[];
-    v_stated_side text;
+    v_stated_sides text[];
     step record;
   begin
     if p_episode_id is null then
@@ -1198,25 +1198,20 @@ create function gnomon.state_bound_of(
     end if;
 
     -- The Contributions that gave the Version this bound, and which of their
-    -- bounds it is. For an end, these are the Contributions that end there.
-    -- Where none ends there, the Version ends because Contributions begin
-    -- there, such as an End of validity's, and the merge took the bound's
-    -- precision from them (#94). The statement then states their start, so
-    -- the Version's end and its neighbour's start move together. A start
-    -- works the same way round.
-    v_stated_side := case
-      when exists (
-        select from gnomon.contribution c
-        cross join lateral gnomon.contribution_bound(c.tenant_id, c.id, p_side) b
-        where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
-          and b.bound_at = v_earlier_at
-      ) then p_side
-      when p_side = 'from' then 'to'
-      else 'from'
-    end;
-    select coalesce(array_agg(c.id order by c.id), '{}') into v_contributions
+    -- bounds it is. A Version ends where Contributions end and where
+    -- Contributions begin, such as an End of validity's or a later value's,
+    -- and the merge takes the bound's precision from either (#94). The
+    -- statement states every one of them: the end of those that end there
+    -- and the start of those that begin there. So the Version's end and its
+    -- neighbour's start move together, and a Contribution that begins there
+    -- cannot keep winning where the Version's end has moved past it (#164).
+    -- A start works the same way round.
+    select coalesce(array_agg(c.id order by c.id), '{}'),
+           coalesce(array_agg(s.side order by c.id), '{}')
+      into v_contributions, v_stated_sides
       from gnomon.contribution c
-      cross join lateral gnomon.contribution_bound(c.tenant_id, c.id, v_stated_side) b
+      cross join (values (p_side), (case p_side when 'from' then 'to' else 'from' end)) s(side)
+      cross join lateral gnomon.contribution_bound(c.tenant_id, c.id, s.side) b
       where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
         and b.bound_at = v_earlier_at
         and not (b.bound_at = v_at and b.bound_precision = v_precision);
@@ -1231,8 +1226,8 @@ create function gnomon.state_bound_of(
     )
     select p_tenant_id, v_scope,
            case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
-           p_episode_id, c, v_stated_side, v_at, v_precision, v_reference_time, v_recorded_at
-    from unnest(v_contributions) c;
+           p_episode_id, x.c, x.side, v_at, v_precision, v_reference_time, v_recorded_at
+    from unnest(v_contributions, v_stated_sides) x(c, side);
 
     -- The recompute covers the stated Contributions whole. The merge leaves
     -- out a Contribution that only touches its window, so a window that
