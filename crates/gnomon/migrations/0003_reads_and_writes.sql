@@ -2099,6 +2099,68 @@ create constraint trigger statement_retracts_episode
   for each row when (new.retracts_episode)
   execute function gnomon.episode_retraction_check_complete();
 
+-- At commit, a write that cites an Episode retracted by another transaction
+-- leaves no current Version that only that Episode cites (ADR-0028). It
+-- fires for every Contribution, Citation and statement a transaction
+-- inserts, by the Episode the row names. Run at commit and at READ
+-- COMMITTED (ADR-0026), its query reads the `episode_retraction` row of a
+-- Retract Episode that committed while the write ran, such as one that ran
+-- during the Pipeline's graph stage. It takes no lock. An Episode retracted
+-- in this same transaction is left to `episode_retraction_check_complete`,
+-- which checks it once. Erasure's replay is let past, as it is past the
+-- other checks of a write (ADR-0009). Its question, whether a current
+-- Version has the Episode as its only Citation, is the one that function
+-- asks: keep the two in step. Each is inline because it runs at commit as
+-- whoever commits, and callers execute only the Store's functions.
+create function gnomon.write_of_retracted_episode_check() returns trigger
+  language plpgsql security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    -- The look-up by primary key first, so a write that cites no retracted
+    -- Episode asks nothing more.
+    if not exists (
+      select from gnomon.episode_retraction r
+      where r.tenant_id = new.tenant_id and r.episode_id = new.episode_id
+        and r.xmin <> pg_catalog.xid(pg_catalog.pg_current_xact_id())
+    ) then
+      return null;
+    end if;
+    if exists (
+      select from gnomon.version x
+      where x.tenant_id = new.tenant_id and x.recorded_to = 'infinity'
+        and exists (select from gnomon.citation c
+                    where c.tenant_id = x.tenant_id and c.version_id = x.id
+                      and c.episode_id = new.episode_id)
+        and not exists (select from gnomon.citation c
+                        where c.tenant_id = x.tenant_id and c.version_id = x.id
+                          and c.episode_id <> new.episode_id)
+    ) then
+      raise exception using errcode = 'GNW01',
+        message = format('Episode %s is retracted, and the write would leave a current Version '
+          'that only it cites', new.episode_id);
+    end if;
+    return null;
+  end
+  $$;
+
+create constraint trigger statement_of_retracted_episode
+  after insert on gnomon.statement
+  deferrable initially deferred
+  for each row when (not new.retracts_episode and not gnomon.running_as_eraser())
+  execute function gnomon.write_of_retracted_episode_check();
+
+create constraint trigger contribution_of_retracted_episode
+  after insert on gnomon.contribution
+  deferrable initially deferred
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_retracted_episode_check();
+
+create constraint trigger citation_of_retracted_episode
+  after insert on gnomon.citation
+  deferrable initially deferred
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_retracted_episode_check();
+
 -- An End of validity or a Retraction, with the flag that marks a Retraction
 -- made by Retract Episode. `write_ending` is this function with no flag.
 create function gnomon.write_ending_as(

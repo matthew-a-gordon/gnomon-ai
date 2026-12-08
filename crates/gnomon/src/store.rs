@@ -806,6 +806,12 @@ impl Caller<'_> {
     /// Contributions, such as where two Contributions meet, so such a
     /// statement can take effect on the others. Retracting an Episode twice
     /// retracts nothing the second time.
+    ///
+    /// A later write that cites the retracted Episode, this caller's or any
+    /// other's, fails at commit with [`Error::InvalidWrite`] when it would
+    /// leave a current Version whose only Citation is that Episode, so an
+    /// `add_episode` whose graph stage was running ends with that stage
+    /// failed (ADR-0028).
     pub async fn retract_episode(
         &self,
         tenant: impl Into<Option<TenantId>>,
