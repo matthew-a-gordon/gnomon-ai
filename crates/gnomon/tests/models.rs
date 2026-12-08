@@ -8,13 +8,17 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gnomon::StageUsage;
 use gnomon::config::{Config, process_env};
 use gnomon::model::{
     AttemptBudget, Author, Call, ChatRequest, Message, ModelClient, ModelError, ModelFuture,
-    ModelReply, ModelRequest, ModelRole, Models, RECORD_FLAG, RecordedClient,
+    ModelReply, ModelRequest, ModelRole, Models, RECORD_FLAG, RecordedClient, ReplyUsage,
+    UsageMeter,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::time::Instant;
 
 /// The recordings checked in beside this file.
@@ -149,6 +153,32 @@ async fn a_missing_recording_fails_the_test_and_says_how_to_record_it() {
     ] {
         assert!(message.contains(part), "{part:?} is not in: {message}");
     }
+}
+
+#[tokio::test]
+async fn a_recording_that_cannot_be_read_is_not_called_missing() {
+    let directory = tempfile::tempdir().unwrap();
+    let request = model_request("Ada");
+    let recorder = RecordedClient::record(directory.path(), Scripted::new([Ok("{}")]));
+    recorder.complete(&request).await.unwrap();
+    let file = std::fs::read_dir(directory.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let client = RecordedClient::replay(directory.path());
+
+    let failed = tokio::spawn(async move {
+        let _ = client.complete(&request).await;
+    })
+    .await
+    .unwrap_err();
+
+    let message = failed.into_panic().downcast::<String>().unwrap();
+    assert!(message.contains("cannot be read"), "{message}");
 }
 
 #[tokio::test]
@@ -1007,4 +1037,394 @@ async fn a_long_reply_with_many_violations_gets_a_short_repair() {
     assert!(violation.ends_with("; and 1980 more"), "{violation}");
     assert_names(&violation, "(/names/0 must be of type null)");
     assert!(model.sent()[1].messages[2].text.len() < 20_000);
+}
+
+/// The models of a configuration whose roles are both Anthropic's API at
+/// `base_url`, with a key, built as a deployment builds them.
+fn configured(base_url: &str) -> Models {
+    let role = json!({
+        "adapter": "anthropic",
+        "base_url": base_url,
+        "model": "claude-opus-5-5",
+        "api_key_env": "MODEL_KEY"
+    });
+    let config = Config::from_value(json!({"models": {"main": role, "small": role}}), []).unwrap();
+    Models::from_config(&config.models, |_| Some("sk-secret".to_owned())).unwrap()
+}
+
+/// reqwest keeps `x-api-key` on a redirect to another host, so a client that
+/// followed one would hand the key to whatever the redirect names.
+#[tokio::test]
+async fn a_configured_model_follows_no_redirect_with_its_key() {
+    let vendor = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let elsewhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect = format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nlocation: http://{}/\r\n\
+         content-length: 0\r\nconnection: close\r\n\r\n",
+        elsewhere.local_addr().unwrap()
+    );
+    let models = configured(&format!("http://{}", vendor.local_addr().unwrap()));
+    let answer = async {
+        let (mut stream, _) = vendor.accept().await.unwrap();
+        // The request is read first, so closing does not reset the
+        // connection before the client has the response.
+        let mut sent = [0; 4096];
+        assert_ne!(stream.read(&mut sent).await.unwrap(), 0);
+        stream.write_all(redirect.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+        while stream.read(&mut sent).await.is_ok_and(|read| read > 0) {}
+    };
+
+    let request = model_request("Ada");
+    let call = async { tokio::join!(models.complete(&request), answer).0 };
+    let reply = tokio::select! {
+        reply = call => reply,
+        _ = elsewhere.accept() => panic!("the redirect was followed"),
+    };
+
+    assert_eq!(reply, Err(status(307)));
+}
+
+/// The cause says what to fix, and the URL could hold a secret path.
+#[tokio::test]
+async fn a_configured_model_that_cannot_be_reached_says_why_without_its_url() {
+    // Bound and dropped, so that nothing listens there.
+    let address = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let models = configured(&format!("http://{address}/private-path"));
+
+    let reply = models.complete(&model_request("Ada")).await;
+
+    let Err(ModelError::Network { reason }) = &reply else {
+        panic!("not a network error: {reply:?}");
+    };
+    assert!(reason.contains("Connection refused"), "{reason}");
+    assert!(!reason.contains("private-path"), "{reason}");
+}
+
+/// Of violations that tell the model as little as each other, the first found
+/// are kept.
+#[tokio::test]
+async fn a_repair_keeps_the_first_of_the_violations_that_tell_as_much() {
+    let schema = json!({"type": "object", "properties": {
+        "n": {"type": "array", "items": {"type": "string"}}
+    }});
+
+    let repair = repair(schema, json!({"n": vec![1; 30]})).await;
+
+    let first: Vec<String> = (0..20)
+        .map(|i| format!("/n/{i} must be of type string"))
+        .collect();
+    assert_names(&repair, &format!("{}; and 10 more", first.join("; ")));
+}
+
+/// A rule that is new keeps its place among the violations, however late it
+/// is found: another property that is required, or the same rule of another
+/// schema.
+#[tokio::test]
+async fn a_new_rule_is_named_though_many_of_another_were_found_first() {
+    let schema = json!({"type": "object", "properties": {"n": {
+        "type": "array",
+        "items": {"type": "object", "required": ["a", "b"]}
+    }}});
+    let mut elements = vec![json!({"b": 1}); 25];
+    elements.push(json!({"a": 1}));
+
+    let required = repair(schema, json!({"n": elements})).await;
+
+    assert_names(&required, "/n/25 must have the property \"b\"");
+
+    let schema = json!({"type": "object", "properties": {
+        "a": {"type": "array", "items": {"type": "string"}},
+        "b": {"type": "string"}
+    }});
+
+    let types = repair(schema, json!({"a": vec![1; 25], "b": 1})).await;
+
+    assert_names(&types, "/b must be of type string");
+}
+
+/// An open object takes any name, so only the schema that has a place for all
+/// of a reply says that it was written for another and breaks a bound there.
+#[tokio::test]
+async fn a_reply_with_a_name_no_bounded_schema_has_is_taken_by_the_open_one() {
+    let schema = json!({"type": "object", "properties": {"place": {"anyOf": [
+        {"type": "object"},
+        {"type": "object", "properties": {"lat": {"type": "number", "maximum": 90}}}
+    ]}}});
+    let reply = r#"{"place":{"kind":"x","lat":91}}"#;
+    let model = Scripted::new([Ok(reply)]);
+    let models = Models::new(model.clone(), model);
+
+    let got: Value = models
+        .call(Call::EdgeExtraction, ChatRequest::new("", "", schema))
+        .await
+        .unwrap();
+
+    assert_eq!(got.to_string(), reply);
+}
+
+#[tokio::test]
+async fn a_boolean_reply_fits_a_boolean_schema() {
+    let schema = json!({"type": "object", "properties": {"ended": {"type": "boolean"}}});
+    let model = Scripted::new([Ok(r#"{"ended":false}"#)]);
+    let models = Models::new(model.clone(), model);
+
+    let got: Value = models
+        .call(Call::EdgeExtraction, ChatRequest::new("", "", schema))
+        .await
+        .unwrap();
+
+    assert_eq!(got, json!({"ended": false}));
+}
+
+#[tokio::test]
+async fn a_bound_beside_an_any_of_is_named_once() {
+    let schema = json!({"type": "object", "properties": {
+        "n": {"maximum": 5, "anyOf": [{"type": "number"}]}
+    }});
+
+    let repair = repair(schema, json!({"n": 6})).await;
+
+    assert_names(&repair, "schema: /n must be at most 5. Reply again");
+}
+
+/// The `type` beside the inner `anyOf` is broken, which hides its bound. The
+/// outer `anyOf` finds the bound, whatever was found before it.
+#[tokio::test]
+async fn a_bound_hidden_by_a_type_is_named_after_another_bound() {
+    let schema = json!({"type": "object", "properties": {
+        "a": {"maximum": 0},
+        "b": {"anyOf": [{}], "properties": {
+            "c": {"type": "array", "maximum": 1, "anyOf": [{"type": "number"}]}
+        }}
+    }});
+
+    let repair = repair(schema, json!({"a": 7, "b": {"c": 2}})).await;
+
+    assert_names(
+        &repair,
+        "/a must be at most 0; /b/c must be of type array; ",
+    );
+    assert_names(&repair, "(/b/c must be at most 1)");
+}
+
+/// An open object takes names it does not have, but a reply with them was not
+/// written for it, so a nearer schema is told first.
+#[tokio::test]
+async fn an_open_object_the_reply_was_not_written_for_is_told_last() {
+    let name = "n".repeat(400);
+    let schema = json!({"type": "object", "properties": {"v": {"anyOf": [
+        {"type": "object", "required": [name]},
+        {"type": "object", "properties": {"y": {"type": "string"}, "z": {}}}
+    ]}}});
+
+    let repair = repair(schema, json!({"v": {"y": 1, "z": 1}})).await;
+
+    assert_names(&repair, "(/v/y must be of type string)");
+}
+
+/// A vendor may never have been sent a bound, so of two schemas that a reply
+/// fits as well, the one whose bound it breaks is told first.
+#[tokio::test]
+async fn a_broken_bound_is_told_before_a_missing_property_of_another_schema() {
+    let name = "n".repeat(400);
+    let schema = json!({"type": "object", "properties": {"v": {"anyOf": [
+        {"required": [name]},
+        {"properties": {"x": {"maximum": 1}}}
+    ]}}});
+
+    let repair = repair(schema, json!({"v": {"x": 2}})).await;
+
+    assert_names(&repair, "(/v/x must be at most 1)");
+}
+
+/// A place is cut to leave room for the rules, and never so far that the
+/// `anyOf` is not named.
+#[tokio::test]
+async fn a_long_place_of_an_any_of_is_cut_to_leave_room_for_its_schemas() {
+    let name = "p".repeat(200);
+    let schema = json!({"type": "object", "properties": {&name: {"anyOf": [{"type": "null"}]}}});
+
+    let repair = repair(schema, json!({&name: 1})).await;
+
+    let cut = format!("...{}", "p".repeat(122));
+    assert_names(
+        &repair,
+        &format!("schema: {cut} fits none of its anyOf schemas: "),
+    );
+}
+
+/// The fifth `anyOf` has just the room that a part is given at the least, so
+/// it is still named as one.
+#[tokio::test]
+async fn an_any_of_with_just_the_least_room_is_still_named() {
+    let mut any = json!({"type": "null"});
+    for _ in 0..5 {
+        any = json!({"anyOf": [any]});
+    }
+    let name = "p".repeat(60);
+    let schema = json!({"type": "object", "properties": {&name: any}});
+
+    let repair = repair(schema, json!({&name: 1})).await;
+
+    let named = repair.matches("fits none of its anyOf schemas").count();
+    assert_eq!(named, 5, "{repair}");
+}
+
+/// Sends a reply that satisfies none of `alternatives` schemas of an `anyOf`,
+/// each of which requires `required` properties, at a property whose name has
+/// `place` characters, or at the top for 0. The property `j` of schema `i` has
+/// the name `ij` followed by `length` `n`s. Returns what each schema is told:
+/// for each property named, `j` and as many of its `n`s as are given, and
+/// `None` where the rest are left out.
+async fn told(
+    alternatives: usize,
+    required: usize,
+    length: usize,
+    place: usize,
+) -> Vec<Vec<Option<(usize, usize)>>> {
+    let name = |i, j| format!("{i}{j}{}", "n".repeat(length));
+    let any: Vec<Value> = (0..alternatives)
+        .map(|i| json!({"required": (0..required).map(|j| name(i, j)).collect::<Vec<_>>()}))
+        .collect();
+    let any = json!({"anyOf": any});
+    let (schema, reply, at) = if place == 0 {
+        (any, json!({}), "the reply".to_owned())
+    } else {
+        let property = "p".repeat(place);
+        (
+            json!({"type": "object", "properties": {&property: any}}),
+            json!({&property: {}}),
+            format!("/{property}"),
+        )
+    };
+
+    let repair = repair(schema, reply).await;
+
+    let start = format!("{at} fits none of its anyOf schemas: (");
+    let (_, rest) = repair.split_once(&start).expect("the anyOf is named");
+    let (rest, _) = rest.rsplit_once("). Reply again").unwrap();
+    rest.split(") or (")
+        .enumerate()
+        .map(|(i, schema)| {
+            schema
+                .split("; ")
+                .map(|violation| {
+                    if violation == "..." {
+                        return None;
+                    }
+                    let start = format!("{at} must have the property \"{i}");
+                    let named = violation.strip_prefix(&start).expect(violation);
+                    let j = named[..1].parse().unwrap();
+                    Some((j, named.matches('n').count()))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The schemas of an `anyOf` share the room of one violation, and so do the
+/// violations of each. A part that needs less than its share leaves the rest
+/// to those after it, and one with less than the least share left is left out,
+/// with "...".
+#[tokio::test]
+async fn the_room_of_a_violation_is_shared_among_its_parts() {
+    // Names of `length` characters, given whole.
+    let all = |count: usize, length| (0..count).map(|j| Some((j, length))).collect::<Vec<_>>();
+    let first = |length| vec![Some((0, length))];
+    let first_and_more = |length| vec![Some((0, length)), None];
+
+    // One schema has all the room, and its two violations just fit in it.
+    assert_eq!(told(1, 2, 167, 20).await, [all(2, 167)]);
+    // The first is cut to its half, and the second has what it leaves.
+    assert_eq!(
+        told(1, 2, 170, 20).await,
+        [vec![Some((0, 167)), Some((1, 170))]]
+    );
+    assert_eq!(
+        told(1, 2, 171, 20).await,
+        [vec![Some((0, 167)), Some((1, 168))]]
+    );
+
+    assert_eq!(told(3, 2, 1, 0).await, vec![all(2, 1); 3]);
+    assert_eq!(told(3, 3, 1, 0).await, vec![all(3, 1); 3]);
+    assert_eq!(
+        told(3, 3, 2, 0).await,
+        [vec![Some((0, 2)), Some((1, 2)), None], all(3, 2), all(3, 2)]
+    );
+
+    let mut seven = vec![first(1), first(1)];
+    seven.extend(vec![first_and_more(1); 4]);
+    seven.push(all(2, 1));
+    assert_eq!(told(7, 2, 1, 0).await, seven);
+
+    let mut seven = vec![first(2); 4];
+    seven.extend(vec![first_and_more(2); 3]);
+    assert_eq!(told(7, 2, 2, 20).await, seven);
+}
+
+/// The usage of one call for each of `reported`, whose replies report it.
+async fn metered(reported: impl IntoIterator<Item = ReplyUsage>) -> Vec<StageUsage> {
+    let meter = UsageMeter::default();
+    for usage in reported {
+        let mut reply = ModelReply::new("{}");
+        reply.usage = Some(usage);
+        let model = Arc::new(Scripted {
+            answers: Mutex::new(VecDeque::from([Ok(reply)])),
+            sent: Mutex::default(),
+        });
+        let _: Value = Models::new(model.clone(), model)
+            .call_metered(&meter, Call::EdgeExtraction, any_object())
+            .await
+            .unwrap();
+    }
+    meter.usage()
+}
+
+fn any_object() -> ChatRequest {
+    ChatRequest::new("", "", json!({"type": "object"}))
+}
+
+fn reported(model: &str, cost_usd: f64) -> ReplyUsage {
+    ReplyUsage {
+        model: Some(model.to_owned()),
+        input_tokens: 1,
+        output_tokens: 1,
+        cost_usd: Some(cost_usd),
+    }
+}
+
+/// The Store refuses any other name, so usage under one goes to the model of
+/// the role instead.
+#[tokio::test]
+async fn a_model_name_the_store_would_refuse_is_not_kept() {
+    let longest = "a".repeat(128);
+    for (name, kept) in [
+        (longest.as_str(), true),
+        ("vendor/model-1.0:free@eu_a", true),
+        (&format!("{longest}a"), false),
+        ("", false),
+        (".model", false),
+        ("a model", false),
+        ("model\n", false),
+    ] {
+        let usage = metered([reported(name, 0.0)]).await;
+        let models: Vec<&str> = usage.iter().map(|u| u.model.as_str()).collect();
+        assert_eq!(models, [if kept { name } else { "main" }], "{name:?}");
+    }
+}
+
+/// A total of a billion dollars is already dropped, so that adding it to a
+/// stored total cannot overflow.
+#[tokio::test]
+async fn a_cost_total_that_reaches_its_limit_is_dropped() {
+    let below = metered([reported("m", 5e8), reported("m", 4e8)]).await;
+    assert_eq!(below[0].cost_usd, Some(9e8));
+
+    let at = metered([reported("m", 5e8), reported("m", 5e8)]).await;
+    assert_eq!((at[0].calls, at[0].cost_usd), (2, None));
 }
