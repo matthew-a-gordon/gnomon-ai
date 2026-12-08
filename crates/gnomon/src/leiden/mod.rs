@@ -6,21 +6,34 @@
 //! Apache-2.0. The licences are in `LICENSE-MIT` and `LICENSE-APACHE` in this
 //! directory. gnomon maintains the code as its own.
 //!
-//! Taken: the graph in compressed rows, the partition, modularity, and the
-//! loop of local moving, refinement and aggregation, with the warm start.
-//! Left out: the parallel path of the crate's `rayon` feature, whose source
-//! says its results may differ from the sequential path's, and only the
-//! sequential path was measured (#91); the other quality functions and
+//! Taken: the undirected graph in compressed rows, the partition, modularity,
+//! and the loop of local moving, refinement and aggregation, with the warm
+//! start. Left out: the parallel path of the crate's `rayon` feature, whose
+//! source says its results may differ from the sequential path's, and only
+//! the sequential path was measured (#91); the other quality functions and
 //! algorithms; the hierarchy; the converters; the command line, generators,
 //! metrics and serialisation. The unit tests were not taken. The tests of
-//! the detector are in `tests/communities.rs`.
+//! the detector are in `tests/leiden.rs`, which pins the partitions upstream
+//! gives, and in `tests/communities.rs`.
 //!
 //! Changes from upstream: the configuration holds only the settings gnomon
-//! uses, and the `rayon` and `serde` switches were removed.
+//! uses, and the `rayon` and `serde` switches were removed. Code that no call
+//! of `LeidenDetector` could reach was removed (#208), with no change to what
+//! is detected:
+//!
+//! - directed graphs, and with them the in-edge rows and the in-degrees;
+//! - the checks on the configuration, edge weights, node IDs, row lengths and
+//!   initial partition, which the adapter's input always passes, and with them
+//!   the error type;
+//! - the returned quality score;
+//! - the move components that modularity does not read;
+//! - the partition methods that nothing called;
+//! - the growing of the buffers, which are made for the input graph;
+//! - the guards for an empty graph, a graph of no weight and an index out of
+//!   range, where no caller can pass one.
 
 pub(crate) mod algorithm;
 pub(crate) mod detect;
-pub(crate) mod error;
 pub(crate) mod graph;
 pub(crate) mod partition;
 pub(crate) mod quality;

@@ -22,46 +22,18 @@ pub struct Modularity {
 }
 
 impl Modularity {
-    /// Create a new Modularity with default resolution (1.0).
-    #[must_use = "constructor returns a new instance"]
-    pub fn new() -> Self {
-        Self { resolution: 1.0 }
-    }
-
-    /// Create a new Modularity with a custom resolution parameter.
+    /// Create a new Modularity with a resolution parameter.
     #[must_use = "constructor returns a new instance"]
     pub fn with_resolution(resolution: f64) -> Self {
         Self { resolution }
     }
 }
 
-impl Default for Modularity {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[inline]
 fn modularity_delta(resolution: f64, c: &MoveComponents) -> f64 {
-    if c.two_m == 0.0 {
-        return 0.0;
-    }
-    if !c.directed {
-        (c.k_v_to_target_out - c.k_v_to_current_out) * 2.0 / c.two_m
-            - resolution
-                * c.k_v_out
-                * (c.sigma_tot_target_out - c.sigma_tot_current_out + c.k_v_out)
-                * 2.0
-                / (c.two_m * c.two_m)
-    } else {
-        let m = c.two_m / 2.0;
-        let d_internal = (c.k_v_to_target_out + c.k_v_to_target_in)
-            - (c.k_v_to_current_out + c.k_v_to_current_in);
-        let d_expected = c.k_v_in * (c.sigma_tot_target_out - c.sigma_tot_current_out)
-            + c.k_v_out * (c.sigma_tot_target_in - c.sigma_tot_current_in)
-            + 2.0 * c.k_v_out * c.k_v_in;
-        d_internal / m - resolution * d_expected / (m * m)
-    }
+    (c.k_v_to_target - c.k_v_to_current) * 2.0 / c.two_m
+        - resolution * c.k_v * (c.sigma_tot_target - c.sigma_tot_current + c.k_v) * 2.0
+            / (c.two_m * c.two_m)
 }
 
 fn modularity_total_quality(
@@ -76,55 +48,25 @@ fn modularity_total_quality(
     }
 
     let num_comms = partition.num_communities();
+    let mut sigma_tot: Vec<f64> = vec![0.0; num_comms];
+    let mut e_c: Vec<f64> = vec![0.0; num_comms];
 
-    if !data.is_directed() {
-        let mut sigma_tot: Vec<f64> = vec![0.0; num_comms];
-        let mut e_c: Vec<f64> = vec![0.0; num_comms];
-
-        for node in 0..n {
-            let comm = partition.community_of(node);
-            if comm >= num_comms {
-                continue;
-            }
-            sigma_tot[comm] += data.degree_of(node);
-            for (neighbor, weight) in data.neighbors(node) {
-                if neighbor >= node && partition.community_of(neighbor) == comm {
-                    e_c[comm] += weight;
-                }
+    for node in 0..n {
+        let comm = partition.community_of(node);
+        sigma_tot[comm] += data.degree_of(node);
+        for (neighbor, weight) in data.neighbors(node) {
+            if neighbor >= node && partition.community_of(neighbor) == comm {
+                e_c[comm] += weight;
             }
         }
-
-        let two_m = 2.0 * m;
-        let mut q = 0.0;
-        for c in 0..num_comms {
-            q += e_c[c] / m - resolution * (sigma_tot[c] / two_m).powi(2);
-        }
-        q
-    } else {
-        let mut sigma_tot_out: Vec<f64> = vec![0.0; num_comms];
-        let mut sigma_tot_in: Vec<f64> = vec![0.0; num_comms];
-        let mut e_c: Vec<f64> = vec![0.0; num_comms];
-
-        for node in 0..n {
-            let comm = partition.community_of(node);
-            if comm >= num_comms {
-                continue;
-            }
-            sigma_tot_out[comm] += data.out_degree_of(node);
-            sigma_tot_in[comm] += data.in_degree_of(node);
-            for (neighbor, weight) in data.out_neighbors(node) {
-                if partition.community_of(neighbor) == comm {
-                    e_c[comm] += weight;
-                }
-            }
-        }
-
-        let mut q = 0.0;
-        for c in 0..num_comms {
-            q += e_c[c] / m - resolution * sigma_tot_out[c] * sigma_tot_in[c] / (m * m);
-        }
-        q
     }
+
+    let two_m = 2.0 * m;
+    let mut q = 0.0;
+    for c in 0..num_comms {
+        q += e_c[c] / m - resolution * (sigma_tot[c] / two_m).powi(2);
+    }
+    q
 }
 
 impl QualityFunction for Modularity {

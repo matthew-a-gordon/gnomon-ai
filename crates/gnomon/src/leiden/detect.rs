@@ -7,7 +7,6 @@ use rand::rngs::StdRng;
 use rustc_hash::FxHashMap;
 
 use crate::leiden::algorithm;
-use crate::leiden::error::{LeidenError, Result};
 use crate::leiden::partition::Partition;
 use crate::leiden::quality::{GraphData, Modularity, QualityFunction};
 
@@ -42,41 +41,6 @@ impl Default for LeidenConfig {
     }
 }
 
-impl LeidenConfig {
-    /// Validates the configuration.
-    pub fn validate(&self) -> Result<()> {
-        if self.max_iterations == 0 {
-            return Err(LeidenError::InvalidParameter {
-                message: "max_iterations must be > 0".to_string(),
-            });
-        }
-        if !self.resolution.is_finite() || self.resolution < 0.0 {
-            return Err(LeidenError::InvalidParameter {
-                message: format!(
-                    "resolution must be finite and non-negative, got {}",
-                    self.resolution
-                ),
-            });
-        }
-        if !self.epsilon.is_finite() || self.epsilon <= 0.0 {
-            return Err(LeidenError::InvalidParameter {
-                message: format!("epsilon must be finite and positive, got {}", self.epsilon),
-            });
-        }
-        Ok(())
-    }
-}
-
-/// The partition Leiden found and its modularity.
-#[derive(Debug, Clone)]
-#[allow(dead_code)] // As upstream: gnomon reads the partition only.
-pub struct LeidenOutput {
-    /// The detected community partition.
-    pub partition: Partition,
-    /// The quality score of the partition (higher is better).
-    pub quality: f64,
-}
-
 /// The Leiden community detection algorithm.
 #[derive(Debug, Clone)]
 pub struct Leiden {
@@ -95,9 +59,7 @@ impl Leiden {
         input_data: &GraphData,
         quality: &Modularity,
         initial_partition: Option<Partition>,
-    ) -> Result<(Partition, f64)> {
-        self.config.validate()?;
-
+    ) -> Partition {
         let original_n = input_data.node_count();
         let mut data: Cow<'_, GraphData> = Cow::Borrowed(input_data);
         let mut partition = initial_partition.unwrap_or_else(|| Partition::new(data.node_count()));
@@ -146,7 +108,7 @@ impl Leiden {
             );
 
             let (agg_data, orig_to_agg, agg_initial_partition) =
-                aggregate(&data, &refined, &partition)?;
+                aggregate(&data, &refined, &partition);
 
             for orig_node in 0..original_n {
                 flat_mapping[orig_node] = orig_to_agg[flat_mapping[orig_node]];
@@ -167,65 +129,25 @@ impl Leiden {
             result.move_node(orig_node, comm);
         }
         result.renumber();
-        // Quality is computed on the original input graph, not the aggregated graph.
-        let q = quality.total_quality(input_data, &result);
-        Ok((result, q))
+        result
     }
 
-    /// Runs the algorithm with every node starting in its own community.
-    pub fn run(&self, data: &GraphData) -> Result<LeidenOutput> {
-        if data.node_count() == 0 {
-            return Ok(LeidenOutput {
-                partition: Partition::new(0),
-                quality: 0.0,
-            });
-        }
+    /// Runs the algorithm with every node starting in its own community. The
+    /// graph has at least one node.
+    pub fn run(&self, data: &GraphData) -> Partition {
         let quality = Modularity::with_resolution(self.config.resolution);
-        let (partition, q) = self.run_core(data, &quality, None)?;
-        Ok(LeidenOutput {
-            partition,
-            quality: q,
-        })
+        self.run_core(data, &quality, None)
     }
 
-    /// Runs the algorithm from an initial partition (warm start).
+    /// Runs the algorithm from an initial partition of the graph's nodes
+    /// (warm start).
     pub fn run_with_initial_partition(
         &self,
         data: &GraphData,
-        mut initial_partition: Partition,
-    ) -> Result<LeidenOutput> {
-        if data.node_count() == 0 {
-            return Ok(LeidenOutput {
-                partition: Partition::new(0),
-                quality: 0.0,
-            });
-        }
-        if initial_partition.len() != data.node_count() {
-            return Err(LeidenError::InvalidPartition {
-                message: format!(
-                    "partition size {} does not match graph node count {}",
-                    initial_partition.len(),
-                    data.node_count()
-                ),
-            });
-        }
-        // Renumber first so num_communities reflects the actual max community ID.
-        initial_partition.renumber();
-        if initial_partition.num_communities() > data.node_count() {
-            return Err(LeidenError::InvalidPartition {
-                message: format!(
-                    "partition has {} communities but graph only has {} nodes",
-                    initial_partition.num_communities(),
-                    data.node_count()
-                ),
-            });
-        }
+        initial_partition: Partition,
+    ) -> Partition {
         let quality = Modularity::with_resolution(self.config.resolution);
-        let (partition, q) = self.run_core(data, &quality, Some(initial_partition))?;
-        Ok(LeidenOutput {
-            partition,
-            quality: q,
-        })
+        self.run_core(data, &quality, Some(initial_partition))
     }
 }
 
@@ -237,9 +159,6 @@ fn refinement(
     epsilon: f64,
     buffers: &mut algorithm::RefinementBuffers,
 ) -> Partition {
-    if data.total_weight() <= 0.0 {
-        return Partition::new(data.node_count());
-    }
     let layers = std::slice::from_ref(data);
     algorithm::refinement_generic(
         data.node_count(),
@@ -267,12 +186,11 @@ fn refinement(
 fn aggregate_edges_sequential(
     data: &GraphData,
     orig_to_agg: &[usize],
-    directed: bool,
 ) -> FxHashMap<(usize, usize), f64> {
     let n = data.node_count();
     let mut agg_edges: FxHashMap<(usize, usize), f64> = FxHashMap::default();
     for u in 0..n {
-        algorithm::aggregate_node_edges_into(data, u, orig_to_agg, directed, &mut agg_edges);
+        algorithm::aggregate_node_edges_into(data, u, orig_to_agg, &mut agg_edges);
     }
     agg_edges
 }
@@ -281,17 +199,15 @@ fn aggregate(
     data: &GraphData,
     refined_partition: &Partition,
     coarse_partition: &Partition,
-) -> Result<(GraphData, Vec<usize>, Partition)> {
+) -> (GraphData, Vec<usize>, Partition) {
     let n = data.node_count();
     let (orig_to_agg, agg_n) = algorithm::build_orig_to_agg_mapping(n, refined_partition);
 
-    let directed = data.is_directed();
-    let agg_edges_map = aggregate_edges_sequential(data, &orig_to_agg, directed);
+    let agg_edges_map = aggregate_edges_sequential(data, &orig_to_agg);
 
     algorithm::build_aggregated_graph(
         orig_to_agg,
         agg_n,
-        directed,
         agg_edges_map,
         coarse_partition,
         |orig| data.node_weight(orig),
