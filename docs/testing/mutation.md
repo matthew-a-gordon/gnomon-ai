@@ -146,6 +146,25 @@ its own target directory and so its own harness lock ([Running the database suit
 The measured sweep saw no failure from that: every mutant the copies killed, the in-place run killed
 too, or was killed by a test the sweep added.
 
+## The lines a change touches
+
+CI's `mutants` job ([What CI runs](ci.md)) mutates only the lines a pull request changes. To run the
+same on a branch, give the runner its diff against the base. `git diff` must write the `a/` and `b/`
+prefixes: a configuration such as `diff.mnemonicPrefix` writes others, which `cargo-mutants` reads
+as a diff that changes nothing, so the runner refuses them.
+
+```sh
+git -c core.quotePath=false diff --no-ext-diff --src-prefix=a/ --dst-prefix=b/ origin/main...HEAD > target/branch.diff
+GNOMON_TEST_CONTAINER_PREFIX=gnomon-diff \
+  python3 scripts/mutants.py --in-diff target/branch.diff -- --in-place
+python3 scripts/mutants.py --report                     # the survivors, as the job lists them
+```
+
+The diff must match the checkout, so commit first. The runner mutates the changed source files of
+`gnomon` and `gnomon-server`, and runs the test files the map gives for any of them, plus the test
+files the diff adds or changes. A source file the map gives no test file for, such as a new one,
+takes the test files of its directory. A survivor there may be false, as with any stale map.
+
 ## Accepting a survivor
 
 An accepted Rust survivor is an `exclude_re` entry in `.cargo/mutants.toml`, with a comment giving
@@ -161,7 +180,8 @@ exclude_re = [
 
 `cargo-mutants` searches the mutant's name for the expression, the name as `--list` prints it with
 its file, line and column. Leave the line and column out, so an entry survives unrelated edits, and
-name the function so it cannot match a mutant elsewhere. When the code changes so that an entry no
+name the function so it cannot match a mutant elsewhere. One case needs the column: two operators of
+one function can give mutants with the same name, of which only one is equivalent. When the code changes so that an entry no
 longer matches, the mutant comes back in the next sweep and is looked at again.
 `#[mutants::skip]`, with a reason, is for a function whose every mutant is equivalent, and nothing
 less.
@@ -172,5 +192,5 @@ mutated, never by line number. The SQL mutation script's ticket describes it.
 ## In a ticket
 
 A ticket's closing comment reports the named mutation's failing run (`docs/agents/orchestration.md`)
-and, for a sweep, the summary before and after with any survivors in the lines it changed
-(`--in-diff`).
+and the survivors in the lines the branch changed, as the `mutants` job lists them. A sweep also
+reports its summary before and after.

@@ -20,6 +20,7 @@ only on demand: see [The performance suite](testing/performance.md).
 | [Erasure](testing/erasure.md) | `erase_episode.rs`, `erase_graph.rs`, `erase_oracle.rs`, Erasure's locks and `max_locks_per_transaction`. |
 | [Stage records, derived text and the gap listing](testing/stages-and-derived-text.md) | `stages.rs`, `summaries.rs`, `sentences.rs` and `gaps.rs`. |
 | [Communities](testing/stages-and-derived-text.md) | `communities.rs`, the Pipeline's Community refresh against a scripted model (#38). |
+| `leiden.rs` | The default Community detector through `LeidenDetector` (#208, ADR-0022): no node of a settled partition gains by moving, the size cap, edge weights, and the partitions that `leiden-rs` 0.8.1 gives for a corpus of graphs. No database. |
 | [Full-text Search](testing/full-text-search.md) | `full_text_search.rs`, the BM25 counts and how tests store Sentences. |
 | [Vector Search](testing/vector-search.md) | `vector_search.rs`, embeddings and how tests load many of them. |
 | [Resolution](testing/resolution.md) | `resolution.rs`, name rows and how tests load many of them. |

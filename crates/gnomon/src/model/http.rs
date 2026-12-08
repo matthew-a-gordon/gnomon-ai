@@ -279,6 +279,14 @@ pub(super) mod testing {
                 ),
                 json!({"address": oslo}),
             ),
+            // The properties of both are named only by the elements of a list.
+            (
+                home(
+                    &json!({"anyOf": [list(&address)]}),
+                    &json!({"anyOf": [list(&in_oslo), {"type": "null"}]}),
+                ),
+                json!({"address": [oslo]}),
+            ),
         ];
         let schema =
             |home| json!({"type": "object", "properties": {"home": home}, "required": ["home"]});
@@ -311,7 +319,10 @@ pub(super) mod testing {
     }
 }
 
-#[cfg(all(test, unix))]
+// Two attributes, because cargo-mutants skips `cfg(test)` code only when the
+// attribute names `test` alone.
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
