@@ -212,5 +212,32 @@ mod tests {
         assert_eq!(response.status(), 429);
         assert_eq!(response.headers()[header::RETRY_AFTER], "3");
         assert_eq!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
+        // A whole number of seconds is not rounded up.
+        let problem = Problem::from(ApiError::RateLimited {
+            retry_after: std::time::Duration::from_secs(2),
+        });
+        assert_eq!(problem.into_response().headers()[header::RETRY_AFTER], "2");
+    }
+
+    /// Connection settings can name a host or a password, so the caller
+    /// gets the code and none of the text.
+    #[test]
+    fn the_caller_gets_no_text_of_a_connection_error() {
+        let error =
+            gnomon::Error::InvalidConnection("postgres://gnomon:hunter2@db.internal".into());
+        let problem = Problem::from(ApiError::Store(error));
+        assert_eq!(problem.code, ErrorCode::InvalidConnection);
+        assert_eq!(problem.detail, "the server could not complete the call");
+    }
+
+    /// Only a 405 says which method the route takes.
+    #[test]
+    fn only_a_405_has_an_allow_header() {
+        let response = Problem::method_not_allowed().into_response();
+        assert_eq!(response.status(), 405);
+        assert_eq!(response.headers()[header::ALLOW], "POST");
+        let response = Problem::new(ErrorCode::InvalidRequest, "no").into_response();
+        assert_eq!(response.status(), 400);
+        assert_eq!(response.headers().get(header::ALLOW), None);
     }
 }

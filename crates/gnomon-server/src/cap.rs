@@ -131,6 +131,10 @@ mod tests {
             8
         }
 
+        fn model_name(&self) -> String {
+            "busy-embedder".to_owned()
+        }
+
         fn embed<'a>(&'a self, texts: &'a [String], _: InputKind) -> EmbedFuture<'a> {
             Box::pin(async move {
                 self.call().await;
@@ -158,7 +162,10 @@ mod tests {
         let model = cap.model(busy.clone());
         let embedder = cap.embedder(busy.clone());
         let reranker = cap.reranker(busy.clone());
+        // The usage of an embedding call is recorded under the inner
+        // embedder's model, so the cap passes its name through.
         assert_eq!(embedder.max_batch(), 8);
+        assert_eq!(embedder.model_name(), "busy-embedder");
 
         let request = ModelRequest {
             role: gnomon::model::ModelRole::Main,
