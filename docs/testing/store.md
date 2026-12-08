@@ -4,8 +4,11 @@
   `Store::connect` opens no connection, which a recording proxy shows, and a Store whose server
   cannot be reached connects and fails its first call with `Error::Unavailable`. `Store::check`
   refuses a database with no gnomon schema, a newer or half-applied chain and an embedding dimension
-  pgvector cannot store. A failed check is not remembered: once the ledger is put right, the next
-  call passes it. Two tests record the wire through a proxy: every call sends only unnamed
+  pgvector cannot store. A refused check ends its transaction once, by ROLLBACK or by COMMIT, and
+  sends nothing after it, whether `Store::check` or a call ran it, and is not run again. A check the
+  server refuses for want of a privilege is `Error::Forbidden`, not a missing schema. A connection
+  the check finds dead is replaced once, and the check runs on the new one. A failed check is not
+  remembered: once the ledger is put right, the next call passes it. Two tests record the wire through a proxy: every call sends only unnamed
   statements, inside one transaction that opens with
   `begin isolation level read committed; set local role ...` in one simple query and sets its
   claims locally, and a batch As-of read of fifty Nodes sends exactly what a read of
@@ -37,13 +40,21 @@
   rolled back, saves everything at once when it commits, and fails its commit with
   `Error::RolledBack` after a call in it fails, `Error::Forbidden` from a read-only Scope and a
   Tenant mismatch among them. A deadlock between two transactions fails one with `Error::Conflict`,
-  which says it can be run again. A connection the proxy cuts when COMMIT is sent fails with an
+  which says it can be run again. With `gnomon.tenant_id()` replaced by one that raises the SQLSTATE
+  the claims name, a connection exception (class 08) or a shutdown (57P01 to 57P03) is a lost
+  connection, a refused privilege `Error::Forbidden` and a lost full vector `Error::Conflict`, each
+  with Postgres's message, and another foreign key or error the call's own `Error::Database`. A connection the proxy cuts when COMMIT is sent fails with an
   unknown outcome. A call cancelled inside a transaction while it waits on a lock leaves the
   transaction to end, by commit or rollback, without waiting for the statement the server still
   runs. Last, calls are cancelled once the client has sent their first message, their second, and so
   on to 24: as a single call, while a transaction starts, and inside a transaction, which then
   cannot commit. Each is followed by another caller's call on the same pool of one connection. On
-  every connection the proxy saw, each transaction ends before the next begins.
+  every connection the proxy saw, each transaction ends before the next begins. On a pool of one
+  connection, a transaction rolled back after calls that succeeded sends ROLLBACK and its connection
+  serves the next call, while one rolled back after a failed call sends nothing more and its
+  connection is closed. A transaction refused for a Tenant its caller's claims do not bind sends
+  ROLLBACK and its connection serves the next call too. A transaction's `Debug` shows its Tenant,
+  and changes once a call in it fails.
 - `crates/gnomon/tests/read_committed.rs` covers ADR-0026 (#132). With the test database's
   `default_transaction_isolation` set to `repeatable read`, and again to `serializable`, single
   calls and a `Transaction` write and commit, and the recorded wire shows every transaction opening

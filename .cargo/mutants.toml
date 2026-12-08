@@ -101,4 +101,28 @@ exclude_re = [
     # `with_the_otlp_feature_it_exports_the_spans_of_a_request` (#211). CI
     # does not run that test either (#229); drop this entry when it does.
     'src/telemetry\.rs:\d+:\d+: replace (Telemetry::shutdown with \(\)|exporter -> Result<opentelemetry_sdk::trace::SdkTracerProvider, String> with Ok\(Default::default\(\)\))',
+
+    # src/callback.rs: a model callback's object reply is read only when its
+    # `text` is a string. Equivalent with the guard `true`: an object without
+    # a string `text` then fails to deserialize into `ModelReply`, whose
+    # `text` is a required `String`, and that failure is mapped to the same
+    # `UnexpectedResponse(NOT_A_REPLY)` the guard's fall-through returns.
+    'replace match guard value\["text"\]\.is_string\(\) with true in <impl ModelClient for CallbackModel>::complete',
+
+    # src/connect.rs: `quoted_bytes` returns `was || inside`, so a quote byte
+    # itself counts as quoted. Equivalent with `&&`, which changes only the
+    # flags of the quote bytes: the one reader, `accept_verify_full`, looks
+    # only at the flag of the `s` that starts `sslmode`, never a quote's.
+    'replace \|\| with && in quoted_bytes',
+
+    # src/connect.rs: `Tls::platform_roots()` is `Tls(Mode::PlatformRoots)`,
+    # which is also `Tls::default()` (`Mode`'s `#[default]`). Equivalent.
+    'replace Tls::platform_roots -> Tls with Default::default\(\)',
+
+    # src/connect.rs: the idle check, `metrics.last_used() > idle`, closes a
+    # connection idle for longer than the idle timeout. `>=` differs only for
+    # a connection idle for exactly the timeout, to the nanosecond, on the
+    # pool's clock: an exact instant of the clock (ADR-0027). Its `==` and
+    # `<` mutants are killed (`pool.rs`).
+    'replace > with >= in ConnectOptions::pool',
 ]

@@ -441,6 +441,7 @@ async fn a_registered_node_kind_reads_back_flattened_under_the_root_node_kind() 
     assert_eq!(read.name, "person");
     assert_eq!(read.of, KindOf::Node);
     assert_eq!(read.parent.as_deref(), Some(ROOT_NODE_KIND));
+    assert!(!read.is_root(), "a registered Kind specializes a root");
     assert_eq!(read.ancestors, strings(&["node"]));
     assert_eq!(read.properties, schema);
     assert_eq!(read.rules.keys().collect::<Vec<_>>(), ["born", "role"]);
