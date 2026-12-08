@@ -1,7 +1,8 @@
 # Tenants, Scopes and who recorded an Episode
 
 - `crates/gnomon/tests/tenancy.rs` is seam 1 for tenancy modes (ADR-0005): calls that name no Tenant
-  in single-tenant and multi-tenant mode, a Tenant that differs from the claims, the switch to
+  in single-tenant and multi-tenant mode, a `gnomon::api` body that names no Tenant running in the
+  Tenant of the caller's claims in multi-tenant mode, a Tenant that differs from the claims, the switch to
   multi-tenant mode keeping every row readable under the former default Tenant, a second switch
   changing nothing, and a switch granted to another role, which needs UPDATE (mode, switched_at) and
   then cannot switch back.

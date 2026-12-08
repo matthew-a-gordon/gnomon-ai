@@ -512,6 +512,11 @@ mod tests {
             ),
             ("host=db sslmode = 'verify-full'", "host=db sslmode=require"),
             ("sslmode=verify-full", "sslmode=require"),
+            // A quoted value before it ends at its closing quote.
+            (
+                "host=db application_name='a b' sslmode=verify-full",
+                "host=db application_name='a b' sslmode=require",
+            ),
             (
                 "postgres://u@db/x?sslmode=verify-full",
                 "postgres://u@db/x?sslmode=require",
@@ -528,6 +533,7 @@ mod tests {
             "host=db sslmode=require",
             "host=db application_name=sslmode=verify-full",
             "host=db application_name='x sslmode=verify-full'",
+            "host=db application_name='x sslmode=verify-full y'",
             "host=db application_name='it\\'s sslmode=verify-full'",
             "host=db sslmode=verify-fuller",
             "postgres://db/x?xsslmode=verify-full",

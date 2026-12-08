@@ -511,3 +511,24 @@ fn is_lost(e: &tokio_postgres::Error) -> bool {
     }
     std::error::Error::source(e).is_some_and(|s| s.is::<std::io::Error>())
 }
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::*;
+
+    /// Each ID displays as its bare UUID, and a Scope as its key, as an error
+    /// message or a log line writes them.
+    #[test]
+    fn an_id_displays_as_its_uuid_and_a_scope_as_its_key() {
+        let id = Uuid::new_v4();
+        let bare = id.to_string();
+        assert_eq!(TenantId(id).to_string(), bare);
+        assert_eq!(EpisodeId(id).to_string(), bare);
+        assert_eq!(NodeId(id).to_string(), bare);
+        assert_eq!(VersionId(id).to_string(), bare);
+        assert_eq!(EdgeId(id).to_string(), bare);
+        assert_eq!(Scope::new("support").to_string(), "support");
+    }
+}

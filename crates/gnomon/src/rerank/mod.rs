@@ -329,7 +329,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_query_that_fills_max_input_tokens_is_an_error_and_no_call_is_made() {
-        let reranker = limited(10, 1);
+        // The query is 4 bytes, two tokens, so it fills all of 2.
+        let reranker = limited(10, 2);
 
         let error = reranker.rerank("abcd", &strings(&["a"])).await.unwrap_err();
 
