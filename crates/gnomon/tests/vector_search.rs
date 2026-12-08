@@ -904,6 +904,37 @@ async fn an_embedding_or_a_query_of_the_wrong_length_zero_length_or_not_finite_i
     assert_eq!(count(&w, "select count(*) from gnomon.embedding").await, 0);
 }
 
+#[tokio::test]
+async fn a_direct_call_of_the_vector_branch_with_no_limit_or_one_below_1_is_refused() {
+    // Search refuses such a limit before it calls the branch, but a caller
+    // may call the branch itself, and only the branch's own check refuses it
+    // then. Without it, no limit would return every candidate.
+    let w = World::new().await;
+    let query = Rng::new(7).unit();
+    let mut client = w.db.login().await;
+    for limit in [None, Some(0), Some(-1)] {
+        let tx = w.raw(&mut client).await;
+        let refused = tx
+            .query_typed(
+                "select id from gnomon.search_vector($1, $2, $3, null, $4)",
+                &[
+                    (&w.tenant.0, Type::UUID),
+                    (&query, Type::FLOAT4_ARRAY),
+                    (&at(2024, 6, 1), Type::TIMESTAMPTZ),
+                    (&limit, Type::INT4),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code().map(|c| c.code()),
+            Some("22023"),
+            "limit {limit:?}: {refused:?}"
+        );
+        tx.rollback().await.unwrap();
+    }
+}
+
 /// The As-of instants of prototype 5: "now", and its past read.
 fn prototype_now() -> AsOf {
     AsOf::current(at(2026, 11, 21))

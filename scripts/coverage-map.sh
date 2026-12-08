@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Regenerates .cargo/coverage-map.json, the map from each Rust source file to
-# the test files that execute it (#204, ADR-0027). docs/testing/mutation.md
-# says when to run it.
+# Regenerates .cargo/coverage-map.json, the map from each Rust source file and
+# each SQL function to the test files that execute it (#204, #214, ADR-0027).
+# docs/testing/mutation.md says when to run it.
 #
 #   scripts/coverage-map.sh [nextest arguments, such as a filter for a trial]
 #
@@ -59,8 +59,11 @@ for profile in "$work"/profiles/*/; do
   [ -n "$source" ] || { echo "coverage-map: no source file for test binary $id" >&2; exit 1; }
   "$llvm/llvm-profdata" merge -sparse "$profile"/*.profraw -o "$profile/merged.profdata"
   mkdir -p "$(dirname "$work/exports/$source")"
-  "$llvm/llvm-cov" export -summary-only -instr-profile="$profile/merged.profdata" \
-    "$(cat "$profile/binary")" "${objects[@]}" > "$work/exports/$source.json"
+  # lcov, for the lines each binary ran: the SQL part of the map follows the
+  # Rust lines that name each function. The dependencies' files are left out.
+  "$llvm/llvm-cov" export -format=lcov -skip-functions -instr-profile="$profile/merged.profdata" \
+    -ignore-filename-regex='/(\.cargo|\.rustup|rustc)/' \
+    "$(cat "$profile/binary")" "${objects[@]}" > "$work/exports/$source.lcov"
 done
 
 python3 scripts/coverage-map.py --exports "$work/exports"

@@ -9,7 +9,7 @@ only on demand: see [The performance suite](testing/performance.md).
 | File | Covers |
 |---|---|
 | [What CI runs](testing/ci.md) | The CI jobs, the required checks, the dependency checks and the pinned versions. |
-| [Mutation testing](testing/mutation.md) | The terms survivor, killed, unviable, equivalent and accepted mutant, the coverage map and how to regenerate it, running a sweep, accepting a survivor, and the build setup sweeps use (ADR-0027). |
+| [Mutation testing](testing/mutation.md) | The terms survivor, killed, unviable, equivalent and accepted mutant, the coverage map and how to regenerate it, running a sweep, accepting a survivor, the build setup sweeps use, and the SQL mutation script with its accepted SQL mutants (ADR-0027). |
 | [Running the database suites](testing/running.md) | Docker, the commands, the test container and the shared harness. |
 | [Lane 3: the Supabase CLI stack](testing/lane-3.md) | The script, its ports and what the lane covers. |
 | [Lane 4: the poolers](testing/lane-4.md) | PgBouncer and Supavisor at their defaults, every surface behind them, and the Tenant isolation runs. |
