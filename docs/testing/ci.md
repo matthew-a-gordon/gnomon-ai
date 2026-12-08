@@ -29,6 +29,12 @@ there are none, and the job fails when it has either. A run that did not test ev
 and never that there are no survivors. The mutation step has 30 minutes and the job 40, so a run
 stopped for time still reports what it found. SQL is not mutated by this job.
 
+The job sets up what the test jobs do, since a mutant's test files can be any of the suite's: the
+Supabase CLI, uv and the database image. Its `install-action` step installs cargo-nextest and
+cargo-mutants, each from its maker's release and checked against the SHA-256 that the action's
+pinned commit records. A new cargo-mutants version also changes
+[Mutation testing](mutation.md).
+
 ADR-0027 says when it becomes a required check: every module sweep is done, and over 15 pull requests
 the job's 95th percentile time stayed under 20 minutes with no timeout. Adding it to the ruleset is
 the owner's step.
@@ -45,7 +51,7 @@ needs a newer Rust than the pinned toolchain to build. `deny.toml` holds the rul
 advisory check in the weekly workflow does not succeed, the workflow opens an issue, or comments on
 the open one.
 
-Both test jobs, and `mutants`, install the pinned Supabase CLI with Supabase's `setup-cli` action and pull their
+Both test jobs install the pinned Supabase CLI with Supabase's `setup-cli` action and pull their
 database image before the tests start, so neither download counts against a test's time limit. The
 pull is `scripts/pull-test-image.sh`: it pulls `TEST_IMAGE_REF`, making 4 attempts 20 seconds
 apart when the registry refuses, and then pulls `TEST_IMAGE_MIRROR_REF` with the same
@@ -63,7 +69,6 @@ CI. It is also the minimum supported Rust version: change `rust-version` in `Car
 `scripts/install-cargo-deny.sh` pins the version of cargo-deny and checks the release archive against
 `.github/cargo-deny.sha256`, so a new version changes `VERSION` in the script, the checksum file, and
 the command above.
-`scripts/install-cargo-mutants.sh` and `.github/cargo-mutants.sha256` pin cargo-mutants the same way.
 
 Lanes 3 and 4 and the performance suite run on demand. Only the performance suite asserts a time
 budget.

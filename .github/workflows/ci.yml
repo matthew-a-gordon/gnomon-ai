@@ -186,7 +186,9 @@ jobs:
       - name: Find the changed source files
         id: diff
         run: |
-          git diff --no-ext-diff --src-prefix=a/ --dst-prefix=b/ HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+          # core.quotePath=false: neither script nor cargo-mutants reads the
+          # escapes git otherwise writes for a non-ASCII path.
+          git -c core.quotePath=false diff --no-ext-diff --src-prefix=a/ --dst-prefix=b/ HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
           command=$(python3 scripts/mutants.py --in-diff "$RUNNER_TEMP/pr.diff" --print)
           if [ -n "$command" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -201,13 +203,8 @@ jobs:
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         if: steps.diff.outputs.run
         with:
-          tool: nextest@0.9.152
+          tool: nextest@0.9.152,cargo-mutants@27.1.0
           fallback: none
-
-      # The script pins the cargo-mutants version and checks its checksum.
-      - name: Install cargo-mutants
-        if: steps.diff.outputs.run
-        run: scripts/install-cargo-mutants.sh
 
       # A mutant's test files can be any of the suite's, so the job sets up what
       # the test jobs do.

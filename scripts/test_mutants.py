@@ -288,6 +288,24 @@ class Report(unittest.TestCase):
         self.assertIn("embed.rs:3:5: replace x", report)
         self.assertIn("2 of 3 mutants were not tested", report)
 
+    def test_a_refused_diff_leaves_no_earlier_result_to_report(self):
+        self.run_then_report(exit=0, mutants=1, caught=["a"])
+        self.diff.write_text(diff("x").replace("a/", "i/").replace("b/", "w/"))
+        self.assertNotEqual(self.script("--in-diff", str(self.diff), stub={"exit": 0}).returncode, 0)
+
+        report = self.script("--report").stdout
+
+        self.assertIn("did not finish", report)
+        self.assertNotIn("No survivors", report)
+
+    def test_a_later_sweep_does_not_take_the_diff_runs_exit_status(self):
+        self.run_then_report(exit=0, mutants=1, caught=["a"])
+        self.script("crates/gnomon/src/embed", stub={"exit": 4})
+
+        report = self.script("--report").stdout
+
+        self.assertIn("did not finish", report)
+
 
 if __name__ == "__main__":
     unittest.main()

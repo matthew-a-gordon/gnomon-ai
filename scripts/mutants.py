@@ -38,7 +38,12 @@ from pathlib import Path
 
 
 # The crates whose code is mutated (ADR-0027).
-MUTATED = ("crates/gnomon/src/", "crates/gnomon-server/src/")
+CRATES = ("crates/gnomon", "crates/gnomon-server")
+MUTATED = tuple(f"{c}/src/" for c in CRATES)
+TESTS = tuple(f"{c}/tests/" for c in CRATES)
+
+# The lists of mutants cargo-mutants writes, by outcome.
+OUTCOMES = ("caught", "missed", "timeout", "unviable")
 
 
 def target_argument(test_file):
@@ -66,7 +71,8 @@ def changed_files(diff):
     if any(not h.startswith(("+++ b/", "+++ /dev/null")) for h in headers):
         # cargo-mutants reads other prefixes as a diff that changes nothing.
         raise SystemExit(f"mutants: write {diff.name} with git diff --src-prefix=a/ --dst-prefix=b/")
-    return [h.removeprefix("+++ b/") for h in headers if h.startswith("+++ b/")]
+    # git ends a path that holds a space with a tab.
+    return [h.removeprefix("+++ b/").rstrip("\t") for h in headers if h.startswith("+++ b/")]
 
 
 def nearby_test_files(coverage_map, source):
@@ -96,8 +102,7 @@ def diff_modules(root, coverage_map, changed):
     takes the test files the diff itself changes. A test file the diff removed
     is left out."""
     sources = {}
-    added = {p for p in changed if p.startswith(("crates/gnomon/tests/", "crates/gnomon-server/tests/"))}
-    added = {p for p in added if is_test_target(root, p)}
+    changed_tests = {p for p in changed if p.startswith(TESTS) and is_test_target(root, p)}
     for source in changed:
         if not (source.startswith(MUTATED) and source.endswith(".rs")):
             continue
@@ -105,7 +110,7 @@ def diff_modules(root, coverage_map, changed):
         if not tests:
             print(f"mutants: the map gives no test file for {source}, so its neighbours' run", file=sys.stderr)
             tests = nearby_test_files(coverage_map, source)
-        sources[source] = sorted(t for t in tests | added if (root / t).exists())
+        sources[source] = sorted(t for t in tests | changed_tests if (root / t).exists())
     return sources
 
 
@@ -150,14 +155,14 @@ def report(out):
     that did not test every mutant is never reported as without survivors."""
     results = out / "mutants.out"
     found = {}
-    for name in ("caught", "missed", "timeout", "unviable"):
+    for name in OUTCOMES:
         path = results / f"{name}.txt"
         found[name] = path.read_text().splitlines() if path.exists() else []
     status = out / "mutants.exit"
     code = int(status.read_text()) if status.exists() else None
     lines = ["## Mutation testing", ""]
     if code not in FINISHED:
-        how = "was stopped" if code is None else f"exited with {code}"
+        how = "was stopped, or never started" if code is None else f"exited with {code}"
         lines += [f"The run did not finish: `cargo mutants` {how}. The log says why."]
         listing = results / "mutants.json"
         if listing.exists():
@@ -175,9 +180,24 @@ def report(out):
             count = len(found[name])
             lines += [f"{count} {one if count == 1 else many}:", ""]
             lines += [f"- `{mutant}`" for mutant in found[name]] + [""]
-    counts = [len(found[n]) for n in ("caught", "missed", "timeout", "unviable")]
+    counts = [len(found[n]) for n in OUTCOMES]
     lines += ["{} killed, {} survived, {} timed out, {} unviable.".format(*counts)]
     return "\n".join(lines)
+
+
+def forget_last_run(out, rotate):
+    """Removes the recorded exit status, so no earlier run's can pass for the
+    next one's. `rotate` also moves its results aside, as cargo-mutants does:
+    with no mutant to test it writes none of its own."""
+    (out / "mutants.exit").unlink(missing_ok=True)
+    if rotate and (out / "mutants.out").exists():
+        shutil.rmtree(out / "mutants.out.old", ignore_errors=True)
+        (out / "mutants.out").rename(out / "mutants.out.old")
+
+
+def record(out, code):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "mutants.exit").write_text(str(code))
 
 
 def main():
@@ -205,23 +225,17 @@ def main():
     env = {"TMPDIR": str(root / "target" / "mutants-tmp")}
     if "CARGO_MUTANTS_OUTPUT" not in os.environ:
         env["CARGO_MUTANTS_OUTPUT"] = str(out)
-    status = None
+    runs = not args.print and "--list" not in extra
+    if runs:
+        # Before anything can refuse the run.
+        forget_last_run(out, rotate=bool(args.in_diff))
     if args.in_diff:
         diff = args.in_diff.resolve()
         sources = diff_modules(root, coverage_map, changed_files(diff))
-        if not args.print and "--list" not in extra:
-            # An earlier run's results must not pass for this one's: with no
-            # mutant to test, cargo-mutants writes none of its own.
-            status = out / "mutants.exit"
-            status.unlink(missing_ok=True)
-            if (out / "mutants.out").exists():
-                shutil.rmtree(out / "mutants.out.old", ignore_errors=True)
-                (out / "mutants.out").rename(out / "mutants.out.old")
         if not sources:
             print(f"mutants: {diff.name} changes no source file of gnomon or gnomon-server", file=sys.stderr)
-            if status:
-                out.mkdir(parents=True, exist_ok=True)
-                status.write_text("0")
+            if runs:
+                record(out, 0)
             return 0
         words = command(root, sources, str(args.in_diff), [f"--in-diff={diff}", *extra])
     else:
@@ -231,9 +245,8 @@ def main():
         return 0
     Path(env["TMPDIR"]).mkdir(parents=True, exist_ok=True)
     code = subprocess.run(words, cwd=root, env={**os.environ, **env}).returncode
-    if status:
-        out.mkdir(parents=True, exist_ok=True)
-        status.write_text(str(code))
+    if runs and args.in_diff:
+        record(out, code)
     return code
 
 

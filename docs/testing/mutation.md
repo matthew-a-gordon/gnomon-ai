@@ -154,7 +154,7 @@ prefixes: a configuration such as `diff.mnemonicPrefix` writes others, which `ca
 as a diff that changes nothing, so the runner refuses them.
 
 ```sh
-git diff --no-ext-diff --src-prefix=a/ --dst-prefix=b/ origin/main...HEAD > target/branch.diff
+git -c core.quotePath=false diff --no-ext-diff --src-prefix=a/ --dst-prefix=b/ origin/main...HEAD > target/branch.diff
 GNOMON_TEST_CONTAINER_PREFIX=gnomon-diff \
   python3 scripts/mutants.py --in-diff target/branch.diff -- --in-place
 python3 scripts/mutants.py --report                     # the survivors, as the job lists them
