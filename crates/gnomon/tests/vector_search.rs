@@ -776,6 +776,45 @@ async fn vector_search_honours_the_valid_at_and_known_at_instants() {
 }
 
 #[tokio::test]
+async fn vector_search_includes_a_versions_valid_from_and_excludes_its_valid_to() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let mut rng = Rng::new(5);
+    // An account named Basic through 2024, and Pro through 2025.
+    let a = w
+        .node(
+            "account",
+            e,
+            ValidTime::between(at(2024, 1, 1), at(2026, 1, 1)),
+            json!({ "name": "Basic" }),
+        )
+        .await;
+    w.write(
+        a,
+        e,
+        ValidTime::between(at(2025, 1, 1), at(2026, 1, 1)),
+        json!({ "name": "Pro" }),
+    )
+    .await;
+    let basic = w.read(a, at(2024, 6, 1)).await.unwrap();
+    let pro = w.read(a, at(2025, 6, 1)).await.unwrap();
+    let query = rng.unit();
+    embed_text(&w, SCOPE, "Basic", &query).await.unwrap();
+    embed_text(&w, SCOPE, "Pro", &rng.unit()).await.unwrap();
+
+    let found = async |valid_at| {
+        nearest(&w.caller(), &w, &query, AsOf::current(valid_at))
+            .await
+            .into_iter()
+            .map(|c| c.version)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(at(2024, 1, 1)).await, vec![basic.id]);
+    assert_eq!(found(at(2025, 1, 1)).await, vec![pro.id]);
+    assert!(found(at(2026, 1, 1)).await.is_empty());
+}
+
+#[tokio::test]
 async fn an_edge_version_is_embedded_by_its_sentence_and_is_no_gap_until_it_has_one() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;

@@ -1,6 +1,14 @@
-# cargo-mutants settings (ADR-0027). docs/testing/mutation.md describes a
-# sweep. Run it through scripts/mutants.py, which adds the test files that the
-# coverage map, .cargo/coverage-map.json, gives for the module.
+# cargo-mutants settings (ADR-0027). Every surviving mutant is killed by a
+# test or accepted here, with the reason it is accepted. An entry names the
+# function and the operator, never a line number, so a change to the code
+# that it no longer matches brings the mutant back to be looked at again.
+#
+# A mutant is accepted only when it is equivalent to the original, or is a
+# comparison that differs only at an exact instant of a clock (ADR-0027).
+
+# docs/testing/mutation.md describes a sweep. Run it through
+# scripts/mutants.py, which adds the test files that the coverage map,
+# .cargo/coverage-map.json, gives for the module.
 
 # The suite runs under nextest, as in CI (ADR-0020).
 test_tool = "nextest"
@@ -17,6 +25,26 @@ exclude_globs = ["crates/gnomon-conformance/**", "crates/gnomon-node/**", "crate
 timeout_multiplier = 3.0
 minimum_test_timeout = 60
 
-# Accepted survivors. Each is an exclude_re entry written precisely to its
-# function and mutation, with a comment giving the reason (ADR-0027).
-exclude_re = []
+# The accepted survivors.
+exclude_re = [
+    # src/auth/keys.rs: whether the cached key set is still fresh,
+    # `age < ttl`. `<=` differs only when the set is exactly its cache time
+    # old, to the nanosecond: an exact instant of the clock (ADR-0027). The
+    # cache's manual clock exists for the security cut-off below; a test
+    # that set it to the exact instant would pin a boundary that no issuer
+    # or caller can observe on the monotonic clock.
+    'replace < with <= in Jwks::key',
+
+    # src/auth/keys.rs: the cut-off at `MAX_STALE` past the cache time,
+    # `age > ttl + MAX_STALE`. `>=` differs only at that exact instant. The
+    # cut-off itself is tested on a clock the test moves
+    # (`a_set_that_cannot_be_refreshed_is_used_until_max_stale_past_its_cache_time`),
+    # which kills its other mutants.
+    'replace > with >= in Jwks::key',
+
+    # src/auth/mod.rs: a worker token's longest expiry,
+    # `exp > now + MAX_WORKER_TOKEN_SECONDS + CLOCK_SKEW`, in whole seconds
+    # of the system clock. `>=` differs only for a token whose `exp` is that
+    # second exactly, and a test cannot know which second `verify` reads.
+    'replace > with >= in check_trust_set',
+]

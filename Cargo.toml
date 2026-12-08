@@ -11,3 +11,8 @@ edition = "2024"
 rust-version = "1.93.1"
 license = "Apache-2.0"
 repository = "https://github.com/matthew-a-gordon/gnomon-ai"
+
+# Every crate inherits this table. A bare `assert!(x.is_err())` passes on any
+# error, so a test asserts the variant or code it expects (ADR-0027).
+[workspace.lints.clippy]
+assertions_on_result_states = "deny"

@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [lib]
 # The module is `gnomon._gnomon`; python/gnomon/__init__.py re-exports it.
 name = "_gnomon"

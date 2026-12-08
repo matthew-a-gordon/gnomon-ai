@@ -23,6 +23,11 @@ fn setting() -> Value {
     })
 }
 
+/// Why the configuration with this embedder is refused.
+fn refusal(embedder: Value) -> String {
+    config(embedder).unwrap_err().to_string()
+}
+
 fn key(name: &str) -> Option<String> {
     (name == "EMBED_KEY").then(|| "the-key\n".to_owned())
 }
@@ -38,22 +43,21 @@ fn the_adapter_and_the_limits_are_read_and_the_limits_are_required_and_not_zero(
     for key in ["max_batch", "max_input_tokens"] {
         let mut missing = setting();
         missing.as_object_mut().unwrap().remove(key);
-        assert!(config(missing).is_err(), "{key} is required");
+        let why = refusal(missing);
+        assert!(why.contains(&format!("missing field `{key}`")), "{why}");
         let mut zero = setting();
         zero[key] = json!(0);
-        assert!(config(zero).is_err(), "{key} is not zero");
+        let why = refusal(zero);
+        assert!(why.contains(&format!("models.embedder.{key}:")), "{why}");
     }
     let mut zero = setting();
     zero["dimensions"] = json!(0);
-    assert!(config(zero).is_err(), "dimensions is not zero");
-    assert!(
-        config({
-            let mut s = setting();
-            s["adapter"] = json!("cohere");
-            s
-        })
-        .is_err()
-    );
+    let why = refusal(zero);
+    assert!(why.contains("models.embedder.dimensions:"), "{why}");
+    let mut cohere = setting();
+    cohere["adapter"] = json!("cohere");
+    let why = refusal(cohere);
+    assert!(why.contains("models.embedder.adapter:"), "{why}");
 }
 
 #[test]

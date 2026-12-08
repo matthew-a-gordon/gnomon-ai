@@ -164,6 +164,31 @@ fn alg_name(alg: SigningAlgorithm) -> Option<&'static str> {
     })
 }
 
+/// The time the cache reads: when a set was fetched, how old it is, and
+/// whether a refresh is due.
+///
+/// A server reads the monotonic clock, and nothing outside this module can
+/// set another. The cut-off at [`MAX_STALE`] is a security property, so it
+/// has a test, and that test cannot wait an hour: the cache's own tests build
+/// a cache on a clock they move by hand (`keys/tests.rs`). Every reading of
+/// the time in the cache goes through [`Jwks::now`], so the clock a test moves
+/// is the one each check reads.
+#[derive(Clone, Default)]
+struct Clock {
+    /// The time a test has set. `None`, always so in a server, reads the
+    /// monotonic clock.
+    manual: Option<Arc<RwLock<Instant>>>,
+}
+
+impl Clock {
+    fn now(&self) -> Instant {
+        match &self.manual {
+            None => Instant::now(),
+            Some(at) => *at.read().unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+}
+
 struct State {
     keys: Arc<KeySet>,
     /// When the keys were fetched. `None` until a fetch has worked.
@@ -179,6 +204,7 @@ pub(crate) struct Jwks {
     ttl: Duration,
     cooldown: Duration,
     http: reqwest::Client,
+    clock: Clock,
     state: RwLock<Arc<State>>,
     /// Held while a fetch runs, so a burst of lookups that miss makes one.
     refreshing: tokio::sync::Mutex<()>,
@@ -198,6 +224,7 @@ impl Jwks {
             ttl,
             cooldown,
             http,
+            clock: Clock::default(),
             state: RwLock::new(Arc::new(State {
                 keys: Arc::new(KeySet::default()),
                 fetched: None,
@@ -205,6 +232,15 @@ impl Jwks {
             })),
             refreshing: tokio::sync::Mutex::new(()),
         }
+    }
+
+    fn now(&self) -> Instant {
+        self.clock.now()
+    }
+
+    /// How long ago `at` was.
+    fn age(&self, at: Instant) -> Duration {
+        self.now().saturating_duration_since(at)
     }
 
     fn snapshot(&self) -> Arc<State> {
@@ -236,7 +272,7 @@ impl Jwks {
         alg: SigningAlgorithm,
     ) -> Result<DecodingKey, AuthError> {
         let first = self.snapshot();
-        let fresh = first.fetched.is_some_and(|at| at.elapsed() < self.ttl);
+        let fresh = first.fetched.is_some_and(|at| self.age(at) < self.ttl);
         if fresh && let Some(key) = first.keys.get(kid, alg) {
             return Ok(key.clone());
         }
@@ -246,7 +282,7 @@ impl Jwks {
             None => Err(AuthError::KeysUnavailable),
             // The configuration takes any cache time, so the sum saturates
             // rather than panic on a token with an invented `kid`.
-            Some(at) if at.elapsed() > self.ttl.saturating_add(MAX_STALE) => {
+            Some(at) if self.age(at) > self.ttl.saturating_add(MAX_STALE) => {
                 Err(AuthError::KeysUnavailable)
             }
             Some(_) => state
@@ -260,7 +296,7 @@ impl Jwks {
     /// Fetches, unless the cooldown has not passed since a fetch started, or
     /// another task fetched while this one waited its turn.
     async fn refresh_if_allowed(&self, seen: &State) {
-        let allowed_now = |s: &State| s.attempted.is_none_or(|at| at.elapsed() >= self.cooldown);
+        let allowed_now = |s: &State| s.attempted.is_none_or(|at| self.age(at) >= self.cooldown);
         if !allowed_now(seen) {
             return;
         }
@@ -269,12 +305,12 @@ impl Jwks {
         if current.attempted != seen.attempted || !allowed_now(&current) {
             return;
         }
-        let started = Instant::now();
+        let started = self.now();
         let fetched = self.fetch().await;
         let next = match fetched {
             Some(keys) => State {
                 keys: Arc::new(keys),
-                fetched: Some(Instant::now()),
+                fetched: Some(self.now()),
                 attempted: Some(started),
             },
             None => State {

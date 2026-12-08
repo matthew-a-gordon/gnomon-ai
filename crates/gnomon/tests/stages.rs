@@ -196,7 +196,12 @@ async fn a_failed_call_rolls_back_its_transaction_and_a_refused_stage_record_rol
         "{refused:?}"
     );
     // Postgres has aborted the transaction, so the next call fails too.
-    assert!(tx.write_stages(&[finish()]).await.is_err());
+    let aborted = tx.write_stages(&[finish()]).await.unwrap_err();
+    assert_eq!(
+        aborted.sqlstate(),
+        Some(&SqlState::IN_FAILED_SQL_TRANSACTION),
+        "{aborted:?}"
+    );
     let commit = tx.commit().await;
     assert!(matches!(commit, Err(Error::RolledBack)), "{commit:?}");
     assert_eq!(
