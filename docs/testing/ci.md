@@ -12,10 +12,28 @@ weekly. ADR-0020 records why.
 | `test-node` | `scripts/test-node.sh` on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 20.17.0 |
 | `lint` | `cargo fmt --all --check`, the release notes script's tests, the tests of the coverage map and mutation runner scripts, `cargo deny check bans licenses sources`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
+| `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`; advisory, see below |
 
 The names `test-pg17`, `test-supabase` and `lint` are the required status checks of the ruleset on
-`main`. A change to one of them changes the ruleset too. `advisories`, `test-python` and `test-node`
-are not required; the owner adds the binding jobs to the ruleset.
+`main`. A change to one of them changes the ruleset too. `advisories`, `test-python`, `test-node` and
+`mutants` are not required; the owner adds the binding jobs to the ruleset.
+
+## The mutants job
+
+`mutants` runs `cargo mutants --in-diff` on the lines a pull request changes, through
+`scripts/mutants.py` and the committed coverage map ([Mutation testing](mutation.md)). It does not
+run on `workflow_dispatch`, which has no base to compare with. When the pull request changes no
+source file of `gnomon` or `gnomon-server`, the job says so in its summary and passes without
+installing or building anything. Otherwise its summary lists the survivors and timeouts, or says
+there are none, and the job fails when it has either. A run that did not test every mutant says so,
+and never that there are no survivors. The mutation step has 30 minutes and the job 40, so a run
+stopped for time still reports what it found. SQL is not mutated by this job.
+
+ADR-0027 says when it becomes a required check: every module sweep is done, and over 15 pull requests
+the job's 95th percentile time stayed under 20 minutes with no timeout. Adding it to the ruleset is
+the owner's step.
+
+## Releases and tools
 
 `.github/workflows/packages.yml` builds every release artifact and smoke tests it on its target. It
 runs on a pull request that changes what it builds, on demand, and from
@@ -27,7 +45,7 @@ needs a newer Rust than the pinned toolchain to build. `deny.toml` holds the rul
 advisory check in the weekly workflow does not succeed, the workflow opens an issue, or comments on
 the open one.
 
-Both test jobs install the pinned Supabase CLI with Supabase's `setup-cli` action and pull their
+Both test jobs, and `mutants`, install the pinned Supabase CLI with Supabase's `setup-cli` action and pull their
 database image before the tests start, so neither download counts against a test's time limit. The
 pull is `scripts/pull-test-image.sh`: it pulls `TEST_IMAGE_REF`, making 4 attempts 20 seconds
 apart when the registry refuses, and then pulls `TEST_IMAGE_MIRROR_REF` with the same
@@ -45,6 +63,7 @@ CI. It is also the minimum supported Rust version: change `rust-version` in `Car
 `scripts/install-cargo-deny.sh` pins the version of cargo-deny and checks the release archive against
 `.github/cargo-deny.sha256`, so a new version changes `VERSION` in the script, the checksum file, and
 the command above.
+`scripts/install-cargo-mutants.sh` and `.github/cargo-mutants.sha256` pin cargo-mutants the same way.
 
 Lanes 3 and 4 and the performance suite run on demand. Only the performance suite asserts a time
 budget.

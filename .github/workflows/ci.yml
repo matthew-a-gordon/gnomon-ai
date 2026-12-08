@@ -3,7 +3,8 @@
 # so renaming one also means changing the ruleset. The advisories job is not
 # required, because the RustSec database it reads changes daily. The binding
 # jobs test-python and test-node are not required yet either: adding them to
-# the ruleset is the owner's step (#69).
+# the ruleset is the owner's step (#69). The mutants job is advisory, until the
+# conditions of ADR-0027 are met.
 #
 # The workflow does not run on pushes to main, because the ruleset requires an
 # up-to-date branch and so the pull request run tests what lands there. It caches
@@ -155,6 +156,94 @@ jobs:
         run: scripts/pull-test-image.sh
 
       - run: scripts/test-node.sh
+
+  # Mutation testing of the lines the pull request changes (ADR-0027, #205).
+  # scripts/mutants.py takes the changed source files of gnomon and
+  # gnomon-server, and their test files from the committed coverage map. The
+  # job summary lists the survivors, and the job fails when there are any. A
+  # pull request that changes no such file ends after the first step.
+  #
+  # The mutation step has 30 minutes inside the job's 40, so that a run stopped
+  # for time still reports what it found. It mutates the checkout and builds one
+  # mutant at a time (--in-place), since a copy of the tree for each parallel
+  # job would first build from nothing.
+  mutants:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GNOMON_TEST_IMAGE: pgvector
+      TEST_IMAGE_REF: pgvector/pgvector:pg17
+      TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+    steps:
+      # Two commits: the merge commit under test and, as its first parent, the
+      # base branch it merges into.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Find the changed source files
+        id: diff
+        run: |
+          git diff --no-ext-diff --src-prefix=a/ --dst-prefix=b/ HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+          command=$(python3 scripts/mutants.py --in-diff "$RUNNER_TEMP/pr.diff" --print)
+          if [ -n "$command" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No source file of gnomon or gnomon-server changed, so no mutants ran." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Install the pinned Rust toolchain
+        if: steps.diff.outputs.run
+        run: rustup toolchain install
+
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        if: steps.diff.outputs.run
+        with:
+          tool: nextest@0.9.152
+          fallback: none
+
+      # The script pins the cargo-mutants version and checks its checksum.
+      - name: Install cargo-mutants
+        if: steps.diff.outputs.run
+        run: scripts/install-cargo-mutants.sh
+
+      # A mutant's test files can be any of the suite's, so the job sets up what
+      # the test jobs do.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        if: steps.diff.outputs.run
+        with:
+          version: "0.13.7"
+          enable-cache: false
+
+      - name: Read the pinned Supabase CLI version
+        id: supabase-cli
+        if: steps.diff.outputs.run
+        run: |
+          version=$(sed -n 's/^pub const SUPABASE_CLI: &str = "supabase@\(.*\)";$/\1/p' crates/gnomon/tests/support/mod.rs)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        if: steps.diff.outputs.run
+        with:
+          version: ${{ steps.supabase-cli.outputs.version }}
+
+      - name: Pull the test database image
+        if: steps.diff.outputs.run
+        run: scripts/pull-test-image.sh
+
+      - name: Mutate the changed lines
+        if: steps.diff.outputs.run
+        timeout-minutes: 30
+        run: python3 scripts/mutants.py --in-diff "$RUNNER_TEMP/pr.diff" -- --in-place
+        env:
+          GNOMON_TEST_SUPABASE_CLI: supabase
+
+      - name: Write the survivors to the job summary
+        if: always() && steps.diff.outputs.run
+        run: python3 scripts/mutants.py --report >> "$GITHUB_STEP_SUMMARY"
 
   lint:
     runs-on: ubuntu-24.04

@@ -163,9 +163,12 @@ worker on a ticket that changes a measured path also gets *Timing runs* copied i
 > 4. Run `/mattpocock-skills:code-review` against `<review-base>`.
 > 5. `<finish>`
 > 6. Comment on your issue: the design chosen, the test that proves it, the named mutation's failing
->    run, the `/mattpocock-skills:code-review` result, and your branch (and PR, where you open one).
->    List there too every out-of-scope finding and every value you picked, and put the picked values
->    in the PR body where you open the PR.
+>    run, the mutation job's survivors for your branch, the `/mattpocock-skills:code-review` result,
+>    and your branch (and PR, where you open one). Take the survivors from the `mutants` job's summary
+>    on your PR, or, where you open none, from the same run on your machine
+>    (`docs/testing/mutation.md`, *The lines a change touches*). List there too every out-of-scope
+>    finding and every value you picked, and put the picked values in the PR body where you open the
+>    PR.
 > 7. If you are blocked, comment the blocker on the issue before you report.
 > 8. Report done with the four fields in *Postgres lanes*.
 >
@@ -185,8 +188,9 @@ instead commits and stops, as *Grouping tickets into PRs* says.
 
 Before merging or releasing a worker, confirm with `gh` and `git`:
 
-- The issue has a closing comment showing the `/mattpocock-skills:code-review` result and the named
-  mutation's failing run, shown after the test went green. Transcripts never show
+- The issue has a closing comment showing the `/mattpocock-skills:code-review` result, the mutation
+  job's survivors for the branch (or that there are none), and the named mutation's failing run,
+  shown after the test went green. Transcripts never show
   `/mattpocock-skills:tdd` or `/mattpocock-skills:code-review` as skill calls, so this comment is the
   evidence that `/mattpocock-skills:implement` ran.
 - Out-of-scope findings and picked values appear in that comment. The PR body lists the picked
