@@ -601,6 +601,11 @@ fn transactions(sent: &[Sent]) -> Vec<Vec<String>> {
     out
 }
 
+/// Whether a statement is the schema check, which reads the ledger.
+fn is_schema_check(sql: &str) -> bool {
+    sql.contains("from gnomon.schema_version")
+}
+
 #[tokio::test]
 async fn every_call_sends_only_unnamed_statements_inside_one_transaction_that_sets_role_and_claims_locally()
  {
@@ -834,12 +839,12 @@ async fn a_refused_schema_check_ends_its_transaction_once_and_sends_nothing_afte
         let mut checks = 0;
         for sent in log.by_connection() {
             // `transactions` fails on a COMMIT or ROLLBACK sent outside one.
-            let sent = transactions(&sent);
-            assert!(!sent.is_empty(), "{sent:#?}");
-            checks += sent
+            let opened = transactions(&sent);
+            assert!(!opened.is_empty(), "{sent:#?}");
+            checks += opened
                 .iter()
                 .flatten()
-                .filter(|q| q.contains("from gnomon.schema_version"))
+                .filter(|q| is_schema_check(q))
                 .count();
         }
         // A refused check is not run again: once by `check`, once by the call.
@@ -872,9 +877,7 @@ async fn a_connection_the_schema_check_finds_dead_is_replaced_once() {
     let replacement = transactions(&connections[1]);
     assert_eq!(replacement.len(), 1, "{replacement:#?}");
     assert!(
-        replacement[0]
-            .iter()
-            .any(|q| q.contains("from gnomon.schema_version")),
+        replacement[0].iter().any(|q| is_schema_check(q)),
         "{replacement:#?}"
     );
 }

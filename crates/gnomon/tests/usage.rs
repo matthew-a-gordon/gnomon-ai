@@ -464,44 +464,27 @@ async fn finish_attempts(admin: &tokio_postgres::Client) -> i64 {
         .get(0)
 }
 
-#[tokio::test]
-async fn an_invalid_write_that_is_not_about_usage_is_not_written_again_without_it() {
-    let w = World::new().await;
-    let admin = w.db.admin().await;
-    refuse_finishing_the_graph_record(
-        &admin,
-        "raise exception using errcode = 'GNW01', message = 'forced refusal'",
-    )
-    .await;
-    let models = models(|r| Ok(canned(r, used(Some("m1"), 100, 10, Some(0.25)))));
-
-    let result = Pipeline::new(models, ontology())
-        .with_timing(fast())
-        .add_episode(&w.caller(), request(&w))
-        .await
-        .unwrap();
-
-    let StageReport::Failed(error) = &result.stages[0].report else {
-        panic!("{result:?}")
-    };
-    assert_eq!(error.code, "store.invalid_write");
-    assert_eq!(
-        finish_attempts(&admin).await,
-        1,
-        "the write was not repeated without usage"
-    );
-}
-
-/// Only a check of `gnomon.stage_usage` refuses the usage counts. A check
-/// that another gnomon table fails, or another error that names
-/// `gnomon.stage_usage`, says nothing of them.
+/// Only a check of `gnomon.stage_usage` refuses the usage counts. Another
+/// refused write, a check that another gnomon table fails, or another error
+/// that names `gnomon.stage_usage` says nothing of them: the stage fails
+/// with that error, and the write is not made again without the counts.
 #[tokio::test]
 async fn a_refusal_that_is_not_a_check_of_the_usage_counts_is_not_written_again_without_them() {
-    for raise in [
-        "raise exception using errcode = 'check_violation', message = 'forced check', \
-         schema = 'gnomon', table = 'stage_record'",
-        "raise exception using errcode = 'not_null_violation', message = 'forced null', \
-         schema = 'gnomon', table = 'stage_usage'",
+    for (raise, code) in [
+        (
+            "raise exception using errcode = 'GNW01', message = 'forced refusal'",
+            "store.invalid_write",
+        ),
+        (
+            "raise exception using errcode = 'check_violation', message = 'forced check', \
+             schema = 'gnomon', table = 'stage_record'",
+            "store.error",
+        ),
+        (
+            "raise exception using errcode = 'not_null_violation', message = 'forced null', \
+             schema = 'gnomon', table = 'stage_usage'",
+            "store.error",
+        ),
     ] {
         let w = World::new().await;
         let admin = w.db.admin().await;
@@ -514,10 +497,10 @@ async fn a_refusal_that_is_not_a_check_of_the_usage_counts_is_not_written_again_
             .await
             .unwrap();
 
-        assert!(
-            matches!(&result.stages[0].report, StageReport::Failed(_)),
-            "{raise}: {result:?}"
-        );
+        let StageReport::Failed(error) = &result.stages[0].report else {
+            panic!("{raise}: {result:?}")
+        };
+        assert_eq!(error.code, code, "{raise}");
         assert_eq!(
             finish_attempts(&admin).await,
             1,
