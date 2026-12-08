@@ -10,7 +10,7 @@ migration files (#202).
 ## Terms
 
 - **Mutant**: one small change to the code. `cargo-mutants` names each by file, line, function and
-  change, such as `crates/gnomon/src/rerank/mod.rs:129:51: replace * with + in <impl Reranker for
+  change, such as `crates/gnomon/src/rerank/mod.rs:123:30: replace * with + in <impl Reranker for
   Limited<R>>::rerank`.
 - **Killed**: at least one test fails on the mutant. `cargo-mutants` calls it *caught*.
 - **Survivor**: every test passes on the mutant. `cargo-mutants` calls it *missed*. A survivor is
@@ -67,7 +67,7 @@ an empty list. `sql` is for the SQL functions, which the SQL script's ticket add
 Regenerate it before each sweep starts, and commit it with the sweep:
 
 ```sh
-GNOMON_TEST_CONTAINER_PREFIX=gnomon-t204 scripts/coverage-map.sh
+GNOMON_TEST_CONTAINER_PREFIX=gnomon-map scripts/coverage-map.sh
 ```
 
 The script runs the suite of the two crates once under `cargo llvm-cov nextest`, on the default
@@ -99,8 +99,8 @@ Name a source file or a directory. Arguments after `--` go to `cargo mutants`:
 scripts/coverage-map.sh                                        # first, a fresh map
 python3 scripts/mutants.py crates/gnomon/src/embed --print     # the command it runs
 python3 scripts/mutants.py crates/gnomon/src/embed -- --list   # the mutants, without running them
-GNOMON_TEST_CONTAINER_PREFIX=gnomon-t204 \
-  python3 scripts/mutants.py crates/gnomon/src/embed -- SETUP
+GNOMON_TEST_CONTAINER_PREFIX=gnomon-embed \
+  python3 scripts/mutants.py crates/gnomon/src/embed -- -j 4
 ```
 
 It passes each test file as a cargo target argument (`--test=embed`, or `--lib` for unit tests) to
@@ -110,17 +110,39 @@ both the build and the test run, so a mutant builds only the test binaries it ru
 `unviable.txt` list the mutants by outcome, and `outcomes.json` holds them all. Give each sweep its
 own `GNOMON_TEST_CONTAINER_PREFIX` when a module's test files need the database.
 
-Keep `-j` at 6 or fewer on a shared machine.
-
-To run one survivor against the whole crate, leave out the runner and name the mutant:
+To run one survivor against both crates' whole suites, leave out the runner and name the mutant.
+On a machine without the Supabase CLI, leave out `supabase_cli.rs`, whose tests fail there:
 
 ```sh
-cargo mutants --file crates/gnomon/src/rerank/mod.rs --re 'replace \* with \+ in <impl Reranker for Limited<R>>::rerank'
+cargo mutants --in-place --file crates/gnomon/src/rerank/mod.rs \
+  --re 'RerankError::is_transient -> bool with true' --test-package gnomon,gnomon-server \
+  --cargo-test-arg=-E --cargo-test-arg='not binary(supabase_cli)'
 ```
+
+That took 13 minutes for three mutants, against about 20 seconds of tests each from the map.
 
 ### Build copies or one in-place build
 
-MEASUREMENT
+`cargo-mutants` either builds each mutant in copies of the tree, one per job (`-j`), or mutates
+the checkout and builds in its existing target directory (`--in-place`, one mutant at a time). The
+sweep of the embedder and the reranker (#204) measured both on the 48-core machine, with the same
+69 mutants, of which 48 build, and the same test files:
+
+| Setup | Whole sweep | Build per mutant (median) | Tests per mutant (median) |
+|---|---|---|---|
+| `--in-place`, existing `target/` | 28 min | 5.1 s | 18.2 s |
+| `-j 4`, build copies under `target/mutants-tmp` | 12.5 min | 11.9 s, and up to 134 s for each copy's first build | 32.2 s |
+
+Use build copies with `-j 4` for a sweep: the four jobs finish in under half the time, though each
+mutant takes longer while they share the machine. Keep to 6 jobs or fewer on a shared machine. Use
+`--in-place` for a handful of mutants, such as one survivor against the whole crate, where each
+copy's first build would cost more than it saves. An in-place run changes the checkout's files while
+it runs, so edit nothing until it ends. It puts each file back after its mutant.
+
+The copies share one `GNOMON_TEST_CONTAINER_PREFIX`, and with it the test container, while each has
+its own target directory and so its own harness lock ([Running the database suites](running.md)).
+The measured sweep saw no failure from that: every mutant the copies killed, the in-place run killed
+too, or was killed by a test the sweep added.
 
 ## Accepting a survivor
 
