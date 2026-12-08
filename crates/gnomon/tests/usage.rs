@@ -435,9 +435,13 @@ async fn a_failed_attempt_is_recorded_without_usage_when_the_store_refuses_the_c
     assert!(records[0].usage.is_empty());
 }
 
-/// Makes finishing the record of `stage` fail with `raise`, a PL/pgSQL
-/// `raise` statement, and counts the attempts at it.
-async fn refuse_finishing_the_record(admin: &tokio_postgres::Client, stage: &str, raise: &str) {
+/// Makes finishing the stage record of `stage` fail with `raise`, a
+/// PL/pgSQL `raise` statement, and counts the attempts at it.
+async fn refuse_finishing_the_stage_record(
+    admin: &tokio_postgres::Client,
+    stage: &str,
+    raise: &str,
+) {
     admin
         .batch_execute(&format!(
             "create sequence public.finish_attempts;
@@ -457,7 +461,7 @@ async fn refuse_finishing_the_record(admin: &tokio_postgres::Client, stage: &str
         .unwrap();
 }
 
-/// How many times the refused record was finished.
+/// How many times the refused stage record was finished.
 async fn finish_attempts(admin: &tokio_postgres::Client) -> i64 {
     admin
         .query_one("select last_value from public.finish_attempts", &[])
@@ -491,11 +495,11 @@ async fn a_refusal_that_is_not_a_check_of_the_usage_counts_is_not_written_again_
             "store.error",
         ),
     ];
-    for (index, stage) in [(0, GRAPH_STAGE), (1, SENTENCE_STAGE)] {
+    for stage in [GRAPH_STAGE, SENTENCE_STAGE] {
         for (raise, code) in refusals {
             let w = World::new().await;
             let admin = w.db.admin().await;
-            refuse_finishing_the_record(&admin, stage, raise).await;
+            refuse_finishing_the_stage_record(&admin, stage, raise).await;
             let models = models(|r| Ok(canned(r, used(Some("m1"), 100, 10, Some(0.25)))));
 
             let result = Pipeline::new(models, ontology())
@@ -504,8 +508,12 @@ async fn a_refusal_that_is_not_a_check_of_the_usage_counts_is_not_written_again_
                 .await
                 .unwrap();
 
-            assert_eq!(result.stages[index].stage, stage);
-            let StageReport::Failed(error) = &result.stages[index].report else {
+            let report = result
+                .stages
+                .iter()
+                .find(|s| s.stage == stage)
+                .map(|s| &s.report);
+            let Some(StageReport::Failed(error)) = report else {
                 panic!("{stage}, {raise}: {result:?}")
             };
             assert_eq!(error.code, code, "{stage}, {raise}");

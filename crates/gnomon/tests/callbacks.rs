@@ -495,26 +495,26 @@ fn the_default_deadline_is_two_minutes() {
 #[test]
 fn callbacks_replace_a_role_when_any_one_of_the_three_is_a_function() {
     assert!(!Callbacks::default().any(), "the default replaces no role");
-    let function = || Some(stuck());
+    let some_callback = || Some(stuck());
     for (role, callbacks) in [
         (
             "model",
             Callbacks {
-                model: function(),
+                model: some_callback(),
                 ..Callbacks::default()
             },
         ),
         (
             "embedder",
             Callbacks {
-                embedder: function(),
+                embedder: some_callback(),
                 ..Callbacks::default()
             },
         ),
         (
             "reranker",
             Callbacks {
-                reranker: function(),
+                reranker: some_callback(),
                 ..Callbacks::default()
             },
         ),

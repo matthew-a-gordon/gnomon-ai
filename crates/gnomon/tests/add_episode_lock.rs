@@ -451,10 +451,12 @@ async fn a_stage_that_keeps_timing_out_is_left_due_again_and_a_retry_finishes_it
 }
 
 #[tokio::test]
-async fn a_write_that_keeps_timing_out_runs_again_as_the_timing_says_doubling_each_wait() {
-    // Long enough that the waits outweigh the rest of the stage under load:
-    // a backoff that halved each time would wait 875 ms in all, not 3.5 s.
-    const BACKOFF: Duration = Duration::from_millis(500);
+async fn a_write_that_keeps_timing_out_waits_twice_as_long_before_each_rerun() {
+    // Long enough that the waits outweigh the rest of the stage under load,
+    // about 0.3 s for each run of the write: 5.6 s in all, where a backoff
+    // that halved each time would wait 1.4 s. More reruns of a shorter
+    // backoff would add a run's work for each.
+    const BACKOFF: Duration = Duration::from_millis(800);
     let w = World::new().await;
     let watch = Watch::new(&w).await;
     let model = Script::new(
@@ -498,7 +500,7 @@ async fn a_write_that_keeps_timing_out_runs_again_as_the_timing_says_doubling_ea
         waits.waits, 4,
         "the write and its three reruns each waited for the lock: {waits:?}"
     );
-    // The waits before the reruns are 500 ms, 1 s and 2 s.
+    // The waits before the reruns are 0.8, 1.6 and 3.2 s.
     assert!(elapsed >= BACKOFF * 7, "{elapsed:?}");
     assert_eq!(count_nodes(&w, "company").await, 0);
 }
