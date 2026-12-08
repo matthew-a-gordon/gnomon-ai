@@ -768,3 +768,47 @@ async fn a_batch_as_of_read_of_many_nodes_and_a_traversal_are_each_one_call_what
         "messages sent per call: {per_call:?}"
     );
 }
+
+#[tokio::test]
+async fn a_refused_schema_check_ends_its_transaction_once_and_sends_nothing_after_it() {
+    let missing = TestDb::empty_with_login().await;
+    let newer = TestDb::migrated().await;
+    let next = gnomon::migrations::SCHEMA_VERSION + 1;
+    newer
+        .admin()
+        .await
+        .batch_execute(&format!(
+            "insert into gnomon.schema_version (version, name) values ({next}, 'from_a_later_release')"
+        ))
+        .await
+        .unwrap();
+    // The check rolls back when it finds no schema, and commits before it
+    // refuses a version it does not accept. Either way its transaction has
+    // ended when the refusal comes back, so a second ROLLBACK would be sent
+    // outside any transaction.
+    for (db, found) in [(&missing, None), (&newer, Some(next))] {
+        let (proxy, log) = wire::record(db.server_addr().await).await;
+        let store = Store::connect(&db.login_url_through(proxy), &support::connect_options())
+            .await
+            .unwrap();
+        let t = tenant();
+        let alice = store.as_user(user(t, &["support"]));
+        let refused = [
+            store.check().await,
+            alice
+                .read_episode(t, EpisodeId(uuid::Uuid::new_v4()))
+                .await
+                .map(drop),
+        ];
+        for r in refused {
+            match r {
+                Err(Error::SchemaVersion { found: f, .. }) => assert_eq!(f, found),
+                other => panic!("expected a schema version error, got {other:?}"),
+            }
+        }
+        for sent in log.by_connection() {
+            // `transactions` fails on a COMMIT or ROLLBACK sent outside one.
+            assert!(!transactions(&sent).is_empty(), "{sent:#?}");
+        }
+    }
+}

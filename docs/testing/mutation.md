@@ -146,6 +146,30 @@ its own target directory and so its own harness lock ([Running the database suit
 The measured sweep saw no failure from that: every mutant the copies killed, the in-place run killed
 too, or was killed by a test the sweep added.
 
+The sweep of the transaction module (#209), whose 60 test files all need the database, did see
+failures, and on a host loaded by other sweeps they made mutants look killed:
+
+- When every copy is building for longer than the container's idle time, the container stops, and
+  the copies that test next build the template at once. Tests then fail on a template that another
+  copy dropped (`..._building" does not exist`, or `terminating connection due to administrator
+  command`). Set `GNOMON_TEST_IDLE_SECONDS` to longer than the sweep, so the template is built once,
+  and remove the container when the sweep ends.
+- Three suites at once can use up the server's connections (`remaining connection slots are
+  reserved`).
+- `cargo-mutants` 27.1.0 copies files by reflink where the filesystem can, such as btrfs, and a
+  reflinked copy loses its executable bit. A test that runs a script of the repo, such as
+  `query_plans`'s `the_plans_script_shows_the_nested_plans_of_a_search_as_a_caller`, fails the
+  baseline in every copy. Filter it out of the copies' run (`--cargo-test-arg=-E`) and run it in
+  place.
+- Tests that time a lock or read the planner's statistics fail under load:
+  `add_episode_lock::a_lock_timeout_runs_the_write_again_and_does_not_fail_the_episode`,
+  `edges::a_traversal_reads_its_nodes_edges_and_their_rows_by_key`, and
+  `no_residue_pipeline`'s test, which can pass nextest's time limit.
+
+So a kill counts only when its failing test fails for the mutant. Read the failure in each caught
+mutant's log, run again those that failed only in one of these ways, and run each survivor in place
+against the whole crate, as below.
+
 ## The lines a change touches
 
 CI's `mutants` job ([What CI runs](ci.md)) mutates only the lines a pull request changes. To run the
