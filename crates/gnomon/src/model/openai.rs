@@ -458,8 +458,8 @@ mod tests {
         let nested = json!({"type": "object", "properties": {"of": {"anyOf": [city]}}});
         let of_ended = json!({"type": "object", "properties": {"of": ended}, "required": ["of"]});
         let wrapped = json!({"anyOf": [city]});
-        // Neither takes `null` where it does not name it, but this one is
-        // further from the reply only by a missing property.
+        // The reply is written for `ended`. This one differs from it only by a
+        // property it requires and the reply lacks.
         let incomplete = json!({
             "type": "object",
             "properties": {"end": {"type": "string"}},
@@ -489,20 +489,28 @@ mod tests {
             "properties": {"end": {"type": "string"}, "lat": {"type": "number"}},
             "required": ["start"]
         });
-        for (schemas, content) in [
-            ([&city, &ended], json!({"end": null})),
-            ([&nested, &of_ended], json!({"of": {"end": null}})),
-            ([&wrapped, &ended], json!({"end": null})),
-            ([&incomplete, &ended], json!({"end": null})),
+        // With each, whether the reply as read passes the check.
+        for (schemas, content, fits) in [
+            ([&city, &ended], json!({"end": null}), true),
+            ([&nested, &of_ended], json!({"of": {"end": null}}), true),
+            ([&wrapped, &ended], json!({"end": null}), true),
+            ([&incomplete, &ended], json!({"end": null}), true),
             (
                 [&text_tags, &list_tags],
                 json!({"tags": [1, 2, 3], "count": 1, "end": null}),
+                false,
             ),
-            ([&anything, &needs_more], json!({"lat": 1, "end": null})),
+            (
+                [&anything, &needs_more],
+                json!({"lat": 1, "end": null}),
+                true,
+            ),
         ] {
             let schema = json!({"type": "object", "properties": {"place": {"anyOf": schemas}}});
             let content = json!({"place": content});
-            assert_eq!(read(&schema, &content).0, content, "{schema}");
+            let (reply, checked) = read(&schema, &content);
+            assert_eq!(reply, content, "{schema}");
+            assert_eq!(checked.is_ok(), fits, "{schema}: {checked:?}");
         }
     }
 

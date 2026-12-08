@@ -367,7 +367,7 @@ mod tests {
     }
 
     /// A stage record takes a code of at most 63 characters that starts with
-    /// a letter, so any other is left out.
+    /// a lowercase letter, so any other is left out.
     #[test]
     fn a_type_that_a_stage_record_would_refuse_is_left_out() {
         let longest = "a".repeat(63);

@@ -44,6 +44,14 @@ impl Scripted {
         })
     }
 
+    /// As [`new`](Self::new), with replies given whole.
+    fn replying(replies: impl IntoIterator<Item = ModelReply>) -> Arc<Scripted> {
+        Arc::new(Scripted {
+            answers: Mutex::new(replies.into_iter().map(Ok).collect()),
+            sent: Mutex::default(),
+        })
+    }
+
     fn sent(&self) -> Vec<ModelRequest> {
         self.sent.lock().unwrap().clone()
     }
@@ -709,11 +717,8 @@ async fn a_repair_is_told_every_violation_within_the_limits() {
 /// Sends `reply`, which must break `schema`, and returns what the repair is
 /// told.
 async fn repair(schema: Value, reply: Value) -> String {
-    let answer = || Ok(ModelReply::new(reply.to_string()));
-    let model = Arc::new(Scripted {
-        answers: Mutex::new(VecDeque::from([answer(), answer()])),
-        sent: Mutex::default(),
-    });
+    let answer = || ModelReply::new(reply.to_string());
+    let model = Scripted::replying([answer(), answer()]);
     let models = Models::new(model.clone(), model.clone());
     let got = models
         .call::<Value>(Call::EdgeExtraction, ChatRequest::new("", "", schema))
@@ -723,6 +728,16 @@ async fn repair(schema: Value, reply: Value) -> String {
         "{got:?}"
     );
     model.sent()[1].messages[2].text.clone()
+}
+
+/// Sends `reply`, which must fit `schema`, and returns it as the call does.
+async fn accepted(schema: Value, reply: &'static str) -> Value {
+    let model = Scripted::new([Ok(reply)]);
+    let models = Models::new(model.clone(), model);
+    models
+        .call(Call::EdgeExtraction, ChatRequest::new("", "", schema))
+        .await
+        .unwrap()
 }
 
 #[track_caller]
@@ -1156,27 +1171,13 @@ async fn a_reply_with_a_name_no_bounded_schema_has_is_taken_by_the_open_one() {
         {"type": "object", "properties": {"lat": {"type": "number", "maximum": 90}}}
     ]}}});
     let reply = r#"{"place":{"kind":"x","lat":91}}"#;
-    let model = Scripted::new([Ok(reply)]);
-    let models = Models::new(model.clone(), model);
-
-    let got: Value = models
-        .call(Call::EdgeExtraction, ChatRequest::new("", "", schema))
-        .await
-        .unwrap();
-
-    assert_eq!(got.to_string(), reply);
+    assert_eq!(accepted(schema, reply).await.to_string(), reply);
 }
 
 #[tokio::test]
 async fn a_boolean_reply_fits_a_boolean_schema() {
     let schema = json!({"type": "object", "properties": {"ended": {"type": "boolean"}}});
-    let model = Scripted::new([Ok(r#"{"ended":false}"#)]);
-    let models = Models::new(model.clone(), model);
-
-    let got: Value = models
-        .call(Call::EdgeExtraction, ChatRequest::new("", "", schema))
-        .await
-        .unwrap();
+    let got = accepted(schema, r#"{"ended":false}"#).await;
 
     assert_eq!(got, json!({"ended": false}));
 }
@@ -1213,9 +1214,9 @@ async fn a_bound_hidden_by_a_type_is_named_after_another_bound() {
 }
 
 /// An open object takes names it does not have, but a reply with them was not
-/// written for it, so a nearer schema is told first.
+/// written for it, so a nearer schema gets room in the violation first.
 #[tokio::test]
-async fn an_open_object_the_reply_was_not_written_for_is_told_last() {
+async fn an_open_object_the_reply_was_not_written_for_does_not_crowd_out_a_nearer_one() {
     let name = "n".repeat(400);
     let schema = json!({"type": "object", "properties": {"v": {"anyOf": [
         {"type": "object", "required": [name]},
@@ -1228,9 +1229,9 @@ async fn an_open_object_the_reply_was_not_written_for_is_told_last() {
 }
 
 /// A vendor may never have been sent a bound, so of two schemas that a reply
-/// fits as well, the one whose bound it breaks is told first.
+/// fits as well, the one whose bound it breaks gets room first.
 #[tokio::test]
-async fn a_broken_bound_is_told_before_a_missing_property_of_another_schema() {
+async fn a_long_missing_property_does_not_crowd_out_a_bound_of_another_schema() {
     let name = "n".repeat(400);
     let schema = json!({"type": "object", "properties": {"v": {"anyOf": [
         {"required": [name]},
@@ -1373,10 +1374,7 @@ async fn metered(reported: impl IntoIterator<Item = ReplyUsage>) -> Vec<StageUsa
     for usage in reported {
         let mut reply = ModelReply::new("{}");
         reply.usage = Some(usage);
-        let model = Arc::new(Scripted {
-            answers: Mutex::new(VecDeque::from([Ok(reply)])),
-            sent: Mutex::default(),
-        });
+        let model = Scripted::replying([reply]);
         let _: Value = Models::new(model.clone(), model)
             .call_metered(&meter, Call::EdgeExtraction, any_object())
             .await
