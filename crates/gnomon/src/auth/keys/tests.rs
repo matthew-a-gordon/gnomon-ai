@@ -66,3 +66,134 @@ fn a_key_without_a_kid_is_dropped() {
     let set = parse(vec![nameless], &[SigningAlgorithm::ES256]);
     assert_eq!(set.len(), 0);
 }
+
+/// A JWKS on a local port whose answer the test sets: the body of a key set,
+/// or, while it holds none, a 503.
+struct Served {
+    url: String,
+    body: Arc<RwLock<Option<Vec<u8>>>>,
+    hits: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Served {
+    async fn start(keys: Vec<Value>) -> Served {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let served = Served {
+            url: format!("http://{}/jwks.json", listener.local_addr().unwrap()),
+            body: Arc::new(RwLock::new(None)),
+            hits: Arc::default(),
+        };
+        served.serve(keys);
+        let (body, hits) = (served.body.clone(), served.hits.clone());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut seen = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => seen.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let answer = body.read().unwrap().clone();
+                let (status, body) = match answer {
+                    Some(body) => ("200 OK", body),
+                    None => ("503 Service Unavailable", Vec::new()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        served
+    }
+
+    fn serve(&self, keys: Vec<Value>) {
+        let body = json!({ "keys": keys }).to_string().into_bytes();
+        *self.body.write().unwrap() = Some(body);
+    }
+
+    fn fail(&self) {
+        *self.body.write().unwrap() = None;
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// A cache of `url`'s set on a clock that only the test moves.
+fn on_a_manual_clock(url: &str, ttl: Duration, cooldown: Duration) -> (Jwks, Clock) {
+    let clock = Clock::manual();
+    let http = crate::model::http::client_builder()
+        .unwrap()
+        .build()
+        .unwrap();
+    let jwks = Jwks {
+        clock: clock.clone(),
+        ..Jwks::new(
+            url.to_owned(),
+            vec![SigningAlgorithm::ES256],
+            ttl,
+            cooldown,
+            http,
+        )
+    };
+    (jwks, clock)
+}
+
+/// The cut-off of `MAX_STALE`: while the issuer's JWKS cannot be fetched,
+/// the cached set is used for at most `MAX_STALE` past its cache time, so a
+/// key the issuer withdrew during an outage is not trusted for ever.
+#[tokio::test]
+async fn a_set_that_cannot_be_refreshed_is_used_until_max_stale_past_its_cache_time() {
+    let ttl = Duration::from_secs(600);
+    let cooldown = Duration::from_secs(30);
+    let second = Duration::from_secs(1);
+    let server = Served::start(vec![ec("k1")]).await;
+    let (jwks, clock) = on_a_manual_clock(&server.url, ttl, cooldown);
+    jwks.key("k1", SigningAlgorithm::ES256).await.unwrap();
+    assert_eq!(server.hits(), 1);
+
+    // The issuer goes down. Up to `MAX_STALE` past the cache time, each
+    // lookup tries a refresh, which fails, and the old set is used.
+    server.fail();
+    clock.advance(ttl + MAX_STALE - second);
+    jwks.key("k1", SigningAlgorithm::ES256).await.unwrap();
+    assert_eq!(server.hits(), 2, "a lookup past the cache time refreshes");
+
+    // Past the cut-off the old set is not used, though no refresh is due
+    // yet: the cooldown has not passed since the last one.
+    clock.advance(second * 2);
+    assert_eq!(
+        jwks.key("k1", SigningAlgorithm::ES256).await.err(),
+        Some(AuthError::KeysUnavailable)
+    );
+    assert_eq!(server.hits(), 2);
+
+    // When the issuer is back, the next refresh loads the set again.
+    server.serve(vec![ec("k1")]);
+    clock.advance(cooldown);
+    jwks.key("k1", SigningAlgorithm::ES256).await.unwrap();
+    assert_eq!(server.hits(), 3);
+}
+
+impl Clock {
+    /// A clock that stands still until the test moves it.
+    fn manual() -> Clock {
+        Clock {
+            manual: Some(Arc::new(RwLock::new(Instant::now()))),
+        }
+    }
+
+    fn advance(&self, by: Duration) {
+        let at = self.manual.as_ref().expect("a manual clock");
+        *at.write().unwrap() += by;
+    }
+}

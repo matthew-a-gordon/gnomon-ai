@@ -466,44 +466,54 @@ impl Verifier {
                 validation.set_audience(&[audience]);
             }
         }
+        // `decode` cannot fail with `InvalidIssuer`, `InvalidAlgorithm` or
+        // `MissingAlgorithm` here, so they have no arm of their own: the
+        // issuer was chosen by the exact `iss` that `decode` checks, the
+        // algorithm list is the one `alg` the header names, and a key of the
+        // wrong family fails as `InvalidKeyFormat` (jsonwebtoken 12).
         let data =
             decode::<Map<String, Value>>(token, &key, &validation).map_err(|e| match e.kind() {
                 ErrorKind::ExpiredSignature => AuthError::Expired,
                 ErrorKind::ImmatureSignature => AuthError::NotYetValid,
                 ErrorKind::InvalidAudience => AuthError::Audience,
-                ErrorKind::InvalidIssuer => AuthError::UnknownIssuer,
                 ErrorKind::MissingRequiredClaim(_) => AuthError::MissingClaim,
-                ErrorKind::InvalidAlgorithm | ErrorKind::MissingAlgorithm => AuthError::Algorithm,
                 ErrorKind::InvalidSignature => AuthError::Signature,
                 _ => AuthError::Malformed,
             })?;
-        let is_worker = data.claims.get("role").and_then(Value::as_str) == Some(WORKER_ROLE);
-        if config.worker {
-            if !is_worker {
-                return Err(AuthError::Role);
-            }
-            if claimed_tenant(&data.claims, &config.tenant_claim).is_none() {
-                return Err(AuthError::MissingClaim);
-            }
-            // `exp` is a number: the decode above refuses a token whose is not.
-            let exp = data
-                .claims
-                .get("exp")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            let longest = now() + MAX_WORKER_TOKEN_SECONDS + CLOCK_SKEW.as_secs();
-            if exp > longest as f64 {
-                return Err(AuthError::TooLong);
-            }
-        } else if is_worker {
-            return Err(AuthError::Role);
-        }
+        check_trust_set(config, &data.claims)?;
         Ok(Verified {
             issuer: config.iss.clone(),
             claims: data.claims,
             tenant_claim: config.tenant_claim.clone(),
         })
     }
+}
+
+/// The claims a token's trust set requires (ADR-0018): a worker token has
+/// the worker role, a Tenant and a short expiry, and a user token does not
+/// have the worker role.
+fn check_trust_set(config: &IssuerConfig, claims: &Map<String, Value>) -> Result<(), AuthError> {
+    let is_worker = claims.get("role").and_then(Value::as_str) == Some(WORKER_ROLE);
+    if !config.worker {
+        return if is_worker {
+            Err(AuthError::Role)
+        } else {
+            Ok(())
+        };
+    }
+    if !is_worker {
+        return Err(AuthError::Role);
+    }
+    if claimed_tenant(claims, &config.tenant_claim).is_none() {
+        return Err(AuthError::MissingClaim);
+    }
+    // `exp` is a number: `decode` refuses a token whose is not.
+    let exp = claims.get("exp").and_then(Value::as_f64).unwrap_or(0.0);
+    let longest = now() + MAX_WORKER_TOKEN_SECONDS + CLOCK_SKEW.as_secs();
+    if exp > longest as f64 {
+        return Err(AuthError::TooLong);
+    }
+    Ok(())
 }
 
 /// Reads one base64url part of a token as a JSON object.
