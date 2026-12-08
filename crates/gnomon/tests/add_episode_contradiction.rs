@@ -18,12 +18,18 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
 
+/// A bound as the reply states it: its value and its precision.
+type Stated = (&'static str, &'static str);
+
+/// A bound the reply leaves unstated.
+const UNSTATED: Stated = ("", "unknown");
+
 /// Answers mention, Edge and labelling calls from what a test sets.
 struct Script {
     requests: Mutex<Vec<ModelRequest>>,
     mentions: Vec<(&'static str, &'static str)>,
-    valid_from: (&'static str, &'static str),
-    valid_to: (&'static str, &'static str),
+    valid_from: Stated,
+    valid_to: Stated,
     /// The one Edge the model extracts: its source and target by index, and
     /// its Edge Kind.
     edge: (usize, usize, &'static str),
@@ -499,11 +505,8 @@ async fn retract_episode_and_erasure_undo_what_the_episode_ended() {
     }
 }
 
-type Stated = (&'static str, &'static str);
-
 #[tokio::test]
 async fn contradicts_and_ended_ends_only_a_version_the_new_start_falls_inside() {
-    const UNSTATED: Stated = ("", "unknown");
     // The candidate's Valid time, the new Edge's bounds as the model states
     // them, and the new Edge's Valid time as the write leaves it. In none
     // of these does the new start fall inside the candidate's Version, so
@@ -585,7 +588,6 @@ async fn contradicts_and_ended_ends_only_a_version_the_new_start_falls_inside() 
 
 #[tokio::test]
 async fn contradicts_and_wrong_corrects_the_time_the_two_share_and_nothing_when_they_share_none() {
-    const UNSTATED: Stated = ("", "unknown");
     // The candidate's Valid time, the new Edge's bounds as the model states
     // them, and the Valid time of the Correction the candidate then holds:
     // from the later start to the earlier end.
@@ -670,7 +672,6 @@ async fn contradicts_and_wrong_corrects_the_time_the_two_share_and_nothing_when_
 
 #[tokio::test]
 async fn an_edge_stated_again_takes_each_bound_its_version_can_hold_and_leaves_the_rest() {
-    const UNSTATED: Stated = ("", "unknown");
     let until_june = ValidTime {
         from: Bound::Unknown,
         to: instant(2024, 6, 1),
@@ -745,6 +746,7 @@ async fn an_edge_stated_again_takes_each_bound_its_version_can_hold_and_leaves_t
     for (case, held, from, to, expected, status) in cases {
         let w = World::new().await;
         let b = before(&w, held).await;
+        // A label that would record a Correction, were the Edge asked about.
         let mut script = Script::new("contradicts_and_wrong");
         script.mentions = vec![("Jo", "account"), ("Acme", "company")];
         script.valid_from = from;
@@ -753,6 +755,7 @@ async fn an_edge_stated_again_takes_each_bound_its_version_can_hold_and_leaves_t
 
         let result = run(&w, &model, &defaults(), "Jo owns Acme.").await;
 
+        // The same Edge is not its own candidate, so nothing is labelled.
         assert!(model.labelling().is_empty(), "{case}");
         assert_eq!(written(&result).edges, vec![(b.owns, status)], "{case}");
         assert_eq!(

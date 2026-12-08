@@ -315,12 +315,21 @@ async fn a_node_resolved_to_an_existing_one_is_sent_with_its_values() {
         .unwrap();
     // Each Node is sent with its own values.
     let input = &second.messages[0].text;
-    assert!(
-        input.contains(r#""current":{"name":"Jo's account","plan":"pro"},"index":0"#),
+    let sent: Vec<Value> =
+        serde_json::from_str(input.split_once("The Nodes:\n").unwrap().1).unwrap();
+    let current = |index: u64| {
+        sent.iter()
+            .find(|n| n["index"] == index)
+            .map(|n| n["current"].clone())
+    };
+    assert_eq!(
+        current(0),
+        Some(json!({ "name": "Jo's account", "plan": "pro" })),
         "{input}"
     );
-    assert!(
-        input.contains(r#""current":{"name":"Beta account","plan":"free"},"index":3"#),
+    assert_eq!(
+        current(3),
+        Some(json!({ "name": "Beta account", "plan": "free" })),
         "{input}"
     );
     // A value stated again changes nothing, and a new one is written.
