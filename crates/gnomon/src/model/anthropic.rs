@@ -287,6 +287,24 @@ mod tests {
         assert_eq!(*kind, json!({"anyOf": kinds("inside")}));
     }
 
+    #[test]
+    fn an_any_of_whose_copies_are_under_the_limit_is_spread() {
+        // Most of the 256 KiB that a schema may grow by, in one copy.
+        let note = json!({"description": "d".repeat(200_000)});
+        let schema = json!({"type": "object", "properties": {"home": {
+            "type": "object",
+            "properties": {"note": note},
+            "anyOf": [{"required": ["note"]}]
+        }}});
+
+        let sent = adapter("https://api.anthropic.com").request(&request(schema));
+
+        let home = &sent.body["output_config"]["format"]["schema"]["properties"]["home"];
+        let keywords: Vec<_> = home.as_object().unwrap().keys().collect();
+        assert_eq!(keywords, ["anyOf"]);
+        assert_eq!(home["anyOf"][0]["properties"]["note"], note);
+    }
+
     /// `additionalProperties` is added once for each closed object, after the
     /// limit on copying has been kept to.
     #[test]
@@ -346,6 +364,26 @@ mod tests {
         let reply = parse(529, include_str!("responses/anthropic/overloaded.json"));
         let code = Some("overloaded_error".to_owned());
         assert_eq!(reply, Err(ModelError::Status { status: 529, code }));
+    }
+
+    /// A stage record takes a code of at most 63 characters that starts with
+    /// a lowercase letter, so any other is left out.
+    #[test]
+    fn a_type_that_a_stage_record_would_refuse_is_left_out() {
+        let longest = "a".repeat(63);
+        for (kind, kept) in [
+            (longest.clone(), true),
+            (format!("{longest}a"), false),
+            ("_overloaded".to_owned(), false),
+            ("529".to_owned(), false),
+        ] {
+            let body = json!({"error": {"type": kind}}).to_string();
+            let code = kept.then_some(kind);
+            assert_eq!(
+                parse(529, &body),
+                Err(ModelError::Status { status: 529, code })
+            );
+        }
     }
 
     #[test]

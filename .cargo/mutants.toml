@@ -48,4 +48,12 @@ exclude_re = [
     # of the system clock. `>=` differs only for a token whose `exp` is that
     # second exactly, and a test cannot know which second `verify` reads.
     'replace > with >= in check_trust_set',
+
+    # src/model/schema.rs: whether a number is an "integer",
+    # `value.is_i64() || value.is_u64() || <as_f64 with no fraction>`.
+    # Equivalent: the first `||` as `&&` leaves the `as_f64` term, which is
+    # true of every `i64` and `u64` too, since each converts to an `f64` with
+    # no fraction. The second `||` has the same name and is killed, so this
+    # entry gives the column, which a change to that line can move.
+    'src/model/schema\.rs:\d+:28: replace \|\| with && in has_type',
 ]

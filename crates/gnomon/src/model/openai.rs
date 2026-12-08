@@ -457,14 +457,70 @@ mod tests {
         });
         let nested = json!({"type": "object", "properties": {"of": {"anyOf": [city]}}});
         let of_ended = json!({"type": "object", "properties": {"of": ended}, "required": ["of"]});
-        for (schemas, content) in [
-            ([&city, &ended], json!({"end": null})),
-            ([&nested, &of_ended], json!({"of": {"end": null}})),
+        let wrapped = json!({"anyOf": [city]});
+        // The reply is written for `ended`. This one differs from it only by a
+        // property it requires and the reply lacks.
+        let incomplete = json!({
+            "type": "object",
+            "properties": {"end": {"type": "string"}},
+            "required": ["start"]
+        });
+        // The reply has a list that the first has no place for, which counts
+        // for each value in it, and the second one value of another type.
+        let text_tags = json!({"type": "object", "properties": {
+            "tags": {"type": "string"},
+            "count": {"type": "integer"},
+            "end": {"type": "string"}
+        }});
+        let list_tags = json!({
+            "type": "object",
+            "properties": {
+                "tags": {"type": "array"},
+                "count": {"type": "string"},
+                "end": {"type": ["string", "null"]}
+            },
+            "required": ["end"]
+        });
+        // It is not a schema of objects, so a name it does not have does not
+        // put a reply further from it.
+        let anything = json!({});
+        let needs_more = json!({
+            "type": "object",
+            "properties": {"end": {"type": "string"}, "lat": {"type": "number"}},
+            "required": ["start"]
+        });
+        // With each, whether the reply as read passes the check.
+        for (schemas, content, fits) in [
+            ([&city, &ended], json!({"end": null}), true),
+            ([&nested, &of_ended], json!({"of": {"end": null}}), true),
+            ([&wrapped, &ended], json!({"end": null}), true),
+            ([&incomplete, &ended], json!({"end": null}), true),
+            (
+                [&text_tags, &list_tags],
+                json!({"tags": [1, 2, 3], "count": 1, "end": null}),
+                false,
+            ),
+            (
+                [&anything, &needs_more],
+                json!({"lat": 1, "end": null}),
+                true,
+            ),
         ] {
             let schema = json!({"type": "object", "properties": {"place": {"anyOf": schemas}}});
             let content = json!({"place": content});
-            assert_eq!(read(&schema, &content), (content, Ok(())));
+            let (reply, checked) = read(&schema, &content);
+            assert_eq!(reply, content, "{schema}");
+            assert_eq!(checked.is_ok(), fits, "{schema}: {checked:?}");
         }
+    }
+
+    /// Only a schema with an `anyOf` at its root is sent inside an object, so
+    /// any other reply keeps a property with that object's name.
+    #[test]
+    fn a_property_named_reply_is_not_taken_for_the_object_a_root_any_of_is_sent_in() {
+        let schema = json!({"type": "object", "properties": {"reply": {"type": "object"}}});
+        let content = json!({"reply": {}});
+        assert_eq!(read(&schema, &content), (content, Ok(())));
     }
 
     #[test]
@@ -786,6 +842,14 @@ mod tests {
         }));
         assert_eq!(
             no_cost.map(|u| (u.input_tokens, u.cost_usd)),
+            Some((5, None))
+        );
+        let negative = parse(json!({
+            "choices": choices,
+            "usage": {"prompt_tokens": 5, "completion_tokens": 6, "cost": -0.5}
+        }));
+        assert_eq!(
+            negative.map(|u| (u.input_tokens, u.cost_usd)),
             Some((5, None))
         );
         assert_eq!(parse(json!({"choices": choices})), None);

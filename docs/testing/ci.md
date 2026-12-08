@@ -12,10 +12,34 @@ weekly. ADR-0020 records why.
 | `test-node` | `scripts/test-node.sh` on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 20.17.0 |
 | `lint` | `cargo fmt --all --check`, the release notes script's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
+| `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`; advisory, see below |
 
 The names `test-pg17`, `test-supabase` and `lint` are the required status checks of the ruleset on
-`main`. A change to one of them changes the ruleset too. `advisories`, `test-python` and `test-node`
-are not required; the owner adds the binding jobs to the ruleset.
+`main`. A change to one of them changes the ruleset too. `advisories`, `test-python`, `test-node` and
+`mutants` are not required; the owner adds the binding jobs to the ruleset.
+
+## The mutants job
+
+`mutants` runs `cargo mutants --in-diff` on the lines a pull request changes, through
+`scripts/mutants.py` and the committed coverage map ([Mutation testing](mutation.md)). It does not
+run on `workflow_dispatch`, which has no base to compare with. When the pull request changes no
+source file of `gnomon` or `gnomon-server`, the job says so in its summary and passes without
+installing or building anything. Otherwise its summary lists the survivors and timeouts, or says
+there are none, and the job fails when it has either. A run that did not test every mutant says so,
+and never that there are no survivors. The mutation step has 30 minutes and the job 40, so a run
+stopped for time still reports what it found. SQL is not mutated by this job.
+
+The job sets up what the test jobs do, since a mutant's test files can be any of the suite's: the
+Supabase CLI, uv and the database image. Its `install-action` step installs cargo-nextest and
+cargo-mutants, each from its maker's release and checked against the SHA-256 that the action's
+pinned commit records. A new cargo-mutants version also changes
+[Mutation testing](mutation.md).
+
+ADR-0027 says when it becomes a required check: every module sweep is done, and over 15 pull requests
+the job's 95th percentile time stayed under 20 minutes with no timeout. Adding it to the ruleset is
+the owner's step.
+
+## Releases and tools
 
 `.github/workflows/packages.yml` builds every release artifact and smoke tests it on its target. It
 runs on a pull request that changes what it builds, on demand, and from
