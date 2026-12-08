@@ -277,6 +277,20 @@ fn heavier_edges_pull_a_node_to_their_group() {
     assert_eq!(found, vec![vec![0, 1, 2, 6], vec![3, 4, 5]]);
 }
 
+#[test]
+fn a_node_that_no_previous_group_holds_starts_on_its_own() {
+    for seed in 0..40 {
+        let n = 6 + (seed as usize % 20);
+        let g = graph(n, &planted(seed, n));
+        // With no previous group at all, that is a cold detection.
+        assert_eq!(
+            detect_from(0, &g, &[], seed),
+            detect(0, &g, seed),
+            "seed {seed}"
+        );
+    }
+}
+
 /// A caller may give a pair more than once, although the Pipeline does not.
 #[test]
 fn a_pair_given_twice_weighs_the_sum_of_both() {
