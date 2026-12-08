@@ -26,8 +26,8 @@ use gnomon_conformance::{
     load_cases, run_case, tokens_dir,
 };
 use gnomon_server::{App, Components};
-use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
-use rmcp::service::{RoleClient, RunningService};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorCode, ProtocolVersion};
+use rmcp::service::{RoleClient, RunningService, ServiceError};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{ClientLifecycleMode, ClientServiceExt, service::ClientInitializeError};
@@ -341,14 +341,19 @@ async fn a_request_from_an_untrusted_origin_is_refused() {
             assert_eq!(body["code"], "forbidden", "{origin}");
         }
     }
+    let refused = connect(
+        &server.mcp_url(),
+        Some(&token),
+        Some("https://attacker.example"),
+    )
+    .await
+    .unwrap_err();
+    // The client keeps the status only in the transport error's text.
+    let why = format!("{refused:?}");
     assert!(
-        connect(
-            &server.mcp_url(),
-            Some(&token),
-            Some("https://attacker.example")
-        )
-        .await
-        .is_err()
+        matches!(refused, ClientInitializeError::TransportError { .. })
+            && why.contains("HTTP 403 Forbidden"),
+        "{why}"
     );
     connect(&server.mcp_url(), Some(&token), None)
         .await
@@ -401,11 +406,17 @@ fn an_origin_that_is_not_one_is_a_configuration_error() {
     ] {
         let config =
             gnomon::config::Config::from_value(json!({"mcp": {"allowed_origins": [origin]}}), []);
-        assert_eq!(config.is_ok(), valid, "{origin}");
+        let refused = config.err().map(|e| e.to_string());
+        assert_eq!(refused.is_none(), valid, "{origin}: {refused:?}");
+        if let Some(why) = refused {
+            assert!(why.contains("mcp.allowed_origins"), "{origin}: {why}");
+        }
     }
-    let bad_resource =
-        gnomon::config::Config::from_value(json!({"mcp": {"resource": "gnomon.example/mcp"}}), []);
-    assert!(bad_resource.is_err());
+    let why =
+        gnomon::config::Config::from_value(json!({"mcp": {"resource": "gnomon.example/mcp"}}), [])
+            .unwrap_err()
+            .to_string();
+    assert!(why.contains("mcp.resource"), "{why}");
 }
 
 /// The client speaks 2026-07-28 with the server, which lists `context` as a
@@ -1167,6 +1178,11 @@ async fn a_tool_that_is_not_listed_is_refused() {
         let refused = client
             .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments.clone()))
             .await;
-        assert!(refused.is_err(), "{tool}: {refused:?}");
+        assert!(
+            matches!(&refused, Err(ServiceError::McpError(e))
+                if e.code == ErrorCode::INVALID_PARAMS
+                    && e.message == format!("there is no tool {tool}")),
+            "{tool}: {refused:?}"
+        );
     }
 }

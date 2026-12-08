@@ -8,3 +8,7 @@ Under row-level security the planner can misjudge row counts, so a join's plan c
 
 - Join rows the function computed to a table by a keyed lookup in a lateral subquery with `offset 0`. Cover the lookup with a plan test that counts the table's reads with nested loops off and asserts no time, as `the_re_rank_reads_each_candidates_full_vector_by_one_primary_key_probe` does. A function that departs from this says why in its comment, with the measurement.
 - End a subquery in `from` with `offset 0` when it reads a table and its column is used more than once. Otherwise PostgreSQL may copy it to each use and run it each time.
+
+## Tests
+
+A test that expects a failure asserts its variant or code, so that another failure does not pass it (ADR-0027).

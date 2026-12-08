@@ -628,13 +628,19 @@ mod tests {
         }
         let schema = json!({"type": "object", "properties": {"value": schema}});
 
-        for (value, is_allowed) in [(100, true), (101, false)] {
+        for (value, bound_broken) in [(100, None), (101, Some("must be at most 100"))] {
             let started = std::time::Instant::now();
             let reply = json!({"value": value});
             let (read, checked) = read(&schema, &reply);
             assert!(started.elapsed().as_secs() < 10);
             assert_eq!(read, reply);
-            assert_eq!(checked.is_ok(), is_allowed, "{checked:?}");
+            match bound_broken {
+                None => assert_eq!(checked, Ok(())),
+                Some(rule) => {
+                    let why = checked.unwrap_err();
+                    assert!(why.contains(rule), "{why}");
+                }
+            }
         }
     }
 

@@ -3828,7 +3828,12 @@ async fn a_correction_closes_the_earlier_version_and_no_caller_can_reopen_or_rew
         let mut client = n.w.db.login().await;
         let tx = as_caller(&mut client, WORKER, &claims(t1, &["support"])).await;
         let r = tx.execute_typed(sql, &[(&n.open, Type::UUID)]).await;
-        assert!(r.is_err(), "{sql} was allowed: {r:?}");
+        let e = r.expect_err(sql);
+        assert_eq!(
+            e.code(),
+            Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+            "{sql}: {e:?}"
+        );
     }
     let rows =
         n.w.db

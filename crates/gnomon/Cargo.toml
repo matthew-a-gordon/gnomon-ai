@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [features]
 # Builds the on-demand performance suite, tests/performance.rs. Off by
 # default, so a plain `cargo test` or `cargo nextest run` never builds or runs
