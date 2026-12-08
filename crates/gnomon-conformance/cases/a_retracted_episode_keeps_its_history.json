@@ -28,6 +28,25 @@
     {
       "operation": "get_as_of",
       "input": { "tenant": "${tenant}", "target": { "type": "episode", "id": "${episode}" } },
+      "expect": { "ok": { "episode": { "retracted": { "recorded_at": "${retracted_at}" } } } },
+      "save": { "recorded_at": "/episode/recorded_at" }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "${episode}" },
+        "known_at": "${recorded_at}"
+      },
+      "expect": { "ok": { "episode": { "id": "${episode}", "retracted": null } } }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": { "type": "episode", "id": "${episode}" },
+        "known_at": "${retracted_at}"
+      },
       "expect": { "ok": { "episode": { "retracted": { "recorded_at": "${retracted_at}" } } } }
     },
     {

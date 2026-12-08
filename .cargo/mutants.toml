@@ -104,4 +104,37 @@ exclude_re = [
     # it is accepted as the clock-instant case of ADR-0027 is, a difference
     # that exists only in a window no test can place an event in.
     'replace match guard versions\.contains_key\(n\) with true in gather',
+
+    # crates/gnomon-server/src/mcp.rs: the protocol versions the MCP server
+    # speaks, `[ProtocolVersion::V_2026_07_28]`. Equivalent:
+    # `ProtocolVersion::default()` is rmcp's `LATEST`, which in rmcp 3.12.1 is
+    # `V_2026_07_28`, so the list is the same. The empty list is killed, as no
+    # client can then connect (every MCP test that connects fails), and an
+    # rmcp that moves `LATEST` makes these differ, so look at this entry when
+    # rmcp is upgraded.
+    "replace <impl ServerHandler for Tools>::supported_protocol_versions -> Cow<'static, \\[ProtocolVersion\\]> with Cow::(Borrowed|Owned)\\(Vec::leak\\(vec!\\[Default::default\\(\\)\\]\\)",
+
+    # src/callback.rs: a model callback's object reply is read only when its
+    # `text` is a string. Equivalent with the guard `true`: an object without
+    # a string `text` then fails to deserialize into `ModelReply`, whose
+    # `text` is a required `String`, and that failure is mapped to the same
+    # `UnexpectedResponse(NOT_A_REPLY)` the guard's fall-through returns.
+    'replace match guard value\["text"\]\.is_string\(\) with true in <impl ModelClient for CallbackModel>::complete',
+
+    # src/connect.rs: `quoted_bytes` returns `was || inside`, so a quote byte
+    # itself counts as quoted. Equivalent with `&&`, which changes only the
+    # flags of the quote bytes: the one reader, `accept_verify_full`, looks
+    # only at the flag of the `s` that starts `sslmode`, never a quote's.
+    'replace \|\| with && in quoted_bytes',
+
+    # src/connect.rs: `Tls::platform_roots()` is `Tls(Mode::PlatformRoots)`,
+    # which is also `Tls::default()` (`Mode`'s `#[default]`). Equivalent.
+    'replace Tls::platform_roots -> Tls with Default::default\(\)',
+
+    # src/connect.rs: the idle check, `metrics.last_used() > idle`, closes a
+    # connection idle for longer than the idle timeout. `>=` differs only for
+    # a connection idle for exactly the timeout, to the nanosecond, on the
+    # pool's clock: an exact instant of the clock (ADR-0027). Its `==` and
+    # `<` mutants are killed (`pool.rs`).
+    'replace > with >= in ConnectOptions::pool',
 ]
