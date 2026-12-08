@@ -451,6 +451,61 @@ async fn a_stage_that_keeps_timing_out_is_left_due_again_and_a_retry_finishes_it
 }
 
 #[tokio::test]
+async fn a_write_that_keeps_timing_out_waits_twice_as_long_before_each_rerun() {
+    // Long enough that the waits outweigh the rest of the stage under load,
+    // about 0.3 s for each run of the write: 5.6 s in all, where a backoff
+    // that halved each time would wait 1.4 s. More reruns of a shorter
+    // backoff would add a run's work for each.
+    const BACKOFF: Duration = Duration::from_millis(800);
+    let w = World::new().await;
+    let watch = Watch::new(&w).await;
+    let model = Script::new(
+        &watch,
+        None,
+        vec![("Jo", "account"), ("Initech", "company")],
+        json!({}),
+    );
+    let timing = Timing {
+        conflict_reruns: 3,
+        conflict_backoff: BACKOFF,
+        ..fast(1)
+    };
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(timing)
+        .with_scope_lock_timeout(Duration::from_millis(50));
+    let mut holder = w.caller().transaction(Some(w.tenant)).await.unwrap();
+    holder
+        .lock_scope(&Scope::new(SCOPE), Duration::from_secs(1))
+        .await
+        .unwrap();
+
+    // The lock is held throughout, so every run of the write times out.
+    let started = Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
+        pipeline.add_episode(&w.caller(), request(&w, "Jo owns Initech.")),
+    )
+    .await
+    .expect("the reruns come to an end")
+    .unwrap();
+    let elapsed = started.elapsed();
+    holder.rollback().await.unwrap();
+
+    let StageReport::Failed(e) = &result.stages[0].report else {
+        panic!("{:?}", result.stages)
+    };
+    assert_eq!(e.code, "store.conflict");
+    let waits = pipeline.scope_lock_waits();
+    assert_eq!(
+        waits.waits, 4,
+        "the write and its three reruns each waited for the lock: {waits:?}"
+    );
+    // The waits before the reruns are 0.8, 1.6 and 3.2 s.
+    assert!(elapsed >= BACKOFF * 7, "{elapsed:?}");
+    assert_eq!(count_nodes(&w, "company").await, 0);
+}
+
+#[tokio::test]
 async fn the_write_queues_behind_a_running_erasure() {
     let w = World::new().await;
     let watch = Watch::new(&w).await;
