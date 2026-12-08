@@ -166,9 +166,9 @@ failures, and on a host loaded by other sweeps they made mutants look killed:
   `edges::a_traversal_reads_its_nodes_edges_and_their_rows_by_key`, and
   `no_residue_pipeline`'s test, which can pass nextest's time limit.
 
-So a kill counts only when its failing test fails for the mutant. Read the failure in each caught
-mutant's log, run again those that failed only in one of these ways, and run each survivor in place
-against the whole crate, as below.
+So a kill counts only when its test fails because of the mutant, not because of the host. Read the
+failure in each caught mutant's log, run again those that failed only in one of these ways, and
+run each survivor in place against the whole crate, as *Running a sweep* shows.
 
 ## The lines a change touches
 

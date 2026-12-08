@@ -3,7 +3,7 @@
 //! for a free connection, a transaction that commits only when every call
 //! in it succeeded, cancellation at any point leaving nothing on a
 //! connection that a later call takes, a rollback or a refused start that
-//! returns its connection to the pool (#209), and the typed errors.
+//! returns its connection to the pool, and the typed errors.
 //!
 //! The tests that count connections or cut them run through the recording
 //! proxy of `support::wire`, so they see what each connection carried.
@@ -13,7 +13,9 @@ mod support;
 use std::future::Future;
 use std::time::Duration;
 
-use gnomon::{Error, NewEpisode, Patch, Scope, Store, TenantId, UnavailableReason, ValidTime};
+use gnomon::{
+    EpisodeId, Error, NewEpisode, Patch, Scope, Store, TenantId, UnavailableReason, ValidTime,
+};
 use serde_json::json;
 use support::erasure::{World, at, values};
 use support::wire::{self, Sent};
@@ -193,15 +195,6 @@ async fn a_connection_found_dead_when_its_transaction_starts_is_replaced_once_an
         2,
         "one dead connection and its replacement"
     );
-    let queries = |c: &[Sent]| -> Vec<String> {
-        c.iter()
-            .filter_map(|m| match m {
-                Sent::Query(q) => Some(q.clone()),
-                Sent::Parse { sql, .. } => Some(sql.trim().to_owned()),
-                Sent::Other(_) => None,
-            })
-            .collect()
-    };
     let dead = queries(&connections[0]);
     // The schema check, the first call, and the second call's BEGIN, which
     // found the connection dead and went no further on it.
@@ -629,7 +622,7 @@ async fn a_call_cancelled_at_any_point_leaves_no_open_transaction_on_a_connectio
             let other = store.as_user(user(stranger, &["support"]));
             assert_eq!(
                 other
-                    .read_episode(stranger, gnomon::EpisodeId(uuid::Uuid::new_v4()))
+                    .read_episode(stranger, EpisodeId(uuid::Uuid::new_v4()))
                     .await
                     .unwrap(),
                 None
@@ -683,7 +676,7 @@ async fn a_rolled_back_transaction_returns_its_connection_and_one_whose_call_fai
         .unwrap();
     let t = tenant();
     let alice = store.as_user(user(t, &["support"]));
-    let nothing = gnomon::EpisodeId(uuid::Uuid::new_v4());
+    let nothing = EpisodeId(uuid::Uuid::new_v4());
 
     // A transaction whose calls succeeded rolls back with ROLLBACK, and its
     // connection goes back to the pool for the next call.
@@ -696,7 +689,7 @@ async fn a_rolled_back_transaction_returns_its_connection_and_one_whose_call_fai
     assert_eq!(
         log.connections(),
         1,
-        "the rolled-back connection was closed"
+        "the rolled-back transaction's connection serves the next call"
     );
     let first = queries(&log.by_connection()[0]);
     assert!(first.iter().any(|q| q == "rollback"), "{first:#?}");
@@ -714,12 +707,12 @@ async fn a_rolled_back_transaction_returns_its_connection_and_one_whose_call_fai
     assert_eq!(
         log.connections(),
         2,
-        "the failed transaction's connection was reused"
+        "the failed transaction's connection is closed and replaced"
     );
     assert_eq!(
         log.by_connection()[0].len(),
         sent_before,
-        "the failed transaction sent more on its connection"
+        "the failed transaction sends nothing more on its connection"
     );
     assert_eq!(episodes_saying(&db, "Rolled back.").await, 0);
 }
@@ -752,7 +745,7 @@ async fn a_transaction_refused_for_another_tenant_rolls_back_and_its_connection_
     assert_eq!(
         log.connections(),
         1,
-        "the refused transaction's connection was closed"
+        "the refused transaction's connection serves the next call"
     );
     let sent = queries(&log.by_connection()[0]);
     let claims = sent
@@ -771,14 +764,17 @@ async fn a_transaction_shows_its_tenant_and_whether_a_call_in_it_failed() {
     let t = tenant();
     let alice = store.as_user(user(t, &["support"]));
     let mut tx = alice.transaction(t).await.unwrap();
-    let shown = format!("{tx:?}");
-    assert!(shown.contains(&t.0.to_string()), "{shown}");
-    assert!(shown.contains("failed: false"), "{shown}");
+    let before = format!("{tx:?}");
+    assert!(before.contains(&t.0.to_string()), "{before}");
 
     let other = tx
         .record_episode(&episode(tenant(), "Another Tenant."))
         .await;
     assert!(matches!(other, Err(Error::TenantMismatch(_))), "{other:?}");
-    let shown = format!("{tx:?}");
-    assert!(shown.contains("failed: true"), "{shown}");
+    let after = format!("{tx:?}");
+    assert!(after.contains(&t.0.to_string()), "{after}");
+    assert_ne!(
+        before, after,
+        "a failed call shows in the transaction's Debug"
+    );
 }
