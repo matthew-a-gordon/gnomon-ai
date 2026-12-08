@@ -3,8 +3,8 @@
 # function and the operator, never a line number, so a change to the code
 # that it no longer matches brings the mutant back to be looked at again.
 #
-# A mutant is accepted only when no test can tell it apart from the
-# original.
+# A mutant is accepted only when it is equivalent to the original, or is a
+# comparison that differs only at an exact instant of a clock (ADR-0027).
 
 exclude_re = [
     # src/auth/keys.rs: whether the cached key set is still fresh,

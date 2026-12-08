@@ -584,7 +584,8 @@ async fn a_token_that_is_not_a_jwt_is_malformed() {
     }
 }
 
-/// The longest token that is read: 16 KiB, as `auth/mod.rs` sets it.
+/// The longest token that is read: 16 KiB, as `auth/mod.rs` sets it. The
+/// test states the number itself, so a change to the limit fails it.
 const MAX_TOKEN_BYTES: usize = 16 * 1024;
 
 /// A token of `key`'s that is otherwise valid and exactly `len` bytes long.
@@ -597,6 +598,8 @@ fn token_of_length(key: &SigningKey, len: usize) -> String {
         let mut payload = access_token();
         payload["padding"] = json!("");
         let shortest = key.sign_with(&header, &payload).len();
+        // Each 3 bytes of padding add 4 characters of base64, so the search
+        // starts a little short of the length that needs and walks up.
         for pad in (len.saturating_sub(shortest) * 3 / 4).saturating_sub(4)..len {
             payload["padding"] = json!("x".repeat(pad));
             let token = key.sign_with(&header, &payload);
@@ -912,6 +915,7 @@ async fn a_jwks_that_is_not_taken_is_not_used() {
 }
 
 /// The most bytes a JWKS response may have: 1 MiB, as `auth/keys.rs` sets it.
+/// The test states the number itself, so a change to the limit fails it.
 const MAX_JWKS_BYTES: usize = 1024 * 1024;
 
 /// A JWKS body of exactly `len` bytes that publishes `key`.

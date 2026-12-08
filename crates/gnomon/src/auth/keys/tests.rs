@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn ec(kid: &str) -> Value {
     // The point is not on the curve, which `from_jwk` does not check.
@@ -72,7 +73,7 @@ fn a_key_without_a_kid_is_dropped() {
 struct Served {
     url: String,
     body: Arc<RwLock<Option<Vec<u8>>>>,
-    hits: Arc<std::sync::atomic::AtomicUsize>,
+    hits: Arc<AtomicUsize>,
 }
 
 impl Served {
@@ -96,7 +97,7 @@ impl Served {
                         Ok(n) => seen.extend_from_slice(&buffer[..n]),
                     }
                 }
-                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                hits.fetch_add(1, Ordering::SeqCst);
                 let answer = body.read().unwrap().clone();
                 let (status, body) = match answer {
                     Some(body) => ("200 OK", body),
@@ -124,7 +125,21 @@ impl Served {
     }
 
     fn hits(&self) -> usize {
-        self.hits.load(std::sync::atomic::Ordering::SeqCst)
+        self.hits.load(Ordering::SeqCst)
+    }
+}
+
+impl Clock {
+    /// A clock that stands still until the test moves it.
+    fn manual() -> Clock {
+        Clock {
+            manual: Some(Arc::new(RwLock::new(Instant::now()))),
+        }
+    }
+
+    fn advance(&self, by: Duration) {
+        let at = self.manual.as_ref().expect("a manual clock");
+        *at.write().unwrap() += by;
     }
 }
 
@@ -182,18 +197,4 @@ async fn a_set_that_cannot_be_refreshed_is_used_until_max_stale_past_its_cache_t
     clock.advance(cooldown);
     jwks.key("k1", SigningAlgorithm::ES256).await.unwrap();
     assert_eq!(server.hits(), 3);
-}
-
-impl Clock {
-    /// A clock that stands still until the test moves it.
-    fn manual() -> Clock {
-        Clock {
-            manual: Some(Arc::new(RwLock::new(Instant::now()))),
-        }
-    }
-
-    fn advance(&self, by: Duration) {
-        let at = self.manual.as_ref().expect("a manual clock");
-        *at.write().unwrap() += by;
-    }
 }
