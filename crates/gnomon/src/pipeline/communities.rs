@@ -151,27 +151,23 @@ impl CommunityDetector for LeidenDetector {
         }
         let index: HashMap<NodeId, usize> =
             nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
-        let alone = || nodes.iter().map(|n| vec![*n]).collect::<Vec<_>>();
         let mut edges: Vec<&GraphEdge> = graph.edges.iter().collect();
         edges.sort_by_key(|e| (e.a, e.b));
         let mut builder = GraphDataBuilder::new(nodes.len());
         for e in edges {
             if let (Some(&a), Some(&b)) = (index.get(&e.a), index.get(&e.b))
                 && a != b
-                && builder.add_edge(a, b, f64::from(e.weight)).is_err()
             {
-                return alone();
+                builder.add_edge(a, b, f64::from(e.weight));
             }
         }
-        let Ok(data) = builder.build() else {
-            return alone();
-        };
+        let data = builder.build();
         let leiden = Leiden::new(LeidenConfig {
             max_comm_size: self.size_cap,
             seed,
             ..LeidenConfig::default()
         });
-        let output = match previous {
+        let partition = match previous {
             Some(groups) => {
                 // A label for each group, then one for each Node left over.
                 let mut label: Vec<Option<usize>> = vec![None; nodes.len()];
@@ -193,11 +189,8 @@ impl CommunityDetector for LeidenDetector {
             }
             None => leiden.run(&data),
         };
-        let Ok(output) = output else {
-            return alone();
-        };
         let mut groups: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
-        for (i, community) in output.partition.as_slice().iter().enumerate() {
+        for (i, community) in partition.as_slice().iter().enumerate() {
             groups.entry(*community).or_default().push(nodes[i]);
         }
         groups.into_values().collect()
