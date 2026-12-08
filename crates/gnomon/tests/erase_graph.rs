@@ -536,7 +536,10 @@ async fn writes_to_what_an_erasure_erases_wait_for_it_and_writes_elsewhere_do_no
         .await
         .unwrap()
         .unwrap();
-    assert!(joined.is_err(), "an Edge joined an erased Node: {joined:?}");
+    assert!(
+        matches!(joined, Err(gnomon::Error::InvalidWrite(_))),
+        "an Edge joined an erased Node: {joined:?}"
+    );
     assert!(!w.exists("node", x.0).await);
 }
 

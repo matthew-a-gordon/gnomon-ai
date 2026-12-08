@@ -400,11 +400,19 @@ mod tests {
     #[test]
     fn a_subset_ignores_what_it_leaves_out_and_checks_what_it_names() {
         let actual = json!({ "a": 1, "b": { "c": [1, 2], "d": null } });
-        assert!(subset(&json!({ "b": { "c": [1, 2] } }), &actual, "").is_ok());
-        assert!(subset(&json!({ "b": { "d": null } }), &actual, "").is_ok());
-        assert!(subset(&json!({ "a": 2 }), &actual, "").is_err());
-        assert!(subset(&json!({ "b": { "c": [1] } }), &actual, "").is_err());
-        assert!(subset(&json!({ "z": 1 }), &actual, "").is_err());
+        let check = |expected| subset(&expected, &actual, "");
+        assert_eq!(check(json!({ "b": { "c": [1, 2] } })), Ok(()));
+        assert_eq!(check(json!({ "b": { "d": null } })), Ok(()));
+        let refused = |why: &str| Err(why.to_owned());
+        assert_eq!(check(json!({ "a": 2 })), refused("/a: expected 2, got 1"));
+        assert_eq!(
+            check(json!({ "b": { "c": [1] } })),
+            refused("/b/c: expected 1 items, got 2")
+        );
+        assert_eq!(
+            check(json!({ "z": 1 })),
+            refused("/z: missing from the result")
+        );
     }
 
     #[test]
@@ -416,7 +424,10 @@ mod tests {
                 .unwrap(),
             json!({ "x": ["abc", "pre ${id}"] })
         );
-        assert!(b.substitute(&json!("${nope}")).is_err());
+        assert_eq!(
+            b.substitute(&json!("${nope}")),
+            Err("no value is bound to ${nope}".to_owned())
+        );
     }
 
     /// Answers each call from a queue and keeps what it was sent.

@@ -350,8 +350,9 @@ async fn a_request_in_flight_at_shutdown_gets_its_answer() {
     let refused = reqwest::Client::new()
         .get(format!("{}/healthz", server.base))
         .send()
-        .await;
-    assert!(refused.is_err());
+        .await
+        .unwrap_err();
+    assert!(refused.is_connect(), "{refused:?}");
 }
 
 #[tokio::test]

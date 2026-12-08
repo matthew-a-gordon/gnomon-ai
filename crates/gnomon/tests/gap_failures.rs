@@ -9,6 +9,7 @@ use gnomon::{Gap, GapKey, NodeId, Scope, ValidTime, VersionId};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
 use support::vectors::{Rng, text_hash};
+use tokio_postgres::error::SqlState;
 
 const REFUSED: &str = "model.refused";
 
@@ -227,17 +228,16 @@ async fn a_record_of_a_gap_that_does_not_exist_is_refused() {
     }
     // A code with a space or a capital is no name.
     let f = fixture(&w).await;
-    assert!(
-        caller
-            .record_gap_failure(
-                w.tenant,
-                &scope,
-                &GapKey::Sentence(f.version),
-                "The model refused"
-            )
-            .await
-            .is_err()
-    );
+    let e = caller
+        .record_gap_failure(
+            w.tenant,
+            &scope,
+            &GapKey::Sentence(f.version),
+            "The model refused",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.sqlstate(), Some(&SqlState::CHECK_VIOLATION), "{e:?}");
     assert!(failures(&w).await.is_empty());
 }
 
@@ -247,29 +247,27 @@ async fn a_caller_of_another_scope_records_and_reads_nothing() {
     let f = fixture(&w).await;
     record(&w, &GapKey::Sentence(f.version)).await;
     let other = w.worker_in("billing");
-    assert!(
-        other
-            .record_gap_failure(
-                w.tenant,
-                &Scope::new(SCOPE),
-                &GapKey::Sentence(f.version),
-                REFUSED
-            )
-            .await
-            .is_err()
-    );
-    assert!(
-        other
-            .read_gap_failures(w.tenant, &Scope::new(SCOPE))
-            .await
-            .is_err()
-    );
-    assert!(
-        other
-            .reset_gap_failures(w.tenant, &Scope::new(SCOPE), None)
-            .await
-            .is_err()
-    );
+    // The Scope is not visible to the caller, so each call is refused as such.
+    let e = other
+        .record_gap_failure(
+            w.tenant,
+            &Scope::new(SCOPE),
+            &GapKey::Sentence(f.version),
+            REFUSED,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(e, gnomon::Error::InvalidWrite(_)), "{e:?}");
+    let e = other
+        .read_gap_failures(w.tenant, &Scope::new(SCOPE))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, gnomon::Error::InvalidWrite(_)), "{e:?}");
+    let e = other
+        .reset_gap_failures(w.tenant, &Scope::new(SCOPE), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, gnomon::Error::InvalidWrite(_)), "{e:?}");
     assert_eq!(failures(&w).await.len(), 1);
 }
 

@@ -22,6 +22,11 @@ fn setting(adapter: &str) -> Value {
     })
 }
 
+/// Why the configuration with this reranker is refused.
+fn refusal(reranker: Value) -> String {
+    config(reranker).unwrap_err().to_string()
+}
+
 fn key(name: &str) -> Option<String> {
     (name == "RERANK_KEY").then(|| "the-key\n".to_owned())
 }
@@ -29,7 +34,7 @@ fn key(name: &str) -> Option<String> {
 #[test]
 fn every_adapter_name_is_read_and_the_limits_are_required_and_not_zero() {
     for name in ["cohere", "voyage", "jina", "tei", "vllm"] {
-        assert!(config(setting(name)).is_ok(), "{name}");
+        config(setting(name)).expect(name);
     }
     let cohere = config(setting("cohere")).unwrap();
     assert_eq!(
@@ -40,19 +45,22 @@ fn every_adapter_name_is_read_and_the_limits_are_required_and_not_zero() {
     for key in ["max_documents", "max_input_tokens"] {
         let mut missing = setting("cohere");
         missing.as_object_mut().unwrap().remove(key);
-        assert!(config(missing).is_err(), "{key} is required");
+        let why = refusal(missing);
+        assert!(why.contains(&format!("missing field `{key}`")), "{why}");
         let mut zero = setting("cohere");
         zero[key] = json!(0);
-        assert!(config(zero).is_err(), "{key} is not zero");
+        let why = refusal(zero);
+        assert!(why.contains(&format!("models.reranker.{key}:")), "{why}");
     }
-    assert!(config(setting("openai")).is_err());
+    let why = refusal(setting("openai"));
+    assert!(why.contains("models.reranker.adapter:"), "{why}");
 }
 
 #[test]
 fn a_reranker_is_built_for_each_adapter_without_a_connection() {
     for name in ["cohere", "voyage", "jina", "tei", "vllm"] {
         let config = config(setting(name)).unwrap().models.reranker.unwrap();
-        assert!(reranker(&config, key).is_ok(), "{name}");
+        reranker(&config, key).map(drop).expect(name);
     }
 }
 
@@ -71,11 +79,15 @@ fn a_missing_key_or_model_is_refused_without_repeating_a_value() {
     let no_model = config_of(&|v| {
         v.as_object_mut().unwrap().remove("model");
     });
-    assert!(reranker(&no_model, key).is_err());
+    let refused = reranker(&no_model, key).err().unwrap().to_string();
+    assert!(
+        refused.contains("models.reranker.model is missing"),
+        "{refused}"
+    );
     // A TEI server serves one model.
     let mut tei = no_model.clone();
     tei.adapter = RerankAdapter::Tei;
-    assert!(reranker(&tei, key).is_ok());
+    reranker(&tei, key).map(drop).unwrap();
 }
 
 #[tokio::test]

@@ -319,12 +319,9 @@ async fn replacing_a_sentence_keeps_a_full_vector_another_version_or_a_name_stil
     let resolved = w
         .caller()
         .resolve(w.tenant, &gnomon::Mention::embedding(&vector), 5)
-        .await;
-    assert!(
-        resolved.is_ok(),
-        "the name is still matched by its vector: {resolved:?}"
-    );
-    assert_eq!(resolved.unwrap()[0].node, holdings);
+        .await
+        .expect("the name is still matched by its vector");
+    assert_eq!(resolved[0].node, holdings);
 }
 
 #[tokio::test]
@@ -461,7 +458,10 @@ async fn a_sentence_commits_with_the_stage_records_of_its_transaction() {
     let refused = tx
         .store_sentence(VersionId(Uuid::new_v4()), "A Sentence.")
         .await;
-    assert!(refused.is_err());
+    assert!(
+        matches!(refused, Err(gnomon::Error::InvalidWrite(_))),
+        "{refused:?}"
+    );
     let _ = tx
         .write_stages(&[StageWrite::pending(f, "embeddings")])
         .await;

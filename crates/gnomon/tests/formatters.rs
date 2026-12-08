@@ -3,7 +3,7 @@
 
 use gnomon::pipeline::{
     BoundPrecision, BoundRow, CitationRow, ContextRow, EdgeRow, Format, Formatter, NodeRow,
-    SummaryRow,
+    SummaryRow, UnknownFormat,
 };
 use serde_json::{Map, json};
 
@@ -178,7 +178,10 @@ fn a_format_is_named_by_a_string_that_round_trips() {
     for f in Format::ALL {
         assert_eq!(f.name().parse::<Format>().unwrap(), f);
     }
-    assert!("yaml".parse::<Format>().is_err());
+    assert_eq!(
+        "yaml".parse::<Format>(),
+        Err(UnknownFormat("yaml".to_owned()))
+    );
 }
 
 #[test]

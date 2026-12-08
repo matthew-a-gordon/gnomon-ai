@@ -292,7 +292,7 @@ fn each_role_reads_its_key_from_the_variable_it_names() {
         asked.borrow_mut().push(name.to_owned());
         Some("sk-Secret\n".to_owned())
     });
-    assert!(models.is_ok());
+    models.map(drop).unwrap();
     assert_eq!(asked.into_inner(), ["MAIN_KEY"]);
 
     for key in [None, Some(""), Some(" \n")] {
