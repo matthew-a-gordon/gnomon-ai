@@ -42,3 +42,16 @@ operator = "drop term"
 original = "x.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security on search_text, version and summary repeats the Tenant predicate of each result's lookups, which the candidates' own Tenant check already bounds (#200)."
+
+# The lookup of each result's search text names its Scope as well as its ID.
+# The ID is the source's, and a Version, Summary or Community has one Scope
+# (each source's key is its Tenant and ID), so the ID and the Tenant find the
+# same one row with the Scope or without it. The key of `search_text` leads
+# with the ID, so the lookup is still a probe of it, and the policy's Scopes
+# are still index conditions (ADR-0005).
+[[accepted]]
+function = "gnomon.search_vector"
+operator = "drop term"
+original = "x.scope = r.tscope"
+replacement = "true"
+reason = "Equivalent: a source's ID has one Scope, so its ID and Tenant find the same row of search_text without the Scope, and the policy's Scopes still bound the lookup."
