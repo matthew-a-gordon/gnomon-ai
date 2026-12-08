@@ -76,6 +76,23 @@ async fn a_valid_token_verifies_and_its_claims_come_back_unchanged() {
     assert_eq!(Value::Object(verified.into_claims()), payload);
 }
 
+#[test]
+fn a_verifiers_debug_lists_its_issuers_and_no_secret() {
+    let issuers = config(vec![entry("http://127.0.0.1:1/jwks.json", &["ES256"]), {
+        let mut shared = secret_entry(&["HS256"]);
+        shared["iss"] = json!("https://shared.test/auth/v1");
+        shared
+    }])
+    .unwrap();
+    let v = Verifier::with_env(&issuers, |_| Some(SECRET.to_owned())).unwrap();
+    let debug = format!("{v:?}");
+    assert!(debug.starts_with("Verifier"), "{debug}");
+    for issuer in &issuers {
+        assert!(debug.contains(&format!("{:?}", issuer.iss)), "{debug}");
+    }
+    assert!(!debug.contains(SECRET), "{debug}");
+}
+
 #[tokio::test]
 async fn ed25519_es384_and_rsa_keys_verify_for_the_algorithms_that_allow_them() {
     let ed = SigningKey::eddsa("ed");
@@ -1006,6 +1023,23 @@ fn a_named_tenant_must_be_the_one_the_token_carries() {
     assert_eq!(
         verified
             .check_tenant(tenant("00000000-0000-4000-8000-000000000099"))
+            .unwrap_err(),
+        AuthError::TenantMismatch
+    );
+}
+
+#[test]
+fn a_call_runs_in_the_tenant_it_names_or_else_in_the_tokens() {
+    let verified = verified_with(access_token(), default_entry());
+
+    assert_eq!(verified.call_tenant(None).unwrap(), tenant(TENANT));
+    assert_eq!(
+        verified.call_tenant(tenant(TENANT)).unwrap(),
+        tenant(TENANT)
+    );
+    assert_eq!(
+        verified
+            .call_tenant(tenant("00000000-0000-4000-8000-000000000099"))
             .unwrap_err(),
         AuthError::TenantMismatch
     );
