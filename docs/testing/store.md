@@ -4,7 +4,8 @@
   `Store::connect` opens no connection, which a recording proxy shows, and a Store whose server
   cannot be reached connects and fails its first call with `Error::Unavailable`. `Store::check`
   refuses a database with no gnomon schema, a newer or half-applied chain and an embedding dimension
-  pgvector cannot store. A failed check is not remembered: once the ledger is put right, the next
+  pgvector cannot store. A refused check ends its transaction once, by ROLLBACK or by COMMIT, and
+  sends nothing after it, whether `Store::check` or a call ran it. A failed check is not remembered: once the ledger is put right, the next
   call passes it. Two tests record the wire through a proxy: every call sends only unnamed
   statements, inside one transaction that opens with
   `begin isolation level read committed; set local role ...` in one simple query and sets its
@@ -43,7 +44,12 @@
   runs. Last, calls are cancelled once the client has sent their first message, their second, and so
   on to 24: as a single call, while a transaction starts, and inside a transaction, which then
   cannot commit. Each is followed by another caller's call on the same pool of one connection. On
-  every connection the proxy saw, each transaction ends before the next begins.
+  every connection the proxy saw, each transaction ends before the next begins. On a pool of one
+  connection, a transaction rolled back after calls that succeeded sends ROLLBACK and its connection
+  serves the next call, while one rolled back after a failed call sends nothing more and its
+  connection is closed. A transaction refused for a Tenant its caller's claims do not bind sends
+  ROLLBACK and its connection serves the next call too. A transaction's `Debug` shows its Tenant,
+  and changes once a call in it fails.
 - `crates/gnomon/tests/read_committed.rs` covers ADR-0026 (#132). With the test database's
   `default_transaction_isolation` set to `repeatable read`, and again to `serializable`, single
   calls and a `Transaction` write and commit, and the recorded wire shows every transaction opening
