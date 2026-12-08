@@ -433,29 +433,46 @@ async fn a_failed_attempt_is_recorded_without_usage_when_the_store_refuses_the_c
     assert!(records[0].usage.is_empty());
 }
 
-#[tokio::test]
-async fn an_invalid_write_that_is_not_about_usage_is_not_written_again_without_it() {
-    let w = World::new().await;
-    let admin = w.db.admin().await;
-    // Finishing the graph record is refused as an invalid write, and the
-    // attempts at it are counted.
+/// Makes finishing the graph record fail with `raise`, a PL/pgSQL `raise`
+/// statement, and counts the attempts at it.
+async fn refuse_finishing_the_graph_record(admin: &tokio_postgres::Client, raise: &str) {
     admin
-        .batch_execute(
+        .batch_execute(&format!(
             "create sequence public.finish_attempts;
              grant usage on sequence public.finish_attempts to public;
              create function public.refuse_finish() returns trigger language plpgsql as $$
                begin
                  if new.status = 'succeeded' and new.stage = 'graph' then
                    perform nextval('public.finish_attempts');
-                   raise exception using errcode = 'GNW01', message = 'forced refusal';
+                   {raise};
                  end if;
                  return new;
                end $$;
              create trigger refuse_finish before update on gnomon.stage_record
-               for each row execute function public.refuse_finish();",
-        )
+               for each row execute function public.refuse_finish();"
+        ))
         .await
         .unwrap();
+}
+
+/// How many times the graph record was finished.
+async fn finish_attempts(admin: &tokio_postgres::Client) -> i64 {
+    admin
+        .query_one("select last_value from public.finish_attempts", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+#[tokio::test]
+async fn an_invalid_write_that_is_not_about_usage_is_not_written_again_without_it() {
+    let w = World::new().await;
+    let admin = w.db.admin().await;
+    refuse_finishing_the_graph_record(
+        &admin,
+        "raise exception using errcode = 'GNW01', message = 'forced refusal'",
+    )
+    .await;
     let models = models(|r| Ok(canned(r, used(Some("m1"), 100, 10, Some(0.25)))));
 
     let result = Pipeline::new(models, ontology())
@@ -468,10 +485,43 @@ async fn an_invalid_write_that_is_not_about_usage_is_not_written_again_without_i
         panic!("{result:?}")
     };
     assert_eq!(error.code, "store.invalid_write");
-    let attempts: i64 = admin
-        .query_one("select last_value from public.finish_attempts", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(attempts, 1, "the write was not repeated without usage");
+    assert_eq!(
+        finish_attempts(&admin).await,
+        1,
+        "the write was not repeated without usage"
+    );
+}
+
+/// Only a check of `gnomon.stage_usage` refuses the usage counts. A check
+/// that another gnomon table fails, or another error that names
+/// `gnomon.stage_usage`, says nothing of them.
+#[tokio::test]
+async fn a_refusal_that_is_not_a_check_of_the_usage_counts_is_not_written_again_without_them() {
+    for raise in [
+        "raise exception using errcode = 'check_violation', message = 'forced check', \
+         schema = 'gnomon', table = 'stage_record'",
+        "raise exception using errcode = 'not_null_violation', message = 'forced null', \
+         schema = 'gnomon', table = 'stage_usage'",
+    ] {
+        let w = World::new().await;
+        let admin = w.db.admin().await;
+        refuse_finishing_the_graph_record(&admin, raise).await;
+        let models = models(|r| Ok(canned(r, used(Some("m1"), 100, 10, Some(0.25)))));
+
+        let result = Pipeline::new(models, ontology())
+            .with_timing(fast())
+            .add_episode(&w.caller(), request(&w))
+            .await
+            .unwrap();
+
+        assert!(
+            matches!(&result.stages[0].report, StageReport::Failed(_)),
+            "{raise}: {result:?}"
+        );
+        assert_eq!(
+            finish_attempts(&admin).await,
+            1,
+            "{raise}: the write was not repeated without usage"
+        );
+    }
 }

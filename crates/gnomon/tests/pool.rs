@@ -489,6 +489,94 @@ async fn a_deadlock_in_a_transaction_is_a_conflict_its_holder_can_run_again() {
     winner.commit().await.unwrap();
 }
 
+/// What a server error becomes, by its SQLSTATE and the object it names:
+/// a connection exception (class 08) or a shutdown (57P01 to 57P03) is a
+/// lost connection, whatever the client saw of the socket; a refused
+/// privilege is `Forbidden` and a lost full vector a `Conflict`, each with
+/// Postgres's message; and a foreign key that is not a full vector's, or
+/// any other error, is the call's own `Database` error.
+///
+/// Every call runs `gnomon.tenant_id()` as it starts, and a deployment may
+/// replace it. Here it raises the error the caller's claims name.
+#[tokio::test]
+async fn a_server_error_becomes_the_variant_its_sqlstate_names_with_postgres_message() {
+    let db = TestDb::migrated().await;
+    db.admin()
+        .await
+        .batch_execute(
+            "create or replace function gnomon.tenant_id() returns uuid
+               language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+               as $$
+               declare
+                 c jsonb := current_setting('request.jwt.claims')::jsonb;
+               begin
+                 raise exception using errcode = c ->> 'code', message = 'the refusal',
+                   schema = 'gnomon', constraint = coalesce(c ->> 'constraint', '');
+               end $$",
+        )
+        .await
+        .unwrap();
+    let store = db.store().await;
+    let call = |code: &str, constraint: Option<&str>| {
+        let mut claims = serde_json::Map::new();
+        claims.insert("code".into(), json!(code));
+        if let Some(constraint) = constraint {
+            claims.insert("constraint".into(), json!(constraint));
+        }
+        let store = &store;
+        async move {
+            store
+                .as_user(claims)
+                .read_episode(None, EpisodeId(uuid::Uuid::nil()))
+                .await
+        }
+    };
+
+    for code in ["08000", "08006", "57P01", "57P02", "57P03"] {
+        let failed = call(code, None).await;
+        assert!(
+            matches!(
+                failed,
+                Err(Error::Unavailable {
+                    reason: UnavailableReason::Lost,
+                    ..
+                })
+            ),
+            "{code}: {failed:?}"
+        );
+    }
+
+    let forbidden = call("42501", None).await.unwrap_err();
+    assert!(matches!(forbidden, Error::Forbidden(_)), "{forbidden:?}");
+    assert_eq!(forbidden.to_string(), "forbidden: the refusal");
+
+    for key in ["search_text_embedding", "node_name_embedding"] {
+        let conflict = call("23503", Some(key)).await.unwrap_err();
+        assert!(
+            matches!(conflict, Error::Conflict(_)),
+            "{key}: {conflict:?}"
+        );
+        assert!(
+            conflict
+                .to_string()
+                .ends_with("run the transaction again: the refusal"),
+            "{conflict}"
+        );
+    }
+
+    for (code, constraint) in [
+        ("23503", Some("version_edge")),
+        ("P0001", Some("search_text_embedding")),
+        ("P0001", None),
+    ] {
+        let failed = call(code, constraint).await.unwrap_err();
+        assert!(
+            matches!(&failed, Error::Database(e) if e.code().map(|c| c.code()) == Some(code)),
+            "{code}: {failed:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_connection_lost_during_commit_says_the_outcome_is_unknown() {
     let db = TestDb::migrated().await;
