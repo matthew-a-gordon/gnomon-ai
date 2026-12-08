@@ -49,10 +49,9 @@ for package in meta["packages"]:
 
 # A test may start the server binary, whose profile lands beside the test's
 # own, so every export reads the server binary's coverage mapping too.
+server=target/llvm-cov-target/debug/gnomon
 objects=()
-for binary in target/llvm-cov-target/debug/gnomon; do
-  [ -x "$binary" ] && objects+=(-object "$binary")
-done
+[ -x "$server" ] && objects=(-object "$server")
 
 for profile in "$work"/profiles/*/; do
   id=$(cat "$profile/id")

@@ -4,8 +4,8 @@ A passing suite says nothing about whether its tests would fail on a bug. Mutati
 that: a tool changes the code in one small way, such as flipping a comparison or replacing a
 function's body with a default value, and runs the tests that cover the change. ADR-0027 records
 the decisions. `cargo-mutants` mutates the Rust of `gnomon` and `gnomon-server`. The bindings and
-the conformance tooling are not mutated. A script of our own will mutate the SQL functions of the
-migration files (#202).
+the conformance tooling are not mutated. The SQL mutation script, a script of our own, will mutate
+the SQL functions of the migration files (#202).
 
 ## Terms
 
@@ -16,8 +16,9 @@ migration files (#202).
 - **Survivor**: every test passes on the mutant. `cargo-mutants` calls it *missed*. A survivor is
   either killed by a new or stronger test, or accepted.
 - **Unviable**: the mutant does not build. It says nothing about the tests and needs no action.
-- **Timeout**: the tests ran past the time limit, which usually means the mutant made a loop that
-  never ends. It counts as killed.
+- **Timeout**: the tests ran past the time limit. `cargo-mutants` reports it apart from the others.
+  Look at each one: a mutant that made a loop never end is caught, and a test that was only slow
+  needs a longer timeout before the mutant can be judged.
 - **Equivalent mutant**: a mutant no test can tell apart from the original, because it behaves the
   same, such as dropping a Tenant predicate that row-level security repeats, or a comparison that
   differs only at one exact instant of the clock.
@@ -62,7 +63,7 @@ Each mutant runs only the test files that execute its source file, taken from th
 `test_files` names every test binary the run covered, by its source file: `src/lib.rs` for a
 crate's unit tests, `src/main.rs` for a binary's. `rust` maps each source file of the two crates to
 the test files that execute at least one of its lines. A source file that no test executes maps to
-an empty list. `sql` is for the SQL functions, which the SQL script's ticket adds.
+an empty list. `sql` is for the SQL functions, which the SQL mutation script's ticket adds.
 
 Regenerate it before each sweep starts, and commit it with the sweep:
 
@@ -126,7 +127,8 @@ That took 13 minutes for three mutants, against about 20 seconds of tests each f
 `cargo-mutants` either builds each mutant in copies of the tree, one per job (`-j`), or mutates
 the checkout and builds in its existing target directory (`--in-place`, one mutant at a time). The
 sweep of the embedder and the reranker (#204) measured both on the 48-core machine, with the same
-69 mutants, of which 48 build, and the same test files:
+69 mutants, of which 48 build, and the same test files. Each setup ran the whole sweep once; the
+per-mutant figures are medians over its mutants:
 
 | Setup | Whole sweep | Build per mutant (median) | Tests per mutant (median) |
 |---|---|---|---|
@@ -160,11 +162,12 @@ exclude_re = [
 `cargo-mutants` searches the mutant's name for the expression, the name as `--list` prints it with
 its file, line and column. Leave the line and column out, so an entry survives unrelated edits, and
 name the function so it cannot match a mutant elsewhere. When the code changes so that an entry no
-longer matches, the mutant comes back in the next sweep and is looked at again. `#[mutants::skip]`, with a reason, is for a function whose every mutant is
-equivalent, and nothing less.
+longer matches, the mutant comes back in the next sweep and is looked at again.
+`#[mutants::skip]`, with a reason, is for a function whose every mutant is equivalent, and nothing
+less.
 
 An accepted SQL survivor goes in `.cargo/sql-mutants.toml`, by function, operator and the exact text
-mutated, never by line number. The SQL script's ticket describes it.
+mutated, never by line number. The SQL mutation script's ticket describes it.
 
 ## In a ticket
 

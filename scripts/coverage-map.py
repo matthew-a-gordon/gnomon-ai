@@ -71,7 +71,7 @@ def coverage_map(root, exports):
         "test_files": test_files,
         "rust": {source: sorted(tests) for source, tests in sorted(rust.items())},
         # Each SQL function of the migration files to its test files. The SQL
-        # tracer fills it.
+        # mutation script's ticket fills it.
         "sql": {},
     }
 

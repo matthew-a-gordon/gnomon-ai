@@ -21,7 +21,8 @@ exclude_globs = ["crates/gnomon-conformance/**", "crates/gnomon-node/**", "crate
 
 # A mutant's tests time out at three times the unmutated run, and never under
 # 60 seconds: the first database test of a run builds the template database,
-# and the runs of one test file varied by about 30% in the SQL prototype.
+# and the runs of one test file varied by about 30% in the SQL mutation
+# prototype (prototype/sql-mutants).
 timeout_multiplier = 3.0
 minimum_test_timeout = 60
 
