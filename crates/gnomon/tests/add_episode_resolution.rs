@@ -278,21 +278,70 @@ async fn a_doubtful_answer_creates_a_new_node_and_records_nothing() {
 
 #[tokio::test]
 async fn a_reply_that_names_no_such_candidate_is_doubt() {
-    let w = World::new().await;
-    let a = seed(&w, "company", json!({ "name": "Acme Limited" })).await;
-    let model = Script::new(
-        vec![("Acme Ltd", "company")],
-        json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": 9 }] }),
-    );
-    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    // Acme Limited is the only candidate, so 1 is one past the last.
+    for candidate in [9, 1] {
+        let w = World::new().await;
+        let a = seed(&w, "company", json!({ "name": "Acme Limited" })).await;
+        let model = Script::new(
+            vec![("Acme Ltd", "company")],
+            json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": candidate }] }),
+        );
+        let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
 
-    pipeline
-        .add_episode(&w.caller(), request(&w, "Acme Ltd."))
-        .await
-        .unwrap();
+        let result = pipeline
+            .add_episode(&w.caller(), request(&w, "Acme Ltd."))
+            .await
+            .unwrap();
 
-    assert_eq!(nodes(&w).await, 2);
-    assert!(aliases(&w, a).await.is_empty());
+        assert!(result.is_complete(), "{candidate}: {:?}", result.stages);
+        assert_eq!(nodes(&w).await, 2, "{candidate}");
+        assert!(aliases(&w, a).await.is_empty(), "{candidate}");
+    }
+}
+
+#[tokio::test]
+async fn a_judged_match_that_already_holds_the_mention_as_its_name_or_an_alias_gains_no_alias() {
+    // Two Nodes match "Acme" exactly, one by name and one by Alias, so the
+    // model judges between them.
+    for candidate in [0, 1] {
+        let w = World::new().await;
+        let named = seed(&w, "company", json!({ "name": "Acme" })).await;
+        let aliased = seed(
+            &w,
+            "company",
+            json!({ "name": "Acme Limited", "aliases": ["Acme"] }),
+        )
+        .await;
+        let model = Script::new(
+            vec![("Acme", "company")],
+            json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": candidate }] }),
+        );
+        let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+        let result = pipeline
+            .add_episode(&w.caller(), request(&w, "Acme."))
+            .await
+            .unwrap();
+
+        assert_eq!(model.judgements().len(), 1, "{candidate}");
+        let StageReport::Written(write) = &result.stages[0].report else {
+            panic!("{:?}", result.stages)
+        };
+        assert_eq!(write.nodes.len(), 1, "{candidate}");
+        assert!([named, aliased].contains(&write.nodes[0].0), "{candidate}");
+        assert_eq!(
+            write.nodes[0].1,
+            gnomon::WriteStatus::Unchanged,
+            "{candidate}"
+        );
+        assert!(aliases(&w, named).await.is_empty(), "{candidate}");
+        assert_eq!(
+            aliases(&w, aliased).await,
+            vec!["Acme".to_owned()],
+            "{candidate}"
+        );
+        assert_eq!(nodes(&w).await, 2, "{candidate}");
+    }
 }
 
 #[tokio::test]

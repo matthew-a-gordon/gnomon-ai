@@ -85,6 +85,26 @@ exclude_re = [
     # entry gives the column, which a change to that line can move.
     'src/model/schema\.rs:\d+:28: replace \|\| with && in has_type',
 
+    # src/pipeline/graph.rs: extract_edges drops an Edge whose ends are not
+    # mentions, `e.source < mentions.len() && e.target < mentions.len()`.
+    # Equivalent: the reply's schema caps both at `mentions.len() - 1`, and
+    # Models::call checks every reply against its schema, so an index equal
+    # to `mentions.len()` never reaches this filter. Both `<` share the name.
+    'replace < with <= in extract_edges',
+
+    # src/pipeline/context.rs: gather keeps a Node Search found only if
+    # read_nodes read a Version of it, `Found::Node(n) if
+    # versions.contains_key(n)`. Search picks Node Versions with the same
+    # valid-at and known-at predicate as read_nodes, in the same transaction
+    # and under the same row-level security. At READ COMMITTED the two can
+    # differ only when a write that closes the Node's last Version commits
+    # between the two statements, and no public seam runs between them, so
+    # no test can place it there. Not a Tenant boundary: both reads are
+    # Tenant-scoped by row-level security. This is not an equivalent mutant:
+    # it is accepted as the clock-instant case of ADR-0027 is, a difference
+    # that exists only in a window no test can place an event in.
+    'replace match guard versions\.contains_key\(n\) with true in gather',
+
     # crates/gnomon-server/src/mcp.rs: the protocol versions the MCP server
     # speaks, `[ProtocolVersion::V_2026_07_28]`. Equivalent:
     # `ProtocolVersion::default()` is rmcp's `LATEST`, which in rmcp 3.12.1 is

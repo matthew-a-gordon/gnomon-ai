@@ -15,8 +15,8 @@ use gnomon::pipeline::{
 };
 use gnomon::rerank::{Ranked, RerankError, RerankFuture, Reranker};
 use gnomon::{
-    Bound, DerivedCitation, EdgeId, EpisodeId, NewCommunity, NewSummary, NodeId, Precision, Scope,
-    ValidTime,
+    AsOf, Bound, DerivedCitation, EdgeId, EpisodeId, NewCommunity, NewSummary, NodeId, Precision,
+    Scope, SearchHit, SearchRequest, ValidTime, Versioned,
 };
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
@@ -199,6 +199,67 @@ async fn the_reranker_orders_the_rows_and_a_failed_reranker_leaves_the_fused_ord
     assert_eq!(fused, ["gizmo one", "gizmo three", "gizmo two"]);
 }
 
+/// A reranker that returns the indexes it was given, whatever the documents.
+struct Listed(Vec<usize>);
+
+impl Reranker for Listed {
+    fn rerank<'a>(&'a self, _query: &'a str, _documents: &'a [String]) -> RerankFuture<'a> {
+        let ranked = self
+            .0
+            .iter()
+            .map(|&index| Ranked { index, score: 1.0 })
+            .collect();
+        Box::pin(async move { Ok(ranked) })
+    }
+}
+
+#[tokio::test]
+async fn a_reranked_index_named_twice_or_out_of_range_is_skipped_and_the_rest_follow_in_fused_order()
+ {
+    let w = World::new().await;
+    for name in ["gizmo one", "gizmo two", "gizmo three"] {
+        account(&w, name).await;
+    }
+    let fused = names(
+        &pipeline()
+            .context(&w.caller(), request(&w, "gizmo", 10_000))
+            .await
+            .unwrap()
+            .rows,
+    );
+    assert_eq!(fused.len(), 3, "{fused:?}");
+
+    // The last candidate twice, then one past the end.
+    let context = pipeline()
+        .with_reranker(Arc::new(Listed(vec![2, 2, 3])))
+        .context(&w.caller(), request(&w, "gizmo", 10_000))
+        .await
+        .unwrap();
+
+    assert!(context.reranked);
+    assert_eq!(
+        names(&context.rows),
+        [fused[2].clone(), fused[0].clone(), fused[1].clone()]
+    );
+}
+
+#[tokio::test]
+async fn one_candidate_is_not_reranked() {
+    let w = World::new().await;
+    account(&w, "solitary").await;
+    let reranker = scored(Some(|_| 1.0));
+
+    let context = pipeline()
+        .with_reranker(reranker.clone())
+        .context(&w.caller(), request(&w, "solitary", 10_000))
+        .await
+        .unwrap();
+
+    assert_eq!(names(&context.rows), ["solitary"]);
+    assert!(!context.reranked);
+    assert!(reranker.calls.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn the_reranker_sees_the_top_three_times_the_limit_and_the_limit_caps_the_rows() {
     let w = World::new().await;
@@ -299,6 +360,15 @@ async fn a_token_counter_replaces_the_bytes_estimate() {
         .await
         .unwrap();
     assert_eq!(counted.rows.len(), 1);
+    // A counter the consumer shares counts as the counter it holds: the
+    // Markdown of the row is more than three words.
+    let shared = Arc::new(Words);
+    let over = pipeline()
+        .with_token_counter(Arc::new(shared.clone()))
+        .context(&w.caller(), request(&w, "omega", 3))
+        .await
+        .unwrap();
+    assert!(over.rows.is_empty(), "{:?}", over.rows);
     let bytes = pipeline().context(&w.caller(), json(3)).await.unwrap();
     assert!(bytes.rows.is_empty());
     assert_eq!(bytes.text, "[]");
@@ -399,6 +469,58 @@ async fn citations_appear_only_when_asked_and_name_episodes_without_their_text()
         node["citations"][0]["episode"].as_str().unwrap(),
         e.0.to_string()
     );
+
+    // A Summary and a Community cite the Episodes they were derived from.
+    w.caller()
+        .write_summary(
+            w.tenant,
+            &NewSummary {
+                scope: Scope::new(SCOPE),
+                node: a,
+                content: "Jo summary prose".into(),
+                as_of_valid: at(2024, 6, 1),
+                citations: vec![DerivedCitation::of(e)],
+            },
+        )
+        .await
+        .unwrap();
+    w.caller()
+        .write_community(
+            w.tenant,
+            &NewCommunity {
+                scope: Scope::new(SCOPE),
+                replaces: vec![],
+                inherits: None,
+                members: vec![a, c],
+                content: "Jo community prose".into(),
+                as_of_valid: at(2024, 6, 1),
+                citations: vec![DerivedCitation::of(e)],
+            },
+        )
+        .await
+        .unwrap();
+    for include_citations in [true, false] {
+        let mut r = request(&w, "prose", 10_000);
+        r.include_citations = include_citations;
+        let derived = pipeline().context(&w.caller(), r).await.unwrap();
+        let value = serde_json::to_value(&derived.rows).unwrap();
+        let rows = value.as_array().unwrap();
+        for kind in ["summary", "community"] {
+            let row = rows
+                .iter()
+                .find(|r| r["type"] == kind)
+                .unwrap_or_else(|| panic!("a {kind} row: {value}"));
+            if include_citations {
+                assert_eq!(
+                    row["citations"],
+                    json!([{ "episode": e.0.to_string(), "property": null, "place": null }]),
+                    "{row}"
+                );
+            } else {
+                assert!(row.get("citations").is_none(), "{row}");
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -464,24 +586,70 @@ async fn the_reranker_reads_a_name_with_the_opening_of_its_summary_and_a_summary
     }
 }
 
+/// Writes a `same_as` Edge for each pair.
+async fn join_same_as(w: &World, episode: EpisodeId, pairs: &[(NodeId, NodeId)]) {
+    for &(source, target) in pairs {
+        w.caller()
+            .create_edge(
+                &gnomon::NewEdge {
+                    tenant: Some(w.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: "same_as".into(),
+                    source,
+                    target,
+                },
+                &gnomon::Patch::new(episode, ValidTime::UNKNOWN, serde_json::Map::new()),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// Four accounts named "Quill ...", with their names, and the Episode of
+/// the last.
+async fn quill_accounts(w: &World) -> (Vec<(NodeId, String)>, EpisodeId) {
+    let mut nodes = Vec::new();
+    let mut episode = None;
+    for name in ["Quill pen", "Quill feather", "Quill nib", "Quill stand"] {
+        let (node, e) = account(w, name).await;
+        nodes.push((node, name.to_owned()));
+        episode = Some(e);
+    }
+    (nodes, episode.unwrap())
+}
+
+/// The Nodes Search finds for "quill", in the order `context` reads them.
+async fn ranked_quills(w: &World) -> Vec<NodeId> {
+    let mut hits = w
+        .caller()
+        .search(
+            w.tenant,
+            &SearchRequest::text("quill", AsOf::current(at(2025, 1, 1))),
+            30,
+        )
+        .await
+        .unwrap();
+    hits.sort_by_key(|h| h.rank);
+    let ranked: Vec<NodeId> = hits
+        .iter()
+        .filter_map(|h| match h.hit {
+            SearchHit::Version {
+                of: Versioned::Node(node),
+                ..
+            } => Some(node),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ranked.len(), 4, "{hits:?}");
+    ranked
+}
+
 #[tokio::test]
 async fn nodes_joined_by_a_current_same_as_edge_are_one_entry() {
     let w = World::new().await;
     let (x, e) = account(&w, "Quill pen").await;
     let (y, _) = account(&w, "Quill feather").await;
-    w.caller()
-        .create_edge(
-            &gnomon::NewEdge {
-                tenant: Some(w.tenant),
-                scope: Scope::new(SCOPE),
-                kind: "same_as".into(),
-                source: x,
-                target: y,
-            },
-            &gnomon::Patch::new(e, ValidTime::UNKNOWN, serde_json::Map::new()),
-        )
-        .await
-        .unwrap();
+    join_same_as(&w, e, &[(x, y)]).await;
 
     let context = pipeline()
         .context(&w.caller(), request(&w, "quill", 100_000))
@@ -495,6 +663,86 @@ async fn nodes_joined_by_a_current_same_as_edge_are_one_entry() {
     assert_eq!(entry.same_as.len(), 1);
     let both = [entry.name.clone().unwrap(), entry.same_as[0].clone()];
     assert!(both.contains(&"Quill pen".to_owned()) && both.contains(&"Quill feather".to_owned()));
+}
+
+#[tokio::test]
+async fn nodes_joined_by_same_as_edges_are_one_entry_under_the_best_ranked_naming_each_other_once()
+{
+    let w = World::new().await;
+    let (nodes, episode) = quill_accounts(&w).await;
+    let [p, f, n, s] = [nodes[0].0, nodes[1].0, nodes[2].0, nodes[3].0];
+    // Not every pair is joined: the pen is joined only to the stand.
+    join_same_as(&w, episode, &[(f, n), (s, p), (s, f)]).await;
+    let ranked = ranked_quills(&w).await;
+    let pos = |x: NodeId| ranked.iter().position(|r| *r == x).unwrap();
+    // The feather absorbs the stand before the pen is reached, and the pen
+    // outranks the stand, so the pen joins the stand's entry, not the stand.
+    assert!(pos(f) < pos(p) && pos(p) < pos(s), "{ranked:?}");
+
+    let context = pipeline()
+        .context(&w.caller(), request(&w, "quill", 100_000))
+        .await
+        .unwrap();
+
+    assert_eq!(context.rows.len(), 1, "{:?}", context.rows);
+    let ContextRow::Node(entry) = &context.rows[0] else {
+        panic!("{:?}", context.rows)
+    };
+    assert_eq!(
+        entry.node,
+        ranked[0].0.to_string(),
+        "the best ranked is the entry"
+    );
+    let mut others: Vec<String> = nodes
+        .iter()
+        .filter(|(node, _)| *node != ranked[0])
+        .map(|(_, name)| name.clone())
+        .collect();
+    others.sort();
+    assert_eq!(entry.same_as, others, "each other Node once");
+}
+
+#[tokio::test]
+async fn two_groups_joined_by_same_as_edges_stay_two_entries() {
+    let w = World::new().await;
+    let (nodes, episode) = quill_accounts(&w).await;
+    let pairs = [(nodes[0].0, nodes[2].0), (nodes[1].0, nodes[3].0)];
+    join_same_as(&w, episode, &pairs).await;
+    let ranked = ranked_quills(&w).await;
+    let pos = |n: NodeId| ranked.iter().position(|r| *r == n).unwrap();
+    // Each pair in rank order, the pair with the best ranked Node first.
+    let mut groups: Vec<(NodeId, NodeId)> = pairs
+        .iter()
+        .map(|&(x, y)| if pos(x) < pos(y) { (x, y) } else { (y, x) })
+        .collect();
+    groups.sort_by_key(|g| pos(g.0));
+    // The first pair's second Node ranks below the second pair's entry, so
+    // the first pair is visited again after the second is joined.
+    assert!(pos(groups[0].1) > pos(groups[1].0), "{ranked:?}");
+
+    let context = pipeline()
+        .context(&w.caller(), request(&w, "quill", 100_000))
+        .await
+        .unwrap();
+
+    let name = |n: NodeId| nodes.iter().find(|(m, _)| *m == n).unwrap().1.clone();
+    let entries: Vec<(String, Vec<String>)> = context
+        .rows
+        .iter()
+        .filter_map(|r| match r {
+            ContextRow::Node(n) => Some((n.node.clone(), n.same_as.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        groups
+            .iter()
+            .map(|g| (g.0.0.to_string(), vec![name(g.1)]))
+            .collect::<Vec<_>>(),
+        "{:?}",
+        context.rows
+    );
 }
 
 #[tokio::test]
