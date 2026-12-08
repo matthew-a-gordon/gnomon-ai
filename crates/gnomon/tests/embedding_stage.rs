@@ -275,6 +275,47 @@ async fn the_stage_embeds_each_missing_text_as_a_document_and_records_its_usage(
 }
 
 #[tokio::test]
+async fn an_embedder_that_names_no_model_is_counted_as_embedder() {
+    // A consumer's embedder that keeps the trait's model_name, and whose
+    // endpoint reports no usage, is counted under the trait's default name.
+    struct Unnamed;
+    impl Embedder for Unnamed {
+        fn max_batch(&self) -> usize {
+            100
+        }
+        fn embed<'a>(&'a self, texts: &'a [String], _: InputKind) -> EmbedFuture<'a> {
+            let vectors = texts.iter().map(|t| vector_of(t)).collect();
+            Box::pin(async move {
+                Ok(Embedded {
+                    vectors,
+                    usage: None,
+                })
+            })
+        }
+    }
+    let w = World::new().await;
+    let pipeline = Pipeline::new(models(), ontology())
+        .with_timing(fast())
+        .with_embedder(Arc::new(Unnamed));
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{result:?}");
+    let records = w
+        .caller()
+        .stage_records(w.tenant, result.episode)
+        .await
+        .unwrap();
+    let record = records.iter().find(|r| r.stage == "embeddings").unwrap();
+    let models: Vec<&str> = record.usage.iter().map(|u| u.model.as_str()).collect();
+    assert_eq!(models, ["embedder"]);
+    assert_eq!(record.usage[0].calls, 1);
+}
+
+#[tokio::test]
 async fn a_repeated_text_and_a_retry_cost_no_call() {
     let w = World::new().await;
     let embedder = Script::new(100);

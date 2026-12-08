@@ -75,7 +75,10 @@ image, so it needs Docker. nextest runs every test binary through `scripts/cover
 which keeps a coverage profile for each binary. The script exports each profile with `llvm-cov`,
 names the export after the binary's source file, and passes the exports to
 `scripts/coverage-map.py`, which writes the map. A test that starts the server binary adds that
-process's coverage to its own test file. The run took MEASURED on the 48-core machine.
+process's coverage to its own test file. On the 48-core machine the first run took about 12
+minutes, half of it the instrumented build in `target/llvm-cov-target`, and later runs 5 to 7
+minutes. Two runs in a row gave the same file. The variables of the server binary all start with
+`GNOMON_`, and the server refuses one it does not know, so the script's own variables do not.
 
 `scripts/coverage-map.py` fails, naming the file, when a test file has no export, so a new test
 file cannot be left out of the map. Test files behind `required-features`, the on-demand

@@ -334,6 +334,10 @@ mod tests {
         let error = reranker.rerank("abcd", &strings(&["a"])).await.unwrap_err();
 
         assert_eq!(error, RerankError::QueryTooLong);
+        assert!(
+            !error.is_transient(),
+            "the same query is too long when it is sent again"
+        );
         assert!(reranker.inner.calls.lock().unwrap().is_empty());
     }
 
