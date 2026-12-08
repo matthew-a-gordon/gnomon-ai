@@ -19,7 +19,7 @@ use gnomon::{
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use support::erasure::{SCOPE, World};
+use support::erasure::{SCOPE, World, at};
 use tracing::field::{Field, Visit};
 
 #[derive(Deserialize)]
@@ -389,8 +389,46 @@ async fn a_logged_disagreement_holds_no_text_the_model_wrote() {
 
     let logged = events.0.lock().unwrap().join("\n");
     assert!(logged.contains("value_length"), "{logged}");
+    // The precision is one the schema lists, so it is logged.
+    assert!(logged.contains("precision=\"month\""), "{logged}");
     assert!(
         !logged.contains("SECRET") && !logged.contains("ignore"),
         "{logged}"
     );
+}
+
+#[tokio::test]
+async fn the_edge_call_asks_for_each_bound_as_a_value_and_one_of_the_precisions() {
+    let w = World::new().await;
+    let model = Arc::new(Recorded {
+        requests: Mutex::default(),
+        edge_reply: json!({
+            "valid_from": { "value": "2024", "precision": "year" },
+            "valid_to": { "value": "", "precision": "unknown" }
+        }),
+        case: 0,
+    });
+    let mut request = AddEpisode::new(Scope::new(SCOPE), "Jo owns Acme.", at(2024, 6, 15));
+    request.tenant = Some(w.tenant);
+    pipeline(&model)
+        .add_episode(&w.caller(), request)
+        .await
+        .unwrap();
+
+    let requests = model.requests.lock().unwrap();
+    let edges = requests
+        .iter()
+        .find(|r| r.schema["properties"].get("edges").is_some())
+        .expect("an Edge call");
+    let edge = &edges.schema["properties"]["edges"]["items"]["properties"];
+    for side in ["valid_from", "valid_to"] {
+        let bound = &edge[side];
+        assert_eq!(bound["properties"]["value"]["type"], "string", "{side}");
+        assert_eq!(
+            bound["properties"]["precision"]["enum"],
+            json!(["unknown", "year", "month", "day", "instant"]),
+            "{side}"
+        );
+        assert_eq!(bound["required"], json!(["value", "precision"]), "{side}");
+    }
 }

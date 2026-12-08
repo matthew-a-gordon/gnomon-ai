@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gnomon::model::{AttemptBudget, ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
-use gnomon::pipeline::{AddEpisode, KindBrief, Ontology, Pipeline, StageReport, Timing};
+use gnomon::pipeline::{
+    AddEpisode, HoldOutcome, KindBrief, Ontology, Pipeline, StageReport, Timing,
+};
 use gnomon::{Scope, ValidTime};
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
@@ -58,17 +60,25 @@ impl Watch {
 
     /// Whether any session holds the Scope's advisory lock.
     async fn held(&self) -> bool {
-        let n: i64 = self
-            .admin
+        self.sessions(true).await > 0
+    }
+
+    /// Whether any session waits for the Scope's advisory lock.
+    async fn waited_for(&self) -> bool {
+        self.sessions(false).await > 0
+    }
+
+    /// The sessions that hold the Scope's advisory lock, or wait for it.
+    async fn sessions(&self, granted: bool) -> i64 {
+        self.admin
             .query_one(
-                "select count(*) from pg_locks where locktype = 'advisory' and granted \
+                "select count(*) from pg_locks where locktype = 'advisory' and granted = $2 \
                  and ((classid::bigint << 32) | objid::bigint) = $1",
-                &[&self.key],
+                &[&self.key, &granted],
             )
             .await
             .unwrap()
-            .get(0);
-        n > 0
+            .get(0)
     }
 
     async fn note_call(&self) {
@@ -327,6 +337,74 @@ async fn a_lock_timeout_runs_the_write_again_and_does_not_fail_the_episode() {
     let waits = pipeline.scope_lock_waits();
     assert!(waits.waits >= 2, "the first attempts timed out: {waits:?}");
     assert_eq!(count_nodes(&w, "company").await, 1);
+}
+
+#[tokio::test]
+async fn each_graph_write_counts_its_wait_for_the_lock_and_keeps_its_hold_oldest_first() {
+    const HELD: Duration = Duration::from_millis(300);
+    let w = World::new().await;
+    let watch = Watch::new(&w).await;
+    let model = Script::new(
+        &watch,
+        None,
+        vec![("Jo", "account"), ("Initech", "company")],
+        json!({}),
+    );
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast(1));
+    let mut holder = w.caller().transaction(Some(w.tenant)).await.unwrap();
+    holder
+        .lock_scope(&Scope::new(SCOPE), Duration::from_secs(1))
+        .await
+        .unwrap();
+    let caller = w.caller();
+
+    // The first write waits for the lock until the holder lets it go, at
+    // least HELD after the write is seen waiting. The catalog read is a sync
+    // point, not an assertion.
+    let (first, ()) = tokio::join!(
+        pipeline.add_episode(&caller, request(&w, "Jo owns Initech.")),
+        async {
+            while !watch.waited_for().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(HELD).await;
+            holder.rollback().await.unwrap();
+        }
+    );
+    assert!(first.unwrap().is_complete());
+    let waits = pipeline.scope_lock_waits();
+    assert_eq!(waits.waits, 1, "{waits:?}");
+    assert!(waits.total >= HELD, "{waits:?}");
+    assert_eq!(waits.longest, waits.total, "{waits:?}");
+
+    // The second takes it at once.
+    let second = pipeline
+        .add_episode(&caller, request(&w, "Jo owns Initech, as agreed."))
+        .await
+        .unwrap();
+    assert!(second.is_complete());
+    let after = pipeline.scope_lock_waits();
+    assert_eq!(after.waits, 2, "{after:?}");
+    assert!(after.total >= waits.total, "{after:?}");
+    assert!(after.longest >= HELD, "{after:?}");
+
+    let holds = pipeline.scope_lock_holds();
+    assert_eq!(holds.len(), 2, "one hold for each write: {holds:?}");
+    assert_eq!(
+        holds[0].nodes_created, 2,
+        "the first write made Jo and Initech"
+    );
+    assert_eq!(holds[1].nodes_created, 0, "the second found them");
+    for hold in &holds {
+        assert_eq!(hold.outcome, HoldOutcome::Committed);
+        assert!(hold.end > Duration::ZERO, "the commit takes time: {hold:?}");
+        assert_eq!(
+            hold.write(),
+            hold.nodes + hold.edges + hold.stage + hold.end,
+            "the write is every part after the lookup: {hold:?}"
+        );
+        assert!(hold.total >= hold.lookup + hold.write(), "{hold:?}");
+    }
 }
 
 #[tokio::test]
