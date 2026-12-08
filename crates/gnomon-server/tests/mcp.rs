@@ -351,7 +351,8 @@ async fn a_request_from_an_untrusted_origin_is_refused() {
     // The client keeps the status only in the transport error's text.
     let why = format!("{refused:?}");
     assert!(
-        matches!(refused, ClientInitializeError::TransportError { .. }) && why.contains("403"),
+        matches!(refused, ClientInitializeError::TransportError { .. })
+            && why.contains("HTTP 403 Forbidden"),
         "{why}"
     );
     connect(&server.mcp_url(), Some(&token), None)
@@ -411,11 +412,11 @@ fn an_origin_that_is_not_one_is_a_configuration_error() {
             assert!(why.contains("mcp.allowed_origins"), "{origin}: {why}");
         }
     }
-    let bad_resource =
+    let why =
         gnomon::config::Config::from_value(json!({"mcp": {"resource": "gnomon.example/mcp"}}), [])
             .unwrap_err()
             .to_string();
-    assert!(bad_resource.contains("mcp.resource"), "{bad_resource}");
+    assert!(why.contains("mcp.resource"), "{why}");
 }
 
 /// The client speaks 2026-07-28 with the server, which lists `context` as a

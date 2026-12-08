@@ -241,6 +241,15 @@ async fn a_record_of_a_gap_that_does_not_exist_is_refused() {
     assert!(failures(&w).await.is_empty());
 }
 
+/// Asserts that a call was refused because the caller cannot see the Scope.
+#[track_caller]
+fn not_visible(e: gnomon::Error) {
+    assert!(
+        matches!(&e, gnomon::Error::InvalidWrite(why) if why.contains("is not visible")),
+        "{e:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_caller_of_another_scope_records_and_reads_nothing() {
     let w = World::new().await;
@@ -257,17 +266,17 @@ async fn a_caller_of_another_scope_records_and_reads_nothing() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(e, gnomon::Error::InvalidWrite(_)), "{e:?}");
+    not_visible(e);
     let e = other
         .read_gap_failures(w.tenant, &Scope::new(SCOPE))
         .await
         .unwrap_err();
-    assert!(matches!(e, gnomon::Error::InvalidWrite(_)), "{e:?}");
+    not_visible(e);
     let e = other
         .reset_gap_failures(w.tenant, &Scope::new(SCOPE), None)
         .await
         .unwrap_err();
-    assert!(matches!(e, gnomon::Error::InvalidWrite(_)), "{e:?}");
+    not_visible(e);
     assert_eq!(failures(&w).await.len(), 1);
 }
 
