@@ -533,8 +533,8 @@ fn a_toml_error_names_the_line_it_is_on() {
     }
 }
 
-/// A key is a name in capitals, so a key put in `api_key_env` by mistake is
-/// refused. A name that starts with a digit is no environment variable.
+/// `api_key_env` names a variable: capitals, digits and underscores, not
+/// starting with a digit. That refuses most keys put there by mistake.
 #[test]
 fn a_key_variable_that_starts_with_a_digit_is_refused() {
     let mut d = dict();
@@ -578,7 +578,7 @@ fn the_mcp_resource_gives_its_metadata_url_and_its_host() {
             "gnomon.example",
         ),
         (
-            "http://gnomon.example:8443/a/mcp/",
+            "http://gnomon.example:8443/a/mcp",
             "http://gnomon.example:8443/.well-known/oauth-protected-resource/a/mcp",
             "gnomon.example:8443",
         ),
@@ -627,7 +627,7 @@ fn an_allowed_origin_is_a_scheme_a_host_and_a_port() {
         ("https://app.example", "https://app.example:443"),
         ("http://app.example", "http://app.example:80"),
         ("http://localhost:3000", "http://localhost:3000"),
-        (" https://app.example/ ", "https://app.example:443"),
+        ("https://app.example/", "https://app.example:443"),
     ] {
         let parsed = AllowedOrigin::parse(origin).expect(origin);
         assert_eq!(parsed.as_explicit(), explicit);

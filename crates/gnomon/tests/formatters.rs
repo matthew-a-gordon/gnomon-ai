@@ -326,9 +326,9 @@ fn toon_keeps_its_table_when_a_value_key_or_kind_holds_delimiters_quotes_and_new
 }
 
 /// A Node Kind and an Edge Kind may share a name. Their tables stay apart,
-/// and each says which it is.
+/// and each name says whether it holds Nodes or Edges.
 #[test]
-fn a_node_kind_and_an_edge_kind_of_one_name_get_tables_named_for_their_type() {
+fn a_node_kind_and_an_edge_kind_of_one_name_get_tables_named_node_and_edge() {
     let rows: Vec<ContextRow> = graph()
         .into_iter()
         .filter_map(|row| match row {
