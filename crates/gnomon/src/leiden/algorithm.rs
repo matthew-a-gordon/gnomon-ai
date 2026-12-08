@@ -67,7 +67,6 @@ impl LocalMovingBuffers {
 /// are made for the input graph and cleared between community refinements.
 pub(crate) struct RefinementBuffers {
     comm_total_degree: Vec<Vec<f64>>,
-    comm_size: Vec<f64>,
     neighbor_weights: Vec<Vec<f64>>,
     touched_list: Vec<usize>,
     touched_mark: Vec<bool>,
@@ -79,7 +78,6 @@ impl RefinementBuffers {
     pub fn new(capacity: usize, num_layers: usize) -> Self {
         Self {
             comm_total_degree: vec![vec![0.0; capacity]; num_layers],
-            comm_size: vec![0.0; capacity],
             neighbor_weights: vec![vec![0.0; capacity]; num_layers],
             touched_list: Vec::with_capacity(64),
             touched_mark: vec![false; capacity],
@@ -93,7 +91,6 @@ impl RefinementBuffers {
         for arr in &mut self.comm_total_degree {
             arr[..n].fill(0.0);
         }
-        self.comm_size[..n].fill(0.0);
         for lw in &mut self.neighbor_weights {
             lw[..n].fill(0.0);
         }
@@ -152,10 +149,11 @@ pub(crate) struct NodeContribution<'a> {
 ///
 /// Degree arrays are indexed as `[layer][community]` to keep per-layer
 /// sigma values separate. `size` is a flat `[community]` slice because
-/// node weights are shared across layers.
+/// node weights are shared across layers. Refinement has no size cap and
+/// keeps no sizes.
 pub(crate) struct CommunityStats<'a> {
     pub total_degree: &'a mut [Vec<f64>],
-    pub size: &'a mut [f64],
+    pub size: Option<&'a mut [f64]>,
 }
 
 /// Configuration parameters shared across local-moving and refinement.
@@ -191,8 +189,10 @@ pub(crate) fn apply_move(
         stats.total_degree[l][old_comm] -= contribution.k_v[l];
         stats.total_degree[l][new_comm] += contribution.k_v[l];
     }
-    stats.size[old_comm] -= contribution.weight;
-    stats.size[new_comm] += contribution.weight;
+    if let Some(size) = &mut stats.size {
+        size[old_comm] -= contribution.weight;
+        size[new_comm] += contribution.weight;
+    }
 }
 
 /// Initialize community statistics into per-layer arrays.
@@ -491,7 +491,7 @@ pub(crate) fn local_moving_generic(
                 },
                 &mut CommunityStats {
                     total_degree: comm_total_degree,
-                    size: &mut comm_size[..n],
+                    size: Some(&mut comm_size[..n]),
                 },
             );
             changed = true;
@@ -545,7 +545,6 @@ pub(crate) fn refine_community_generic(
     // while other fields are accessed mutably through reborrow.
     let two_m_values = &buffers.two_m_values;
     let comm_total_degree = &mut buffers.comm_total_degree;
-    let comm_size = &mut buffers.comm_size;
     let neighbor_weights = &mut buffers.neighbor_weights;
     let touched_list = &mut buffers.touched_list;
     let touched_mark = &mut buffers.touched_mark;
@@ -554,7 +553,6 @@ pub(crate) fn refine_community_generic(
         for (l, layer) in layers.iter().enumerate() {
             comm_total_degree[l][node] += layer.degree_of(node);
         }
-        comm_size[node] += layers[0].node_weight(node);
     }
 
     let mut k_v_buf: Vec<f64> = vec![0.0; num_layers];
@@ -596,7 +594,7 @@ pub(crate) fn refine_community_generic(
             current_refined,
             cfg.epsilon,
             0,
-            &comm_size[..],
+            &[], // no cap, so no sizes are read
             node_weight,
             |target_comm| {
                 let mut total_delta = 0.0f64;
@@ -638,7 +636,7 @@ pub(crate) fn refine_community_generic(
                 },
                 &mut CommunityStats {
                     total_degree: comm_total_degree,
-                    size: &mut comm_size[..],
+                    size: None,
                 },
             );
         }

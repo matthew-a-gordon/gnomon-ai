@@ -26,6 +26,10 @@
 //!   initial partition, which the adapter's input always passes, and with them
 //!   the error type;
 //! - the returned quality score;
+//! - the convergence check, with the total quality it compared and its
+//!   `min_iterations` setting. A level that moved a node gained more than
+//!   `epsilon`, so the check never stopped the loop;
+//! - the community sizes that refinement kept and never read;
 //! - the move components that modularity does not read;
 //! - the partition methods that nothing called;
 //! - the growing of the buffers, which are made for the input graph;

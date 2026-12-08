@@ -48,4 +48,32 @@ exclude_re = [
     # of the system clock. `>=` differs only for a token whose `exp` is that
     # second exactly, and a test cannot know which second `verify` reads.
     'replace > with >= in check_trust_set',
+
+    # src/leiden/algorithm.rs: aggregation takes each edge, stored from both
+    # ends, from the end with the lower number, `v > u`. `<` takes it from the
+    # other end, under the same key and with the same weight. `>=` is `>`
+    # there, because `u == v` has its own branch above.
+    'replace > with < in aggregate_node_edges_into',
+    'replace > with >= in aggregate_node_edges_into',
+
+    # src/leiden/algorithm.rs: the key of an aggregated edge, lower end first
+    # by `ru <= rv`. `>` puts the higher end first for every edge. The builder
+    # stores both directions and sorts, and each node's row comes out in the
+    # same order.
+    'replace <= with > in aggregate_node_edges_into',
+
+    # src/leiden/algorithm.rs: which refined communities are candidates for a
+    # node, `weight == 0.0 && rc != current_refined && !touched_mark[rc]`.
+    # Either `||` only adds the node's own community, whose gain is never
+    # above epsilon, or lists a candidate again, which the strict `>` of
+    # find_best_community passes over.
+    'replace && with \|\| in refine_community_generic',
+
+    # src/leiden/partition.rs: the count of communities that from_membership
+    # and move_node keep. It is read only by refinement, on a partition that
+    # renumber has just counted again, so what these two leave in it is never
+    # read.
+    'replace \+ with \* in Partition::from_membership',
+    'replace >= with < in Partition::move_node',
+    'replace \+ with \* in Partition::move_node',
 ]

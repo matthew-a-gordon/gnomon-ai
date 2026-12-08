@@ -276,6 +276,25 @@ fn heavier_edges_pull_a_node_to_their_group() {
     assert_eq!(found, vec![vec![0, 1, 2, 6], vec![3, 4, 5]]);
 }
 
+/// A caller may give a pair more than once, although the Pipeline does not.
+#[test]
+fn a_pair_given_twice_weighs_the_sum_of_both() {
+    for seed in 0..40 {
+        let n = 6 + (seed as usize % 20);
+        let whole = planted(seed, n);
+        let parts: Edges = whole
+            .iter()
+            .flat_map(|&(a, b, w)| [(a, b, w + 2), (a, b, 1)])
+            .collect();
+        let summed: Edges = whole.iter().map(|&(a, b, w)| (a, b, w + 3)).collect();
+        assert_eq!(
+            detect(0, &graph(n, &parts), seed),
+            detect(0, &graph(n, &summed), seed),
+            "seed {seed}"
+        );
+    }
+}
+
 #[test]
 fn nodes_that_no_edge_of_weight_joins_stay_alone() {
     let alone = vec![vec![0], vec![1], vec![2]];

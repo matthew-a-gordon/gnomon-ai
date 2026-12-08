@@ -20,12 +20,10 @@ pub struct LeidenConfig {
     pub resolution: f64,
     /// RNG seed. The same graph, start and seed give the same partition.
     pub seed: u64,
-    /// Convergence threshold: stop when quality improvement is below this value.
+    /// The gain in modularity a move must exceed.
     pub epsilon: f64,
     /// Maximum number of nodes per community (0 = unlimited).
     pub max_comm_size: usize,
-    /// Minimum iterations before the convergence check.
-    pub min_iterations: usize,
 }
 
 impl Default for LeidenConfig {
@@ -36,7 +34,6 @@ impl Default for LeidenConfig {
             seed: 0,
             epsilon: 1e-10,
             max_comm_size: 0,
-            min_iterations: 1,
         }
     }
 }
@@ -71,8 +68,7 @@ impl Leiden {
         let mut local_moving_buffers = algorithm::LocalMovingBuffers::new(data.node_count(), 1);
         let mut refinement_buffers = algorithm::RefinementBuffers::new(data.node_count(), 1);
 
-        for iteration in 0..self.config.max_iterations {
-            let q_before = quality.total_quality(&data, &partition);
+        for _ in 0..self.config.max_iterations {
             let changed = algorithm::local_moving_generic(
                 std::slice::from_ref(&*data),
                 &[1.0],
@@ -89,14 +85,6 @@ impl Leiden {
                 break;
             }
             partition.renumber();
-
-            let q_after = quality.total_quality(&data, &partition);
-
-            if iteration >= self.config.min_iterations
-                && (q_after - q_before).abs() < self.config.epsilon
-            {
-                break;
-            }
 
             let refined = refinement(
                 &data,
