@@ -1,0 +1,148 @@
+# Mutation testing
+
+A passing suite says nothing about whether its tests would fail on a bug. Mutation testing checks
+that: a tool changes the code in one small way, such as flipping a comparison or replacing a
+function's body with a default value, and runs the tests that cover the change. ADR-0027 records
+the decisions. `cargo-mutants` mutates the Rust of `gnomon` and `gnomon-server`. The bindings and
+the conformance tooling are not mutated. A script of our own will mutate the SQL functions of the
+migration files (#202).
+
+## Terms
+
+- **Mutant**: one small change to the code. `cargo-mutants` names each by file, line, function and
+  change, such as `crates/gnomon/src/rerank/mod.rs:129:51: replace * with + in <impl Reranker for
+  Limited<R>>::rerank`.
+- **Killed**: at least one test fails on the mutant. `cargo-mutants` calls it *caught*.
+- **Survivor**: every test passes on the mutant. `cargo-mutants` calls it *missed*. A survivor is
+  either killed by a new or stronger test, or accepted.
+- **Unviable**: the mutant does not build. It says nothing about the tests and needs no action.
+- **Timeout**: the tests ran past the time limit, which usually means the mutant made a loop that
+  never ends. It counts as killed.
+- **Equivalent mutant**: a mutant no test can tell apart from the original, because it behaves the
+  same, such as dropping a Tenant predicate that row-level security repeats, or a comparison that
+  differs only at one exact instant of the clock.
+- **Accepted mutant**: a survivor recorded with the reason no test can kill it. Only an equivalent
+  mutant is accepted. A survivor that guards a security property is killed, even when that needs a
+  seam such as control of the clock.
+
+There is no score target. A module's sweep reports its score, killed over killed and survived, and
+is done when every survivor is killed or accepted.
+
+## The tools
+
+`cargo-mutants` and `cargo-llvm-cov` are development tools, not dependencies of any crate, so
+`deny.toml` does not cover them. Install them once, with the toolchain's LLVM tools:
+
+```sh
+cargo install cargo-mutants --version 27.1.0 --locked
+cargo install cargo-llvm-cov --version 0.9.4 --locked
+rustup component add llvm-tools-preview   # in the checkout, for the pinned toolchain
+```
+
+`.cargo/mutants.toml` holds the settings every run shares: nextest as the test runner, the crates
+in scope, a test timeout of three times the unmutated run and never under 60 seconds, and the
+accepted survivors.
+
+## The coverage map
+
+Nearly every test needs Postgres, so running the whole suite for each mutant would take days.
+Each mutant runs only the test files that execute its source file, taken from the coverage map,
+`.cargo/coverage-map.json`:
+
+```json
+{
+  "test_files": ["crates/gnomon/src/lib.rs", "crates/gnomon/tests/embed.rs", "..."],
+  "rust": {
+    "crates/gnomon/src/embed/mod.rs": ["crates/gnomon/tests/embed.rs", "..."]
+  },
+  "sql": {}
+}
+```
+
+`test_files` names every test binary the run covered, by its source file: `src/lib.rs` for a
+crate's unit tests, `src/main.rs` for a binary's. `rust` maps each source file of the two crates to
+the test files that execute at least one of its lines. A source file that no test executes maps to
+an empty list. `sql` is for the SQL functions, which the SQL script's ticket adds.
+
+Regenerate it before each sweep starts, and commit it with the sweep:
+
+```sh
+GNOMON_TEST_CONTAINER_PREFIX=gnomon-t204 scripts/coverage-map.sh
+```
+
+The script runs the suite of the two crates once under `cargo llvm-cov nextest`, on the default
+image, so it needs Docker. nextest runs every test binary through `scripts/coverage-runner.sh`,
+which keeps a coverage profile for each binary. The script exports each profile with `llvm-cov`,
+names the export after the binary's source file, and passes the exports to
+`scripts/coverage-map.py`, which writes the map. A test that starts the server binary adds that
+process's coverage to its own test file. The run took MEASURED on the 48-core machine.
+
+`scripts/coverage-map.py` fails, naming the file, when a test file has no export, so a new test
+file cannot be left out of the map. Test files behind `required-features`, the on-demand
+performance suite and prompt set, are not part of the run and are left out. When tests fail, the
+script still writes the map, since a failed test executed code up to its failure, and then exits
+non-zero. On a machine without the Supabase CLI, the `supabase_cli.rs` tests fail this way.
+
+A wrong or stale map can only make a mutant survive that a test left out of the map would have
+killed. It never makes a mutant look killed. So before you write a test for a survivor that looks
+like a real gap, run that one mutant against the whole crate (see below).
+
+## Running a sweep
+
+`scripts/mutants.py` runs `cargo mutants` on one module, with the module's test files from the map.
+Name a source file or a directory. Arguments after `--` go to `cargo mutants`:
+
+```sh
+scripts/coverage-map.sh                                        # first, a fresh map
+python3 scripts/mutants.py crates/gnomon/src/embed --print     # the command it runs
+python3 scripts/mutants.py crates/gnomon/src/embed -- --list   # the mutants, without running them
+GNOMON_TEST_CONTAINER_PREFIX=gnomon-t204 \
+  python3 scripts/mutants.py crates/gnomon/src/embed -- SETUP
+```
+
+It passes each test file as a cargo target argument (`--test=embed`, or `--lib` for unit tests) to
+both the build and the test run, so a mutant builds only the test binaries it runs. It sets
+`TMPDIR` to `target/mutants-tmp`, so the copies of the tree `cargo-mutants` builds in stay off
+`/tmp`, and writes `target/mutants.out`. There, `caught.txt`, `missed.txt`, `timeout.txt` and
+`unviable.txt` list the mutants by outcome, and `outcomes.json` holds them all. Give each sweep its
+own `GNOMON_TEST_CONTAINER_PREFIX` when a module's test files need the database.
+
+Keep `-j` at 6 or fewer on a shared machine.
+
+To run one survivor against the whole crate, leave out the runner and name the mutant:
+
+```sh
+cargo mutants --file crates/gnomon/src/rerank/mod.rs --re 'replace \* with \+ in <impl Reranker for Limited<R>>::rerank'
+```
+
+### Build copies or one in-place build
+
+MEASUREMENT
+
+## Accepting a survivor
+
+An accepted Rust survivor is an `exclude_re` entry in `.cargo/mutants.toml`, with a comment giving
+the reason. Write the regular expression precisely to the function and the change, so that it
+matches that mutant alone and stops matching when the code changes:
+
+```toml
+exclude_re = [
+    # Equivalent: <the reason no test can tell it apart>.
+    'replace <= with < in Window::contains',
+]
+```
+
+`cargo-mutants` searches the mutant's name for the expression, the name as `--list` prints it with
+its file, line and column. Leave the line and column out, so an entry survives unrelated edits, and
+name the function so it cannot match a mutant elsewhere. When the code changes so that an entry no
+longer matches, the mutant comes back in the next sweep and is looked at again. `#[mutants::skip]`, with a reason, is for a function whose every mutant is
+equivalent, and nothing less.
+
+An accepted SQL survivor goes in `.cargo/sql-mutants.toml`, by function, operator and the exact text
+mutated, never by line number. The SQL script's ticket describes it.
+
+## In a ticket
+
+A ticket's closing comment reports the named mutation's failing run (`docs/agents/orchestration.md`)
+and, for a sweep, the summary before and after with any survivors in the lines it changed
+(`--in-diff`).

@@ -10,7 +10,7 @@ weekly. ADR-0020 records why.
 | `test-supabase` | The same on `supabase/postgres` 17.x (`GNOMON_TEST_IMAGE=supabase`) |
 | `test-python` | `scripts/test-python.sh` on `pgvector/pgvector:pg17`: the conformance cases and the pytest suite through the built wheel, on Python 3.12 |
 | `test-node` | `scripts/test-node.sh` on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 20.17.0 |
-| `lint` | `cargo fmt --all --check`, the release notes script's tests, `cargo deny check bans licenses sources`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
+| `lint` | `cargo fmt --all --check`, the release notes script's tests, the tests of the coverage map and mutation runner scripts, `cargo deny check bans licenses sources`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
 
 The names `test-pg17`, `test-supabase` and `lint` are the required status checks of the ruleset on

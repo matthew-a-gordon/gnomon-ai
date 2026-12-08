@@ -172,6 +172,11 @@ jobs:
       - name: Test the release notes script
         run: python3 scripts/test_release_notes.py
 
+      - name: Test the coverage map and mutation runner scripts
+        run: |
+          python3 scripts/test_coverage_map.py
+          python3 scripts/test_mutants.py
+
       # deny.toml holds the rules. This step runs before Clippy, which would
       # rewrite an out-of-date Cargo.lock, and --locked fails on one. The
       # script pins the cargo-deny version and checks its checksum.

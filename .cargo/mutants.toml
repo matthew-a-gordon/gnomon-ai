@@ -1,0 +1,22 @@
+# cargo-mutants settings (ADR-0027). docs/testing/mutation.md describes a
+# sweep. Run it through scripts/mutants.py, which adds the test files that the
+# coverage map, .cargo/coverage-map.json, gives for the module.
+
+# The suite runs under nextest, as in CI (ADR-0020).
+test_tool = "nextest"
+
+# The crates whose code is mutated are gnomon and gnomon-server. The bindings
+# and the conformance tooling are left out (ADR-0027). They are excluded rather
+# than the two crates examined, because cargo-mutants adds examine_globs to
+# each --file, so a list here would widen every module's run to both crates.
+exclude_globs = ["crates/gnomon-conformance/**", "crates/gnomon-node/**", "crates/gnomon-python/**"]
+
+# A mutant's tests time out at three times the unmutated run, and never under
+# 60 seconds: the first database test of a run builds the template database,
+# and the runs of one test file varied by about 30% in the SQL prototype.
+timeout_multiplier = 3.0
+minimum_test_timeout = 60
+
+# Accepted survivors. Each is an exclude_re entry written precisely to its
+# function and mutation, with a comment giving the reason (ADR-0027).
+exclude_re = []
