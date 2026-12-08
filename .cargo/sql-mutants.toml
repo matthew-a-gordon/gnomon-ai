@@ -1,0 +1,44 @@
+# The accepted SQL mutants (ADR-0027). scripts/sql-mutants.py mutates the SQL
+# functions of the migration files, and every mutant that survives is killed
+# by a test or accepted here, with the reason it is accepted.
+#
+# An entry names the function, the operator, the original text and the
+# replacement, as `scripts/sql-mutants.py list` prints them, never a line
+# number. It accepts every mutant of that function with that operator and
+# text, so one entry covers a predicate the function repeats word for word.
+# When the function changes so that an entry no longer matches, the script
+# says so and the mutant comes back to be looked at again.
+#
+# A mutant is accepted only when it is equivalent to the original, or is a
+# comparison that differs only at an exact instant of a clock (ADR-0027).
+# docs/testing/mutation.md describes a sweep.
+
+# gnomon.search_vector (0004_search.sql) checks the Tenant at each table it
+# reads: the scan of `search_text` for candidates, the probe of `embedding`,
+# and the lookups of each result in `search_text`, `version` and `summary`.
+# The explicit predicates are not there for the plan (#200, maintainer's
+# decision). Row-level security repeats each of them for a caller naming its
+# own Tenant, and for a direct SQL call naming another Tenant, any one of the
+# remaining checks keeps the result empty (#200's triage measured it). So
+# dropping one is equivalent. Dropping them all together is not, and #200's
+# boundary test covers that.
+[[accepted]]
+function = "gnomon.search_vector"
+operator = "drop term"
+original = "t.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on search_text repeats the Tenant predicate, and the function's other Tenant checks keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_vector"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on embedding repeats the Tenant predicate, and the function's other Tenant checks keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_vector"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on search_text, version and summary repeats the Tenant predicate of each result's lookups, which the candidates' own Tenant check already bounds (#200)."

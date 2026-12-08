@@ -4,8 +4,8 @@ A passing suite says nothing about whether its tests would fail on a bug. Mutati
 that: a tool changes the code in one small way, such as flipping a comparison or replacing a
 function's body with a default value, and runs the tests that cover the change. ADR-0027 records
 the decisions. `cargo-mutants` mutates the Rust of `gnomon` and `gnomon-server`. The bindings and
-the conformance tooling are not mutated. The SQL mutation script, a script of our own, will mutate
-the SQL functions of the migration files (#202).
+the conformance tooling are not mutated. The SQL mutation script, `scripts/sql-mutants.py`, mutates
+the SQL functions of the migration files ([SQL mutants](#sql-mutants)).
 
 ## Terms
 
@@ -56,14 +56,25 @@ Each mutant runs only the test files that execute its source file, taken from th
   "rust": {
     "crates/gnomon/src/embed/mod.rs": ["crates/gnomon/tests/embed.rs", "..."]
   },
-  "sql": {}
+  "sql": {
+    "gnomon.search_vector": ["crates/gnomon/tests/vector_search.rs", "..."]
+  }
 }
 ```
 
 `test_files` names every test binary the run covered, by its source file: `src/lib.rs` for a
 crate's unit tests, `src/main.rs` for a binary's. `rust` maps each source file of the two crates to
 the test files that execute at least one of its lines. A source file that no test executes maps to
-an empty list. `sql` is for the SQL functions, which the SQL mutation script's ticket adds.
+an empty list.
+
+`sql` maps each SQL function of the migration files, such as `gnomon.search_vector`, to its test
+files. A function's test files are those that execute a Rust line naming it as `gnomon.<name>`, in
+the crates' sources or in a test file itself, leaving out `//` comments. A function that another
+function calls inherits its caller's test files, and a trigger's function inherits the test files
+of whatever writes the trigger's table with the trigger's event: a Rust line or a function that
+inserts into, updates or deletes from it. The script finds those calls, writes and triggers by
+reading the migration files. Following a line rather than a file matters: `transaction.rs` names
+most functions, and nearly every test file executes some of it.
 
 Regenerate it before each sweep starts, and commit it with the sweep:
 
@@ -73,16 +84,17 @@ GNOMON_TEST_CONTAINER_PREFIX=gnomon-map scripts/coverage-map.sh
 
 The script runs the suite of the two crates once under `cargo llvm-cov nextest`, on the default
 image, so it needs Docker. nextest runs every test binary through `scripts/coverage-runner.sh`,
-which keeps a coverage profile for each binary. The script exports each profile with `llvm-cov`,
-names the export after the binary's source file, and passes the exports to
-`scripts/coverage-map.py`, which writes the map. A test that starts the server binary adds that
+which keeps a coverage profile for each binary. The script exports each profile with `llvm-cov` in
+lcov format, which lists the lines that ran, names the export after the binary's source file, and
+passes the exports to `scripts/coverage-map.py`, which writes the map. A test that starts the server binary adds that
 process's coverage to its own test file. On the 48-core machine the first run took about 12
 minutes, half of it the instrumented build in `target/llvm-cov-target`, and later runs 5 to 7
 minutes. Two runs in a row gave the same file. The variables of the server binary all start with
 `GNOMON_`, and the server refuses one it does not know, so the script's own variables do not.
 
 `scripts/coverage-map.py` fails, naming the file, when a test file has no export, so a new test
-file cannot be left out of the map. Test files behind `required-features`, the on-demand
+file cannot be left out of the map. It also fails, naming the function, when no test file reaches a
+SQL function by any of the three ways above. Test files behind `required-features`, the on-demand
 performance suite and prompt set, are not part of the run and are left out. When tests fail, the
 script still writes the map, since a failed test executed code up to its failure, and then exits
 non-zero. On a machine without the Supabase CLI, the `supabase_cli.rs` tests fail this way.
@@ -166,8 +178,89 @@ longer matches, the mutant comes back in the next sweep and is looked at again.
 `#[mutants::skip]`, with a reason, is for a function whose every mutant is equivalent, and nothing
 less.
 
-An accepted SQL survivor goes in `.cargo/sql-mutants.toml`, by function, operator and the exact text
-mutated, never by line number. The SQL mutation script's ticket describes it.
+An accepted SQL survivor goes in `.cargo/sql-mutants.toml` ([below](#accepting-a-sql-survivor)).
+
+## SQL mutants
+
+No off-the-shelf tool mutates PL/pgSQL, so `scripts/sql-mutants.py` does, with the standard library
+only. It reads the migration files with a tokenizer that knows comments, string literals, quoted
+identifiers and dollar quoting, finds each function's dollar-quoted body, and makes three kinds of
+mutant inside it:
+
+- a comparison flipped at its bound: `<` and `<=`, `>` and `>=`, `=` and `<>`;
+- an `and` swapped with `or`, or the reverse. The `and` of a `between` is left alone;
+- one term of a `where` clause or join condition dropped: replaced with `true` in a chain of `and`,
+  or with `false` in a chain of `or`, so the clause stays valid SQL.
+
+It never mutates a comment, a string literal, top-level DDL such as a table's `check` or a policy,
+or a function's header. An `=` that assigns is no comparison: in a `set` list, the options of
+`raise ... using`, `get diagnostics`, and a `declare` section.
+
+```sh
+python3 scripts/sql-mutants.py list --function gnomon.search_vector
+python3 scripts/sql-mutants.py list --file crates/gnomon/migrations/0004_search.sql
+GNOMON_TEST_CONTAINER_PREFIX=gnomon-search \
+  python3 scripts/sql-mutants.py run --function gnomon.search_vector
+```
+
+List mode prints a line per mutant, tab-separated: the file and line, the function, the operator,
+the original text, the replacement, and `accepted` or `-`. The line is for people. Nothing else
+uses it.
+
+Run mode takes one function or one migration file. It first runs the steps below on the unmutated
+files, and stops if they fail. Then, for each mutant, it writes the mutant into the migration file
+and:
+
+1. applies all the migration files, each in one transaction, to a fresh database in a scratch
+   container, as the test harness builds its template. A mutant that fails to apply is
+   **unviable**: a syntax error fails every test, and would otherwise look killed;
+2. rebuilds the test binaries in the existing target directory. The migrations are compiled into
+   the crate, so only `gnomon` and the test binaries relink;
+3. runs the function's test files from the map's `sql` part with `cargo nextest`;
+4. reports the mutant **killed**, **survived**, **timeout**, **unviable** or **accepted**, with the
+   time each step took. The timeout is three times the unmutated tests, never under 60 seconds.
+
+It prints the counts and the score at the end, and exits non-zero when a mutant survived or timed
+out. An accepted mutant still runs, and one that a test now kills is reported, since its entry can
+go. The logs, one per mutant, are in `target/sql-mutants/logs`.
+
+The scratch container is `<prefix>-scratch`, and the tests run with
+`GNOMON_TEST_CONTAINER_PREFIX=<prefix>`, so their container is `<prefix>-pgvector`. The prefix is
+`$GNOMON_TEST_CONTAINER_PREFIX-sql-mutants`, or `gnomon-sql-mutants` when the variable is unset, so
+two sweeps with their own prefixes never share a server. At the end the script removes every
+container whose name starts with the prefix, and with them the template database each mutant
+built: they would otherwise pile up, one per mutant.
+
+The script puts each migration file back after its mutant, and on every way out, an interruption
+included. While a mutant is in the file, the original is copied under
+`target/sql-mutants/backup`. Only a run killed outright leaves that copy behind, and the next run
+refuses to start until you compare it with the migration file, copy it back if they differ, and
+delete it. Edit no migration file while a run is going.
+
+On `gnomon.search_vector`, the prototype (`prototype/sql-mutants`) measured about 4 s to rebuild,
+about 1 s for the template and 30 to 35 s for the tests of its one test file, against about 180 s a
+mutant for the whole crate.
+
+### Accepting a SQL survivor
+
+An accepted SQL survivor is an entry in `.cargo/sql-mutants.toml`, with the four fields list mode
+prints and the reason:
+
+```toml
+[[accepted]]
+function = "gnomon.search_vector"
+operator = "drop term"
+original = "t.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: <the reason no test can tell it apart>."
+```
+
+It names no line number, so it survives edits elsewhere in the file. It accepts every mutant of the
+function with that operator and text, so one entry covers a predicate the function repeats word for
+word. When the function changes so that an entry matches no mutant, the script says so on each run,
+and the mutant comes back to be looked at again. Comments in the migration files are no place for
+an acceptance: consumers copy those files into their own migration chain (ADR-0006), and a
+released file never changes.
 
 ## In a ticket
 
