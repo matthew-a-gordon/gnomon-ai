@@ -279,6 +279,27 @@ async fn a_repaired_reply_is_written() {
 }
 
 #[tokio::test]
+async fn a_node_the_reply_gives_twice_keeps_the_values_given_first() {
+    let w = world().await;
+    let model = answer(|r| match kind_of_call(r) {
+        "account" => json!({ "nodes": [
+            { "index": 0, "values": { "plan": "pro" } },
+            { "index": 0, "values": { "plan": "team" } }
+        ] }),
+        _ => json!({ "nodes": [] }),
+    });
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{:?}", result.stages);
+    assert_eq!(values_of(&w, "Jo's account").await["plan"], "pro");
+}
+
+#[tokio::test]
 async fn a_node_resolved_to_an_existing_one_is_sent_with_its_values() {
     let w = world().await;
     // The second Episode states Jo's plan again, and a new one for Beta.
