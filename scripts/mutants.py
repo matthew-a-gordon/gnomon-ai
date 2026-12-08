@@ -6,7 +6,8 @@
 The script reads .cargo/coverage-map.json (scripts/coverage-map.sh writes it),
 takes the test files that execute any file of the module, and passes them to
 `cargo mutants` as cargo target arguments: `--test=<name>` for an integration
-test file, `--lib` and `--bins` for a crate's unit tests. Arguments after `--`,
+test file, `--lib` and `--bins` for a crate's unit tests, and `--package=<name>`
+for each crate that holds one. Arguments after `--`,
 such as `-j 4`, `--in-place` or `--list`, go to `cargo mutants` unchanged.
 .cargo/mutants.toml holds the settings every run shares.
 
@@ -54,11 +55,14 @@ def command(root, coverage_map, modules, extra):
         raise SystemExit(f"mutants: no test file executes {' '.join(modules)}, so every mutant would survive")
     packages = sorted({package(root, t) for t in test_files})
     targets = sorted({target_argument(t) for t in test_files})
+    # The packages go in as cargo arguments, not --test-package, because
+    # cargo-mutants 27.1 builds and tests the unmutated baseline with only the
+    # mutated package, where a test file of the other crate is no target.
     return [
         "cargo",
         "mutants",
-        *(f"--test-package={p}" for p in packages),
         *(f"--file={s}" for s in sorted(sources)),
+        *(f"--cargo-arg=--package={p}" for p in packages),
         *(f"--cargo-arg={t}" for t in targets),
         *extra,
     ]

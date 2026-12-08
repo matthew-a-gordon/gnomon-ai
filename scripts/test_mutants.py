@@ -55,23 +55,23 @@ class Runner(unittest.TestCase):
 
         self.assertEqual(code, 0, stderr)
         self.assertEqual(words[words.index("cargo") : words.index("cargo") + 2], ["cargo", "mutants"])
-        self.assertIn("--test-package=gnomon", words)
-        self.assertNotIn("--test-package=gnomon-server", words)
+        self.assertIn("--cargo-arg=--package=gnomon", words)
+        self.assertNotIn("--cargo-arg=--package=gnomon-server", words)
         self.assertIn("--file=crates/gnomon/src/embed/mod.rs", words)
         self.assertIn("--file=crates/gnomon/src/embed/openai.rs", words)
         self.assertNotIn("--file=crates/gnomon/src/rerank/mod.rs", words)
         cargo_args = sorted(w.removeprefix("--cargo-arg=") for w in words if w.startswith("--cargo-arg="))
-        self.assertEqual(cargo_args, ["--lib", "--test=embed", "--test=maintain"])
+        self.assertEqual(cargo_args, ["--lib", "--package=gnomon", "--test=embed", "--test=maintain"])
         self.assertEqual(words[-2:], ["-j", "4"], "arguments after -- go to cargo mutants")
 
     def test_test_files_of_two_crates_test_both_packages(self):
         code, words, stderr = self.checkout.run("crates/gnomon/src/rerank/mod.rs")
 
         self.assertEqual(code, 0, stderr)
-        self.assertIn("--test-package=gnomon", words)
-        self.assertIn("--test-package=gnomon-server", words)
+        self.assertIn("--cargo-arg=--package=gnomon", words)
+        self.assertIn("--cargo-arg=--package=gnomon-server", words)
         cargo_args = sorted(w.removeprefix("--cargo-arg=") for w in words if w.startswith("--cargo-arg="))
-        self.assertEqual(cargo_args, ["--test=http", "--test=rerank"])
+        self.assertEqual(cargo_args, ["--package=gnomon", "--package=gnomon-server", "--test=http", "--test=rerank"])
 
     def test_the_build_copies_stay_under_the_target_directory(self):
         code, words, stderr = self.checkout.run("crates/gnomon/src/embed")
