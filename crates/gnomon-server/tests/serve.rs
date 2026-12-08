@@ -149,6 +149,61 @@ async fn gnomon_serve_answers_the_http_api_as_the_verified_caller() {
     assert!(exit.success(), "{exit}");
 }
 
+/// Without `--no-worker`, `gnomon serve` runs the queue worker: it claims the
+/// stage of an Episode added with `wait: false`. The model it calls is not
+/// there, so the stage fails and counts the attempt.
+#[tokio::test]
+async fn gnomon_serve_runs_the_worker_unless_told_not_to() {
+    let db = TestDb::migrated().await;
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    let config = format!(
+        "{}\n[server.worker]\nscopes = [\"support\"]\n",
+        config(&issuer)
+    );
+    std::fs::write(&file, config).unwrap();
+    let (_child, base) = start(&file, &db.login_url(), &[]).await;
+
+    let tenant = db.default_tenant().await.to_string();
+    let token = issuer.token("valid", &tenant, &["support".to_owned()]);
+    let (status, added) = post(
+        &base,
+        "add_episode",
+        &token,
+        &json!({
+            "scope": "support",
+            "content": "Jo reported a billing problem.",
+            "reference_time": "2026-03-01T09:00:00Z",
+            "wait": false
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{added}");
+    let episode = added["episode_id"].as_str().unwrap().to_owned();
+    let operator = db.operator().await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let attempts: i32 = operator
+            .query_one(
+                "select coalesce(max(attempts), 0) from gnomon.stage_record \
+                 where episode_id = $1::text::uuid",
+                &[&episode],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if attempts > 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no worker claimed the stage within 30 s"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test]
 async fn the_flags_turn_the_http_api_off() {
     let db = TestDb::migrated().await;

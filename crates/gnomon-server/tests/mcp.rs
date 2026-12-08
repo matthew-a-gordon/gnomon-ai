@@ -90,6 +90,16 @@ fn text(result: &CallToolResult) -> &str {
 /// A JSON-RPC request a client of the 2026-07-28 revision would send, for
 /// a test that reads the HTTP answer.
 async fn post(server: &Running, token: Option<&str>, origin: Option<&str>) -> reqwest::Response {
+    discover(server, token, origin).send().await.unwrap()
+}
+
+/// The request [`post`] sends, before it is sent, for a test that changes
+/// a header the client would not.
+fn discover(
+    server: &Running,
+    token: Option<&str>,
+    origin: Option<&str>,
+) -> reqwest::RequestBuilder {
     let mut request = server
         .http
         .post(server.mcp_url())
@@ -111,7 +121,7 @@ async fn post(server: &Running, token: Option<&str>, origin: Option<&str>) -> re
     if let Some(origin) = origin {
         request = request.header("origin", origin);
     }
-    request.send().await.unwrap()
+    request
 }
 
 fn header(response: &reqwest::Response, name: &str) -> Option<String> {
@@ -393,6 +403,49 @@ async fn a_request_from_an_untrusted_origin_is_refused() {
     .unwrap();
 }
 
+/// The endpoint takes only the `Host` values it serves, so a name that a
+/// web page rebinds to the server's address is refused with 403 (DNS
+/// rebinding). With no `mcp.allowed_hosts` and no `mcp.resource` those are
+/// the listen address and the loopback names; with a list, only the list.
+#[tokio::test]
+async fn a_request_for_a_host_the_server_does_not_serve_is_refused() {
+    let tenant = support::tenant().to_string();
+    let server = Running::start(no_database(), Components::all()).await;
+    let listening = server.base.trim_start_matches("http://").to_owned();
+    let token = server.mcp_token(&tenant, &["support"]);
+    for (host, status) in [
+        (listening.as_str(), 200),
+        ("localhost", 200),
+        ("rebound.example", 403),
+    ] {
+        let response = discover(&server, Some(&token), None)
+            .header("host", host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{host}");
+    }
+
+    let named = Running::start_with_mcp(
+        no_database(),
+        McpConfig {
+            allowed_hosts: vec!["gnomon.example".to_owned()],
+            ..McpConfig::default()
+        },
+    )
+    .await;
+    let listening = named.base.trim_start_matches("http://").to_owned();
+    let token = named.mcp_token(&tenant, &["support"]);
+    for (host, status) in [("gnomon.example", 200), (listening.as_str(), 403)] {
+        let response = discover(&named, Some(&token), None)
+            .header("host", host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{host}");
+    }
+}
+
 /// An Origin list entry that is not an origin fails at start, so a typo
 /// does not leave a list that trusts nothing the operator meant.
 #[test]
@@ -429,6 +482,12 @@ async fn the_server_speaks_2026_07_28_and_lists_context_as_read_only() {
     let client = connect(&server.mcp_url(), Some(&token), None)
         .await
         .unwrap();
+    // The server names itself and says it has tools.
+    let peer = client.peer_info().expect("the server described itself");
+    let named = peer.server_info.as_ref().expect("server info");
+    assert_eq!(named.name, "gnomon");
+    assert_eq!(named.version, env!("CARGO_PKG_VERSION"));
+    assert!(peer.capabilities.tools.is_some(), "{peer:?}");
     let tools = client.list_all_tools().await.unwrap();
     let context = tools.iter().find(|t| t.name == "context").unwrap();
     let hints = context.annotations.as_ref().expect("annotations");
@@ -1089,6 +1148,37 @@ async fn add_episode_returns_at_once_when_the_worker_claims_the_scope() {
     let unclaimed = call(&client, "add_episode", new_episode("hr")).await;
     let added = unclaimed.structured_content.unwrap();
     assert_eq!(added["complete"], true, "{added}");
+}
+
+/// A worker that names a Tenant claims only that Tenant's stages, so
+/// `add_episode` returns at once for a caller in that Tenant and waits for
+/// a caller in another, whose stages no worker will run (ADR-0019).
+#[tokio::test]
+async fn add_episode_waits_unless_the_worker_works_in_the_callers_tenant() {
+    let db = support::TestDb::migrated().await;
+    db.switch_to_multi_tenant().await;
+    let (claimed, other) = (support::tenant(), support::tenant());
+    let worker = WorkerConfig {
+        tenant: Some(claimed.0),
+        scopes: vec!["support".into()],
+        ..WorkerConfig::default()
+    };
+    let server = Running::start_configured(
+        &db.login_url(),
+        Components::all(),
+        worker,
+        McpConfig::default(),
+    )
+    .await;
+    for (tenant, complete) in [(other, true), (claimed, false)] {
+        let token = server.mcp_token(&tenant.to_string(), &["support"]);
+        let client = connect(&server.mcp_url(), Some(&token), None)
+            .await
+            .unwrap();
+        let added = call(&client, "add_episode", new_episode("support")).await;
+        let added = added.structured_content.unwrap();
+        assert_eq!(added["complete"], complete, "{tenant:?}: {added}");
+    }
 }
 
 /// The tool takes no `wait`: the deployment decides, so a call that names
