@@ -150,10 +150,11 @@ async fn gnomon_serve_answers_the_http_api_as_the_verified_caller() {
 }
 
 /// Without `--no-worker`, `gnomon serve` runs the queue worker: it claims the
-/// stage of an Episode added with `wait: false`. The model it calls is not
+/// stage of an Episode added with `wait: false`. (`--no-worker` is
+/// `the_flags_turn_the_http_api_off`.) The model it calls is not
 /// there, so the stage fails and counts the attempt.
 #[tokio::test]
-async fn gnomon_serve_runs_the_worker_unless_told_not_to() {
+async fn gnomon_serve_runs_the_worker_by_default() {
     let db = TestDb::migrated().await;
     let issuer = TestIssuer::start().await;
     let dir = tempfile::tempdir().unwrap();

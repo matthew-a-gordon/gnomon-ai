@@ -90,12 +90,15 @@ fn text(result: &CallToolResult) -> &str {
 /// A JSON-RPC request a client of the 2026-07-28 revision would send, for
 /// a test that reads the HTTP answer.
 async fn post(server: &Running, token: Option<&str>, origin: Option<&str>) -> reqwest::Response {
-    discover(server, token, origin).send().await.unwrap()
+    discover_request(server, token, origin)
+        .send()
+        .await
+        .unwrap()
 }
 
 /// The request [`post`] sends, before it is sent, for a test that changes
 /// a header the client would not.
-fn discover(
+fn discover_request(
     server: &Running,
     token: Option<&str>,
     origin: Option<&str>,
@@ -412,19 +415,12 @@ async fn a_request_for_a_host_the_server_does_not_serve_is_refused() {
     let tenant = support::tenant().to_string();
     let server = Running::start(no_database(), Components::all()).await;
     let listening = server.base.trim_start_matches("http://").to_owned();
-    let token = server.mcp_token(&tenant, &["support"]);
-    for (host, status) in [
+    let answers = [
         (listening.as_str(), 200),
         ("localhost", 200),
         ("rebound.example", 403),
-    ] {
-        let response = discover(&server, Some(&token), None)
-            .header("host", host)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), status, "{host}");
-    }
+    ];
+    assert_hosts(&server, &tenant, &answers).await;
 
     let named = Running::start_with_mcp(
         no_database(),
@@ -435,14 +431,20 @@ async fn a_request_for_a_host_the_server_does_not_serve_is_refused() {
     )
     .await;
     let listening = named.base.trim_start_matches("http://").to_owned();
-    let token = named.mcp_token(&tenant, &["support"]);
-    for (host, status) in [("gnomon.example", 200), (listening.as_str(), 403)] {
-        let response = discover(&named, Some(&token), None)
-            .header("host", host)
+    let answers = [("gnomon.example", 200), (listening.as_str(), 403)];
+    assert_hosts(&named, &tenant, &answers).await;
+}
+
+/// Sends the request of [`post`] with each `Host` and checks its status.
+async fn assert_hosts(server: &Running, tenant: &str, answers: &[(&str, u16)]) {
+    let token = server.mcp_token(tenant, &["support"]);
+    for (host, status) in answers {
+        let response = discover_request(server, Some(&token), None)
+            .header("host", *host)
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), status, "{host}");
+        assert_eq!(response.status(), *status, "{host}");
     }
 }
 

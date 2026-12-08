@@ -239,8 +239,8 @@ async fn a_body_over_the_limit_is_refused_with_413() {
     assert_eq!(reply.status, 200, "{}", reply.body);
 }
 
-/// A body that breaks off mid-read is `invalid_request` with a 400, not the
-/// 413 of a body over the limit: only the limit says the body is too large.
+/// A body that cannot be read is `invalid_request` with a 400, not the 413
+/// of a body over the limit: only the limit says the body is too large.
 /// The chunk size here is not hexadecimal, so the body cannot be read.
 #[tokio::test]
 async fn a_body_that_cannot_be_read_is_refused_with_400() {

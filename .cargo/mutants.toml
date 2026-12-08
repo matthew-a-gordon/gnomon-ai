@@ -94,14 +94,6 @@ exclude_re = [
     # rmcp is upgraded.
     "replace <impl ServerHandler for Tools>::supported_protocol_versions -> Cow<'static, \\[ProtocolVersion\\]> with Cow::(Borrowed|Owned)\\(Vec::leak\\(vec!\\[Default::default\\(\\)\\]\\)",
 
-    # crates/gnomon-server/src/telemetry.rs: the OTLP exporter and its
-    # shutdown are compiled only with the `otlp` feature, which the sweep's
-    # build leaves off, so a mutant there changes nothing that builds. With
-    # `--cargo-arg=--features=otlp` both are killed by
-    # `with_the_otlp_feature_it_exports_the_spans_of_a_request` (#211). CI
-    # does not run that test either (#229); drop this entry when it does.
-    'src/telemetry\.rs:\d+:\d+: replace (Telemetry::shutdown with \(\)|exporter -> Result<opentelemetry_sdk::trace::SdkTracerProvider, String> with Ok\(Default::default\(\)\))',
-
     # src/callback.rs: a model callback's object reply is read only when its
     # `text` is a string. Equivalent with the guard `true`: an object without
     # a string `text` then fails to deserialize into `ModelReply`, whose
