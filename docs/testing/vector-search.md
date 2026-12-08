@@ -34,7 +34,8 @@ The full-text plan tests are described in [Full-text Search](full-text-search.md
   while its Edge is erased waits and is refused. The same text in another Tenant takes no vector.
   The top K come back nearest first at full precision, each distance within 1e-5 of the exact cosine
   distance an oracle computes in the test. Results honour the valid-at and known-at instants, a
-  Version closed by a later write after its embedding was stored among them. An Edge Version has no
+  Version closed by a later write after its embedding was stored among them. A Version is found at
+  the start of its Valid time and not at the end. An Edge Version has no
   text to embed until its Sentence is stored. A wrong length, a zero vector, a NaN or infinite
   element, a limit below 1 and a Scope the caller cannot see are refused. Recall@10 is measured on
   clustered synthetic 1,536-dimension vectors drawn as prototype 5 drew them: a Scope of 1,000 texts
