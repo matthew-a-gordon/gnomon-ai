@@ -150,7 +150,6 @@ fn refinement(
     let layers = std::slice::from_ref(data);
     algorithm::refinement_generic(
         data.node_count(),
-        1, // single layer
         partition,
         rng,
         buffers,
@@ -161,10 +160,7 @@ fn refinement(
                 partition,
                 quality,
                 &algorithm::CommunitySubset { community, nodes },
-                &algorithm::MovingConfig {
-                    max_comm_size: 0,
-                    epsilon,
-                },
+                epsilon,
                 buf,
             )
         },

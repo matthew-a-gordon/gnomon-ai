@@ -47,7 +47,7 @@ impl LocalMovingBuffers {
     }
 
     /// Clear the first `n` entries of each buffer for reuse. `n` is at most
-    /// the capacity.
+    /// the capacity. `touched_list` is empty between calls.
     pub fn clear(&mut self, n: usize) {
         for arr in &mut self.comm_total_degree {
             arr[..n].fill(0.0);
@@ -87,6 +87,7 @@ impl RefinementBuffers {
 
     /// Clear the first `n` entries of each buffer for reuse, and take
     /// `two_m_values` from `layers`. `n` is at most the capacity.
+    /// `touched_list` and `touched_mark` are empty between calls.
     pub fn clear(&mut self, n: usize, layers: &[GraphData]) {
         for arr in &mut self.comm_total_degree {
             arr[..n].fill(0.0);
@@ -156,7 +157,7 @@ pub(crate) struct CommunityStats<'a> {
     pub size: Option<&'a mut [f64]>,
 }
 
-/// Configuration parameters shared across local-moving and refinement.
+/// The settings of local moving.
 pub(crate) struct MovingConfig {
     pub max_comm_size: usize,
     pub epsilon: f64,
@@ -221,8 +222,9 @@ pub(crate) fn init_community_stats_into(
 
 /// Accumulate one node's edges into the aggregated edge map.
 ///
-/// Canonicalizes keys to (min, max) to avoid double-counting; self-loops use
-/// (u, u); skips edges where v <= u (each edge is stored twice in the CSR).
+/// Keys are (lower, higher) aggregate node. A self-loop of `u` goes under the
+/// aggregate node of `u` on both sides. Of the two stored directions of any
+/// other edge, only the one with `v > u` is counted.
 #[inline]
 pub(crate) fn aggregate_node_edges_into(
     source: &GraphData,
@@ -305,14 +307,13 @@ pub(crate) fn build_aggregated_graph(
     (agg_data, orig_to_agg, agg_initial)
 }
 
-/// Generic refinement wrapper: collect community nodes, shuffle, dispatch refinement
-/// per community (sequential or parallel), and apply moves.
+/// Generic refinement wrapper: collect community nodes, shuffle, refine each
+/// community in turn, and apply moves.
 ///
 /// The `refine_fn` closure receives `(community_index, community_node_list, &mut buffers)` and
 /// returns a list of `(node, new_community)` moves.
 pub(crate) fn refinement_generic(
     n: usize,
-    _num_layers: usize,
     partition: &Partition,
     rng: &mut StdRng,
     buffers: &mut RefinementBuffers,
@@ -345,10 +346,9 @@ pub(crate) fn refinement_generic(
     refined
 }
 
-/// Unified local moving for single-layer and multiplex Leiden.
+/// Local moving.
 ///
-/// Single-layer: `layers = &[data], layer_weights = &[1.0]`
-/// Multi-layer: pass all layers and their weights.
+/// The caller passes one layer: `layers = &[data], layer_weights = &[1.0]`.
 ///
 /// Uses per-layer pre-computed neighbor weight buffers instead of re-scanning,
 /// accumulating the edge weights to each community for each layer in one pass.
@@ -511,14 +511,13 @@ pub(crate) fn local_moving_generic(
     changed
 }
 
-/// Unified refinement for single-layer and multiplex Leiden.
+/// Refinement of one community.
 ///
 /// Refines communities by splitting them based on quality improvement.
 /// Only considers neighbors within the same coarse community.
 /// Uses per-layer pre-computed neighbor weights for delta computation.
 ///
-/// Single-layer: `layers = &[data], layer_weights = &[1.0]`
-/// Multi-layer: pass all layers and their weights.
+/// The caller passes one layer: `layers = &[data], layer_weights = &[1.0]`.
 ///
 /// `buffers` are reused across calls to avoid repeated allocations.
 pub(crate) fn refine_community_generic(
@@ -527,7 +526,7 @@ pub(crate) fn refine_community_generic(
     partition: &Partition,
     quality: &(dyn QualityFunction + Sync),
     subset: &CommunitySubset,
-    cfg: &MovingConfig,
+    epsilon: f64,
     buffers: &mut RefinementBuffers,
 ) -> Vec<(usize, usize)> {
     if subset.nodes.len() <= 1 {
@@ -592,7 +591,7 @@ pub(crate) fn refine_community_generic(
         let (best_refined, _) = find_best_community(
             touched_list.iter().copied(),
             current_refined,
-            cfg.epsilon,
+            epsilon,
             0,
             &[], // no cap, so no sizes are read
             node_weight,

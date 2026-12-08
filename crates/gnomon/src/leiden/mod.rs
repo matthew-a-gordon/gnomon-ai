@@ -28,10 +28,12 @@
 //! - the returned quality score;
 //! - the convergence check, with the total quality it compared and its
 //!   `min_iterations` setting. A level that moved a node gained more than
-//!   `epsilon`, so the check never stopped the loop;
+//!   `epsilon`, so the check could not stop the loop, short of the rounding
+//!   of two totals when the one gain was barely above `epsilon`;
 //! - the community sizes that refinement kept and never read;
 //! - the move components that modularity does not read;
-//! - the partition methods that nothing called;
+//! - the partition methods that nothing called, and `Modularity::new` with its
+//!   `Default`;
 //! - the growing of the buffers, which are made for the input graph;
 //! - the guards for an empty graph, a graph of no weight and an index out of
 //!   range, where no caller can pass one.

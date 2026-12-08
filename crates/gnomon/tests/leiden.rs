@@ -1,8 +1,9 @@
 //! The default Community detector, Leiden on modularity (ADR-0022), through
 //! its public interface. No database.
 //!
-//! Each expected result comes from the graph alone: its planted groups, or the
-//! modularity this file computes itself.
+//! An expected result comes from the graph, as its planted groups or the
+//! modularity this file computes itself, or, for the digests at the end, from
+//! upstream.
 
 use std::collections::{BTreeMap, BTreeSet};
 
