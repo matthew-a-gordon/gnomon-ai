@@ -324,3 +324,45 @@ fn toon_keeps_its_table_when_a_value_key_or_kind_holds_delimiters_quotes_and_new
         assert!(out.contains("after"), "{out}");
     }
 }
+
+/// A Node Kind and an Edge Kind may share a name. Their tables stay apart,
+/// and each says which it is.
+#[test]
+fn a_node_kind_and_an_edge_kind_of_one_name_get_tables_named_for_their_type() {
+    let rows: Vec<ContextRow> = graph()
+        .into_iter()
+        .filter_map(|row| match row {
+            ContextRow::Edge(mut e) => {
+                e.kind = "shared".into();
+                Some(ContextRow::Edge(e))
+            }
+            ContextRow::Node(mut n) => {
+                n.kind = "shared".into();
+                Some(ContextRow::Node(n))
+            }
+            _ => None,
+        })
+        .collect();
+    let headings: Vec<String> = Format::Markdown
+        .formatter()
+        .format(&rows)
+        .lines()
+        .filter(|line| line.starts_with("### "))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(headings, ["### edge:shared", "### node:shared"]);
+}
+
+#[test]
+fn toon_quotes_a_key_that_is_not_a_plain_name() {
+    let mut row = graph().swap_remove(1);
+    let ContextRow::Node(n) = &mut row else {
+        unreachable!("the second row of the graph is a Node")
+    };
+    n.properties = props(json!({ "1st": "a", "_hidden": "b", "two words": "c" }));
+    let out = Format::Toon.formatter().format(&[row]);
+    assert!(
+        out.starts_with("company[1]{node,\"1st\",_hidden,\"two words\",valid_from,"),
+        "{out}"
+    );
+}
