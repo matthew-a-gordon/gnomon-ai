@@ -44,10 +44,6 @@ create function gnomon.find(p_tenant_id uuid, p_at timestamptz)
 """
 
 
-def migration(name, text):
-    return {name: text}
-
-
 class Checkout:
     """A throwaway checkout: migration files, the coverage map's SQL part, and
     the accepted-SQL file."""
@@ -234,7 +230,8 @@ class Accepted(unittest.TestCase):
         result = self.checkout.run("list")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("reason", result.stderr)
+        self.assertIn("entry 1 of", result.stderr)
+        self.assertIn("has no reason", result.stderr)
 
 
 # Stand-in commands for run mode. Each sees the migration files as mutated.
@@ -323,7 +320,7 @@ class RunMode(unittest.TestCase):
         result = self.run_mode(build=build)
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("build", result.stderr)
+        self.assertIn("the build failed on mutant 1", result.stderr)
         self.assertEqual((self.checkout.migrations / "0001_search.sql").read_text(), SEARCH)
 
     def test_the_file_is_restored_after_a_full_run(self):

@@ -87,8 +87,8 @@ class Mutant:
     end: int
     operator: str
     original: str
-    replacement_text: str  # what replaces text[start:end]
-    replacement: str  # the original text as mutated, for people
+    splice: str  # what the mutant writes over the file's text[start:end]
+    replacement: str  # the original text as mutated, as people read it
     accepted: bool = False
 
     def key(self):
@@ -99,12 +99,20 @@ class Mutant:
         return [where, self.function, self.operator, self.original, self.replacement]
 
 
+ENTRY_FIELDS = ("function", "operator", "original", "replacement")
+
+
+def entry_key(entry):
+    """An accepted entry's match for `Mutant.key`."""
+    return tuple(entry[k] for k in ENTRY_FIELDS)
+
+
 class Body:
     """A function body's tokens, with its brackets matched: parentheses,
     square brackets, `case ... end` and `begin ... end`."""
 
-    def __init__(self, text, tokens):
-        self.text, self.tokens = text, tokens
+    def __init__(self, tokens):
+        self.tokens = tokens
         self.close, self.open = {}, {}
         stack = []
         skip = set()
@@ -215,18 +223,19 @@ class Body:
         return {j for j in found if self.tokens[j].text == "="}
 
 
-def function_mutants(function, text, root):
-    body = Body(text, function.tokens)
+def function_mutants(function, text):
+    """Every mutant of `function`, whose file's text is `text`, in order."""
+    body = Body(function.tokens)
     tokens = body.tokens
     found = []
 
-    def add(start_index, end_index, operator, replace, start, end, replacement_text):
-        original = body.render(start_index, end_index)
-        replacement = body.render(start_index, end_index, replace)
+    def add(a, b, operator, start, end, splice, replace=None):
+        """A mutant of tokens a..b that writes `splice` over text[start:end],
+        shown as tokens a..b with `replace`, or as `splice` alone."""
+        original = body.render(a, b)
+        replacement = body.render(a, b, replace) if replace else splice
         line = text.count("\n", 0, start) + 1
-        found.append(
-            Mutant(function.name, function.path, line, start, end, operator, original, replacement_text, replacement)
-        )
+        found.append(Mutant(function.name, function.path, line, start, end, operator, original, splice, replacement))
 
     assignments = body.assignments()
     for i, t in enumerate(tokens):
@@ -234,14 +243,14 @@ def function_mutants(function, text, root):
             a = body.extent(i, -1, TERM_STOPS, comparisons=True)
             b = body.extent(i, 1, TERM_STOPS, comparisons=True)
             if a < i < b:
-                add(a, b, t.text, {i: FLIP[t.text]}, t.start, t.end, FLIP[t.text])
+                add(a, b, t.text, t.start, t.end, FLIP[t.text], {i: FLIP[t.text]})
         elif t.word in BOOLEAN_WORDS and i not in body.between_ands:
             a = body.extent(i, -1, CLAUSE_WORDS | BOOLEAN_WORDS)
             b = body.extent(i, 1, CLAUSE_WORDS | BOOLEAN_WORDS)
             if a < i < b:
                 swapped = "or" if t.word == "and" else "and"
                 swapped = swapped.upper() if t.text.isupper() else swapped
-                add(a, b, t.word, {i: swapped}, t.start, t.end, swapped)
+                add(a, b, t.word, t.start, t.end, swapped, {i: swapped})
         if t.word == "where" or (t.word == "on" and i > 0 and tokens[i - 1].word != "distinct"):
             if t.word == "on" and i + 1 < len(tokens) and tokens[i + 1].word == "conflict":
                 continue
@@ -262,11 +271,7 @@ def function_mutants(function, text, root):
                 a, b = term[0], body.close.get(term[-1], term[-1])
                 if body.render(a, b).lower() in ("true", "false"):
                     continue
-                original = body.render(a, b)
-                line = text.count("\n", 0, tokens[a].start) + 1
-                found.append(
-                    Mutant(function.name, function.path, line, tokens[a].start, tokens[b].end, "drop term", original, identity, identity)
-                )
+                add(a, b, "drop term", tokens[a].start, tokens[b].end, identity)
     found.sort(key=lambda m: (m.start, m.operator != "drop term"))
     return found
 
@@ -285,7 +290,7 @@ def read_accepted(path):
         return []
     entries = tomllib.loads(path.read_text()).get("accepted", [])
     for n, entry in enumerate(entries, 1):
-        missing = [k for k in ("function", "operator", "original", "replacement", "reason") if not entry.get(k)]
+        missing = [k for k in (*ENTRY_FIELDS, "reason") if not entry.get(k)]
         if missing:
             raise SystemExit(f"sql-mutants: entry {n} of {path} has no {', '.join(missing)}")
     return entries
@@ -305,9 +310,9 @@ def select(root, args):
         functions = [(f, t) for f, t in functions if Path(f.path).resolve() == wanted]
         if not functions:
             raise SystemExit(f"sql-mutants: {args.file} creates no function")
-    found = [m for f, text in functions for m in function_mutants(f, text, root)]
+    found = [m for f, text in functions for m in function_mutants(f, text)]
     entries = read_accepted(args.accepted or root / ".cargo" / "sql-mutants.toml")
-    keys = {(e["function"], e["operator"], e["original"], e["replacement"]) for e in entries}
+    keys = {entry_key(e) for e in entries}
     for m in found:
         m.accepted = m.key() in keys
     in_scope = {f.name for f, _ in functions}
@@ -316,7 +321,7 @@ def select(root, args):
         e
         for e in entries
         if (e["function"] in in_scope or e["function"] not in known)
-        and (e["function"], e["operator"], e["original"], e["replacement"]) not in matched
+        and entry_key(e) not in matched
     ]
     for e in stale:
         print(
@@ -344,9 +349,9 @@ def on_signal(signum, frame):
 class Scratch:
     """The scratch database container, started on first use."""
 
-    def __init__(self, prefix, root, migrations, log):
+    def __init__(self, prefix, root, migrations):
         self.name = f"{prefix}-scratch"
-        self.root, self.migrations, self.log = root, migrations, log
+        self.root, self.migrations = root, migrations
         self.started = False
 
     def start(self):
@@ -369,19 +374,20 @@ class Scratch:
             time.sleep(0.5)
         self.started = True
 
-    def apply(self):
+    def apply(self, log_path):
         """Applies the migration files, each in one transaction, to a fresh
-        database, as the test harness builds its template. True if they apply."""
+        database, as the test harness builds its template, writing psql's
+        output to `log_path`. True if they apply."""
         if not self.started:
             self.start()
         psql = ["docker", "exec", "-i", self.name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-q"]
-        with open(self.log, "a") as log:
+        with open(log_path, "a") as log:
             reset = subprocess.run(
                 psql + ["-d", "postgres", "-c", "drop database if exists scratch with (force)", "-c", "create database scratch"],
                 stdout=log, stderr=log,
             )
             if reset.returncode != 0:
-                raise SystemExit(f"sql-mutants: could not create the scratch database; see {self.log}")
+                raise SystemExit(f"sql-mutants: could not create the scratch database; see {log_path}")
             for path in sorted((self.root / self.migrations).glob("*.sql")):
                 with open(path) as sql:
                     result = subprocess.run(psql + ["-d", "scratch", "--single-transaction", "-f", "-"], stdin=sql, stdout=log, stderr=log)
@@ -452,7 +458,7 @@ def run_mode(root, args):
     logs.mkdir(parents=True)
     prefix = args.prefix or f"{os.environ.get('GNOMON_TEST_CONTAINER_PREFIX', 'gnomon')}-sql-mutants"
     uses_docker = args.apply_command is None or args.test_command is None
-    scratch = Scratch(prefix, root, args.migrations, logs / "scratch.log")
+    scratch = Scratch(prefix, root, args.migrations)
     tmp = root / "target" / "mutants-tmp"
     tmp.mkdir(parents=True, exist_ok=True)
 
@@ -484,7 +490,7 @@ def run_mode(root, args):
 
     def apply(function, log):
         if args.apply_command is None:
-            return scratch.apply()
+            return scratch.apply(log)
         return shell(args.apply_command, root, env_for(function), log) == 0
 
     if uses_docker:
@@ -523,7 +529,7 @@ def run_mode(root, args):
             build, test = step_commands(function)
             log = logs / f"{n:03}.log"
             text = originals[m.path]
-            Path(m.path).write_text(text[: m.start] + m.replacement_text + text[m.end :])
+            Path(m.path).write_text(text[: m.start] + m.splice + text[m.end :])
             with open(log, "w") as out:
                 out.write("\t".join(m.row(root)) + "\n")
             times = []

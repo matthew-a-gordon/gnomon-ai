@@ -32,7 +32,7 @@ class Token:
 @dataclass
 class Function:
     name: str  # schema-qualified and lowercased, such as gnomon.search_vector
-    path: str  # the migration file, as given to `functions`
+    path: object  # the migration file, as given to `read`
     body_start: int  # offsets of the body's text inside its dollar quotes
     body_end: int
     tokens: list = field(repr=False)  # the body's tokens, offsets into the file
@@ -154,6 +154,11 @@ def _qualified_name(tokens, i):
     return ".".join(parts), i
 
 
+def _qualify(name, schema):
+    """`name` with `schema` in front, unless it names its own."""
+    return name if "." in name else f"{schema}.{name}"
+
+
 def _statements(tokens):
     """The top-level statements of a file, as lists of tokens."""
     statement = []
@@ -181,8 +186,7 @@ def read(path, text, schema="gnomon"):
             i += 2
         if i < len(words) and words[i] in ("function", "procedure"):
             name, after = _qualified_name(statement, i + 1)
-            if "." not in name:
-                name = f"{schema}.{name}"
+            name = _qualify(name, schema)
             body = next(
                 (t for k, t in enumerate(statement[after:], after) if t.kind == "dollar" and statement[k - 1].word == "as"),
                 None,
@@ -207,11 +211,7 @@ def read(path, text, schema="gnomon"):
             table, _ = _qualified_name(statement, on + 1)
             execute = words.index("execute", on)
             function, _ = _qualified_name(statement, execute + 2)
-            if "." not in table:
-                table = f"{schema}.{table}"
-            if "." not in function:
-                function = f"{schema}.{function}"
-            triggers.append(Trigger(function, table, events))
+            triggers.append(Trigger(_qualify(function, schema), _qualify(table, schema), events))
     return functions, triggers
 
 
@@ -230,11 +230,8 @@ def called_names(function, names, schema="gnomon"):
         if t.kind != "word" or (i > 0 and tokens[i - 1].text == "."):
             continue
         name, after = _qualified_name(tokens, i)
-        if after < len(tokens) and tokens[after].text == "(":
-            if "." not in name:
-                name = f"{schema}.{name}"
-            if name in names:
-                found.add(name)
+        if after < len(tokens) and tokens[after].text == "(" and _qualify(name, schema) in names:
+            found.add(_qualify(name, schema))
     return found - {function.name}
 
 
@@ -258,5 +255,5 @@ def written_tables(function, schema="gnomon"):
             at += 1
         table, _ = _qualified_name(tokens, at)
         if table:
-            found.add((table if "." in table else f"{schema}.{table}", event))
+            found.add((_qualify(table, schema), event))
     return found

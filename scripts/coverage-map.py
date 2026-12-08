@@ -30,6 +30,11 @@ CRATES = ("crates/gnomon", "crates/gnomon-server")
 MIGRATIONS = "crates/gnomon/migrations"
 
 
+def in_crates(relative, *parts):
+    """Whether `relative` is under one of `parts` of an in-scope crate."""
+    return any(relative.startswith(f"{crate}/{part}/") for crate in CRATES for part in parts)
+
+
 def executed_lines(export, root):
     """Each in-scope Rust file the lcov export holds, its sources and its
     tests, as a path relative to `root`, with the set of its lines that ran."""
@@ -41,8 +46,7 @@ def executed_lines(export, root):
             except ValueError:
                 current = None
                 continue
-            in_scope = any(relative.startswith(f"{crate}/src/") or relative.startswith(f"{crate}/tests/") for crate in CRATES)
-            current = files.setdefault(relative, set()) if in_scope else None
+            current = files.setdefault(relative, set()) if in_crates(relative, "src", "tests") else None
         elif line.startswith("DA:") and current is not None:
             number, count = line[3:].split(",")[:2]
             if int(count) > 0:
@@ -53,15 +57,14 @@ def executed_lines(export, root):
 def rust_references(root, names):
     """Where the Rust of the in-scope crates names each SQL function, and
     writes each table, as {name: {(file, line)}} and {(table, event):
-    {(file, line)}}. A line's `//` comment is left out."""
+    {(file, line)}}. Whatever follows `//` on a line is left out, so a
+    comment that names a function is no call."""
     calls, writes = {}, {}
     write = re.compile(r"\b(insert\s+into|update|delete\s+from)\s+(?:only\s+)?(gnomon\.\w+)", re.IGNORECASE)
     qualified = re.compile(r"\bgnomon\.\w+")
     for crate in CRATES:
-        for path in sorted((root / crate).glob("[st]*/**/*.rs")):
+        for path in sorted(p for part in ("src", "tests") for p in (root / crate / part).rglob("*.rs")):
             relative = path.relative_to(root).as_posix()
-            if not (relative.startswith(f"{crate}/src/") or relative.startswith(f"{crate}/tests/")):
-                continue
             for number, line in enumerate(path.read_text().splitlines(), 1):
                 code = line.split("//", 1)[0]
                 for name in qualified.findall(code):
@@ -137,7 +140,7 @@ def coverage_map(root, exports):
         test_file = export.relative_to(exports).as_posix().removesuffix(".lcov")
         lines_of[test_file] = executed_lines(export, root)
         for source, lines in lines_of[test_file].items():
-            if any(source.startswith(crate + "/src/") for crate in CRATES):
+            if in_crates(source, "src"):
                 found = rust.setdefault(source, set())
                 if lines:
                     found.add(test_file)

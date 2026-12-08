@@ -69,12 +69,19 @@ an empty list.
 
 `sql` maps each SQL function of the migration files, such as `gnomon.search_vector`, to its test
 files. A function's test files are those that execute a Rust line naming it as `gnomon.<name>`, in
-the crates' sources or in a test file itself, leaving out `//` comments. A function that another
-function calls inherits its caller's test files, and a trigger's function inherits the test files
-of whatever writes the trigger's table with the trigger's event: a Rust line or a function that
-inserts into, updates or deletes from it. The script finds those calls, writes and triggers by
-reading the migration files. Following a line rather than a file matters: `transaction.rs` names
-most functions, and nearly every test file executes some of it.
+the crates' sources or in a test file itself. What follows `//` on a line is left out, so a comment
+naming a function is no call. A function that another function calls inherits its caller's test
+files, and a trigger's function inherits the test files of whatever writes the trigger's table with
+the trigger's event: a Rust line or a function that inserts into, updates or deletes from it. The
+script finds those calls, writes and triggers by reading the migration files. Following a line
+rather than a file matters: `transaction.rs` names most functions, and nearly every test file
+executes some of it.
+
+A function inherits its callers' test files even when Rust also calls it directly, because both
+paths run it. `gnomon.search_vector` is called directly only by `vector_search.rs` and
+`sql_boundary.rs`, but every Search through the Store reaches it through `gnomon.search`, so it maps
+to 18 test files. That costs time per mutant, against the prototype's one test file, and buys a
+mutant the tests of every path that runs it.
 
 Regenerate it before each sweep starts, and commit it with the sweep:
 
@@ -85,8 +92,8 @@ GNOMON_TEST_CONTAINER_PREFIX=gnomon-map scripts/coverage-map.sh
 The script runs the suite of the two crates once under `cargo llvm-cov nextest`, on the default
 image, so it needs Docker. nextest runs every test binary through `scripts/coverage-runner.sh`,
 which keeps a coverage profile for each binary. The script exports each profile with `llvm-cov` in
-lcov format, which lists the lines that ran, names the export after the binary's source file, and
-passes the exports to `scripts/coverage-map.py`, which writes the map. A test that starts the server binary adds that
+lcov format, which lists the lines that ran. It names each export after the binary's source file
+and passes the exports to `scripts/coverage-map.py`, which writes the map. A test that starts the server binary adds that
 process's coverage to its own test file. On the 48-core machine the first run took about 12
 minutes, half of it the instrumented build in `target/llvm-cov-target`, and later runs 5 to 7
 minutes. Two runs in a row gave the same file. The variables of the server binary all start with
@@ -237,7 +244,7 @@ included. While a mutant is in the file, the original is copied under
 refuses to start until you compare it with the migration file, copy it back if they differ, and
 delete it. Edit no migration file while a run is going.
 
-On `gnomon.search_vector`, the prototype (`prototype/sql-mutants`) measured about 4 s to rebuild,
+On `gnomon.search_vector`, the prototype (branch `prototype/sql-mutants`) measured about 4 s to rebuild,
 about 1 s for the template and 30 to 35 s for the tests of its one test file, against about 180 s a
 mutant for the whole crate.
 
@@ -257,8 +264,10 @@ reason = "Equivalent: <the reason no test can tell it apart>."
 
 It names no line number, so it survives edits elsewhere in the file. It accepts every mutant of the
 function with that operator and text, so one entry covers a predicate the function repeats word for
-word. When the function changes so that an entry matches no mutant, the script says so on each run,
-and the mutant comes back to be looked at again. Comments in the migration files are no place for
+word. The cost: a later edit that adds the same text to the function again is accepted with it,
+unlooked at, so a reviewer of that edit checks the entry's reason still holds. When the function
+changes so that an entry matches no mutant, the script says so on each run, and the mutant comes
+back to be looked at again. Comments in the migration files are no place for
 an acceptance: consumers copy those files into their own migration chain (ADR-0006), and a
 released file never changes.
 
