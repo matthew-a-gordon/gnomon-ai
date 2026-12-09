@@ -1029,8 +1029,10 @@ create function gnomon.contribution_kind(p_tenant_id uuid, p_node_id uuid, p_edg
 -- effect on any of them, so a Version and its neighbour move together or not
 -- at all (ADR-0008).
 --
--- A Contribution of an Episode retracted by `p_at` holds no group, apart
--- from the Retractions Retract Episode made, which the merge still counts.
+-- A Contribution of an Episode retracted by `p_at` holds no group, and
+-- the Retractions Retract Episode made are such Contributions: each
+-- withdraws its own Episode's Contributions and outranks nothing else, so a
+-- group that names one is judged as after an Erasure of the Episode (#256).
 -- Erasure deletes the bound statements about an erased Episode's
 -- Contributions, so the group loses that row and is judged again at the
 -- replay. Like the merge, this reads only the rows recorded by `p_at`.
@@ -1058,7 +1060,7 @@ create function gnomon.held_bound_groups(
       offset 0
     ) sa
     cross join lateral (
-      select c.tenant_id, c.episode_id, c.statement_id from gnomon.contribution c
+      select c.tenant_id, c.episode_id from gnomon.contribution c
       where c.tenant_id = b.tenant_id and c.id = b.contribution_id
       offset 0
     ) c
@@ -1070,12 +1072,9 @@ create function gnomon.held_bound_groups(
     where b.tenant_id = p_tenant_id and b.scope = p_scope and b.versioned_id = p_id
       and b.recorded_at <= p_at
       and ca.authority > sa.authority
-      and (not exists (select from gnomon.episode_retraction r
-                       where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
-                         and r.recorded_at <= p_at)
-           or exists (select from gnomon.statement st
-                      where st.tenant_id = c.tenant_id and st.id = c.statement_id
-                        and st.retracts_episode))
+      and not exists (select from gnomon.episode_retraction r
+                      where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
+                        and r.recorded_at <= p_at)
   $$;
 
 -- The bound a Contribution has now, for the Contribution of a Node or of
@@ -1312,7 +1311,10 @@ create function gnomon.state_bound_of(
     -- retracted Episode stated does not hide the bound the Version has. It
     -- also leaves out the Contributions of that Episode's statements, so
     -- none of them is stated again. The Retractions that Retract Episode
-    -- made still count, as they do in the merge (#165). Under ranked merge
+    -- made still count, as they do in the merge (#165), so where a bound
+    -- statement moves their Episode's Contributions it moves their edge too
+    -- and the Retraction still covers what it withdraws. They hold no group,
+    -- as no Contribution of a retracted Episode does (#256). Under ranked merge
     -- it leaves out the groups `gnomon.held_bound_groups` holds, as the
     -- merge does (#182). The order of the bound statements is the merge's:
     -- keep it in step with `gnomon.merge_versions` and
