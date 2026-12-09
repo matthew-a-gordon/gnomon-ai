@@ -155,7 +155,7 @@ class Caller:
         """
     def retract_episode(self, /, episode_id: str, *, tenant: str | None = None) -> Coroutine[Any, Any, RetractEpisodeResponse]:
         """
-        Retracts an Episode: it stays in history, and what only it supported
+        Retracts an Episode: it stays in history, and what it supported
         stops being believed from now on.
         """
     def retract_episode_sync(self, /, episode_id: str, *, tenant: str | None = None) -> RetractEpisodeResponse:

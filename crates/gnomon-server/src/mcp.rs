@@ -312,9 +312,10 @@ const ADD_EPISODE_DESCRIPTION: &str = "Returns the ID of an Episode it records i
     again with the same values resumes that Episode's stages.";
 
 const RETRACT_EPISODE_DESCRIPTION: &str = "Returns the Versions a Retraction of an Episode \
-    retracted, each one that only that Episode stated, and when the Retraction was recorded. A \
-    Retraction records that what the Episode stated was never true; the retracted Versions stay \
-    readable in As-of reads. Retracting it again retracts nothing more.";
+    retracted, each one that cited that Episode and changed when its values were withdrawn, and \
+    when the Retraction was recorded. Current Versions then read as an Erasure of the Episode \
+    would leave them. A Retraction records that what the Episode stated was never true; the \
+    retracted Versions stay readable in As-of reads. Retracting it again retracts nothing more.";
 
 const ERASE_EPISODE_DESCRIPTION: &str = "Returns what an Erasure of an Episode removed and \
     recomputed. Erasure deletes the Episode, every Version derived from it alone and every \

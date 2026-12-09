@@ -614,7 +614,7 @@ class RegisterKindRequest(TypedDict):
 
 
 class RetractEpisodeRequest(TypedDict):
-    """Retracts an Episode: ends what it alone stated, and keeps the history."""
+    """Retracts an Episode: withdraws what it stated, and keeps the history."""
     episode_id: str
     tenant: NotRequired[str | None]
 
@@ -623,7 +623,8 @@ class RetractEpisodeResponse(TypedDict):
     """What Retract Episode retracted."""
     # When the Retractions were recorded.
     recorded_at: str
-    # The Versions retracted, each cited only by the Episode.
+    # The Versions retracted: each current Version that cited the Episode
+    # and changed when its values were withdrawn.
     retracted: list[str]
 
 

@@ -2063,7 +2063,7 @@
       },
       "RetractEpisodeRequest": {
         "additionalProperties": false,
-        "description": "Retracts an Episode: ends what it alone stated, and keeps the history.",
+        "description": "Retracts an Episode: withdraws what it stated, and keeps the history.",
         "properties": {
           "episode_id": {
             "format": "uuid",
@@ -2091,7 +2091,7 @@
             "type": "string"
           },
           "retracted": {
-            "description": "The Versions retracted, each cited only by the Episode.",
+            "description": "The Versions retracted: each current Version that cited the Episode\nand changed when its values were withdrawn.",
             "items": {
               "format": "uuid",
               "type": "string"
