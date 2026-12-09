@@ -1404,3 +1404,565 @@ operator = "drop term"
 original = "n.tenant_id = old.tenant_id"
 replacement = "true"
 reason = "Equivalent: gnomon_eraser's policy on node_name holds rows to the caller's Tenant (#200)."
+
+# The sweep of the first 38 functions of 0003_reads_and_writes.sql (#216).
+# Row-level security limits every table to the caller's Tenant, and
+# gnomon.call_tenant refuses a call naming another, so a dropped Tenant
+# predicate is equivalent wherever the policy or an earlier check repeats it.
+# Every key and foreign key pairs the ID with the Scope, so a Scope predicate
+# beside an ID that picks the row is equivalent too. The insert checks
+# that only the writer role meets are killed by its direct inserts in
+# sql_boundary.rs, not accepted.
+
+[[accepted]]
+function = "gnomon.bound_statement_check_insert"
+operator = "drop term"
+original = "c.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.citation_check_insert"
+operator = "drop term"
+original = "v.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the insert policy holds a Citation to the caller's Tenant, row-level security on version repeats the Tenant predicate, and the foreign key to the Version includes the Scope."
+
+[[accepted]]
+function = "gnomon.citation_check_insert"
+operator = "drop term"
+original = "v.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds a Citation to the caller's Tenant, row-level security on version repeats the Tenant predicate, and the foreign key to the Version includes the Scope."
+
+[[accepted]]
+function = "gnomon.classify_bound"
+operator = ">"
+original = "p_new_precision > p_old_precision"
+replacement = "p_new_precision >= p_old_precision"
+reason = "Equivalent: with equal precisions, the only period start in [old, end of old's period) is old itself, which the first branch already classes as unchanged."
+
+[[accepted]]
+function = "gnomon.contribution_bound"
+operator = "drop term"
+original = "ce.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.contribution_bound"
+operator = "drop term"
+original = "er.tenant_id = x.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.contribution_bound"
+operator = "drop term"
+original = "se.tenant_id = x.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.contribution_bound"
+operator = "drop term"
+original = "x.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "e.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "e.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "n.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "n.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "x.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "x.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.create_edge"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert before this lookup is refused for a Tenant other than the caller's, and row-level security on edge repeats the predicate."
+
+[[accepted]]
+function = "gnomon.edge_check_insert"
+operator = "drop term"
+original = "k.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.edge_check_insert"
+operator = "drop term"
+original = "n.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "b.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the Store's write functions pass the Tenant lock_for_write checked, Erasure passes the Tenant it erases in, and row-level security repeats the predicate for both roles."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "b.versioned_id = p_id"
+replacement = "true"
+reason = "Equivalent: one call writes every statement of a group, all about one Node or Edge, so groups of other Nodes' or Edges' statements never match a statement its callers test."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "c.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "ce.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "r.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "se.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "st.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.lock_for_write"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the function refuses a Tenant other than the caller's before this lookup, and row-level security on edge repeats the predicate."
+
+[[accepted]]
+function = "gnomon.lock_for_write"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the function refuses a Tenant other than the caller's before this lookup, and row-level security on node repeats the predicate."
+
+[[accepted]]
+function = "gnomon.node_check_kind"
+operator = "drop term"
+original = "k.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "e.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "s.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "s.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "src.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "tgt.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_edge_version"
+operator = "drop term"
+original = "e.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_edge_version"
+operator = "drop term"
+original = "s.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.read_edge_version"
+operator = "drop term"
+original = "s.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_edge_version"
+operator = "drop term"
+original = "src.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_edge_version"
+operator = "drop term"
+original = "tgt.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_episode"
+operator = "drop term"
+original = "r.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_node"
+operator = "drop term"
+original = "n.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_nodes"
+operator = "drop term"
+original = "v.scope = n.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.read_nodes"
+operator = "drop term"
+original = "v.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.sentence_check_insert"
+operator = "drop term"
+original = "v.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the insert policy holds a Sentence to the caller's Tenant, row-level security on version repeats the Tenant predicate, and the foreign key to the Version includes the Scope."
+
+[[accepted]]
+function = "gnomon.sentence_check_insert"
+operator = "drop term"
+original = "v.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds a Sentence to the caller's Tenant, row-level security on version repeats the Tenant predicate, and the foreign key to the Version includes the Scope."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "="
+original = "b.side = 'from'"
+replacement = "b.side <> 'from'"
+reason = "Equivalent: it takes the stated Contributions' earliest end for their earliest start. A statement that moves a start states Contributions that start at the Version's start, so both give the same window. One that moves an end changes nothing before the Version's start, which the window still covers, and merge_versions widens the window to the Version that touches it."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "and"
+original = "b.side = 'from' and b.id in (select id from stated)"
+replacement = "b.side = 'from' or b.id in (select id from stated)"
+reason = "Equivalent: it only widens the recompute window, and merge_versions keeps every open Version a candidate already holds, so the wider window opens and closes the same Versions."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "and"
+original = "b.side = 'to' and b.id in (select id from stated)"
+replacement = "b.side = 'to' or b.id in (select id from stated)"
+reason = "Equivalent: it only widens the recompute window, and merge_versions keeps every open Version a candidate already holds, so the wider window opens and closes the same Versions."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "b.id in (select id from stated)"
+replacement = "true"
+reason = "Equivalent: it only widens the recompute window, and merge_versions keeps every open Version a candidate already holds, so the wider window opens and closes the same Versions."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "b.side = 'from'"
+replacement = "true"
+reason = "Equivalent: each Contribution's start is at or before its end, so the least of both bounds of the stated Contributions is the least of their starts."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "b.side = 'to'"
+replacement = "true"
+reason = "Equivalent: each Contribution's end is at or after its start, so the greatest of both bounds of the stated Contributions is the greatest of their ends."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "b.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "c.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: a Contribution recorded after the transaction started is another transaction's write, and the recompute this call ends with refuses the call with a serialization failure whenever one exists (merge_versions)."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "c.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "ce.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "r.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "r.tenant_id = st.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "se.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "st.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "x.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.edge_id = s.id"
+replacement = "true"
+reason = "Equivalent: the Version is found by its versioned_id, which is the Edge's ID, so the Edge ID beside it is the same predicate."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.node_id = nb.id"
+replacement = "true"
+reason = "Equivalent: the Version is found by its versioned_id, which is the Node's ID, so the Node ID beside it is the same predicate."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.scope = nb.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.scope = s.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.tenant_id = nb.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.tenant_id = o.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.tenant_id = s.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.version_check_insert"
+operator = "drop term"
+original = "e.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.version_check_insert"
+operator = "drop term"
+original = "e.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.version_check_insert"
+operator = "drop term"
+original = "n.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.version_check_insert"
+operator = "drop term"
+original = "n.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.version_check_insert"
+operator = "drop term"
+original = "x.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_patch_as"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_patch_as"
+operator = "drop term"
+original = "x.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.write_patch_as"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."

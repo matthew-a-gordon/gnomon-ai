@@ -1456,6 +1456,297 @@ async fn history_rows(db: &TestDb) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn as_the_writer_role_inserting_a_row_no_write_function_makes_is_refused() {
+    // The write functions check each row before they insert it, and the
+    // tables' insert checks hold the writer role itself to the same rules.
+    let e = edges().await;
+    let (t1, n1, e1) = (e.n.w.t1, e.n.n1, e.e1);
+    let ep = e.n.w.t1_support;
+    let claims = claims(t1, &["support"]);
+    let episode = "(select reference_time from gnomon.episode where id = $2), \
+                   (select recorded_at from gnomon.episode where id = $2)";
+
+    // A Citation of a closed Version, beside current ones in its Scope.
+    let mut client = e.n.w.db.admin().await;
+    let tx = as_writer(&mut client, &claims).await;
+    let r = tx
+        .execute_typed(
+            &format!(
+                "insert into gnomon.citation (tenant_id, scope, version_id, episode_id, property,
+                   episode_reference_time, episode_recorded_at)
+                 values ($1, 'support', $3, $2, 'role', {episode})"
+            ),
+            &[
+                (&t1, Type::UUID),
+                (&ep, Type::UUID),
+                (&e.n.closed, Type::UUID),
+            ],
+        )
+        .await;
+    match r {
+        Err(err) => {
+            assert_eq!(
+                err.code(),
+                Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+                "{err:?}"
+            );
+            assert_eq!(
+                err.as_db_error().unwrap().message(),
+                "a Citation may be added only to a current Version"
+            );
+        }
+        Ok(n) => panic!("a Citation of a closed Version was added: {n}"),
+    }
+    drop(tx);
+
+    // A Sentence of a Node's Version, beside an Edge Version in its Scope.
+    let tx = as_writer(&mut client, &claims).await;
+    assert_invalid_write(
+        tx.execute_typed(
+            "insert into gnomon.sentence (tenant_id, scope, version_id, sentence)
+             values ($1, 'support', $2, 'a sentence')",
+            &[(&t1, Type::UUID), (&e.n.open, Type::UUID)],
+        )
+        .await,
+        &format!(
+            "a Sentence states what an Edge Version says; {} is not one",
+            e.n.open
+        ),
+    );
+    drop(tx);
+
+    // A statement's Contribution, in the statement's own transaction, that
+    // differs from it in one way.
+    let statement = |kind: &'static str, version: Option<Uuid>, stated: &str| {
+        format!(
+            "insert into gnomon.statement (tenant_id, scope, {stated}, episode_id, kind, version_id,
+               valid_from, valid_from_precision, valid_to, valid_to_precision,
+               episode_reference_time, episode_recorded_at)
+             values ($1, 'support', $3, $2, '{kind}', {}, '2024-01-01', 'day', '2024-02-01', 'day',
+               {episode})
+             returning id",
+            version.map_or("null".to_owned(), |v| format!("'{v}'"))
+        )
+    };
+    for (kind, version, stated, value, valid_to, what) in [
+        (
+            "correction",
+            None,
+            e1,
+            "\"x\"",
+            "2024-02-01",
+            "of another Node or Edge",
+        ),
+        (
+            "correction",
+            None,
+            n1,
+            "\"x\"",
+            "2024-03-01",
+            "over another Valid time",
+        ),
+        (
+            "end_of_validity",
+            Some(e.n.open),
+            n1,
+            "\"x\"",
+            "2024-02-01",
+            "stating a value for an End of validity",
+        ),
+    ] {
+        let tx = as_writer(&mut client, &claims).await;
+        let id: i64 = tx
+            .query_typed(
+                &statement(
+                    kind,
+                    version,
+                    if stated == n1 { "node_id" } else { "edge_id" },
+                ),
+                &[(&t1, Type::UUID), (&ep, Type::UUID), (&stated, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let r = tx
+            .execute_typed(
+                &format!(
+                    "insert into gnomon.contribution (tenant_id, scope, node_id, episode_id,
+                       property, value, valid_from, valid_from_precision, valid_to,
+                       valid_to_precision, episode_reference_time, episode_recorded_at,
+                       statement_id)
+                     values ($1, 'support', $3, $2, 'name', '{value}', '2024-01-01', 'day',
+                       '{valid_to}', 'day', {episode}, $4)"
+                ),
+                &[
+                    (&t1, Type::UUID),
+                    (&ep, Type::UUID),
+                    (&n1, Type::UUID),
+                    (&id, Type::INT8),
+                ],
+            )
+            .await;
+        match r {
+            Err(err) => assert_eq!(
+                err.as_db_error().map(|d| d.message()),
+                Some(
+                    "a Contribution of a statement is of the statement's Node or Edge, Episode \
+                     and Valid time, and an End of validity or a Retraction states only null"
+                ),
+                "{what}: {err:?}"
+            ),
+            Ok(n) => panic!("a statement's Contribution {what} was added: {n}"),
+        }
+    }
+
+    // A bound statement that names another Edge than its Contribution's, or
+    // gives an infinite bound.
+    let contribution: i64 =
+        e.n.w
+            .db
+            .admin()
+            .await
+            .query_typed(
+                "select id from gnomon.contribution where node_id = $1 order by id limit 1",
+                &[(&n1, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+    let bound = |versioned: &str, at: &str| {
+        format!(
+            "insert into gnomon.bound_statement (tenant_id, scope, {versioned}, episode_id,
+               contribution_id, side, bound_at, bound_precision, episode_reference_time,
+               episode_recorded_at)
+             values ($1, 'support', $3, $2, $4, 'to', '{at}', 'day', {episode})"
+        )
+    };
+    let tx = as_writer(&mut client, &claims).await;
+    assert_invalid_write(
+        tx.execute_typed(
+            &bound("edge_id", "2030-01-01"),
+            &[
+                (&t1, Type::UUID),
+                (&ep, Type::UUID),
+                (&e1, Type::UUID),
+                (&contribution, Type::INT8),
+            ],
+        )
+        .await,
+        "a statement names the Edge of the Contribution it is about",
+    );
+    drop(tx);
+    let tx = as_writer(&mut client, &claims).await;
+    let err = tx
+        .execute_typed(
+            &bound("node_id", "infinity"),
+            &[
+                (&t1, Type::UUID),
+                (&ep, Type::UUID),
+                (&n1, Type::UUID),
+                (&contribution, Type::INT8),
+            ],
+        )
+        .await
+        .unwrap_err();
+    // The insert check leaves an infinite bound to the table's constraints,
+    // so the row fails before a kind is classed for it.
+    assert_eq!(err.code(), Some(&SqlState::NOT_NULL_VIOLATION), "{err:?}");
+    drop(tx);
+
+    // A statement waits for the Node's lock, which another statement about
+    // it holds until its transaction ends.
+    let holder = as_writer(&mut client, &claims).await;
+    let insert = statement("correction", None, "node_id");
+    let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
+        &[(&t1, Type::UUID), (&ep, Type::UUID), (&n1, Type::UUID)];
+    holder.query_typed(&insert, params).await.unwrap();
+    let mut other = e.n.w.db.admin().await;
+    let tx = as_writer(&mut other, &claims).await;
+    tx.batch_execute("set local lock_timeout = '200ms'")
+        .await
+        .unwrap();
+    let err = tx.query_typed(&insert, params).await.unwrap_err();
+    assert_eq!(err.code(), Some(&SqlState::LOCK_NOT_AVAILABLE), "{err:?}");
+    drop(tx);
+    drop(holder);
+
+    // The checks a write calls, called naming another Tenant than the
+    // claims', find none of the caller's own Kinds, Nodes, Edges or
+    // Contributions.
+    let store = Store::connect(&e.n.w.db.login_url(), &support::connect_options())
+        .await
+        .unwrap();
+    e.n.w.db.grant_kind_registration(WORKER).await;
+    let worker = store.as_worker(TenantId(t1), Scope::new("support"), None);
+    for (name, of) in [
+        ("person", gnomon::KindOf::Node),
+        (
+            "employs",
+            gnomon::KindOf::Edge {
+                source: vec![],
+                target: vec![],
+            },
+        ),
+    ] {
+        worker
+            .register_kind(&gnomon::NewKind {
+                tenant: Some(TenantId(t1)),
+                name: name.into(),
+                of,
+                parent: None,
+                properties: json!({ "type": "object", "properties": { "role": { "type": "string" } } }),
+                search: vec![],
+            })
+            .await
+            .unwrap();
+    }
+    let t2 = e.n.w.t2;
+    let tx = as_writer(&mut client, &claims).await;
+    for check in ["check_node_value", "check_edge_value"] {
+        let kind = if check == "check_node_value" {
+            "person"
+        } else {
+            "employs"
+        };
+        tx.batch_execute("savepoint a_check").await.unwrap();
+        assert_invalid_write(
+            tx.query_typed(
+                &format!("select gnomon.{check}($1, '{kind}', 'role', '\"lead\"')"),
+                &[(&t2, Type::UUID)],
+            )
+            .await,
+            &format!("Kind \"{kind}\" has no property \"role\""),
+        );
+        tx.batch_execute("rollback to savepoint a_check")
+            .await
+            .unwrap();
+    }
+    let kinds: (Option<String>, Option<String>) = {
+        let row = &tx
+            .query_typed(
+                "select gnomon.contribution_kind($1, $2, null),
+                        gnomon.contribution_kind($1, null, $3)",
+                &[(&t2, Type::UUID), (&n1, Type::UUID), (&e1, Type::UUID)],
+            )
+            .await
+            .unwrap()[0];
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(kinds, (None, None));
+    let bounds = tx
+        .query_typed(
+            "select bound_at from gnomon.contribution_bound($1, $2, 'to') where bound_at is not null",
+            &[(&t2, Type::UUID), (&contribution, Type::INT8)],
+        )
+        .await
+        .unwrap();
+    assert!(
+        bounds.is_empty(),
+        "a bound of the caller's own Contribution"
+    );
+}
+
+#[tokio::test]
 async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_nothing() {
     // The write functions run as `gnomon_writer` (#81). Its policies let it
     // delete only the rows its own transaction wrote, and change a
@@ -2536,6 +2827,42 @@ async fn a_caller_cannot_state_a_bound_in_another_tenant_or_scope_or_of_closed_h
 }
 
 #[tokio::test]
+async fn a_direct_bound_statement_needs_a_side_a_finite_instant_and_a_precision() {
+    let n = nodes().await;
+    let side = "a bound is the from or the to bound";
+    let instant = "a statement gives an instant and a precision of year, month, day or instant";
+    for (args, message) in [
+        ("'sideways', '2024-03-01', 'month'", side),
+        ("null, '2024-03-01', 'month'", side),
+        ("'from', null, 'month'", instant),
+        ("'from', 'infinity', 'month'", instant),
+        ("'from', '2024-03-01', null", instant),
+        ("'from', '2024-03-01', 'fortnight'", instant),
+    ] {
+        let mut client = n.w.db.login().await;
+        let tx = as_caller(&mut client, USER, &claims(n.w.t1, &["support"])).await;
+        let err = tx
+            .query_typed(
+                &format!("select change from gnomon.state_bound($1, $2, $3, $4, {args})"),
+                &[
+                    (&n.w.t1, Type::UUID),
+                    (&n.n1, Type::UUID),
+                    (&n.w.t1_support, Type::UUID),
+                    (&n.open, Type::UUID),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code().map(|c| c.code()),
+            Some("GNW01"),
+            "{args}: {err:?}"
+        );
+        assert_eq!(err.as_db_error().unwrap().message(), message, "{args}");
+    }
+}
+
+#[tokio::test]
 async fn a_refinement_leaves_committed_history_as_it_was_and_gives_callers_no_new_rights() {
     let n = nodes().await;
     let admin = n.w.db.admin().await;
@@ -2671,24 +2998,53 @@ async fn a_stated_bound_is_the_start_of_its_period_in_utc_whatever_the_sessions_
 }
 
 #[tokio::test]
-async fn a_write_with_a_precision_that_does_not_fit_its_bound_is_refused() {
+async fn a_write_whose_bounds_or_places_do_not_fit_is_refused() {
     let n = nodes().await;
-    for (bounds, what) in [
+    for (bounds, places, what) in [
         (
             "'2024-03-01', 'unknown', null, null",
+            "null",
             "a stated bound of unknown precision",
         ),
         (
             "null, 'month', null, null",
+            "null",
             "an unknown bound with a precision",
         ),
         (
             "'2024-03-01', 'fortnight', null, null",
+            "null",
             "a precision that does not exist",
         ),
         (
             "'2024-03-17', 'month', '2024-03-20', 'month'",
+            "null",
             "a period that is empty once truncated",
+        ),
+        (
+            "'-infinity', 'instant', null, null",
+            "null",
+            "a start at minus infinity",
+        ),
+        (
+            "null, null, 'infinity', 'instant'",
+            "null",
+            "an end at infinity",
+        ),
+        (
+            "null, null, null, null",
+            "'\"line 3\"'",
+            "places that are not an object",
+        ),
+        (
+            "null, null, null, null",
+            "'{\"name\": 3}'",
+            "a place that is not a string",
+        ),
+        (
+            "null, null, null, null",
+            "'{\"aliases\": \"line 3\"}'",
+            "a place for a property the write does not state",
         ),
     ] {
         let mut client = n.w.db.login().await;
@@ -2696,7 +3052,7 @@ async fn a_write_with_a_precision_that_does_not_fit_its_bound_is_refused() {
         let err = tx
             .query_typed(
                 &format!(
-                    "select status from gnomon.write_node($1, $2, $3, {bounds}, '{{\"name\": \"x\"}}', null)"
+                    "select status from gnomon.write_node($1, $2, $3, {bounds}, '{{\"name\": \"x\"}}', {places})"
                 ),
                 &[
                     (&n.w.t1, Type::UUID),
@@ -3010,6 +3366,54 @@ fn assert_invalid_write(
             assert_eq!(e.as_db_error().unwrap().message(), message);
         }
         Ok(v) => panic!("allowed, expected {message:?}: {v:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_direct_traversal_needs_a_direction_and_follows_every_edge_for_an_empty_kind_list() {
+    let e = edges().await;
+    let (t1, n1) = (e.n.w.t1, e.n.n1);
+    let traverse = "select edge_id from gnomon.traverse($1, $2, now(), null, $3, $4)";
+    for direction in [Some("sideways"), None] {
+        let mut client = e.n.w.db.login().await;
+        let tx = as_caller(&mut client, USER, &claims(t1, &["support"])).await;
+        let err = tx
+            .query_typed(
+                traverse,
+                &[
+                    (&t1, Type::UUID),
+                    (&n1, Type::UUID),
+                    (&direction, Type::TEXT),
+                    (&None::<Vec<String>>, Type::TEXT_ARRAY),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            Some(&SqlState::INVALID_PARAMETER_VALUE),
+            "{direction:?}: {err:?}"
+        );
+    }
+    let mut client = e.n.w.db.login().await;
+    let tx = as_caller(&mut client, USER, &claims(t1, &["support"])).await;
+    for kinds in [None, Some(Vec::<String>::new())] {
+        let followed: Vec<Uuid> = tx
+            .query_typed(
+                traverse,
+                &[
+                    (&t1, Type::UUID),
+                    (&n1, Type::UUID),
+                    (&"out", Type::TEXT),
+                    (&kinds, Type::TEXT_ARRAY),
+                ],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(followed, vec![e.e1], "kinds {kinds:?}");
     }
 }
 
