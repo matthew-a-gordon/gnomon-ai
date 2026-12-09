@@ -370,6 +370,22 @@ async fn an_id_taken_in_a_scope_the_caller_cannot_see_fails_as_a_mismatch_does()
 }
 
 #[tokio::test]
+async fn a_chosen_id_in_a_scope_the_caller_may_not_write_fails_with_the_store_s_refusal() {
+    let w = world().await;
+    let billing = w.store.as_worker(w.tenant, Scope::new("billing"), None);
+    let pipeline = Pipeline::new(Script::steady().models(), ontology()).with_timing(fast());
+    let mut r = request(&w);
+    r.id = Some(EpisodeId(uuid::Uuid::now_v7_for_test()));
+
+    // The ID is free, so the refusal is not a mismatch.
+    let err = pipeline.add_episode(&billing, r).await.unwrap_err();
+    assert!(
+        matches!(err, PipelineError::Store(gnomon::Error::Forbidden(_))),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
 async fn two_concurrent_calls_with_one_id_run_the_stage_once() {
     let w = world().await;
     let gate = Arc::new(tokio::sync::Notify::new());

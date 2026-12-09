@@ -21,6 +21,7 @@ use gnomon::model::{
     AttemptBudget, Author, Call, ChatRequest, Message, ModelClient, ModelError, ModelRequest,
     Models, RecordedClient, ReplyUsage,
 };
+use gnomon::pipeline::Callbacks;
 use gnomon::rerank::{RerankError, Reranker};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -489,4 +490,35 @@ async fn a_reranker_callback_error_is_typed_and_a_stuck_one_is_cut_off() {
 fn the_default_deadline_is_two_minutes() {
     assert_eq!(gnomon::callback::DEFAULT_DEADLINE, Duration::from_secs(120));
     assert_eq!(gnomon::callback::DEFAULT_EMBED_BATCH.get(), 64);
+}
+
+#[test]
+fn callbacks_replace_a_role_when_any_one_of_the_three_is_a_function() {
+    assert!(!Callbacks::default().any(), "the default replaces no role");
+    let some_callback = || Some(stuck());
+    for (role, callbacks) in [
+        (
+            "model",
+            Callbacks {
+                model: some_callback(),
+                ..Callbacks::default()
+            },
+        ),
+        (
+            "embedder",
+            Callbacks {
+                embedder: some_callback(),
+                ..Callbacks::default()
+            },
+        ),
+        (
+            "reranker",
+            Callbacks {
+                reranker: some_callback(),
+                ..Callbacks::default()
+            },
+        ),
+    ] {
+        assert!(callbacks.any(), "only the {role} is a function");
+    }
 }

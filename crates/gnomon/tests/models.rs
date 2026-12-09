@@ -1067,6 +1067,18 @@ fn configured(base_url: &str) -> Models {
     Models::from_config(&config.models, |_| Some("sk-secret".to_owned())).unwrap()
 }
 
+/// Answers the next request `vendor` gets with `response`.
+async fn answer_once(vendor: &TcpListener, response: &str) {
+    let (mut stream, _) = vendor.accept().await.unwrap();
+    // The request is read first, so closing does not reset the connection
+    // before the client has the response.
+    let mut sent = [0; 4096];
+    assert_ne!(stream.read(&mut sent).await.unwrap(), 0);
+    stream.write_all(response.as_bytes()).await.unwrap();
+    stream.shutdown().await.unwrap();
+    while stream.read(&mut sent).await.is_ok_and(|read| read > 0) {}
+}
+
 /// reqwest keeps `x-api-key` on a redirect to another host, so a client that
 /// followed one would hand the key to whatever the redirect names.
 #[tokio::test]
@@ -1079,16 +1091,7 @@ async fn a_configured_model_follows_no_redirect_with_its_key() {
         elsewhere.local_addr().unwrap()
     );
     let models = configured(&format!("http://{}", vendor.local_addr().unwrap()));
-    let answer = async {
-        let (mut stream, _) = vendor.accept().await.unwrap();
-        // The request is read first, so closing does not reset the
-        // connection before the client has the response.
-        let mut sent = [0; 4096];
-        assert_ne!(stream.read(&mut sent).await.unwrap(), 0);
-        stream.write_all(redirect.as_bytes()).await.unwrap();
-        stream.shutdown().await.unwrap();
-        while stream.read(&mut sent).await.is_ok_and(|read| read > 0) {}
-    };
+    let answer = answer_once(&vendor, &redirect);
 
     let request = model_request("Ada");
     let call = async { tokio::join!(models.complete(&request), answer).0 };
@@ -1118,6 +1121,47 @@ async fn a_configured_model_that_cannot_be_reached_says_why_without_its_url() {
     };
     assert!(reason.contains("Connection refused"), "{reason}");
     assert!(!reason.contains("private-path"), "{reason}");
+}
+
+/// A full context window does not clear on a resend, and the error has to say
+/// that it was the cause.
+#[tokio::test]
+async fn a_reply_that_filled_the_context_window_says_so() {
+    let vendor = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let body = r#"{"content": [], "stop_reason": "model_context_window_exceeded"}"#;
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let models = configured(&format!("http://{}", vendor.local_addr().unwrap()));
+
+    let request = model_request("Ada");
+    let (reply, ()) = tokio::join!(models.complete(&request), answer_once(&vendor, &response));
+
+    assert_eq!(
+        reply,
+        Err(ModelError::UnexpectedResponse(
+            "the reply filled the model's context window"
+        ))
+    );
+}
+
+#[test]
+fn a_status_error_shows_the_vendors_name_for_it_when_it_gave_one() {
+    let named = ModelError::Status {
+        status: 400,
+        code: Some("invalid_request_error".to_owned()),
+    };
+
+    assert_eq!(
+        named.to_string(),
+        "the model's vendor answered with status 400 (invalid_request_error)"
+    );
+    assert_eq!(
+        status(400).to_string(),
+        "the model's vendor answered with status 400"
+    );
 }
 
 /// Of violations that tell the model as little as each other, the first found

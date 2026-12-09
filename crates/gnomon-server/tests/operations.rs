@@ -239,6 +239,34 @@ async fn a_body_over_the_limit_is_refused_with_413() {
     assert_eq!(reply.status, 200, "{}", reply.body);
 }
 
+/// A body that cannot be read is `invalid_request` with a 400, not the 413
+/// of a body over the limit: only the limit says the body is too large.
+/// The chunk size here is not hexadecimal, so the body cannot be read.
+#[tokio::test]
+async fn a_body_that_cannot_be_read_is_refused_with_400() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let server = Running::without_database().await;
+    let address = server.base.trim_start_matches("http://");
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "POST /v1/add_episode HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\nzz\r\n{{}}\r\n0\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let response = String::from_utf8_lossy(&response);
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 400 "), "{head}");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["code"], "invalid_request", "{body}");
+    assert_eq!(
+        body["detail"], "invalid request: the body could not be read",
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn healthz_reports_liveness_without_a_database() {
     let server = Running::without_database().await;

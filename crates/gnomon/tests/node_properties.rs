@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gnomon::model::{AttemptBudget, ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{AddEpisode, KindBrief, Ontology, Pipeline, StageReport, Timing};
-use gnomon::{KindOf, NewKind, Scope};
+use gnomon::{KindOf, NewKind, Scope, WriteStatus};
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
 
@@ -279,10 +279,42 @@ async fn a_repaired_reply_is_written() {
 }
 
 #[tokio::test]
-async fn a_node_resolved_to_an_existing_one_is_sent_with_its_values() {
+async fn a_node_the_reply_gives_twice_keeps_the_values_given_first() {
     let w = world().await;
     let model = answer(|r| match kind_of_call(r) {
-        "account" => json!({ "nodes": [{ "index": 0, "values": { "plan": "pro" } }] }),
+        "account" => json!({ "nodes": [
+            { "index": 0, "values": { "plan": "pro" } },
+            { "index": 0, "values": { "plan": "team" } }
+        ] }),
+        _ => json!({ "nodes": [] }),
+    });
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{:?}", result.stages);
+    assert_eq!(values_of(&w, "Jo's account").await["plan"], "pro");
+}
+
+#[tokio::test]
+async fn a_node_resolved_to_an_existing_one_is_sent_with_its_values() {
+    let w = world().await;
+    // The second Episode states Jo's plan again, and a new one for Beta.
+    let account_calls = AtomicUsize::new(0);
+    let model = answer(move |r| match kind_of_call(r) {
+        "account" => {
+            let beta = match account_calls.fetch_add(1, Ordering::SeqCst) {
+                0 => "free",
+                _ => "team",
+            };
+            json!({ "nodes": [
+                { "index": 0, "values": { "plan": "pro" } },
+                { "index": 3, "values": { "plan": beta } }
+            ] })
+        }
         _ => json!({ "nodes": [] }),
     });
     let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
@@ -294,7 +326,7 @@ async fn a_node_resolved_to_an_existing_one_is_sent_with_its_values() {
     let mut later = request(&w);
     later.reference_time = at(2024, 4, 1);
     later.content = format!("{TEXT} Later.");
-    pipeline.add_episode(&w.caller(), later).await.unwrap();
+    let result = pipeline.add_episode(&w.caller(), later).await.unwrap();
 
     let calls = model.property_calls();
     let second = calls
@@ -302,7 +334,36 @@ async fn a_node_resolved_to_an_existing_one_is_sent_with_its_values() {
         .filter(|r| kind_of_call(r) == "account")
         .nth(1)
         .unwrap();
-    assert!(second.messages[0].text.contains("\"plan\":\"pro\""));
+    // Each Node is sent with its own values.
+    let input = &second.messages[0].text;
+    let sent: Vec<Value> =
+        serde_json::from_str(input.split_once("The Nodes:\n").unwrap().1).unwrap();
+    let current = |index: u64| {
+        sent.iter()
+            .find(|n| n["index"] == index)
+            .map(|n| n["current"].clone())
+    };
+    assert_eq!(
+        current(0),
+        Some(json!({ "name": "Jo's account", "plan": "pro" })),
+        "{input}"
+    );
+    assert_eq!(
+        current(3),
+        Some(json!({ "name": "Beta account", "plan": "free" })),
+        "{input}"
+    );
+    // A value stated again changes nothing, and a new one is written.
+    let StageReport::Written(write) = &result.stages[0].report else {
+        panic!("{:?}", result.stages)
+    };
+    assert_eq!(
+        write.nodes[0].1,
+        WriteStatus::Unchanged,
+        "{:?}",
+        write.nodes
+    );
+    assert_eq!(write.nodes[3].1, WriteStatus::Written, "{:?}", write.nodes);
     let nodes: i64 =
         w.db.admin()
             .await

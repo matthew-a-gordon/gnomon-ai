@@ -11,7 +11,9 @@ use gnomon::model::{
     AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
     ReplyUsage,
 };
-use gnomon::pipeline::{AddEpisode, KindBrief, Ontology, Pipeline, StageReport, Timing};
+use gnomon::pipeline::{
+    AddEpisode, GRAPH_STAGE, KindBrief, Ontology, Pipeline, SENTENCE_STAGE, StageReport, Timing,
+};
 use gnomon::{Scope, StageRecord, StageUsage};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
@@ -433,16 +435,20 @@ async fn a_failed_attempt_is_recorded_without_usage_when_the_store_refuses_the_c
     assert!(records[0].usage.is_empty());
 }
 
-/// Makes finishing the graph record fail with `raise`, a PL/pgSQL `raise`
-/// statement, and counts the attempts at it.
-async fn refuse_finishing_the_graph_record(admin: &tokio_postgres::Client, raise: &str) {
+/// Makes finishing the stage record of `stage` fail with `raise`, a
+/// PL/pgSQL `raise` statement, and counts the attempts at it.
+async fn refuse_finishing_the_stage_record(
+    admin: &tokio_postgres::Client,
+    stage: &str,
+    raise: &str,
+) {
     admin
         .batch_execute(&format!(
             "create sequence public.finish_attempts;
              grant usage on sequence public.finish_attempts to public;
              create function public.refuse_finish() returns trigger language plpgsql as $$
                begin
-                 if new.status = 'succeeded' and new.stage = 'graph' then
+                 if new.status = 'succeeded' and new.stage = '{stage}' then
                    perform nextval('public.finish_attempts');
                    {raise};
                  end if;
@@ -455,7 +461,7 @@ async fn refuse_finishing_the_graph_record(admin: &tokio_postgres::Client, raise
         .unwrap();
 }
 
-/// How many times the graph record was finished.
+/// How many times the refused stage record was finished.
 async fn finish_attempts(admin: &tokio_postgres::Client) -> i64 {
     admin
         .query_one("select last_value from public.finish_attempts", &[])
@@ -467,10 +473,13 @@ async fn finish_attempts(admin: &tokio_postgres::Client) -> i64 {
 /// Only a check of `gnomon.stage_usage` refuses the usage counts. Another
 /// refused write, a check that another gnomon table fails, or another error
 /// that names `gnomon.stage_usage` says nothing of them: the stage fails
-/// with that error, and the write is not made again without the counts.
+/// with that error, and the write is not made again without the counts. No
+/// such error is a conflict, so it is not run again either. The graph stage
+/// keeps its own rerun loop, and the Sentence stage commits through the one
+/// the other stages share, so each case runs on both.
 #[tokio::test]
 async fn a_refusal_that_is_not_a_check_of_the_usage_counts_is_not_written_again_without_them() {
-    for (raise, code) in [
+    let refusals = [
         (
             "raise exception using errcode = 'GNW01', message = 'forced refusal'",
             "store.invalid_write",
@@ -485,26 +494,34 @@ async fn a_refusal_that_is_not_a_check_of_the_usage_counts_is_not_written_again_
              schema = 'gnomon', table = 'stage_usage'",
             "store.error",
         ),
-    ] {
-        let w = World::new().await;
-        let admin = w.db.admin().await;
-        refuse_finishing_the_graph_record(&admin, raise).await;
-        let models = models(|r| Ok(canned(r, used(Some("m1"), 100, 10, Some(0.25)))));
+    ];
+    for stage in [GRAPH_STAGE, SENTENCE_STAGE] {
+        for (raise, code) in refusals {
+            let w = World::new().await;
+            let admin = w.db.admin().await;
+            refuse_finishing_the_stage_record(&admin, stage, raise).await;
+            let models = models(|r| Ok(canned(r, used(Some("m1"), 100, 10, Some(0.25)))));
 
-        let result = Pipeline::new(models, ontology())
-            .with_timing(fast())
-            .add_episode(&w.caller(), request(&w))
-            .await
-            .unwrap();
+            let result = Pipeline::new(models, ontology())
+                .with_timing(fast())
+                .add_episode(&w.caller(), request(&w))
+                .await
+                .unwrap();
 
-        let StageReport::Failed(error) = &result.stages[0].report else {
-            panic!("{raise}: {result:?}")
-        };
-        assert_eq!(error.code, code, "{raise}");
-        assert_eq!(
-            finish_attempts(&admin).await,
-            1,
-            "{raise}: the write was not repeated without usage"
-        );
+            let report = result
+                .stages
+                .iter()
+                .find(|s| s.stage == stage)
+                .map(|s| &s.report);
+            let Some(StageReport::Failed(error)) = report else {
+                panic!("{stage}, {raise}: {result:?}")
+            };
+            assert_eq!(error.code, code, "{stage}, {raise}");
+            assert_eq!(
+                finish_attempts(&admin).await,
+                1,
+                "{stage}, {raise}: the write was neither run again nor repeated without usage"
+            );
+        }
     }
 }
