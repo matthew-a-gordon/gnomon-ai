@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gnomon::auth::{
     AuthError, CLOCK_SKEW, DEFAULT_WORKER_TOKEN_SECONDS, IssuerConfig, MAX_WORKER_TOKEN_SECONDS,
-    MintError, Route, Verifier, WorkerSigningKey, mint_worker_token,
+    MintError, Route, SigningAlgorithm, Verifier, WorkerSigningKey, mint_worker_token,
 };
 use gnomon::config::Config;
 use gnomon::{Scope, TenantId};
@@ -751,4 +751,106 @@ fn a_signing_key_that_is_not_an_ed25519_or_p256_private_key_is_refused() {
     }
     let key = WorkerSigningKey::from_pem(&ed.private_pem).unwrap();
     assert!(!format!("{key:?}").contains(&body));
+}
+
+fn der_of(pem: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .unwrap()
+}
+
+fn private_pem_of(der: &[u8]) -> String {
+    use base64::Engine as _;
+    format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(der)
+    )
+}
+
+/// The DER of a PKCS #8 key whose outer SEQUENCE holds what `der`'s does,
+/// then `extra` bytes of attributes (`[0]`), with each length in the form
+/// its size needs (X.690 section 8.1.3).
+fn with_attributes(der: &[u8], extra: usize) -> Vec<u8> {
+    fn length(n: usize) -> Vec<u8> {
+        match n {
+            0..0x80 => vec![n as u8],
+            0x80..0x100 => vec![0x81, n as u8],
+            _ => vec![0x82, (n >> 8) as u8, n as u8],
+        }
+    }
+    assert_eq!(der[0], 0x30);
+    assert!(der[1] < 0x80, "the test key's length is in short form");
+    let mut inner = der[2..].to_vec();
+    if extra > 0 {
+        inner.push(0xa0);
+        inner.extend(length(extra));
+        inner.extend(vec![0; extra]);
+    }
+    let mut out = vec![0x30];
+    out.extend(length(inner.len()));
+    out.extend(inner);
+    out
+}
+
+/// What `from_pem` reads of a key is its algorithm, after the length of the
+/// outer SEQUENCE, which is one, two or three bytes as the key's size needs.
+/// A length in any other form is not DER, and the key is refused.
+#[test]
+fn a_signing_keys_length_is_read_in_each_form_der_has_and_no_other() {
+    let ed = der_of(&WorkerKey::eddsa().private_pem);
+    for (what, extra, first_length_byte) in [
+        ("short form", 0, None),
+        ("one byte of long form", 100, Some(0x81)),
+        ("two bytes of long form", 300, Some(0x82)),
+    ] {
+        let der = with_attributes(&ed, extra);
+        if let Some(byte) = first_length_byte {
+            assert_eq!(der[1], byte, "{what}");
+        }
+        let key = WorkerSigningKey::from_pem(&private_pem_of(&der))
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(key.algorithm(), SigningAlgorithm::EdDSA, "{what}");
+    }
+
+    for (what, length) in [
+        ("an indefinite length", vec![0x80]),
+        ("three bytes of long form", vec![0x83, 0x00, 0x00, ed[1]]),
+    ] {
+        let mut der = vec![0x30];
+        der.extend(length);
+        der.extend(&ed[2..]);
+        assert_eq!(
+            WorkerSigningKey::from_pem(&private_pem_of(&der)).unwrap_err(),
+            MintError::KeyFormat,
+            "{what}"
+        );
+    }
+}
+
+/// A key's `Debug` names its type and its algorithm, so a log of a
+/// configuration says which key is which, and holds none of its bytes.
+#[test]
+fn a_worker_keys_debug_names_its_type_and_algorithm_and_holds_no_key_bytes() {
+    for key in [WorkerKey::eddsa(), WorkerKey::es256()] {
+        let alg = format!("{:?}", key.alg);
+        let signing = WorkerSigningKey::from_pem(&key.private_pem).unwrap();
+        let config = read(json!([
+            user_entry("https://idp.test/jwks.json"),
+            key.entry()
+        ]))
+        .unwrap();
+        let public = &config.issuers[1].public_keys[0].pem;
+        for (type_name, debug, pem) in [
+            ("WorkerSigningKey", format!("{signing:?}"), &key.private_pem),
+            ("PublicKeyPem", format!("{public:?}"), &key.public_pem),
+        ] {
+            assert!(debug.starts_with(type_name), "{debug}");
+            assert!(debug.contains(&format!("algorithm: {alg}")), "{debug}");
+            let first_line = pem.lines().nth(1).unwrap();
+            assert!(!debug.contains(first_line), "{debug}");
+            assert!(!debug.contains('['), "no list of bytes: {debug}");
+        }
+    }
 }

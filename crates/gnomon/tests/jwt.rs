@@ -76,6 +76,23 @@ async fn a_valid_token_verifies_and_its_claims_come_back_unchanged() {
     assert_eq!(Value::Object(verified.into_claims()), payload);
 }
 
+#[test]
+fn a_verifiers_debug_lists_its_issuers_and_no_secret() {
+    let issuers = config(vec![entry("http://127.0.0.1:1/jwks.json", &["ES256"]), {
+        let mut shared = secret_entry(&["HS256"]);
+        shared["iss"] = json!("https://shared.test/auth/v1");
+        shared
+    }])
+    .unwrap();
+    let v = Verifier::with_env(&issuers, |_| Some(SECRET.to_owned())).unwrap();
+    let debug = format!("{v:?}");
+    assert!(debug.starts_with("Verifier"), "{debug}");
+    for issuer in &issuers {
+        assert!(debug.contains(&format!("{:?}", issuer.iss)), "{debug}");
+    }
+    assert!(!debug.contains(SECRET), "{debug}");
+}
+
 #[tokio::test]
 async fn ed25519_es384_and_rsa_keys_verify_for_the_algorithms_that_allow_them() {
     let ed = SigningKey::eddsa("ed");
@@ -91,6 +108,27 @@ async fn ed25519_es384_and_rsa_keys_verify_for_the_algorithms_that_allow_them() 
         verify(&v, &key.sign(&access_token()))
             .await
             .unwrap_or_else(|e| panic!("{} should verify: {e}", key.kid));
+    }
+}
+
+#[tokio::test]
+async fn an_rsa_key_whose_jwk_names_no_alg_verifies_each_rsa_algorithm_the_issuer_allows() {
+    let rsa = SigningKey::rsa("rsa", Algorithm::RS256, None);
+    let all = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
+    let (_server, v) = one_key(&rsa, &all).await;
+    for alg in [
+        Algorithm::RS256,
+        Algorithm::RS384,
+        Algorithm::RS512,
+        Algorithm::PS256,
+        Algorithm::PS384,
+        Algorithm::PS512,
+    ] {
+        let mut header = rsa.header();
+        header.alg = alg;
+        verify(&v, &rsa.sign_with(&header, &access_token()))
+            .await
+            .unwrap_or_else(|e| panic!("{alg:?} should verify: {e}"));
     }
 }
 
@@ -333,7 +371,11 @@ async fn an_issuer_with_a_jwks_cannot_allow_hs256() {
     .map(|c| Verifier::with_env(&c, |_| None))
     .unwrap()
     .unwrap_err();
-    assert!(err.to_string().contains("issuers[0]"), "{err}");
+    assert!(
+        err.to_string()
+            .contains("issuers[0]: HS256 is for an issuer with `hs256_secret_env`"),
+        "{err}"
+    );
 }
 
 fn secret_entry(algorithms: &[&str]) -> Value {
@@ -559,6 +601,51 @@ async fn a_token_that_is_not_a_jwt_is_malformed() {
     }
 }
 
+/// The longest token that is read: 16 KiB, as `auth/mod.rs` sets it. The
+/// test states the number itself, so a change to the limit fails it.
+const MAX_TOKEN_BYTES: usize = 16 * 1024;
+
+/// A token of `key`'s that is otherwise valid and exactly `len` bytes long.
+/// The base64 of the payload cannot have every length, so the `typ` header,
+/// which the issuer does not check, takes up what the padding cannot.
+fn token_of_length(key: &SigningKey, len: usize) -> String {
+    for typ in ["JWT", "JWTx", "JWTxx"] {
+        let mut header = key.header();
+        header.typ = Some(typ.into());
+        let mut payload = access_token();
+        payload["padding"] = json!("");
+        let shortest = key.sign_with(&header, &payload).len();
+        // Each 3 bytes of padding add 4 characters of base64, so the search
+        // starts a little short of the length that needs and walks up.
+        for pad in (len.saturating_sub(shortest) * 3 / 4).saturating_sub(4)..len {
+            payload["padding"] = json!("x".repeat(pad));
+            let token = key.sign_with(&header, &payload);
+            if token.len() == len {
+                return token;
+            }
+            if token.len() > len {
+                break;
+            }
+        }
+    }
+    panic!("no token of {len} bytes");
+}
+
+#[tokio::test]
+async fn a_token_of_exactly_the_length_limit_is_read_and_one_byte_more_is_not() {
+    let key = SigningKey::es256("k1");
+    let (_server, v) = one_key(&key, &["ES256"]).await;
+    verify(&v, &token_of_length(&key, MAX_TOKEN_BYTES))
+        .await
+        .unwrap();
+    assert_eq!(
+        verify(&v, &token_of_length(&key, MAX_TOKEN_BYTES + 1))
+            .await
+            .unwrap_err(),
+        AuthError::Malformed
+    );
+}
+
 #[tokio::test]
 async fn the_typ_header_is_checked_when_the_issuer_names_one() {
     let key = SigningKey::es256("k1");
@@ -735,6 +822,27 @@ async fn concurrent_lookups_that_miss_make_one_fetch() {
 }
 
 #[tokio::test]
+async fn lookups_that_wait_for_a_refresh_use_it_even_when_the_cooldown_allows_another() {
+    // With no cooldown, only the check that another task fetched while this
+    // one waited its turn stops each waiting lookup fetching again.
+    let key = SigningKey::es256("k1");
+    let server = JwksServer::start(&[&key]).await;
+    let v = std::sync::Arc::new(verifier(vec![entry(&server.url, &["ES256"])]));
+    let token = key.sign(&access_token());
+
+    let tasks: Vec<_> = (0..16)
+        .map(|_| {
+            let (v, token) = (v.clone(), token.clone());
+            tokio::spawn(async move { v.verify(&token, Route::Api).await })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    assert_eq!(server.hits(), 1);
+}
+
+#[tokio::test]
 async fn a_jwks_that_cannot_be_fetched_is_unavailable_until_it_can() {
     let key = SigningKey::es256("k1");
     let server = JwksServer::start(&[&key]).await;
@@ -814,8 +922,43 @@ async fn a_jwks_that_is_not_taken_is_not_used() {
     verify(&v, &key.sign(&access_token())).await.unwrap();
     rotating.serve_body(b"{\"keys\": []}".to_vec());
     let stranger = SigningKey::es256("other");
-    let _ = verify(&v, &stranger.sign(&access_token())).await;
+    assert_eq!(
+        verify(&v, &stranger.sign(&access_token()))
+            .await
+            .unwrap_err(),
+        AuthError::UnknownKey
+    );
     verify(&v, &key.sign(&access_token())).await.unwrap();
+}
+
+/// The most bytes a JWKS response may have: 1 MiB, as `auth/keys.rs` sets it.
+/// The test states the number itself, so a change to the limit fails it.
+const MAX_JWKS_BYTES: usize = 1024 * 1024;
+
+/// A JWKS body of exactly `len` bytes that publishes `key`.
+fn jwks_of_length(key: &SigningKey, len: usize) -> Vec<u8> {
+    let without = json!({"keys": [key.jwk.clone()], "padding": ""}).to_string();
+    let body = json!({"keys": [key.jwk.clone()], "padding": "x".repeat(len - without.len())});
+    let body = body.to_string().into_bytes();
+    assert_eq!(body.len(), len);
+    body
+}
+
+#[tokio::test]
+async fn a_jwks_of_exactly_the_size_limit_is_read_and_one_byte_more_is_not() {
+    let key = SigningKey::es256("k1");
+    let server = JwksServer::start(&[&key]).await;
+    server.serve_body(jwks_of_length(&key, MAX_JWKS_BYTES));
+    let v = verifier(vec![entry(&server.url, &["ES256"])]);
+    verify(&v, &key.sign(&access_token())).await.unwrap();
+
+    let server = JwksServer::start(&[&key]).await;
+    server.serve_body(jwks_of_length(&key, MAX_JWKS_BYTES + 1));
+    let v = verifier(vec![entry(&server.url, &["ES256"])]);
+    assert_eq!(
+        verify(&v, &key.sign(&access_token())).await.unwrap_err(),
+        AuthError::KeysUnavailable
+    );
 }
 
 #[tokio::test]
@@ -880,6 +1023,23 @@ fn a_named_tenant_must_be_the_one_the_token_carries() {
     assert_eq!(
         verified
             .check_tenant(tenant("00000000-0000-4000-8000-000000000099"))
+            .unwrap_err(),
+        AuthError::TenantMismatch
+    );
+}
+
+#[test]
+fn a_call_runs_in_the_tenant_it_names_or_else_in_the_tokens() {
+    let verified = verified_with(access_token(), default_entry());
+
+    assert_eq!(verified.call_tenant(None).unwrap(), tenant(TENANT));
+    assert_eq!(
+        verified.call_tenant(tenant(TENANT)).unwrap(),
+        tenant(TENANT)
+    );
+    assert_eq!(
+        verified
+            .call_tenant(tenant("00000000-0000-4000-8000-000000000099"))
             .unwrap_err(),
         AuthError::TenantMismatch
     );
@@ -1079,32 +1239,60 @@ fn the_configuration_reads_issuers_and_refuses_the_ones_that_do_not_hold_togethe
         f(&mut v);
         read(json!([v]))
     };
-    // Each of these is refused, and none repeats a value of the entry.
-    let refused: Vec<(&str, Result<Config, _>)> = vec![
+    // Each of these is refused for its own reason, and none repeats a value
+    // of the entry.
+    let url_parts = "it must have no user name, password, query or fragment";
+    let refused: Vec<(&str, &str, Result<Config, _>)> = vec![
         (
             "a plain http JWKS on another host",
+            "it must be an https URL, or an http URL for a loopback host",
             changed(&|v| v["jwks_url"] = json!("http://idp.test/jwks.json")),
         ),
         (
+            "a JWKS URL of another scheme",
+            "it must be an https URL",
+            changed(&|v| v["jwks_url"] = json!("ftp://idp.test/jwks.json")),
+        ),
+        (
             "a JWKS URL with a user name",
+            url_parts,
             changed(&|v| v["jwks_url"] = json!("https://u:p@idp.test/jwks.json")),
         ),
         (
+            "a JWKS URL with a password and no user name",
+            url_parts,
+            changed(&|v| v["jwks_url"] = json!("https://:p@idp.test/jwks.json")),
+        ),
+        (
+            "a JWKS URL with a query",
+            url_parts,
+            changed(&|v| v["jwks_url"] = json!("https://idp.test/jwks.json?u=p")),
+        ),
+        (
+            "a JWKS URL with a fragment",
+            url_parts,
+            changed(&|v| v["jwks_url"] = json!("https://idp.test/jwks.json#u:p")),
+        ),
+        (
             "a URL that is no URL",
+            "it must be a URL",
             changed(&|v| v["jwks_url"] = json!("idp.test")),
         ),
         (
             "no key source",
+            "name a key source",
             changed(&|v| {
                 v.as_object_mut().unwrap().remove("jwks_url");
             }),
         ),
         (
             "two key sources",
+            "not both",
             changed(&|v| v["hs256_secret_env"] = json!("SECRET_ENV")),
         ),
         (
             "a secret that is in the file",
+            "it must be the name of an environment variable",
             changed(&|v| {
                 v.as_object_mut().unwrap().remove("jwks_url");
                 v["hs256_secret_env"] = json!("not a variable name");
@@ -1113,61 +1301,88 @@ fn the_configuration_reads_issuers_and_refuses_the_ones_that_do_not_hold_togethe
         ),
         (
             "HS256 for a JWKS",
+            "HS256 is for an issuer with `hs256_secret_env`",
             changed(&|v| v["algorithms"] = json!(["ES256", "HS256"])),
         ),
         (
             "an asymmetric algorithm for a secret",
+            "allows HS256 and no other algorithm",
             changed(&|v| {
                 v.as_object_mut().unwrap().remove("jwks_url");
                 v["hs256_secret_env"] = json!("SECRET_ENV");
             }),
         ),
-        ("no algorithms", changed(&|v| v["algorithms"] = json!([]))),
+        (
+            "no algorithms",
+            "`algorithms` is empty",
+            changed(&|v| v["algorithms"] = json!([])),
+        ),
         (
             "an algorithm that does not exist, such as none",
+            "algorithms[0]: expected one of `ES256`",
             changed(&|v| v["algorithms"] = json!(["none", "sk-Secret-0123"])),
         ),
         (
             "an algorithm twice",
+            "`algorithms` lists one twice",
             changed(&|v| v["algorithms"] = json!(["ES256", "ES256"])),
         ),
-        ("no audience", changed(&|v| v["audiences"] = json!([]))),
+        (
+            "no audience",
+            "`audiences` needs at least one non-empty audience",
+            changed(&|v| v["audiences"] = json!([])),
+        ),
         (
             "the MCP audience in the API's",
+            "`mcp_audience` is also in `audiences`",
             changed(&|v| v["audiences"] = json!([AUD, MCP_AUD])),
         ),
         (
             "no MCP audience",
+            "`mcp_audience` is missing",
             changed(&|v| {
                 v.as_object_mut().unwrap().remove("mcp_audience");
             }),
         ),
-        ("an empty typ", changed(&|v| v["typ"] = json!(""))),
+        (
+            "an empty typ",
+            "`typ` is empty",
+            changed(&|v| v["typ"] = json!("")),
+        ),
         (
             "a tenant path with an empty key",
+            "`tenant_claim` is a path of keys joined by dots",
             changed(&|v| v["tenant_claim"] = json!("app_metadata..tenant_id")),
         ),
         // The user can edit `user_metadata`, so a Tenant read from it would
         // be the user's to choose (story 71).
         (
             "a tenant path into user_metadata",
+            "must not lead into `user_metadata`",
             changed(&|v| v["tenant_claim"] = json!("user_metadata.tenant_id")),
         ),
         (
             "a tenant path that is user_metadata",
+            "must not lead into `user_metadata`",
             changed(&|v| v["tenant_claim"] = json!("user_metadata")),
         ),
         (
             "a key it does not have",
+            "unknown field",
             changed(&|v| v["jku"] = json!("https://evil.test")),
         ),
-        ("an issuer twice", read(json!([good.clone(), good.clone()]))),
+        (
+            "an issuer twice",
+            "its `iss` is the same as an earlier issuer's",
+            read(json!([good.clone(), good.clone()])),
+        ),
     ];
-    for (what, result) in refused {
+    for (what, reason, result) in refused {
         let err = result
             .err()
             .unwrap_or_else(|| panic!("{what} should be refused"));
-        for secret in ["SECRET_ENV", "evil.test", "u:p", "sk-Secret"] {
+        assert!(err.to_string().contains(reason), "{what}: {err}");
+        for secret in ["SECRET_ENV", "evil.test", "u:p", "u=p", "sk-Secret"] {
             assert!(!err.to_string().contains(secret), "{what}: {err}");
         }
     }

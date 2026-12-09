@@ -25,15 +25,17 @@ use support::erasure::{ALL_SCOPES, SCOPE, World, at, values};
 const BILLING: &str = "billing";
 
 /// A model that writes a Community Summary naming what it was given, fails
-/// for input that holds `FAIL`, and keeps every request.
+/// for input that holds `FAIL`, and keeps every request and its schema.
 struct Script {
     requests: Mutex<Vec<String>>,
+    schemas: Mutex<Vec<Value>>,
 }
 
 impl Script {
     fn new() -> Arc<Self> {
         Arc::new(Script {
             requests: Mutex::default(),
+            schemas: Mutex::default(),
         })
     }
 
@@ -63,6 +65,7 @@ impl ModelClient for Script {
     fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
         let text = request.messages[0].text.clone();
         self.requests.lock().unwrap().push(text.clone());
+        self.schemas.lock().unwrap().push(request.schema.clone());
         Box::pin(async move {
             if text.contains("FAIL") {
                 return Err(ModelError::Network {
@@ -348,6 +351,11 @@ async fn communities_are_written_from_member_summaries_and_sentences_and_cite_th
     assert_eq!(input["sentences"].as_array().unwrap().len(), 6);
     assert!(ca.content.contains("a0 is a1"));
     assert!(!ca.content.contains("b0"), "no word of another Community");
+    // The call asks for a reply of one non-empty `summary`.
+    let schema = model.schemas.lock().unwrap()[0].clone();
+    assert_eq!(schema["required"], json!(["summary"]));
+    assert_eq!(schema["properties"]["summary"]["type"], "string");
+    assert_eq!(schema["properties"]["summary"]["minLength"], 1);
     // Citations: the union of the Summaries' and the Edges'. Community b
     // cites ep2 alone.
     let cited = |c: &Community| {
@@ -549,8 +557,8 @@ async fn a_new_community_in_a_group_writes_the_whole_group_below_the_minimum() {
     assert_eq!(r.ended, vec![first.id]);
     // The warm start was the stored Community with no other Node apart.
     assert_eq!(
-        detector.previous.lock().unwrap()[0].as_ref().unwrap().len(),
-        1
+        detector.previous.lock().unwrap()[0],
+        Some(vec![sorted(a.clone())])
     );
     // No Node is in two current Communities.
     assert_eq!(
@@ -628,6 +636,108 @@ async fn a_community_matches_by_overlap_strictly_above_a_half() {
     assert_ne!(third.lasting_id, second.lasting_id);
     assert_eq!(third.members, sorted(moved));
     assert_eq!(r.ended, vec![second.id]);
+}
+
+#[tokio::test]
+async fn three_of_five_members_in_common_is_a_match() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let a = clique(&w, ep, "a", 4).await;
+    let model = Script::new();
+    refresh(&pipeline(&model), &w, SCOPE).await;
+    let first = current(&w, SCOPE).await.remove(0);
+
+    // a3 leaves and e joins: three shared of five, Jaccard 0.6.
+    let e = account(&w, ep, "e").await;
+    summary_for(&w, e, "About e", ep).await;
+    for n in &a[..3] {
+        join(&w, e, *n, ep, "e is a").await;
+    }
+    let moved = vec![a[0], a[1], a[2], e];
+    let pipe = pipeline(&model).with_community_detector(Arc::new(Fixed::new(vec![moved.clone()])));
+    let r = refresh(&pipe, &w, SCOPE).await;
+
+    let second = current(&w, SCOPE).await.remove(0);
+    assert_eq!(second.members, sorted(moved));
+    assert_eq!(second.lasting_id, first.lasting_id);
+    assert!(r.ended.is_empty(), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_node_the_detector_names_in_two_groups_is_in_one_community() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let a = clique(&w, ep, "a", 3).await;
+    let detector = Fixed::new(vec![a.clone(), a.clone()]);
+    let model = Script::new();
+    let pipe = pipeline(&model).with_community_detector(Arc::new(detector));
+
+    let r = refresh(&pipe, &w, SCOPE).await;
+
+    assert_eq!(r.communities.len(), 1, "{r:?}");
+    let held = current(&w, SCOPE).await;
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].members, sorted(a));
+}
+
+#[tokio::test]
+async fn a_split_whose_part_fails_commits_nothing_of_the_community_it_split_from() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let a = clique(&w, ep, "a", 6).await;
+    let model = Script::new();
+    refresh(&pipeline(&model), &w, SCOPE).await;
+    let first = current(&w, SCOPE).await.remove(0);
+
+    // Two triangles, each Jaccard 0.5 to the stored six, so neither matches
+    // it. They share members with it, so the three are one linked group, and
+    // the second triangle's call fails.
+    summary_for(&w, a[3], "FAIL about a3", ep).await;
+    let detector = Fixed::new(vec![a[..3].to_vec(), a[3..].to_vec()]);
+    let pipe = pipeline(&model).with_community_detector(Arc::new(detector));
+    let r = refresh(&pipe, &w, SCOPE).await;
+
+    for n in [a[0], a[3]] {
+        assert!(
+            matches!(
+                r.outcome_of(n),
+                Some(CommunityOutcome::Failed(ModelError::Network { .. }))
+            ),
+            "{r:?}"
+        );
+    }
+    assert!(r.ended.is_empty(), "{r:?}");
+    let held = current(&w, SCOPE).await;
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].id, first.id);
+}
+
+#[tokio::test]
+async fn a_written_community_writes_no_other_matched_community_it_shares_no_member_with() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let a = clique(&w, ep, "a", 3).await;
+    let b = clique(&w, ep, "b", 3).await;
+    let c = clique(&w, ep, "c", 3).await;
+    let detector = Arc::new(Fixed::new(vec![a.clone(), b.clone(), c.clone()]));
+    let model = Script::new();
+    let pipe = pipeline(&model)
+        .with_community_min_changes(1)
+        .with_community_detector(detector);
+    refresh(&pipe, &w, SCOPE).await;
+    assert_eq!(current(&w, SCOPE).await.len(), 3);
+
+    // Only the third Community's input changes.
+    summary_for(&w, c[0], "About c0, again", ep).await;
+    let r = refresh(&pipe, &w, SCOPE).await;
+
+    assert_eq!(r.outcome_of(a[0]), Some(&CommunityOutcome::Fresh), "{r:?}");
+    assert_eq!(r.outcome_of(b[0]), Some(&CommunityOutcome::Fresh), "{r:?}");
+    assert!(matches!(
+        r.outcome_of(c[0]),
+        Some(CommunityOutcome::Written(_))
+    ));
+    assert!(r.ended.is_empty());
 }
 
 #[tokio::test]

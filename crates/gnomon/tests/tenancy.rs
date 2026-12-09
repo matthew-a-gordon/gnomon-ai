@@ -8,6 +8,11 @@
 
 mod support;
 
+use std::sync::Arc;
+
+use gnomon::api;
+use gnomon::model::{ModelClient, ModelFuture, ModelRequest, Models};
+use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{
     AsOf, EpisodeId, Error, KindOf, NewEpisode, NewKind, NewNode, NodeId, Patch, Scope, Store,
     TenantId, ValidTime, VersionId,
@@ -208,6 +213,56 @@ async fn in_multi_tenant_mode_every_call_that_names_no_tenant_fails_and_never_us
         .await
         .unwrap();
     assert_eq!(rows[0].get::<_, i64>(0), 0);
+}
+
+/// A chat model that is never called: an Episode added without waiting
+/// runs no stage.
+struct NoModel;
+
+impl ModelClient for NoModel {
+    fn complete<'a>(&'a self, _: &'a ModelRequest) -> ModelFuture<'a> {
+        panic!("an Episode added without waiting calls no model")
+    }
+}
+
+/// `gnomon::api::call`, which a binding calls with a JSON body and no
+/// token, fills a Tenant the body leaves out with the one the caller's
+/// claims bind, as the server fills it from the token (ADR-0005). In
+/// multi-tenant mode such a body runs in the caller's own Tenant, and a
+/// caller whose claims bind none is refused.
+#[tokio::test]
+async fn in_multi_tenant_mode_the_api_runs_a_body_that_names_no_tenant_in_the_claims_tenant() {
+    let db = TestDb::migrated().await;
+    let store = store(&db).await;
+    db.switch_to_multi_tenant().await;
+    let models = Models::new(Arc::new(NoModel), Arc::new(NoModel));
+    let pipeline = Pipeline::new(models, Ontology::default());
+    let t = support::tenant();
+    let bound = store.as_user(support::user(t, &["support"]));
+    let unbound = store.as_user(user_without_tenant(&["support"]));
+    let body = json!({
+        "scope": "support",
+        "content": "No Tenant named.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false,
+    });
+
+    let added = api::call(&pipeline, &bound, api::ADD_EPISODE, body.clone())
+        .await
+        .unwrap();
+    let id = EpisodeId(added["episode_id"].as_str().unwrap().parse().unwrap());
+    let read = bound
+        .read_episode(t, id)
+        .await
+        .unwrap()
+        .expect("the Episode is in the Tenant of the caller's claims");
+    assert_eq!(read.tenant, t);
+
+    let refused = api::call(&pipeline, &unbound, api::ADD_EPISODE, body).await;
+    assert!(
+        matches!(&refused, Err(e) if e.code() == api::ErrorCode::TenantRequired),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test]

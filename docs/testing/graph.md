@@ -42,7 +42,8 @@
   none in another Tenant, each Edge Version's Sentence or none until the Store stores one, traversal
   As-of an instant with the neighbours' Versions then, a Node with no Versions staying while an Edge
   joins it, the batch As-of read of many Nodes, same-transaction replacement, and ranked merge and
-  bound statements on Edges. Last, a plan test (#221): a traversal reads its Node's Edges by one
+  bound statements on Edges. A Scope's Edges, as Community detection reads them, are those joining
+  two of its Nodes, with their Sentences. Last, a plan test (#221): a traversal reads its Node's Edges by one
   index scan of each endpoint's key and no other Edge of the Scope, then each Edge's Version, its
   Sentence and the neighbour's Version by key, with nested loops on or off. Its cost follows the
   Node's Edges, not the Scope's Nodes and Edges. The Node reads are not counted: on tables with no

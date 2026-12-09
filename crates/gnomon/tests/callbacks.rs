@@ -19,8 +19,9 @@ use gnomon::callback::{
 use gnomon::embed::{Embedder, InputKind};
 use gnomon::model::{
     AttemptBudget, Author, Call, ChatRequest, Message, ModelClient, ModelError, ModelRequest,
-    Models, RecordedClient,
+    Models, RecordedClient, ReplyUsage,
 };
+use gnomon::pipeline::Callbacks;
 use gnomon::rerank::{RerankError, Reranker};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -342,6 +343,35 @@ async fn an_embedder_callback_gets_the_texts_and_their_kind() {
     );
 }
 
+#[tokio::test]
+async fn an_embedder_callback_may_report_its_usage_with_the_vectors() {
+    let texts = ["Ada".to_owned()];
+    let (callback, _) = scripted(vec![
+        Ok(json!({
+            "vectors": [[1.0, 0.0]],
+            "usage": {"model": "e", "input_tokens": 3, "output_tokens": 0, "cost_usd": null}
+        })),
+        Ok(json!({"vectors": [[1.0, 0.0]], "usage": null})),
+    ]);
+    let embedder = embedder(callback);
+
+    let reported = embedder.embed(&texts, InputKind::Document).await.unwrap();
+    let unreported = embedder.embed(&texts, InputKind::Document).await.unwrap();
+
+    assert_eq!(reported.vectors, [vec![1.0, 0.0]]);
+    assert_eq!(
+        reported.usage,
+        Some(ReplyUsage {
+            model: Some("e".into()),
+            input_tokens: 3,
+            output_tokens: 0,
+            cost_usd: None,
+        })
+    );
+    assert_eq!(unreported.vectors, [vec![1.0, 0.0]]);
+    assert_eq!(unreported.usage, None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_embedder_callback_error_is_typed_and_a_stuck_one_is_cut_off() {
     use gnomon::model::HttpError;
@@ -358,6 +388,13 @@ async fn an_embedder_callback_error_is_typed_and_a_stuck_one_is_cut_off() {
             Err(CallbackError::Raised("OSError".into())),
             HttpError::Network {
                 reason: "the callback raised OSError".into(),
+            },
+        ),
+        // A class's module path and an underscore are part of its name.
+        (
+            Err(CallbackError::Raised("socket.Read_Timeout".into())),
+            HttpError::Network {
+                reason: "the callback raised socket.Read_Timeout".into(),
             },
         ),
         (
@@ -453,4 +490,35 @@ async fn a_reranker_callback_error_is_typed_and_a_stuck_one_is_cut_off() {
 fn the_default_deadline_is_two_minutes() {
     assert_eq!(gnomon::callback::DEFAULT_DEADLINE, Duration::from_secs(120));
     assert_eq!(gnomon::callback::DEFAULT_EMBED_BATCH.get(), 64);
+}
+
+#[test]
+fn callbacks_replace_a_role_when_any_one_of_the_three_is_a_function() {
+    assert!(!Callbacks::default().any(), "the default replaces no role");
+    let some_callback = || Some(stuck());
+    for (role, callbacks) in [
+        (
+            "model",
+            Callbacks {
+                model: some_callback(),
+                ..Callbacks::default()
+            },
+        ),
+        (
+            "embedder",
+            Callbacks {
+                embedder: some_callback(),
+                ..Callbacks::default()
+            },
+        ),
+        (
+            "reranker",
+            Callbacks {
+                reranker: some_callback(),
+                ..Callbacks::default()
+            },
+        ),
+    ] {
+        assert!(callbacks.any(), "only the {role} is a function");
+    }
 }

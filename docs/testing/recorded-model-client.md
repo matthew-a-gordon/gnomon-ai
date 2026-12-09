@@ -63,7 +63,10 @@ that starts with `GNOMON_TEST_` alone, so `GNOMON_TEST_RECORD` is not read as a 
   it. A recording is found by role, prompt and schema alone, and a change to any one of the three
   gives a request its own recording. Recording again replaces the stored reply and stores no
   failure. Only the flag's value `1` makes an opened client record, which a test shows in a process
-  of its own, where it can set the variable. The rest of the file uses a scripted model and covers
+  of its own, where it can set the variable. It also checks `UsageMeter` and the text of a status
+  error, and, against a socket on the loopback address, that a configured model follows no
+  redirect, says why it cannot be reached and says when a reply filled the context window. The rest
+  of the file uses a scripted model and covers
   `Models::call`: each call goes to its role unless the configuration names another, a transient
   failure is retried after a wait that doubles up to its limit, and a call and its repair share one
   attempt budget. A refusal or a refused request is never retried. A reply that breaks a bound is

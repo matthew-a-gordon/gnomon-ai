@@ -2,7 +2,8 @@
 //! ADR-0016): calls that run at once, a dead connection replaced, the wait
 //! for a free connection, a transaction that commits only when every call
 //! in it succeeded, cancellation at any point leaving nothing on a
-//! connection that a later call takes, and the typed errors.
+//! connection that a later call takes, a rollback or a refused start that
+//! returns its connection to the pool, and the typed errors.
 //!
 //! The tests that count connections or cut them run through the recording
 //! proxy of `support::wire`, so they see what each connection carried.
@@ -12,7 +13,9 @@ mod support;
 use std::future::Future;
 use std::time::Duration;
 
-use gnomon::{Error, NewEpisode, Patch, Scope, Store, TenantId, UnavailableReason, ValidTime};
+use gnomon::{
+    EpisodeId, Error, NewEpisode, Patch, Scope, Store, TenantId, UnavailableReason, ValidTime,
+};
 use serde_json::json;
 use support::erasure::{World, at, values};
 use support::wire::{self, Sent};
@@ -192,15 +195,6 @@ async fn a_connection_found_dead_when_its_transaction_starts_is_replaced_once_an
         2,
         "one dead connection and its replacement"
     );
-    let queries = |c: &[Sent]| -> Vec<String> {
-        c.iter()
-            .filter_map(|m| match m {
-                Sent::Query(q) => Some(q.clone()),
-                Sent::Parse { sql, .. } => Some(sql.trim().to_owned()),
-                Sent::Other(_) => None,
-            })
-            .collect()
-    };
     let dead = queries(&connections[0]);
     // The schema check, the first call, and the second call's BEGIN, which
     // found the connection dead and went no further on it.
@@ -495,6 +489,94 @@ async fn a_deadlock_in_a_transaction_is_a_conflict_its_holder_can_run_again() {
     winner.commit().await.unwrap();
 }
 
+/// What a server error becomes, by its SQLSTATE and the object it names:
+/// a connection exception (class 08) or a shutdown (57P01 to 57P03) is a
+/// lost connection, whatever the client saw of the socket; a refused
+/// privilege is `Forbidden` and a lost full vector a `Conflict`, each with
+/// Postgres's message; and a foreign key that is not a full vector's, or
+/// any other error, is the call's own `Database` error.
+///
+/// Every call runs `gnomon.tenant_id()` as it starts, and a deployment may
+/// replace it. Here it raises the error the caller's claims name.
+#[tokio::test]
+async fn a_server_error_becomes_the_variant_its_sqlstate_names_with_postgres_message() {
+    let db = TestDb::migrated().await;
+    db.admin()
+        .await
+        .batch_execute(
+            "create or replace function gnomon.tenant_id() returns uuid
+               language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+               as $$
+               declare
+                 c jsonb := current_setting('request.jwt.claims')::jsonb;
+               begin
+                 raise exception using errcode = c ->> 'code', message = 'the refusal',
+                   schema = 'gnomon', constraint = coalesce(c ->> 'constraint', '');
+               end $$",
+        )
+        .await
+        .unwrap();
+    let store = db.store().await;
+    let call = |code: &str, constraint: Option<&str>| {
+        let mut claims = serde_json::Map::new();
+        claims.insert("code".into(), json!(code));
+        if let Some(constraint) = constraint {
+            claims.insert("constraint".into(), json!(constraint));
+        }
+        let store = &store;
+        async move {
+            store
+                .as_user(claims)
+                .read_episode(None, EpisodeId(uuid::Uuid::nil()))
+                .await
+        }
+    };
+
+    for code in ["08000", "08006", "57P01", "57P02", "57P03"] {
+        let failed = call(code, None).await;
+        assert!(
+            matches!(
+                failed,
+                Err(Error::Unavailable {
+                    reason: UnavailableReason::Lost,
+                    ..
+                })
+            ),
+            "{code}: {failed:?}"
+        );
+    }
+
+    let forbidden = call("42501", None).await.unwrap_err();
+    assert!(matches!(forbidden, Error::Forbidden(_)), "{forbidden:?}");
+    assert_eq!(forbidden.to_string(), "forbidden: the refusal");
+
+    for key in ["search_text_embedding", "node_name_embedding"] {
+        let conflict = call("23503", Some(key)).await.unwrap_err();
+        assert!(
+            matches!(conflict, Error::Conflict(_)),
+            "{key}: {conflict:?}"
+        );
+        assert!(
+            conflict
+                .to_string()
+                .ends_with("run the transaction again: the refusal"),
+            "{conflict}"
+        );
+    }
+
+    for (code, constraint) in [
+        ("23503", Some("version_edge")),
+        ("P0001", Some("search_text_embedding")),
+        ("P0001", None),
+    ] {
+        let failed = call(code, constraint).await.unwrap_err();
+        assert!(
+            matches!(&failed, Error::Database(e) if e.code().map(|c| c.code()) == Some(code)),
+            "{code}: {failed:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_connection_lost_during_commit_says_the_outcome_is_unknown() {
     let db = TestDb::migrated().await;
@@ -628,7 +710,7 @@ async fn a_call_cancelled_at_any_point_leaves_no_open_transaction_on_a_connectio
             let other = store.as_user(user(stranger, &["support"]));
             assert_eq!(
                 other
-                    .read_episode(stranger, gnomon::EpisodeId(uuid::Uuid::new_v4()))
+                    .read_episode(stranger, EpisodeId(uuid::Uuid::new_v4()))
                     .await
                     .unwrap(),
                 None
@@ -659,4 +741,128 @@ async fn a_call_cancelled_at_any_point_leaves_no_open_transaction_on_a_connectio
             }
         }
     }
+}
+
+/// Every query `sent` carries, in order, as the client wrote it.
+fn queries(sent: &[Sent]) -> Vec<String> {
+    sent.iter()
+        .filter_map(|m| match m {
+            Sent::Query(q) => Some(q.trim().to_owned()),
+            Sent::Parse { sql, .. } => Some(sql.trim().to_owned()),
+            Sent::Other(_) => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_rolled_back_transaction_returns_its_connection_and_one_whose_call_failed_closes_it() {
+    let db = TestDb::migrated().await;
+    let (proxy, log) = wire::record(db.direct_server_addr().await).await;
+    let options = support::connect_options().max_connections(1);
+    let store = Store::connect(&db.direct_login_url_through(proxy), &options)
+        .await
+        .unwrap();
+    let t = tenant();
+    let alice = store.as_user(user(t, &["support"]));
+    let nothing = EpisodeId(uuid::Uuid::new_v4());
+
+    // A transaction whose calls succeeded rolls back with ROLLBACK, and its
+    // connection goes back to the pool for the next call.
+    let mut tx = alice.transaction(t).await.unwrap();
+    tx.record_episode(&episode(t, "Rolled back."))
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(alice.read_episode(t, nothing).await.unwrap(), None);
+    assert_eq!(
+        log.connections(),
+        1,
+        "the rolled-back transaction's connection serves the next call"
+    );
+    let first = queries(&log.by_connection()[0]);
+    assert!(first.iter().any(|q| q == "rollback"), "{first:#?}");
+
+    // After a call failed, rolling back closes the connection instead of
+    // sending ROLLBACK, and the next call takes a new one.
+    let mut tx = alice.transaction(t).await.unwrap();
+    let other = tx
+        .record_episode(&episode(tenant(), "Another Tenant."))
+        .await;
+    assert!(matches!(other, Err(Error::TenantMismatch(_))), "{other:?}");
+    let sent_before = log.by_connection()[0].len();
+    tx.rollback().await.unwrap();
+    assert_eq!(alice.read_episode(t, nothing).await.unwrap(), None);
+    assert_eq!(
+        log.connections(),
+        2,
+        "the failed transaction's connection is closed and replaced"
+    );
+    assert_eq!(
+        log.by_connection()[0].len(),
+        sent_before,
+        "the failed transaction sends nothing more on its connection"
+    );
+    assert_eq!(episodes_saying(&db, "Rolled back.").await, 0);
+}
+
+#[tokio::test]
+async fn a_transaction_refused_for_another_tenant_rolls_back_and_its_connection_serves_the_next_call()
+ {
+    let db = TestDb::migrated().await;
+    let (proxy, log) = wire::record(db.direct_server_addr().await).await;
+    let options = support::connect_options().max_connections(1);
+    let store = Store::connect(&db.direct_login_url_through(proxy), &options)
+        .await
+        .unwrap();
+    let t = tenant();
+    let alice = store.as_user(user(t, &["support"]));
+
+    // The claims bind `t`, so the server refuses the other Tenant once the
+    // transaction is open.
+    let refused = alice.transaction(tenant()).await;
+    assert!(
+        matches!(refused, Err(Error::TenantMismatch(_))),
+        "{refused:?}"
+    );
+    let id = alice
+        .record_episode(&episode(t, "After the refusal."))
+        .await
+        .unwrap();
+    assert!(alice.read_episode(t, id).await.unwrap().is_some());
+
+    assert_eq!(
+        log.connections(),
+        1,
+        "the refused transaction's connection serves the next call"
+    );
+    let sent = queries(&log.by_connection()[0]);
+    let claims = sent
+        .iter()
+        .position(|q| q.contains("gnomon.call_tenant"))
+        .expect("the refused transaction checked its Tenant");
+    assert_eq!(sent[claims + 1], "rollback", "{sent:#?}");
+}
+
+#[tokio::test]
+async fn a_transaction_shows_its_tenant_and_whether_a_call_in_it_failed() {
+    let db = TestDb::migrated().await;
+    let store = Store::connect(&db.login_url(), &support::connect_options())
+        .await
+        .unwrap();
+    let t = tenant();
+    let alice = store.as_user(user(t, &["support"]));
+    let mut tx = alice.transaction(t).await.unwrap();
+    let before = format!("{tx:?}");
+    assert!(before.contains(&t.0.to_string()), "{before}");
+
+    let other = tx
+        .record_episode(&episode(tenant(), "Another Tenant."))
+        .await;
+    assert!(matches!(other, Err(Error::TenantMismatch(_))), "{other:?}");
+    let after = format!("{tx:?}");
+    assert!(after.contains(&t.0.to_string()), "{after}");
+    assert_ne!(
+        before, after,
+        "a failed call shows in the transaction's Debug"
+    );
 }

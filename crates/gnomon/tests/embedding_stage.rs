@@ -11,12 +11,13 @@ use std::time::Duration;
 
 use gnomon::embed::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind};
 use gnomon::model::{
-    AttemptBudget, ModelClient, ModelFuture, ModelReply, ModelRequest, Models, ReplyUsage,
+    AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
+    ReplyUsage,
 };
 use gnomon::pipeline::{
     AddEpisode, AddEpisodeResult, KindBrief, Ontology, Pipeline, StageReport, Timing,
 };
-use gnomon::{Gap, Scope, StageStatus, ValidTime};
+use gnomon::{Gap, Scope, StageError, StageStatus, ValidTime};
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
 
@@ -275,6 +276,47 @@ async fn the_stage_embeds_each_missing_text_as_a_document_and_records_its_usage(
 }
 
 #[tokio::test]
+async fn an_embedder_that_names_no_model_is_counted_as_embedder() {
+    // A consumer's embedder that keeps the trait's model_name, and whose
+    // endpoint reports no usage, is counted under the trait's default name.
+    struct Unnamed;
+    impl Embedder for Unnamed {
+        fn max_batch(&self) -> usize {
+            100
+        }
+        fn embed<'a>(&'a self, texts: &'a [String], _: InputKind) -> EmbedFuture<'a> {
+            let vectors = texts.iter().map(|t| vector_of(t)).collect();
+            Box::pin(async move {
+                Ok(Embedded {
+                    vectors,
+                    usage: None,
+                })
+            })
+        }
+    }
+    let w = World::new().await;
+    let pipeline = Pipeline::new(models(), ontology())
+        .with_timing(fast())
+        .with_embedder(Arc::new(Unnamed));
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{result:?}");
+    let records = w
+        .caller()
+        .stage_records(w.tenant, result.episode)
+        .await
+        .unwrap();
+    let record = records.iter().find(|r| r.stage == "embeddings").unwrap();
+    let models: Vec<&str> = record.usage.iter().map(|u| u.model.as_str()).collect();
+    assert_eq!(models, ["embedder"]);
+    assert_eq!(record.usage[0].calls, 1);
+}
+
+#[tokio::test]
 async fn a_repeated_text_and_a_retry_cost_no_call() {
     let w = World::new().await;
     let embedder = Script::new(100);
@@ -492,6 +534,56 @@ async fn a_pipeline_without_an_embedder_runs_two_stages_and_one_that_gains_an_em
         StageReport::Embeddings(write) if write.texts.len() == 3
     ));
     assert_eq!(missing(&w).await, Vec::<String>::new());
+}
+
+/// A chat model that refuses the Sentence call, which fails the stage for
+/// good, and answers the rest as [`Chat`] does.
+struct RefusesSentences;
+
+impl ModelClient for RefusesSentences {
+    fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
+        if request.schema["properties"].get("sentences").is_some() {
+            return Box::pin(async {
+                Err(ModelError::Refused {
+                    reason: "refused".into(),
+                })
+            });
+        }
+        Chat.complete(request)
+    }
+}
+
+#[tokio::test]
+async fn an_episode_whose_sentence_stage_failed_gains_no_embeddings_stage_from_a_retry() {
+    let w = World::new().await;
+    let refusing = Models::new(Arc::new(RefusesSentences), Arc::new(RefusesSentences)).with_budget(
+        AttemptBudget {
+            retries: 0,
+            first_wait: Duration::ZERO,
+            longest_wait: Duration::ZERO,
+        },
+    );
+    let without = Pipeline::new(refusing, ontology()).with_timing(fast());
+    let first = without.add_episode(&w.caller(), request(&w)).await.unwrap();
+    let refused = StageReport::Failed(StageError {
+        code: "model.refused".into(),
+        status: None,
+    });
+    assert_eq!(first.stages[1].report, refused, "{first:?}");
+
+    // The graph stage committed, and the Sentence stage did not.
+    let embedder = Script::new(100);
+    let mut again = request(&w);
+    again.id = Some(first.episode);
+    let result = pipeline(&embedder)
+        .add_episode(&w.caller(), again)
+        .await
+        .unwrap();
+
+    assert_eq!(result.stages[0].report, StageReport::Unchanged);
+    assert_eq!(result.stages[1].report, refused);
+    assert_eq!(*embeddings(&result), StageReport::Pending);
+    assert!(embedder.calls().is_empty());
 }
 
 #[tokio::test]

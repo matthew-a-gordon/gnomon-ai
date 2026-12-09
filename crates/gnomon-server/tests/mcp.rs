@@ -26,8 +26,8 @@ use gnomon_conformance::{
     load_cases, run_case, tokens_dir,
 };
 use gnomon_server::{App, Components};
-use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
-use rmcp::service::{RoleClient, RunningService};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorCode, ProtocolVersion};
+use rmcp::service::{RoleClient, RunningService, ServiceError};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{ClientLifecycleMode, ClientServiceExt, service::ClientInitializeError};
@@ -90,6 +90,19 @@ fn text(result: &CallToolResult) -> &str {
 /// A JSON-RPC request a client of the 2026-07-28 revision would send, for
 /// a test that reads the HTTP answer.
 async fn post(server: &Running, token: Option<&str>, origin: Option<&str>) -> reqwest::Response {
+    discover_request(server, token, origin)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// The request [`post`] sends, before it is sent, for a test that changes
+/// a header the client would not.
+fn discover_request(
+    server: &Running,
+    token: Option<&str>,
+    origin: Option<&str>,
+) -> reqwest::RequestBuilder {
     let mut request = server
         .http
         .post(server.mcp_url())
@@ -111,7 +124,7 @@ async fn post(server: &Running, token: Option<&str>, origin: Option<&str>) -> re
     if let Some(origin) = origin {
         request = request.header("origin", origin);
     }
-    request.send().await.unwrap()
+    request
 }
 
 fn header(response: &reqwest::Response, name: &str) -> Option<String> {
@@ -341,14 +354,19 @@ async fn a_request_from_an_untrusted_origin_is_refused() {
             assert_eq!(body["code"], "forbidden", "{origin}");
         }
     }
+    let refused = connect(
+        &server.mcp_url(),
+        Some(&token),
+        Some("https://attacker.example"),
+    )
+    .await
+    .unwrap_err();
+    // The client keeps the status only in the transport error's text.
+    let why = format!("{refused:?}");
     assert!(
-        connect(
-            &server.mcp_url(),
-            Some(&token),
-            Some("https://attacker.example")
-        )
-        .await
-        .is_err()
+        matches!(refused, ClientInitializeError::TransportError { .. })
+            && why.contains("HTTP 403 Forbidden"),
+        "{why}"
     );
     connect(&server.mcp_url(), Some(&token), None)
         .await
@@ -388,6 +406,48 @@ async fn a_request_from_an_untrusted_origin_is_refused() {
     .unwrap();
 }
 
+/// The endpoint takes only the `Host` values it serves, so a name that a
+/// web page rebinds to the server's address is refused with 403 (DNS
+/// rebinding). With no `mcp.allowed_hosts` and no `mcp.resource` those are
+/// the listen address and the loopback names; with a list, only the list.
+#[tokio::test]
+async fn a_request_for_a_host_the_server_does_not_serve_is_refused() {
+    let tenant = support::tenant().to_string();
+    let server = Running::start(no_database(), Components::all()).await;
+    let listening = server.base.trim_start_matches("http://").to_owned();
+    let answers = [
+        (listening.as_str(), 200),
+        ("localhost", 200),
+        ("rebound.example", 403),
+    ];
+    assert_hosts(&server, &tenant, &answers).await;
+
+    let named = Running::start_with_mcp(
+        no_database(),
+        McpConfig {
+            allowed_hosts: vec!["gnomon.example".to_owned()],
+            ..McpConfig::default()
+        },
+    )
+    .await;
+    let listening = named.base.trim_start_matches("http://").to_owned();
+    let answers = [("gnomon.example", 200), (listening.as_str(), 403)];
+    assert_hosts(&named, &tenant, &answers).await;
+}
+
+/// Sends the request of [`post`] with each `Host` and checks its status.
+async fn assert_hosts(server: &Running, tenant: &str, answers: &[(&str, u16)]) {
+    let token = server.mcp_token(tenant, &["support"]);
+    for (host, status) in answers {
+        let response = discover_request(server, Some(&token), None)
+            .header("host", *host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), *status, "{host}");
+    }
+}
+
 /// An Origin list entry that is not an origin fails at start, so a typo
 /// does not leave a list that trusts nothing the operator meant.
 #[test]
@@ -401,11 +461,17 @@ fn an_origin_that_is_not_one_is_a_configuration_error() {
     ] {
         let config =
             gnomon::config::Config::from_value(json!({"mcp": {"allowed_origins": [origin]}}), []);
-        assert_eq!(config.is_ok(), valid, "{origin}");
+        let refused = config.err().map(|e| e.to_string());
+        assert_eq!(refused.is_none(), valid, "{origin}: {refused:?}");
+        if let Some(why) = refused {
+            assert!(why.contains("mcp.allowed_origins"), "{origin}: {why}");
+        }
     }
-    let bad_resource =
-        gnomon::config::Config::from_value(json!({"mcp": {"resource": "gnomon.example/mcp"}}), []);
-    assert!(bad_resource.is_err());
+    let why =
+        gnomon::config::Config::from_value(json!({"mcp": {"resource": "gnomon.example/mcp"}}), [])
+            .unwrap_err()
+            .to_string();
+    assert!(why.contains("mcp.resource"), "{why}");
 }
 
 /// The client speaks 2026-07-28 with the server, which lists `context` as a
@@ -418,6 +484,12 @@ async fn the_server_speaks_2026_07_28_and_lists_context_as_read_only() {
     let client = connect(&server.mcp_url(), Some(&token), None)
         .await
         .unwrap();
+    // The server names itself and says it has tools.
+    let peer = client.peer_info().expect("the server described itself");
+    let named = peer.server_info.as_ref().expect("server info");
+    assert_eq!(named.name, "gnomon");
+    assert_eq!(named.version, env!("CARGO_PKG_VERSION"));
+    assert!(peer.capabilities.tools.is_some(), "{peer:?}");
     let tools = client.list_all_tools().await.unwrap();
     let context = tools.iter().find(|t| t.name == "context").unwrap();
     let hints = context.annotations.as_ref().expect("annotations");
@@ -1080,6 +1152,37 @@ async fn add_episode_returns_at_once_when_the_worker_claims_the_scope() {
     assert_eq!(added["complete"], true, "{added}");
 }
 
+/// A worker that names a Tenant claims only that Tenant's stages, so
+/// `add_episode` returns at once for a caller in that Tenant and waits for
+/// a caller in another, whose stages no worker will run (ADR-0019).
+#[tokio::test]
+async fn add_episode_waits_unless_the_worker_works_in_the_callers_tenant() {
+    let db = support::TestDb::migrated().await;
+    db.switch_to_multi_tenant().await;
+    let (claimed, other) = (support::tenant(), support::tenant());
+    let worker = WorkerConfig {
+        tenant: Some(claimed.0),
+        scopes: vec!["support".into()],
+        ..WorkerConfig::default()
+    };
+    let server = Running::start_configured(
+        &db.login_url(),
+        Components::all(),
+        worker,
+        McpConfig::default(),
+    )
+    .await;
+    for (tenant, complete) in [(other, true), (claimed, false)] {
+        let token = server.mcp_token(&tenant.to_string(), &["support"]);
+        let client = connect(&server.mcp_url(), Some(&token), None)
+            .await
+            .unwrap();
+        let added = call(&client, "add_episode", new_episode("support")).await;
+        let added = added.structured_content.unwrap();
+        assert_eq!(added["complete"], complete, "{tenant:?}: {added}");
+    }
+}
+
 /// The tool takes no `wait`: the deployment decides, so a call that names
 /// one is refused, and the schema leaves it out.
 #[tokio::test]
@@ -1167,6 +1270,11 @@ async fn a_tool_that_is_not_listed_is_refused() {
         let refused = client
             .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments.clone()))
             .await;
-        assert!(refused.is_err(), "{tool}: {refused:?}");
+        assert!(
+            matches!(&refused, Err(ServiceError::McpError(e))
+                if e.code == ErrorCode::INVALID_PARAMS
+                    && e.message == format!("there is no tool {tool}")),
+            "{tool}: {refused:?}"
+        );
     }
 }

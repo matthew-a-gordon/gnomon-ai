@@ -292,7 +292,7 @@ fn each_role_reads_its_key_from_the_variable_it_names() {
         asked.borrow_mut().push(name.to_owned());
         Some("sk-Secret\n".to_owned())
     });
-    assert!(models.is_ok());
+    models.map(drop).unwrap();
     assert_eq!(asked.into_inner(), ["MAIN_KEY"]);
 
     for key in [None, Some(""), Some(" \n")] {
@@ -334,18 +334,34 @@ fn the_server_section_has_defaults_and_takes_the_overlay() {
     assert_eq!(config.server.worker.scopes, ["support"]);
 }
 
-/// The connection string holds a password, so it is never a setting: the
-/// overlay leaves `GNOMON_DATABASE_URL` alone for the server and the bindings
-/// to read.
+/// The connection string holds a password, and the worker's signing key and
+/// the caller's token are credentials, so none is a setting: the overlay
+/// leaves their variables alone for the server and the bindings to read.
 #[test]
-fn the_overlay_leaves_the_database_url_alone() {
-    let config = Config::from_value(
-        dict(),
-        env([("GNOMON_DATABASE_URL", "postgres://user:secret@db/gnomon")]),
-    )
-    .unwrap();
-    assert_eq!(config, Config::from_value(dict(), env([])).unwrap());
-    assert_eq!(gnomon::config::DATABASE_URL_VARIABLE, "GNOMON_DATABASE_URL");
+fn the_overlay_leaves_the_credential_variables_alone() {
+    use gnomon::config::{DATABASE_URL_VARIABLE, MCP_TOKEN_VARIABLE, WORKER_SIGNING_KEY_VARIABLE};
+
+    for (variable, name, value) in [
+        (
+            DATABASE_URL_VARIABLE,
+            "GNOMON_DATABASE_URL",
+            "postgres://user:secret@db/gnomon",
+        ),
+        (
+            WORKER_SIGNING_KEY_VARIABLE,
+            "GNOMON_WORKER_SIGNING_KEY",
+            "-----BEGIN PRIVATE KEY-----",
+        ),
+        (
+            MCP_TOKEN_VARIABLE,
+            "GNOMON_MCP_TOKEN",
+            "header.claims.signature",
+        ),
+    ] {
+        assert_eq!(variable, name);
+        let config = Config::from_value(dict(), env([(name, value)])).unwrap();
+        assert_eq!(config, Config::from_value(dict(), env([])).unwrap());
+    }
 }
 
 /// The operator's settings of #67: the drain after SIGTERM, the body size
@@ -499,4 +515,139 @@ fn the_queue_timing_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
     let mut d = dict();
     d["pipeline"] = json!({"stage_deadline": 0});
     assert!(error_of(d, env([])).contains("pipeline"));
+}
+
+/// An operator finds a TOML mistake by the line the error names.
+#[test]
+fn a_toml_error_names_the_line_it_is_on() {
+    for (toml, line) in [
+        ("= 1\n", 1),
+        ("[pool]\nmax = 4\nidle_timeout = \n", 3),
+        ("\n\n\n\n[pool\n", 5),
+    ] {
+        let error = Config::from_toml(toml, []).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!("configuration error: line {line} is not valid TOML")
+        );
+    }
+}
+
+/// `api_key_env` names a variable: capitals, digits and underscores, not
+/// starting with a digit. That refuses most keys put there by mistake.
+#[test]
+fn a_key_variable_that_starts_with_a_digit_is_refused() {
+    let mut d = dict();
+    d["models"]["main"]["api_key_env"] = json!("0123_KEY");
+    let error = error_of(d, env([]));
+    assert!(error.contains("models.main.api_key_env"), "{error}");
+    assert!(
+        error.contains("it must be the name of an environment variable"),
+        "{error}"
+    );
+}
+
+#[test]
+fn each_database_tls_name_gives_its_tls_setting() {
+    for (name, tls) in [
+        ("verify", "Tls::platform_roots()"),
+        ("unverified", "Tls::unverified()"),
+        ("plaintext", "Tls::plaintext()"),
+    ] {
+        let mut d = dict();
+        d["server"] = json!({ "database_tls": name });
+        let config = Config::from_value(d, env([])).unwrap();
+        assert_eq!(format!("{:?}", config.server.database_tls.tls()), tls);
+    }
+}
+
+fn mcp_resource(url: &str) -> Result<Config, gnomon::config::ConfigError> {
+    let mut d = dict();
+    d["mcp"] = json!({ "resource": url });
+    Config::from_value(d, env([]))
+}
+
+/// The MCP resource URL gives the address of its protected resource metadata
+/// (RFC 9728 section 3.1) and the `Host` a request to it carries.
+#[test]
+fn the_mcp_resource_gives_its_metadata_url_and_its_host() {
+    for (url, metadata, authority) in [
+        (
+            "https://gnomon.example/mcp",
+            "https://gnomon.example/.well-known/oauth-protected-resource/mcp",
+            "gnomon.example",
+        ),
+        (
+            "http://gnomon.example:8443/a/mcp",
+            "http://gnomon.example:8443/.well-known/oauth-protected-resource/a/mcp",
+            "gnomon.example:8443",
+        ),
+        (
+            "https://gnomon.example",
+            "https://gnomon.example/.well-known/oauth-protected-resource",
+            "gnomon.example",
+        ),
+    ] {
+        let resource = mcp_resource(url).unwrap().mcp.resource.unwrap();
+        assert_eq!(resource.as_str(), url);
+        assert_eq!(resource.metadata_url(), metadata, "{url}");
+        assert_eq!(resource.authority(), authority, "{url}");
+    }
+}
+
+#[test]
+fn an_mcp_resource_that_is_not_a_plain_http_url_is_refused() {
+    const SCHEME: &str = "it must be an http or https URL with a host";
+    const PARTS: &str = "it must have no user name, password, query or fragment";
+    for (url, reason) in [
+        ("gnomon.example/mcp", "it must be a URL"),
+        ("ftp://gnomon.example/mcp", SCHEME),
+        ("https://me@gnomon.example/mcp", PARTS),
+        ("https://:secret@gnomon.example/mcp", PARTS),
+        ("https://gnomon.example/mcp?key=secret", PARTS),
+        ("https://gnomon.example/mcp#secret", PARTS),
+    ] {
+        let error = mcp_resource(url).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!("configuration error: mcp.resource: {reason}"),
+            "{url}"
+        );
+    }
+}
+
+/// The allowed origins stand between a web page and the MCP endpoint (DNS
+/// rebinding), so only an origin in full is one, with its scheme's port when
+/// it names none.
+#[test]
+fn an_allowed_origin_is_a_scheme_a_host_and_a_port() {
+    use gnomon::config::AllowedOrigin;
+
+    for (origin, explicit) in [
+        ("https://app.example", "https://app.example:443"),
+        ("http://app.example", "http://app.example:80"),
+        ("http://localhost:3000", "http://localhost:3000"),
+        ("https://app.example/", "https://app.example:443"),
+    ] {
+        let parsed = AllowedOrigin::parse(origin).expect(origin);
+        assert_eq!(parsed.as_explicit(), explicit);
+    }
+    for origin in [
+        "null",
+        "ftp://app.example",
+        "https://me@app.example",
+        "https://:secret@app.example",
+        "https://app.example/path",
+        "https://app.example?query",
+        "https://app.example#fragment",
+    ] {
+        assert_eq!(AllowedOrigin::parse(origin), None, "{origin}");
+        let mut d = dict();
+        d["mcp"] = json!({ "allowed_origins": [origin] });
+        let error = error_of(d, env([]));
+        assert!(
+            error.contains("mcp.allowed_origins[0]: it must be an origin"),
+            "{error}"
+        );
+    }
 }

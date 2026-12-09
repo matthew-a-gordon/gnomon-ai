@@ -191,5 +191,11 @@ fn the_configuration_reserves_a_limits_section() {
     let config = Config::from_toml("[limits]\n", []).unwrap();
     assert_eq!(config.limits, Default::default());
     // No key exists yet, and an unknown one is refused like any other.
-    assert!(Config::from_toml("[limits]\nrequests_per_second = 5\n", []).is_err());
+    let refused = Config::from_toml("[limits]\nrequests_per_second = 5\n", []).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("unknown field `requests_per_second`"),
+        "{refused}"
+    );
 }

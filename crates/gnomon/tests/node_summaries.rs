@@ -441,6 +441,42 @@ async fn erasing_an_episode_removes_the_summary_and_it_is_rebuilt_only_from_the_
 }
 
 #[tokio::test]
+async fn a_summary_that_cites_an_episode_that_is_gone_is_stale_whatever_the_minimum() {
+    let w = World::new().await;
+    let f = fixture(&w).await;
+    let model = Script::new();
+    let p = pipeline(&model).with_summary_min_changes(100);
+    refresh(&p, &w, SCOPE, f.node).await;
+    let first = summaries(&w, f.node, AsOf::current(now())).await.remove(0);
+    assert_eq!(episodes(&first), vec![f.node_episode, f.edge_episode]);
+
+    // The Episode goes, and nothing the Summary was written from changes. An
+    // Erasure would delete the Summary with it. Here the row is deleted past
+    // the foreign keys, as an Erasure between the refresh's two reads would
+    // leave it.
+    w.db.admin()
+        .await
+        .batch_execute(&format!(
+            "begin;
+             set local session_replication_role = replica;
+             delete from gnomon.episode where id = '{}';
+             commit;",
+            f.edge_episode.0
+        ))
+        .await
+        .unwrap();
+
+    let r = refresh(&p, &w, SCOPE, f.node).await;
+
+    assert!(
+        matches!(r.outcome(f.node), Some(SummaryOutcome::Written(_))),
+        "{r:?}"
+    );
+    let current = summaries(&w, f.node, AsOf::current(now())).await;
+    assert_eq!(episodes(&current[0]), vec![f.node_episode]);
+}
+
+#[tokio::test]
 async fn a_summary_with_no_surviving_citation_stays_missing_and_is_not_generated() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;

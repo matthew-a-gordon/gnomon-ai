@@ -1192,3 +1192,61 @@ async fn a_traversal_reads_its_nodes_edges_and_their_rows_by_key() {
         }
     }
 }
+
+/// The Edges a Scope's Community detection reads: each current Version of an
+/// Edge of the Scope that joins two different Nodes of the Scope, with its
+/// Sentence once one is stored. An Edge to a Node of another Scope is left
+/// out.
+#[tokio::test]
+async fn a_scope_s_edges_are_those_that_join_two_of_its_nodes() {
+    use support::erasure::{World, at};
+
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let a = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    let b = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let inside = w
+        .edge(a, b, e, ValidTime::UNKNOWN, json!({ "share": 10 }))
+        .await;
+    let billing = w
+        .episode_in("billing", at(2024, 1, 1), "a billing Episode")
+        .await;
+    let c = w
+        .node_in("billing", "company", billing, json!({ "name": "Initech" }))
+        .await;
+    w.edge_in(SCOPE, a, c, e, json!({ "share": 5 })).await;
+    let version = w.current_edge_version(inside, Timestamp::now()).await;
+    w.store_sentence(version, "The account owns a tenth of the company.")
+        .await;
+
+    let edges = w
+        .caller()
+        .read_scope_edges(
+            w.tenant,
+            &Scope::new(SCOPE),
+            AsOf::current(Timestamp::now()),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    let edge = &edges[0];
+    assert_eq!(
+        (
+            edge.version,
+            edge.edge,
+            edge.kind.as_str(),
+            edge.source,
+            edge.target
+        ),
+        (version, inside, "owns", a, b)
+    );
+    assert_eq!(
+        edge.sentence.as_deref(),
+        Some("The account owns a tenth of the company.")
+    );
+}

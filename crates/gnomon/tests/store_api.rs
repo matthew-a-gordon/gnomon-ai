@@ -120,6 +120,31 @@ async fn the_store_refuses_a_database_with_no_gnomon_schema() {
     }
 }
 
+/// A schema check the server refuses for want of a privilege is
+/// `Forbidden`, as any refused privilege is, and not a missing schema.
+#[tokio::test]
+async fn a_schema_check_refused_a_privilege_is_forbidden_and_not_a_missing_schema() {
+    let db = TestDb::migrated().await;
+    db.admin()
+        .await
+        .batch_execute("revoke select on gnomon.schema_version from authenticated")
+        .await
+        .unwrap();
+    let store = Store::connect(&db.login_url(), &support::connect_options())
+        .await
+        .unwrap();
+
+    let refused = store.check().await;
+
+    match refused {
+        Err(e @ Error::Forbidden(_)) => assert_eq!(
+            e.sqlstate(),
+            Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+        ),
+        other => panic!("expected a refused privilege, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn the_store_refuses_a_schema_newer_than_it_expects() {
     let db = TestDb::migrated().await;
@@ -576,6 +601,11 @@ fn transactions(sent: &[Sent]) -> Vec<Vec<String>> {
     out
 }
 
+/// Whether a statement is the schema check, which reads the ledger.
+fn is_schema_check(sql: &str) -> bool {
+    sql.contains("from gnomon.schema_version")
+}
+
 #[tokio::test]
 async fn every_call_sends_only_unnamed_statements_inside_one_transaction_that_sets_role_and_claims_locally()
  {
@@ -766,5 +796,88 @@ async fn a_batch_as_of_read_of_many_nodes_and_a_traversal_are_each_one_call_what
     assert_eq!(
         per_call[1], per_call[2],
         "messages sent per call: {per_call:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_schema_check_ends_its_transaction_once_and_sends_nothing_after_it() {
+    let missing = TestDb::empty_with_login().await;
+    let newer = TestDb::migrated().await;
+    let next = gnomon::migrations::SCHEMA_VERSION + 1;
+    newer
+        .admin()
+        .await
+        .batch_execute(&format!(
+            "insert into gnomon.schema_version (version, name) values ({next}, 'from_a_later_release')"
+        ))
+        .await
+        .unwrap();
+    // The check rolls back when it finds no schema, and commits before it
+    // refuses a version it does not accept. Either way its transaction has
+    // ended when the refusal comes back, so a second ROLLBACK would be sent
+    // outside any transaction.
+    for (db, found) in [(&missing, None), (&newer, Some(next))] {
+        let (proxy, log) = wire::record(db.server_addr().await).await;
+        let store = Store::connect(&db.login_url_through(proxy), &support::connect_options())
+            .await
+            .unwrap();
+        let t = tenant();
+        let alice = store.as_user(user(t, &["support"]));
+        let refused = [
+            store.check().await,
+            alice
+                .read_episode(t, EpisodeId(uuid::Uuid::new_v4()))
+                .await
+                .map(drop),
+        ];
+        for r in refused {
+            match r {
+                Err(Error::SchemaVersion { found: f, .. }) => assert_eq!(f, found),
+                other => panic!("expected a schema version error, got {other:?}"),
+            }
+        }
+        let mut checks = 0;
+        for sent in log.by_connection() {
+            // `transactions` fails on a COMMIT or ROLLBACK sent outside one.
+            let opened = transactions(&sent);
+            assert!(!opened.is_empty(), "{sent:#?}");
+            checks += opened
+                .iter()
+                .flatten()
+                .filter(|q| is_schema_check(q))
+                .count();
+        }
+        // A refused check is not run again: once by `check`, once by the call.
+        assert_eq!(checks, 2, "{found:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_connection_the_schema_check_finds_dead_is_replaced_once() {
+    let db = TestDb::migrated().await;
+    // Straight to the server, so the proxy's connections are the Store's.
+    let (proxy, log) = wire::record(db.direct_server_addr().await).await;
+    let options = support::connect_options().max_connections(1);
+    let store = Store::connect(&db.direct_login_url_through(proxy), &options)
+        .await
+        .unwrap();
+    store.check().await.unwrap();
+
+    // The connection dies unseen: the client learns of it only when the next
+    // check sends its BEGIN.
+    log.cut_open_connections();
+    store.check().await.unwrap();
+
+    let connections = log.by_connection();
+    assert_eq!(
+        connections.len(),
+        2,
+        "one dead connection and its replacement"
+    );
+    let replacement = transactions(&connections[1]);
+    assert_eq!(replacement.len(), 1, "{replacement:#?}");
+    assert!(
+        replacement[0].iter().any(|q| is_schema_check(q)),
+        "{replacement:#?}"
     );
 }

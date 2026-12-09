@@ -12,9 +12,16 @@ use std::time::Duration;
 use gnomon::embed::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind};
 use gnomon::model::{
     AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
+    ReplyUsage,
 };
-use gnomon::pipeline::{CommunityOutcome, MaintainReport, Pipeline, SummaryOutcome};
-use gnomon::{AsOf, EpisodeId, Gap, GapKey, NewEdge, NodeId, Patch, Scope, ValidTime};
+use gnomon::pipeline::{
+    CommunityOutcome, CommunityRefresh, CommunityReport, MaintainReport, MaintainStep, Pipeline,
+    SummaryOutcome, SummaryRefresh,
+};
+use gnomon::{
+    AsOf, CommunityId, EpisodeId, Gap, GapKey, NewEdge, NodeId, Patch, Scope, SummaryId, ValidTime,
+    VersionId,
+};
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at, values};
 
@@ -23,7 +30,8 @@ const DIM: usize = support::DEFAULT_DIMENSION as usize;
 type Events = Arc<Mutex<Vec<&'static str>>>;
 
 /// A chat model that writes a Sentence, a Node Summary or a Community
-/// Summary from what it is given, refuses what mentions `REFUSE`, and logs
+/// Summary from what it is given, refuses what mentions `REFUSE`, fails with
+/// a network error, which may pass, on what mentions `UNREACHABLE`, and logs
 /// each call in the order it was made.
 struct Chat {
     events: Events,
@@ -40,6 +48,11 @@ impl ModelClient for Chat {
             if text.contains("REFUSE") {
                 return Err(ModelError::Refused {
                     reason: "no".into(),
+                });
+            }
+            if text.contains("UNREACHABLE") {
+                return Err(ModelError::Network {
+                    reason: "down".into(),
                 });
             }
             let data: Value =
@@ -72,7 +85,8 @@ impl ModelClient for Chat {
 }
 
 /// An embedder that gives each text a vector made from it, logs each call,
-/// and answers status 400 to a call with a text that mentions `REJECT`.
+/// and answers status 400 to a call with a text that mentions `REJECT`. Each
+/// call reports 3 input tokens a text, 1 output token and $0.25.
 struct Vectors {
     events: Events,
     calls: Mutex<Vec<Vec<String>>>,
@@ -109,7 +123,12 @@ impl Embedder for Vectors {
                         v
                     })
                     .collect(),
-                usage: None,
+                usage: Some(ReplyUsage {
+                    model: Some("scripted-embedder".into()),
+                    input_tokens: 3 * texts.len() as u64,
+                    output_tokens: 1,
+                    cost_usd: Some(0.25),
+                }),
             })
         })
     }
@@ -123,6 +142,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::batched(50)
+    }
+
+    /// A rig whose embedder takes up to `max_batch` texts in one call.
+    fn batched(max_batch: usize) -> Rig {
         let events: Events = Arc::default();
         Rig {
             chat: Arc::new(Chat {
@@ -132,7 +156,7 @@ impl Rig {
             embedder: Arc::new(Vectors {
                 events: events.clone(),
                 calls: Mutex::default(),
-                max_batch: 50,
+                max_batch,
             }),
             events,
         }
@@ -286,13 +310,24 @@ async fn it_repairs_every_gap_in_order_and_a_second_run_changes_nothing() {
             .len(),
         1
     );
-    assert!(
-        report
-            .usage
-            .iter()
-            .any(|u| u.model == "scripted-embedder" && u.calls > 0),
-        "{:?}",
-        report.usage
+    // The two embedding steps each made one call, and the report adds them
+    // up under the one model.
+    let embedder: Vec<_> = report
+        .usage
+        .iter()
+        .filter(|u| u.model == "scripted-embedder")
+        .collect();
+    let texts = rig.embedded_texts().len() as i64;
+    assert_eq!(rig.embedder_calls(), 2);
+    assert_eq!(embedder.len(), 1, "{:?}", report.usage);
+    assert_eq!(
+        (
+            embedder[0].calls,
+            embedder[0].input_tokens,
+            embedder[0].output_tokens,
+            embedder[0].cost_usd
+        ),
+        (2, 3 * texts, 2, Some(0.5))
     );
 
     // The order: Sentences, embeddings, Node Summaries, the Community, then
@@ -403,6 +438,113 @@ async fn it_ignores_the_minimum_number_of_changes() {
     assert!(again_is_quiet(&p, &w).await);
 }
 
+#[test]
+fn a_report_is_empty_only_when_the_run_wrote_or_recorded_nothing() {
+    let id = || uuid::Uuid::new_v4();
+    let node = NodeId(id());
+    let community = |outcome| CommunityReport {
+        members: vec![node],
+        outcome,
+    };
+    assert!(MaintainReport::default().is_empty());
+    // A Node or Community that was looked at and left as it was is no work.
+    let looked_at = MaintainReport {
+        summaries: SummaryRefresh {
+            nodes: vec![
+                (node, SummaryOutcome::Fresh),
+                (node, SummaryOutcome::SentencesPending),
+            ],
+            usage: vec![],
+        },
+        communities: CommunityRefresh {
+            communities: vec![community(CommunityOutcome::Fresh)],
+            ..CommunityRefresh::default()
+        },
+        ..MaintainReport::default()
+    };
+    assert!(looked_at.is_empty(), "{looked_at:?}");
+
+    let refused = || ModelError::Refused {
+        reason: "no".into(),
+    };
+    let each: Vec<(&str, MaintainReport)> = vec![
+        (
+            "a Sentence",
+            MaintainReport {
+                sentences: vec![VersionId(id())],
+                ..MaintainReport::default()
+            },
+        ),
+        (
+            "an embedding",
+            MaintainReport {
+                embeddings: vec!["a hash".into()],
+                ..MaintainReport::default()
+            },
+        ),
+        (
+            "a failure record",
+            MaintainReport {
+                failed_permanently: vec![(GapKey::Summary(node), "model.refused".into())],
+                ..MaintainReport::default()
+            },
+        ),
+        (
+            "a Node Summary",
+            MaintainReport {
+                summaries: SummaryRefresh {
+                    nodes: vec![(node, SummaryOutcome::Written(SummaryId(id())))],
+                    usage: vec![],
+                },
+                ..MaintainReport::default()
+            },
+        ),
+        (
+            "a failed Node Summary",
+            MaintainReport {
+                summaries: SummaryRefresh {
+                    nodes: vec![(node, SummaryOutcome::Failed(refused()))],
+                    usage: vec![],
+                },
+                ..MaintainReport::default()
+            },
+        ),
+        (
+            "an ended Community",
+            MaintainReport {
+                communities: CommunityRefresh {
+                    ended: vec![CommunityId(id())],
+                    ..CommunityRefresh::default()
+                },
+                ..MaintainReport::default()
+            },
+        ),
+        (
+            "a Community",
+            MaintainReport {
+                communities: CommunityRefresh {
+                    communities: vec![community(CommunityOutcome::Written(CommunityId(id())))],
+                    ..CommunityRefresh::default()
+                },
+                ..MaintainReport::default()
+            },
+        ),
+        (
+            "a failed Community",
+            MaintainReport {
+                communities: CommunityRefresh {
+                    communities: vec![community(CommunityOutcome::Failed(refused()))],
+                    ..CommunityRefresh::default()
+                },
+                ..MaintainReport::default()
+            },
+        ),
+    ];
+    for (what, report) in each {
+        assert!(!report.is_empty(), "a report with {what} is not empty");
+    }
+}
+
 async fn again_is_quiet(p: &Pipeline, w: &World) -> bool {
     maintain(p, w).await.is_empty()
 }
@@ -412,24 +554,54 @@ async fn it_clears_a_backlog_larger_than_one_run_of_a_stage_writes() {
     let w = World::new().await;
     let ep = w.episode(at(2024, 1, 1), None).await;
     let hub = account(&w, ep, "Hub").await;
-    // More Edge Versions than the Sentence stage writes in one call (200).
-    for i in 0..230 {
+    // More Edge Versions than the Sentence stage writes in one call (200),
+    // more Nodes than one refresh of the Summaries takes (200), and more
+    // texts than one embedding pass takes (1000): a name and a Sentence for
+    // each leaf, and the Hub's name.
+    for i in 0..500 {
         let other = account(&w, ep, &format!("Leaf{i}")).await;
         link(&w, hub, other, ep).await;
     }
-    let rig = Rig::new();
-    let p = rig.pipeline();
+    // An embedder that takes every text of a pass in one call.
+    let rig = Rig::batched(2000);
+    let p = rig.pipeline().with_sentence_batch(50);
+
+    // A refresh of the Summaries finds the Nodes past the listing's pages of
+    // Sentence and embedding gaps, up to the 200 it takes. Each waits for its
+    // Edge's Sentence.
+    let pending = p
+        .refresh_summaries(&w.caller(), w.tenant, &Scope::new(SCOPE), &[], now())
+        .await
+        .unwrap();
+    assert_eq!(pending.nodes.len(), 200);
+    assert!(
+        pending
+            .nodes
+            .iter()
+            .all(|(_, o)| *o == SummaryOutcome::SentencesPending)
+    );
 
     let report = maintain(&p, &w).await;
 
-    assert_eq!(report.sentences.len(), 230);
-    assert_eq!(count(&w, "select count(*) from gnomon.sentence").await, 230);
-    assert!(
-        gaps(&w)
-            .await
-            .iter()
-            .all(|g| !matches!(g, Gap::Sentence { .. } | Gap::Embedding { .. })),
+    assert_eq!(report.sentences.len(), 500);
+    assert_eq!(count(&w, "select count(*) from gnomon.sentence").await, 500);
+    assert_eq!(
+        count(
+            &w,
+            "select count(*) from gnomon.summary where recorded_to = 'infinity'"
+        )
+        .await,
+        501
     );
+    assert_eq!(gaps(&w).await, vec![], "nothing is left to repair");
+    // A pass takes up to 200 Versions, in batches of 50: four calls, four,
+    // then two for the last 100.
+    let events = rig.events();
+    assert_eq!(events.iter().filter(|e| **e == "sentence").count(), 10);
+    // The first embedding pass read past the listing's first page of 500
+    // gaps, up to its limit of 1000 texts, and the next pass took the last.
+    let calls = rig.embedder.calls.lock().unwrap().clone();
+    assert_eq!((calls[0].len(), calls[1].len()), (1000, 1));
 }
 
 #[tokio::test]
@@ -558,6 +730,232 @@ async fn a_gap_a_model_refuses_is_recorded_and_skipped_until_it_is_reset() {
 }
 
 #[tokio::test]
+async fn a_summary_the_model_refuses_is_recorded_and_one_that_may_pass_is_tried_once_a_run() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let ann = account(&w, ep, "Ann").await;
+    let refused = account(&w, ep, "REFUSE").await;
+    let down = account(&w, ep, "UNREACHABLE").await;
+    let rig = Rig::new();
+    let p = rig.pipeline();
+    let asked = |name: &str| {
+        let inputs = rig.chat.inputs.lock().unwrap();
+        inputs.iter().filter(|i| i.contains(name)).count()
+    };
+
+    let report = maintain(&p, &w).await;
+
+    assert!(matches!(
+        report.summaries.outcome(ann),
+        Some(SummaryOutcome::Written(_))
+    ));
+    assert!(matches!(
+        report.summaries.outcome(down),
+        Some(SummaryOutcome::Failed(ModelError::Network { .. }))
+    ));
+    assert_eq!(
+        report.failed_permanently,
+        vec![(GapKey::Summary(refused), "model.refused".to_owned())]
+    );
+    assert_eq!((asked("REFUSE"), asked("UNREACHABLE")), (1, 1));
+
+    // The next run asks again for the one that may pass, once, and not for
+    // the refused one.
+    let again = maintain(&p, &w).await;
+    assert!(again.failed_permanently.is_empty());
+    assert_eq!((asked("REFUSE"), asked("UNREACHABLE")), (1, 2));
+
+    // A Node whose current Summary is stale is no gap: the model's refusal
+    // to write it again is not recorded.
+    let ep2 = w.episode(at(2024, 2, 1), None).await;
+    w.write(
+        ann,
+        ep2,
+        ValidTime::UNKNOWN,
+        json!({ "name": "Ann", "plan": "REFUSE" }),
+    )
+    .await;
+    let stale = maintain(&p, &w).await;
+    assert!(matches!(
+        stale.summaries.outcome(ann),
+        Some(SummaryOutcome::Failed(ModelError::Refused { .. }))
+    ));
+    assert!(
+        stale.failed_permanently.is_empty(),
+        "{:?}",
+        stale.failed_permanently
+    );
+}
+
+#[tokio::test]
+async fn more_summary_gaps_than_one_refresh_takes_are_settled_in_one_run_and_tried_once() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    // One refresh takes 200 Nodes. Here the model refuses every one.
+    for i in 0..201 {
+        account(&w, ep, &format!("REFUSE {i}")).await;
+    }
+    let rig = Rig::new();
+    let p = rig.pipeline();
+    let recorded = |report: &MaintainReport| {
+        report
+            .failed_permanently
+            .iter()
+            .filter(|(k, code)| matches!(k, GapKey::Summary(_)) && code == "model.refused")
+            .count()
+    };
+
+    let report = maintain(&p, &w).await;
+
+    assert_eq!(recorded(&report), 201);
+    assert_eq!(gaps(&w).await, vec![]);
+
+    // Then the first refresh's 200 Nodes are half written and half refused.
+    let ep2 = w.episode(at(2024, 2, 1), None).await;
+    for i in 0..201 {
+        let name = if i % 2 == 0 {
+            format!("REFUSE again {i}")
+        } else {
+            format!("Fine {i}")
+        };
+        account(&w, ep2, &name).await;
+    }
+
+    let report = maintain(&p, &w).await;
+
+    assert_eq!(recorded(&report), 101);
+    let written = report
+        .summaries
+        .nodes
+        .iter()
+        .filter(|(_, o)| matches!(o, SummaryOutcome::Written(_)))
+        .count();
+    assert_eq!(written, 100);
+    assert_eq!(gaps(&w).await, vec![]);
+
+    // Then a refresh's 200 Nodes all fail in a way that may pass, while a
+    // stale Summary outside the gaps is written again. The run asks for each
+    // of the 200 once.
+    let fine = report
+        .summaries
+        .nodes
+        .iter()
+        .find(|(_, o)| matches!(o, SummaryOutcome::Written(_)))
+        .unwrap()
+        .0;
+    let ep3 = w.episode(at(2024, 3, 1), None).await;
+    for i in 0..200 {
+        account(&w, ep3, &format!("UNREACHABLE {i}")).await;
+    }
+    w.write(
+        fine,
+        ep3,
+        ValidTime::UNKNOWN,
+        json!({ "name": "Fine", "plan": "team" }),
+    )
+    .await;
+    let before = rig.model_calls();
+
+    let report = maintain(&p, &w).await;
+
+    assert!(matches!(
+        report.summaries.outcome(fine),
+        Some(SummaryOutcome::Written(_))
+    ));
+    let unreachable = report
+        .summaries
+        .nodes
+        .iter()
+        .filter(|(_, o)| matches!(o, SummaryOutcome::Failed(ModelError::Network { .. })))
+        .count();
+    assert_eq!(unreachable, 200);
+    assert_eq!(rig.model_calls() - before, 201);
+}
+
+#[tokio::test]
+async fn a_scope_whose_only_text_the_embedder_rejects_records_it() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    account(&w, ep, "REJECT me").await;
+    let rig = Rig::new();
+    let p = rig.pipeline();
+
+    let report = maintain(&p, &w).await;
+
+    let hash = support::vectors::text_hash(&w, "REJECT me").await;
+    assert!(
+        report
+            .failed_permanently
+            .contains(&(GapKey::Embedding(hash), "embedder.rejected".into())),
+        "{:?}",
+        report.failed_permanently
+    );
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+}
+
+#[tokio::test]
+async fn a_sentence_names_each_endpoint_as_it_was_when_the_version_began() {
+    let w = World::new().await;
+    let ep = w.episode(at(2020, 1, 1), None).await;
+    let acme = w
+        .node(
+            "company",
+            ep,
+            ValidTime::since(at(2020, 1, 1)),
+            json!({ "name": "Acme" }),
+        )
+        .await;
+    let ep2 = w.episode(at(2023, 1, 1), None).await;
+    w.write(
+        acme,
+        ep2,
+        ValidTime::since(at(2023, 1, 1)),
+        json!({ "name": "Acme Group" }),
+    )
+    .await;
+    let bob = w
+        .node(
+            "account",
+            ep,
+            ValidTime::since(at(2020, 1, 1)),
+            json!({ "name": "Bob" }),
+        )
+        .await;
+    // An Edge that began in 2021, and one whose start is unknown, which is
+    // read at the run's instant.
+    w.edge(bob, acme, ep, ValidTime::since(at(2021, 1, 1)), json!({}))
+        .await;
+    link(&w, bob, acme, ep).await;
+    let rig = Rig::new();
+    let p = rig.pipeline();
+
+    maintain(&p, &w).await;
+
+    let rows =
+        w.db.admin()
+            .await
+            .query(
+                "select sentence from gnomon.sentence order by sentence",
+                &[],
+            )
+            .await
+            .unwrap();
+    let sentences: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    // `same_as` is symmetric, so its ends may come in either order.
+    assert_eq!(sentences.len(), 2);
+    assert!(
+        sentences.contains(&"Bob owns Acme".to_owned()),
+        "{sentences:?}"
+    );
+    assert!(
+        sentences
+            .iter()
+            .any(|s| s.contains("same_as") && s.contains("Acme Group")),
+        "{sentences:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_text_the_embedder_rejects_is_recorded_and_the_rest_are_embedded() {
     let w = World::new().await;
     let ep = w.episode(at(2024, 1, 1), None).await;
@@ -599,16 +997,23 @@ async fn a_failure_that_may_pass_ends_its_step_and_leaves_the_gaps_for_the_next_
     account(&w, ep, "Fine").await;
     let rig = Rig::new();
     let broken = Arc::new(Mutex::new(true));
-    struct Flaky(Arc<Vectors>, Arc<Mutex<bool>>);
+    let attempts = Arc::new(Mutex::new(0usize));
+    /// Fails every call with a 503 while broken, and counts those calls.
+    struct Flaky {
+        inner: Arc<Vectors>,
+        broken: Arc<Mutex<bool>>,
+        failed_calls: Arc<Mutex<usize>>,
+    }
     impl Embedder for Flaky {
         fn max_batch(&self) -> usize {
-            self.0.max_batch()
+            self.inner.max_batch()
         }
         fn model_name(&self) -> String {
-            self.0.model_name()
+            self.inner.model_name()
         }
         fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
-            if *self.1.lock().unwrap() {
+            if *self.broken.lock().unwrap() {
+                *self.failed_calls.lock().unwrap() += 1;
                 return Box::pin(async {
                     Err(EmbedError::Status {
                         status: 503,
@@ -616,22 +1021,31 @@ async fn a_failure_that_may_pass_ends_its_step_and_leaves_the_gaps_for_the_next_
                     })
                 });
             }
-            self.0.embed(texts, kind)
+            self.inner.embed(texts, kind)
         }
     }
     let p = rig
         .pipeline()
-        .with_embedder(Arc::new(Flaky(rig.embedder.clone(), broken.clone())))
+        .with_embedder(Arc::new(Flaky {
+            inner: rig.embedder.clone(),
+            broken: broken.clone(),
+            failed_calls: attempts.clone(),
+        }))
         .with_embed_budget(AttemptBudget {
-            retries: 0,
-            first_wait: Duration::ZERO,
-            longest_wait: Duration::ZERO,
+            retries: 2,
+            first_wait: Duration::from_millis(1),
+            longest_wait: Duration::from_millis(1),
         });
 
-    let report = maintain(&p, &w).await;
+    let report = tokio::time::timeout(Duration::from_secs(30), maintain(&p, &w))
+        .await
+        .expect("the budget's retries end");
 
     assert!(!report.failures.is_empty());
     assert_eq!(report.failures[0].error.code, "embedder.status");
+    // Each of the two embedding steps sent its batch, then sent it again for
+    // each retry of the budget, and sent no text alone.
+    assert_eq!(*attempts.lock().unwrap(), 6);
     assert!(report.failed_permanently.is_empty());
     assert!(
         w.caller()
@@ -644,6 +1058,93 @@ async fn a_failure_that_may_pass_ends_its_step_and_leaves_the_gaps_for_the_next_
     *broken.lock().unwrap() = false;
     maintain(&p, &w).await;
     assert!(gaps(&w).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_text_that_fails_alone_in_a_way_that_may_pass_is_not_recorded_as_rejected() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    account(&w, ep, "Fine").await;
+    account(&w, ep, "SHAKY").await;
+    let rig = Rig::new();
+    /// Rejects a batch that holds `SHAKY` with a 400, and answers that text
+    /// alone with a 503, which may pass.
+    struct Shaky(Arc<Vectors>);
+    impl Embedder for Shaky {
+        fn max_batch(&self) -> usize {
+            self.0.max_batch()
+        }
+        fn model_name(&self) -> String {
+            self.0.model_name()
+        }
+        fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
+            if texts.iter().any(|t| t.contains("SHAKY")) {
+                let status = if texts.len() > 1 { 400 } else { 503 };
+                return Box::pin(async move { Err(EmbedError::Status { status, code: None }) });
+            }
+            self.0.embed(texts, kind)
+        }
+    }
+    let p = rig
+        .pipeline()
+        .with_embedder(Arc::new(Shaky(rig.embedder.clone())))
+        .with_embed_budget(AttemptBudget {
+            retries: 0,
+            first_wait: Duration::ZERO,
+            longest_wait: Duration::ZERO,
+        });
+
+    let report = maintain(&p, &w).await;
+
+    // The batch was sent again text by text, and the 503 ended the step.
+    assert_eq!(report.failures[0].step, MaintainStep::Embeddings);
+    assert_eq!(report.failures[0].error.code, "embedder.status");
+    assert!(
+        report.failed_permanently.is_empty(),
+        "{:?}",
+        report.failed_permanently
+    );
+    assert!(
+        w.caller()
+            .read_gap_failures(w.tenant, &Scope::new(SCOPE))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let hash = support::vectors::text_hash(&w, "SHAKY").await;
+    assert!(
+        gaps(&w)
+            .await
+            .iter()
+            .any(|g| matches!(g, Gap::Embedding { text_hash, .. } if *text_hash == hash)),
+        "the text is left for the next run"
+    );
+}
+
+#[tokio::test]
+async fn a_sentence_step_that_fails_does_not_hold_back_the_embeddings() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let ann = account(&w, ep, "Ann").await;
+    let down = account(&w, ep, "UNREACHABLE").await;
+    link(&w, ann, down, ep).await;
+    let rig = Rig::new();
+    let p = rig.pipeline();
+
+    let report = maintain(&p, &w).await;
+
+    assert_eq!(report.failures[0].step, MaintainStep::Sentences);
+    assert_eq!(report.failures[0].error.code, "model.network");
+    // The Edge Version's Sentence gap comes first in the listing, and is
+    // still there. The texts listed after it were embedded.
+    assert!(
+        gaps(&w)
+            .await
+            .iter()
+            .any(|g| matches!(g, Gap::Sentence { .. }))
+    );
+    let hash = support::vectors::text_hash(&w, "Ann").await;
+    assert!(report.embeddings.contains(&hash), "{:?}", report.embeddings);
 }
 
 #[tokio::test]
