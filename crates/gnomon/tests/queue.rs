@@ -414,6 +414,82 @@ async fn an_erasure_queues_maintain_once_and_a_run_clears_the_request() {
 }
 
 #[tokio::test]
+async fn an_erasure_that_leaves_episodes_and_no_node_queues_maintain() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    // F stays and writes nothing.
+    w.episode(at(2024, 1, 2), None).await;
+    w.node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+
+    let erased = w.erase(e).await;
+
+    assert_eq!(erased.erased_nodes.len(), 1);
+    assert_eq!(w.caller().count_due(w.tenant).await.unwrap().maintains, 1);
+}
+
+#[tokio::test]
+async fn an_erasure_that_leaves_a_node_and_no_episode_queues_maintain() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    w.node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    // A Node no Episode describes stays.
+    w.bare_node_in(SCOPE, "account").await;
+
+    w.erase(e).await;
+
+    assert_eq!(w.caller().count_due(w.tenant).await.unwrap().maintains, 1);
+}
+
+#[tokio::test]
+async fn an_erasure_of_a_scope_clears_its_maintain_request_and_no_other_scopes() {
+    let w = World::new().await;
+    // An Erasure in each Scope that leaves the Scope something queues
+    // maintain for it.
+    let s1 = w.episode(at(2024, 1, 1), None).await;
+    w.episode(at(2024, 1, 2), None).await;
+    w.node(
+        "account",
+        s1,
+        ValidTime::UNKNOWN,
+        json!({ "plan": "basic" }),
+    )
+    .await;
+    let b1 = w
+        .episode_in("billing", at(2024, 1, 3), "billing's Episode")
+        .await;
+    w.episode_in("billing", at(2024, 1, 4), "billing's other Episode")
+        .await;
+    w.node_in("billing", "company", b1, json!({ "name": "Acme" }))
+        .await;
+    w.erase(s1).await;
+    w.worker_in("billing")
+        .erase_episode(w.tenant, b1)
+        .await
+        .unwrap();
+    // A user of both Scopes sees both requests.
+    let both = w.seeing(&[SCOPE, "billing"]);
+    assert_eq!(both.count_due(w.tenant).await.unwrap().maintains, 2);
+
+    w.erase_scope("billing").await;
+
+    // billing has nothing left to rebuild, and support's request stays.
+    let claim = both
+        .claim_maintain(w.tenant, Duration::from_secs(600))
+        .await
+        .unwrap()
+        .expect("support is still due");
+    assert_eq!(claim.scope, Scope::new(SCOPE));
+    assert!(
+        both.claim_maintain(w.tenant, Duration::from_secs(600))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn an_erasure_during_a_run_leaves_the_scope_due() {
     let w = World::new().await;
     let model = Script::steady();

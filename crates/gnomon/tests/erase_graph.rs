@@ -1200,7 +1200,12 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
     // These reach x only through what the list leaves out.
     let grouping = support(7, "a community holding x").await;
     let initech_own = support(8, "Initech's name").await;
-    let _unrelated = support(9, "nothing about x").await;
+    let unrelated = support(9, "nothing about x").await;
+    // An Episode whose plan for x loses to `replacing`, so no Version cites
+    // it, and only its Contribution reaches x.
+    let losing = w
+        .episode_saying(at(2023, 12, 1), None, "x's older plan")
+        .await;
 
     let x = w
         .node(
@@ -1212,6 +1217,8 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         .await;
     // `replacing` closes the Version `value` alone supplied.
     w.write(x, replacing, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
+        .await;
+    w.write(x, losing, ValidTime::UNKNOWN, json!({ "plan": "silver" }))
         .await;
     w.caller()
         .end_node_validity(
@@ -1317,6 +1324,70 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         )
         .await
         .unwrap();
+    // Another account with an Edge, an End of validity, a bound and a
+    // Summary of its own, all from `unrelated`.
+    let y = w
+        .node(
+            "account",
+            unrelated,
+            ValidTime::UNKNOWN,
+            json!({ "plan": "pro" }),
+        )
+        .await;
+    let globex = w
+        .node(
+            "company",
+            unrelated,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Globex" }),
+        )
+        .await;
+    w.edge(
+        y,
+        globex,
+        unrelated,
+        ValidTime::UNKNOWN,
+        json!({ "share": 1 }),
+    )
+    .await;
+    let y_version = w.read(y, at(2024, 6, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(
+            w.tenant,
+            y,
+            &gnomon::BoundStatement {
+                episode: unrelated,
+                version: y_version,
+                side: gnomon::BoundSide::Start,
+                bound: Bound::At(at(2020, 1, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            y,
+            &EndOfValidity {
+                episode: unrelated,
+                at: Bound::At(at(2030, 1, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    w.seeing(ALL_SCOPES)
+        .write_summary(
+            w.tenant,
+            &gnomon::NewSummary {
+                scope: Scope::new(SCOPE),
+                node: y,
+                content: "y is an account".into(),
+                as_of_valid: at(2024, 6, 1),
+                citations: cite(unrelated),
+            },
+        )
+        .await
+        .unwrap();
     // billing, which the support worker cannot read: an Edge from x and a
     // Summary of x, and the Episodes behind billing's own company.
     let billing_joining = w
@@ -1348,6 +1419,7 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
     let in_support: Vec<(EpisodeId, String)> = [
         value,
         replacing,
+        losing,
         ending,
         bounding,
         joining,
@@ -1381,5 +1453,15 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
     assert_eq!(
         episodes_behind(w.seeing(&[SCOPE, "billing"]), &w, x).await,
         sorted([in_support, in_billing].concat())
+    );
+    // Initech, which an Edge from x ends at.
+    assert_eq!(
+        episodes_behind(w.caller(), &w, initech).await,
+        sorted(
+            [initech_own, joining, edge_ending, edge_bounding]
+                .into_iter()
+                .map(|e| (e, SCOPE.to_owned()))
+                .collect()
+        )
     );
 }

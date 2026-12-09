@@ -1187,3 +1187,108 @@ operator = "drop term"
 original = "v.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "="
+original = "c.tenant_id = p_tenant_id"
+replacement = "c.tenant_id <> p_tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so this select finds no Citation, and every Episode a Version cites has a Contribution the Version holds, which the first select finds."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "="
+original = "s.tenant_id = p_tenant_id"
+replacement = "s.tenant_id <> p_tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so this select finds no statement, and the Episode of every statement has Contributions to the same Node or Edge, which the first select finds."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "="
+original = "v.tenant_id = c.tenant_id"
+replacement = "v.tenant_id <> c.tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so this select finds no Citation, and every Episode a Version cites has a Contribution the Version holds, which the first select finds."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, and the query names the Tenant at every other table it reads, so a call naming another Tenant finds nothing either way."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, and the query names the Tenant at every other table it reads, so a call naming another Tenant finds nothing either way."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, and the query names the Tenant at every other table it reads, so a call naming another Tenant finds nothing either way."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "s.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, and the query names the Tenant at every other table it reads, so a call naming another Tenant finds nothing either way."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "v.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.request_maintain_after_erasure"
+operator = "drop term"
+original = "e.tenant_id = old.tenant_id"
+replacement = "true"
+reason = "Equivalent: only an Erasure deletes these rows, the trigger runs as gnomon_eraser, whose row-level security shows only the caller's Tenant, and the deleted row is of that Tenant, so the predicate is repeated."
+
+[[accepted]]
+function = "gnomon.request_maintain_after_erasure"
+operator = "drop term"
+original = "m.tenant_id = old.tenant_id"
+replacement = "true"
+reason = "Equivalent: only an Erasure deletes these rows, the trigger runs as gnomon_eraser, whose row-level security shows only the caller's Tenant, and the deleted row is of that Tenant, so the predicate is repeated."
+
+[[accepted]]
+function = "gnomon.request_maintain_after_erasure"
+operator = "drop term"
+original = "n.tenant_id = old.tenant_id"
+replacement = "true"
+reason = "Equivalent: only an Erasure deletes these rows, the trigger runs as gnomon_eraser, whose row-level security shows only the caller's Tenant, and the deleted row is of that Tenant, so the predicate is repeated."
+
+[[accepted]]
+function = "gnomon.erase_summaries_and_communities"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_summaries_and_communities"
+operator = "drop term"
+original = "m.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_summaries_and_communities"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
