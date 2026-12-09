@@ -2608,7 +2608,18 @@ create function gnomon.merge_versions(
       -- A transaction that started before another wrote this Node or Edge,
       -- but took the lock after that one committed, would record a Version
       -- earlier than one already recorded. It fails with a serialization
-      -- failure, and the caller retries the transaction.
+      -- failure, and the caller retries the transaction. Another
+      -- transaction's write shows as a Contribution recorded after `t`, or
+      -- as a Version recorded at or after `t` that this transaction did not
+      -- write. The second covers every write that recomputes Versions
+      -- without recording a Contribution, such as a bound statement or
+      -- Retract Episode of an Episode that made one (#259), and a write
+      -- that started at the same instant as this one. An Erasure's replay
+      -- writes Versions only at instants already recorded, marked written
+      -- by no transaction ('0'), so it refuses a write only where a later
+      -- transaction's write is replayed, which refuses it anyway. Otherwise
+      -- the write takes the lock after the Erasure commits and merges what
+      -- the Erasure left.
       if exists (
         select from gnomon.contribution c
         where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
@@ -2616,7 +2627,7 @@ create function gnomon.merge_versions(
       ) or exists (
         select from gnomon.version x
         where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
-          and x.recorded_from = t and x.written_in <> me
+          and x.recorded_from >= t and x.written_in <> me
       ) then
         raise exception using errcode = 'serialization_failure',
           message = format('a later transaction wrote %s %s first; retry the write',
