@@ -758,4 +758,13 @@ async fn the_worker_loop_counts_the_stages_it_abandons_and_the_calls_that_fail()
     );
     assert!(report.errors >= 1, "{report:?}");
     assert_eq!(report.stages, 0);
+    // Each of those calls failed as this one does.
+    let err = p.run_queue(&caller, other, LONG, 10).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            gnomon::pipeline::PipelineError::Store(gnomon::Error::TenantMismatch(_))
+        ),
+        "{err:?}"
+    );
 }

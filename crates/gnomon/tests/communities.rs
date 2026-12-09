@@ -697,10 +697,15 @@ async fn a_split_whose_part_fails_commits_nothing_of_the_community_it_split_from
     let pipe = pipeline(&model).with_community_detector(Arc::new(detector));
     let r = refresh(&pipe, &w, SCOPE).await;
 
-    assert!(
-        matches!(r.outcome_of(a[0]), Some(CommunityOutcome::Failed(_))),
-        "{r:?}"
-    );
+    for n in [a[0], a[3]] {
+        assert!(
+            matches!(
+                r.outcome_of(n),
+                Some(CommunityOutcome::Failed(ModelError::Network { .. }))
+            ),
+            "{r:?}"
+        );
+    }
     assert!(r.ended.is_empty(), "{r:?}");
     let held = current(&w, SCOPE).await;
     assert_eq!(held.len(), 1);

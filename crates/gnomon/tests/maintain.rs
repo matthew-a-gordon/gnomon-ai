@@ -801,7 +801,7 @@ async fn more_summary_gaps_than_one_refresh_takes_are_settled_in_one_run_and_tri
         report
             .failed_permanently
             .iter()
-            .filter(|(k, _)| matches!(k, GapKey::Summary(_)))
+            .filter(|(k, code)| matches!(k, GapKey::Summary(_)) && code == "model.refused")
             .count()
     };
 
@@ -862,6 +862,13 @@ async fn more_summary_gaps_than_one_refresh_takes_are_settled_in_one_run_and_tri
         report.summaries.outcome(fine),
         Some(SummaryOutcome::Written(_))
     ));
+    let unreachable = report
+        .summaries
+        .nodes
+        .iter()
+        .filter(|(_, o)| matches!(o, SummaryOutcome::Failed(ModelError::Network { .. })))
+        .count();
+    assert_eq!(unreachable, 200);
     assert_eq!(rig.model_calls() - before, 201);
 }
 
@@ -992,17 +999,21 @@ async fn a_failure_that_may_pass_ends_its_step_and_leaves_the_gaps_for_the_next_
     let broken = Arc::new(Mutex::new(true));
     let attempts = Arc::new(Mutex::new(0usize));
     /// Fails every call with a 503 while broken, and counts those calls.
-    struct Flaky(Arc<Vectors>, Arc<Mutex<bool>>, Arc<Mutex<usize>>);
+    struct Flaky {
+        inner: Arc<Vectors>,
+        broken: Arc<Mutex<bool>>,
+        failed_calls: Arc<Mutex<usize>>,
+    }
     impl Embedder for Flaky {
         fn max_batch(&self) -> usize {
-            self.0.max_batch()
+            self.inner.max_batch()
         }
         fn model_name(&self) -> String {
-            self.0.model_name()
+            self.inner.model_name()
         }
         fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
-            if *self.1.lock().unwrap() {
-                *self.2.lock().unwrap() += 1;
+            if *self.broken.lock().unwrap() {
+                *self.failed_calls.lock().unwrap() += 1;
                 return Box::pin(async {
                     Err(EmbedError::Status {
                         status: 503,
@@ -1010,16 +1021,16 @@ async fn a_failure_that_may_pass_ends_its_step_and_leaves_the_gaps_for_the_next_
                     })
                 });
             }
-            self.0.embed(texts, kind)
+            self.inner.embed(texts, kind)
         }
     }
     let p = rig
         .pipeline()
-        .with_embedder(Arc::new(Flaky(
-            rig.embedder.clone(),
-            broken.clone(),
-            attempts.clone(),
-        )))
+        .with_embedder(Arc::new(Flaky {
+            inner: rig.embedder.clone(),
+            broken: broken.clone(),
+            failed_calls: attempts.clone(),
+        }))
         .with_embed_budget(AttemptBudget {
             retries: 2,
             first_wait: Duration::from_millis(1),
