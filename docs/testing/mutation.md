@@ -328,7 +328,8 @@ python3 scripts/sql-mutants.py run --function gnomon.search_vector --mutant 2a83
 `--resume` skips each mutant with a result that was made on the same migration files and the same
 test files from the map. `--survivors` runs again each mutant whose latest result is survived,
 timeout or unconfirmed, as after tests are added; `--mutant` runs the mutants it names. The summary
-of a resumed run counts the earlier results with the new ones. Delete the file to start a sweep
+of a resumed run counts the earlier results with the new ones, and an earlier survivor whose
+entry was added since counts as accepted. Delete the file to start a sweep
 afresh. One run at a time uses a checkout's `target/sql-mutants`, and a second is refused.
 
 Lane N's scratch container is `<prefix>-N-scratch`, and its tests run with

@@ -830,9 +830,13 @@ def run_mode(root, args):
     for m in found:
         if m.id in earlier:
             record = earlier[m.id]
-            counts[record["outcome"]] += 1
+            outcome = record["outcome"]
+            if outcome in ("survived", "accepted"):
+                # An entry added or removed since: the mutant ran the same.
+                outcome = "accepted" if m.accepted else "survived"
+            counts[outcome] += 1
             by = [f"by {record['by']}"] if record.get("by") else []
-            say("\t".join([record["outcome"]] + m.row(root) + [m.id, "earlier run"] + by))
+            say("\t".join([outcome] + m.row(root) + [m.id, "earlier run"] + by))
     try:
         if not todo:
             return finish()

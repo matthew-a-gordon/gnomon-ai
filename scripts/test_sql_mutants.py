@@ -609,6 +609,18 @@ class Resume(unittest.TestCase):
         self.assertNotIn("Traceback", resumed.stderr)
         self.assertEqual(self.mutant_runs() - runs, 1, "only the mutant whose line was cut off runs again")
 
+    def test_a_survivor_accepted_since_the_earlier_run_resumes_as_accepted(self):
+        self.run_mode()
+        self.checkout.accept(Accepted.TENANT, dict(Accepted.TENANT, operator="=", replacement="i.tenant_id <> p_tenant_id"))
+        runs = self.mutant_runs()
+
+        resumed = self.run_mode("--resume")
+
+        self.assertEqual(self.mutant_runs(), runs, "nothing runs again")
+        outcomes = RunMode.outcomes(self, resumed.stdout)
+        self.assertEqual(outcomes[("=", "i.tenant_id = p_tenant_id")], "accepted")
+        self.assertIn("survived 5, unviable 1, accepted 2", resumed.stdout)
+
     def test_a_resumed_run_runs_none_of_the_mutants_an_earlier_run_finished(self):
         first = self.run_mode()
         runs = self.mutant_runs()
