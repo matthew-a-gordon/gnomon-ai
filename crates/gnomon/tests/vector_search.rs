@@ -666,6 +666,52 @@ async fn no_call_leaves_a_full_vector_that_no_row_uses() {
     assert_eq!(vectors().await, 0, "E gave every text there was");
 }
 
+/// Erase Episode keeps the full vector of a name that a kept Episode still
+/// holds, in a Version it reopens and in one it replays (#191).
+#[tokio::test]
+async fn erase_episode_keeps_the_vector_of_a_name_a_kept_episode_holds() {
+    let w = World::new().await;
+    let mut rng = Rng::new(1);
+    let unbitted = "select count(*) from gnomon.node_name where q is null";
+
+    // Reopened: the erased Episode only repeated the name.
+    let keeper = w.episode(at(2024, 1, 1), None).await;
+    let corp = w
+        .node(
+            "company",
+            keeper,
+            ValidTime::UNKNOWN,
+            json!({ "name": "corp-x" }),
+        )
+        .await;
+    let e = w.episode(at(2024, 1, 2), None).await;
+    w.write(corp, e, ValidTime::UNKNOWN, json!({ "name": "corp-x" }))
+        .await;
+    embed_every_gap(&w, SCOPE, &mut rng).await;
+    w.erase(e).await;
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+    assert_eq!(count(&w, unbitted).await, 0, "a kept name lost its bits");
+    assert!(
+        !missing_texts(&w, SCOPE)
+            .await
+            .contains(&"corp-x".to_owned())
+    );
+
+    // Replayed: a kept Episode wrote after the erased one.
+    let acme = named(&w, keeper, "acme").await;
+    let e = w.episode(at(2024, 1, 3), None).await;
+    w.write(acme, e, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let later = w.episode(at(2024, 1, 4), None).await;
+    w.write(acme, later, ValidTime::UNKNOWN, json!({ "plan": "free" }))
+        .await;
+    embed_every_gap(&w, SCOPE, &mut rng).await;
+    w.erase(e).await;
+    assert_no_unused_full_vector(&w.db.admin().await).await;
+    assert_eq!(count(&w, unbitted).await, 0, "a kept name lost its bits");
+    assert!(!missing_texts(&w, SCOPE).await.contains(&"acme".to_owned()));
+}
+
 #[tokio::test]
 async fn vector_search_returns_the_top_k_at_full_precision_nearest_first() {
     let w = World::new().await;
@@ -2212,18 +2258,20 @@ async fn erasure_deletes_the_embeddings_of_erased_and_recomputed_text_and_keeps_
     .await;
     assert_eq!(
         found.iter().map(|c| c.of).collect::<Vec<_>>(),
-        vec![Versioned::Node(y)]
+        vec![Versioned::Node(y), Versioned::Node(v)],
+        "y by the shared full vector, then v by its own"
     );
     assert!(found[0].value.abs() < 1e-5);
+    assert!(found[1].value > 1e-3);
     assert_eq!(full_vectors_of(&w, "shared").await, 1);
-    // The full vectors only E's texts and v's recomputed Versions used are
-    // gone, and v's text is a gap again until the Pipeline embeds it.
+    // The full vectors only E's texts used are gone. v's recomputed
+    // Versions have F's text again, so they keep its full vector and are no
+    // gap (#191).
     for text in [
         "erased only",
         "erased name",
         "erased Summary",
         "erased Community",
-        "basic",
     ] {
         assert_eq!(
             full_vectors_of(&w, text).await,
@@ -2231,7 +2279,8 @@ async fn erasure_deletes_the_embeddings_of_erased_and_recomputed_text_and_keeps_
             "the full vector of {text:?} is left"
         );
     }
-    assert_eq!(missing_texts(&w, SCOPE).await, ["basic"]);
+    assert_eq!(full_vectors_of(&w, "basic").await, 1);
+    assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
     let survivors = w.versions_of(&[v.0]).await;
     assert!(!survivors.is_empty());
     support::erasure::assert_no_residue(

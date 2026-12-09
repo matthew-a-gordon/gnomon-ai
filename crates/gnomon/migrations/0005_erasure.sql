@@ -112,11 +112,14 @@
 --      then locks whatever those writes touched, and from then on a write
 --      that cites the Episode waits for the Erasure and fails its foreign key.
 --
--- Then, for each full vector its deleted texts used that another row still
--- appears to use, it takes the advisory lock of that vector, in order of
--- Scope and hash (`gnomon.delete_unused_embeddings`, see 0004). It does so
--- once, after every lock above, before it deletes any full vector, and before
--- it reopens or replays any Version.
+-- Then, for each full vector its deleted texts used, it takes the advisory
+-- lock of that vector, in order of Scope and hash (`gnomon.embedding_lock_key`,
+-- see 0004), whether or not another row still appears to use it. It does so
+-- once, after every lock above and before it reopens or replays any Version,
+-- because a reopened or replayed Version that has one of those texts takes
+-- its full vector. Only after the reopen and the replay does it delete the
+-- full vectors nothing uses (`gnomon.delete_unused_embeddings`), so one whose
+-- text a kept Version still has stays (#191).
 --
 -- Two Erasures can still deadlock on the full vectors themselves. A replay
 -- takes the stored full vector of each text it writes, and waits for a
@@ -196,8 +199,9 @@
 --                                and BM25 counts, name rows and Sentences.
 --   `gnomon.delete_unused_embeddings`
 --                                the full vectors that only the rows deleted
---                                in the other two used. `gnomon.erase_episode`
---                                calls it once.
+--                                in the other two used and that no Version
+--                                it reopens or replays takes again.
+--                                `gnomon.erase_episode` calls it once.
 --
 -- Erase a Node, an Edge or a Scope. Erasure physically deletes what it names
 -- and leaves no tombstone (ADR-0003, GLOSSARY.md: Erasure). Beside Erase
@@ -250,7 +254,8 @@
 --      them waits, and fails its foreign key once the Erasure commits;
 --   4. the advisory lock (`gnomon.embedding_lock_key`) of each full vector
 --      its deleted texts used that another row still appears to use, once,
---      in order of Scope and hash, as Erase Episode does.
+--      in order of Scope and hash. Erase Episode locks every one, used or
+--      not, because it replays; these replay nothing.
 --
 -- Each lock step re-reads what it erases, since a write that held a lock
 -- first may have added an Edge or a Node, and locks what is new until nothing
@@ -765,9 +770,11 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     v_texts := gnomon.erase_episode_rows(p_tenant_id, p_episode_id);
 
     -- The text derived from every Version held at or after T0 goes, of every
-    -- Node and Edge. Then the full vectors only those texts used go, before
-    -- any Version is reopened or replayed. A text indexed first would take
-    -- the bits of one of them.
+    -- Node and Edge. Then the advisory lock of the full vector of each text
+    -- the Erasure deleted is taken, in order of Scope and hash, used or not,
+    -- before any Version is reopened or replayed. A reopened or replayed
+    -- Version that has one of those texts takes its full vector, so its lock
+    -- must not come after that wait (see the header).
     for it in
       select (p ->> 'id')::uuid as id, (p ->> 't0')::timestamptz as t0
       from jsonb_array_elements(v_plan) p
@@ -781,7 +788,14 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
           and v.recorded_to = 'infinity' and v.recorded_from < it.t0);
       v_texts := v_texts || gnomon.erase_version_text(p_tenant_id, v_text);
     end loop;
-    perform gnomon.delete_unused_embeddings(p_tenant_id, v_texts);
+    for it in
+      select x.scope, x.text_hash from unnest(v_texts) x
+      group by x.scope, x.text_hash
+      order by x.scope collate "C", x.text_hash collate "C"
+    loop
+      perform pg_catalog.pg_advisory_xact_lock(
+        gnomon.embedding_lock_key(p_tenant_id, it.scope, it.text_hash));
+    end loop;
 
     -- Each Node and Edge back to where it stood just before T0.
     for it in
@@ -818,6 +832,11 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     -- for it twice.
     update gnomon.version v set recorded_to = v.recorded_to
       where v.tenant_id = p_tenant_id and v.id = any(v_open);
+
+    -- Only now, once every Version that stays is indexed, do the full
+    -- vectors that nothing uses go. One whose text a reopened or replayed
+    -- Version still holds stays with it (#191).
+    perform gnomon.delete_unused_embeddings(p_tenant_id, v_texts);
 
     -- What is left of nothing: each Edge the Episode touched that no row
     -- names any more, then each such Node, and each endpoint of an erased
