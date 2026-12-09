@@ -958,6 +958,11 @@ async fn gather_decision(
         if let Some(summary) = now.summaries.get(node) {
             summaries.push(summary.content.clone());
             for c in &summary.citations {
+                // A member Summary written before its Episode was retracted
+                // still cites it, and nothing new may (#258).
+                if episodes.citable_scope_of(tx, c.episode).await?.as_ref() != Some(scope) {
+                    continue;
+                }
                 if seen.insert(c.clone()) {
                     citations.push(c.clone());
                 }
@@ -971,8 +976,9 @@ async fn gather_decision(
         };
         sentences.push(sentence.clone());
         for c in tx.list_citations(edge.version).await? {
-            // Only an Episode that still exists, in this Scope, is cited.
-            if episodes.scope_of(tx, c.episode).await?.as_ref() != Some(scope) {
+            // Only an Episode that still exists, in this Scope, and is not
+            // retracted, is cited.
+            if episodes.citable_scope_of(tx, c.episode).await?.as_ref() != Some(scope) {
                 continue;
             }
             let citation = DerivedCitation {
@@ -985,8 +991,8 @@ async fn gather_decision(
             }
         }
     }
-    // A member Summary's Citations are of Episodes that exist: Erasure deletes
-    // a Summary that cites one it erases.
+    // A member Summary's Citations are of Episodes that exist, in the
+    // Summary's Scope: Erasure deletes a Summary that cites one it erases.
     if citations.is_empty() && !pending {
         return Ok(Decision::Missing);
     }

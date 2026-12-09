@@ -53,8 +53,12 @@ A new Version recording that what an earlier one stated was true and stopped bei
 _Avoid_: Invalidation, expiry, close
 
 **Retraction**:
-The recorded finding that what a Version stated, or what one Episode stated in it, was never true. The retracted Version stays readable in As-of reads.
+The recorded finding that what a Version stated was never true. The retracted Version stays readable in As-of reads.
 _Avoid_: Invalidation, deletion, revocation
+
+**Episode Retraction**:
+The recorded finding that nothing an Episode stated ever held. From then on none of its Contributions count, whether or not they were winning when it was recorded, so the graph is left as an Erasure of the Episode would leave it while the Episode itself stays readable.
+_Avoid_: soft delete, episode invalidation, revoking an Episode
 
 **Refinement**:
 A new Version that states a bound of Valid time the earlier one left unknown and changes nothing else. The earlier Version was incomplete, not wrong.

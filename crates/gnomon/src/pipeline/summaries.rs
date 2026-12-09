@@ -5,7 +5,9 @@
 //! written for, and the Sentences of the Edges that hold then, and from
 //! nothing else. Only Versions of that Scope are read, so no word of another
 //! Scope reaches the prose. Its Citations are the union of the Citations of
-//! those Versions, and only Episodes of the Scope are cited.
+//! those Versions, and only Episodes of the Scope are cited. A retracted
+//! Episode is cited by nothing new (ADR-0028, #258), so it is left out, as
+//! after an Erasure of it.
 //!
 //! Writing a Summary closes the Node's current one in the Scope and adds a
 //! new row with the Recorded time of the write. A Search at a valid-at before
@@ -20,7 +22,7 @@
 //!   Summary was written, by reading the same inputs as the Store believed
 //!   them to be then and now. It regenerates only when the count reaches the
 //!   configured minimum. A Summary that cites an Episode that no longer
-//!   exists is stale whatever the count.
+//!   exists, or that is retracted, is stale whatever the count.
 //! - An Edge that holds and has no Sentence yet puts the Node off until the
 //!   Sentence stage has written it, so a Summary never leaves an Edge out.
 //!
@@ -364,11 +366,11 @@ async fn decide(
         .find(|s| s.scope == *scope);
     let mut episodes = EpisodeScopes::default();
     if let Some(current) = &current {
-        // An Episode the Summary cites that is gone makes it stale at once,
-        // because its prose may repeat what the Episode said.
-        let mut erased = false;
+        // An Episode the Summary cites that is gone or retracted makes it
+        // stale at once, because its prose may repeat what the Episode said.
+        let mut uncitable = false;
         for c in &current.citations {
-            erased |= episodes.scope_of(tx, c.episode).await?.is_none();
+            uncitable |= episodes.citable_scope_of(tx, c.episode).await?.is_none();
         }
         let before = summary_inputs(
             tx,
@@ -378,10 +380,10 @@ async fn decide(
         )
         .await?;
         let changed = changes(&before, &now);
-        if !erased && changed == 0 {
+        if !uncitable && changed == 0 {
             return Ok(Gathered::Fresh);
         }
-        if !erased && changed < minimum {
+        if !uncitable && changed < minimum {
             return Ok(Gathered::Deferred { changes: changed });
         }
     }
@@ -401,8 +403,9 @@ async fn decide(
     let mut seen: HashSet<DerivedCitation> = HashSet::new();
     for version in versions {
         for c in tx.list_citations(version).await? {
-            // Only an Episode that still exists, in this Scope, is cited.
-            if episodes.scope_of(tx, c.episode).await?.as_ref() != Some(scope) {
+            // Only an Episode that still exists, in this Scope, and is not
+            // retracted, is cited.
+            if episodes.citable_scope_of(tx, c.episode).await?.as_ref() != Some(scope) {
                 continue;
             }
             let citation = DerivedCitation {
@@ -443,15 +446,17 @@ fn changes(before: &SummaryInputs, now: &SummaryInputs) -> usize {
     changed.len()
 }
 
-/// The Scope of each Episode looked up, or `None` for one that no longer
-/// exists or that the caller cannot read.
+/// The Scope of each Episode looked up, or `None` for one that nothing new
+/// may cite: one that no longer exists, that the caller cannot read, or that
+/// is retracted. The commit-time check refuses a Summary or Community
+/// Citation of a retracted Episode (ADR-0028, #258).
 #[derive(Default)]
 pub(super) struct EpisodeScopes {
     seen: HashMap<EpisodeId, Option<Scope>>,
 }
 
 impl EpisodeScopes {
-    pub(super) async fn scope_of(
+    pub(super) async fn citable_scope_of(
         &mut self,
         tx: &mut crate::Transaction,
         episode: EpisodeId,
@@ -459,7 +464,11 @@ impl EpisodeScopes {
         if let Some(found) = self.seen.get(&episode) {
             return Ok(found.clone());
         }
-        let found = tx.read_episode(episode).await?.map(|e| e.scope);
+        let found = tx
+            .read_episode(episode)
+            .await?
+            .filter(|e| e.retracted.is_none())
+            .map(|e| e.scope);
         self.seen.insert(episode, found.clone());
         Ok(found)
     }

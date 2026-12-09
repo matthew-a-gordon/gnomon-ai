@@ -558,3 +558,58 @@ async fn a_model_failure_leaves_the_node_as_it_was() {
     assert!(matches!(r.outcome(f.node), Some(SummaryOutcome::Failed(_))));
     assert!(summaries(&w, f.node, AsOf::current(now())).await.is_empty());
 }
+
+#[tokio::test]
+async fn regenerating_a_summary_over_a_retracted_episode_succeeds_and_cites_it_nowhere() {
+    // A retracted Episode takes no new Citation (#258). Here it states the
+    // same name as another Episode, so the Node's Version stays current and
+    // still cites it after the retraction. The Summary written before it
+    // cites it too, which makes that Summary stale whatever the minimum, as
+    // an Erasure of the Episode would have removed it.
+    let w = World::new().await;
+    let named = w.episode(at(2024, 1, 1), None).await;
+    let retracted = w.episode(at(2024, 1, 2), None).await;
+    let node = w
+        .node(
+            "account",
+            named,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Jo" }),
+        )
+        .await;
+    w.write(node, retracted, ValidTime::UNKNOWN, json!({ "name": "Jo" }))
+        .await;
+    let model = Script::new();
+    let p = pipeline(&model).with_summary_min_changes(100);
+    refresh(&p, &w, SCOPE, node).await;
+    let first = summaries(&w, node, AsOf::current(now())).await.remove(0);
+    let mut both = vec![named, retracted];
+    both.sort_by_key(|e| e.0);
+    assert_eq!(episodes(&first), both);
+
+    w.caller()
+        .retract_episode(w.tenant, retracted)
+        .await
+        .unwrap();
+    let version = w.read(node, now()).await.unwrap();
+    assert!(
+        w.caller()
+            .list_citations(w.tenant, version.id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|c| c.episode == retracted),
+        "the Version, kept current, still cites the retracted Episode"
+    );
+
+    let r = refresh(&p, &w, SCOPE, node).await;
+
+    assert!(
+        matches!(r.outcome(node), Some(SummaryOutcome::Written(_))),
+        "{r:?}"
+    );
+    let current = summaries(&w, node, AsOf::current(now())).await;
+    assert_eq!(current.len(), 1);
+    assert_ne!(current[0].id, first.id);
+    assert_eq!(episodes(&current[0]), vec![named]);
+}
