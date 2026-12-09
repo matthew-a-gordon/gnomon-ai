@@ -34,8 +34,10 @@
   Erasure itself. A bound stated where Contributions meet ranks as one group (#182), on a Node and
   on an Edge: an Episode whose Authority falls between those of two Contributions that meet, or of
   two properties that end together, moves nothing, whether it states the bound earlier or later.
-  Erasing or retracting the higher Episode lets the held statement take effect, and an Episode with
-  Authority at least each Contribution's moves both bounds.
+  Erasing or retracting the higher Episode lets the held statement take effect, whether it moves the
+  bound earlier or later (#222), and an Episode with Authority at least each Contribution's moves
+  both bounds. Retracting a higher-Authority Episode brings back, on a Node, a lower-Authority value
+  it outranked, as erasing it does (#222).
 - `crates/gnomon/tests/edges.rs` is seam 1 for Edges: an Edge with no property values holding over
   its Valid time and citing its Episode, its values going through Contributions and Versions as a
   Node's do, endpoint Kinds the Edge Kind refuses, endpoints in any Scope the caller can see and
