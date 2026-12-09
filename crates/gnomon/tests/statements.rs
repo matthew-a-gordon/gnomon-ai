@@ -1,8 +1,10 @@
 //! Seam 1, Correction, End of validity and Retraction: each is a statement of
 //! the Episode that makes it, held like a Contribution, and the earlier
 //! Version stays readable As-of an earlier known-at instant, through the Rust
-//! core's Store API against real Postgres (ADR-0007, ADR-0008). The
-//! adversarial cases live in sql_boundary.rs.
+//! core's Store API against real Postgres (ADR-0007, ADR-0008). A write in a
+//! transaction that another write to its Node or Edge overtook, a statement
+//! or bound statement among them, is refused so the caller runs it again
+//! (#259, ADR-0026). The adversarial cases live in sql_boundary.rs.
 
 mod support;
 
@@ -813,15 +815,20 @@ impl World {
     }
 }
 
+/// Some time in 2030.
+fn in_2030() -> Bound {
+    Bound::Period {
+        at: at(2030, 1, 1),
+        precision: Precision::Year,
+    }
+}
+
 fn end_in_2030(episode: EpisodeId, version: gnomon::VersionId) -> BoundStatement {
     BoundStatement {
         episode,
         version,
         side: BoundSide::End,
-        bound: Bound::Period {
-            at: at(2030, 1, 1),
-            precision: Precision::Year,
-        },
+        bound: in_2030(),
     }
 }
 
@@ -838,12 +845,11 @@ fn spring_patch(episode: EpisodeId, plan: &str) -> Patch {
 /// one overtook: a conflict the caller runs again, with SQLSTATE 40001.
 fn assert_overtaken(written: Result<WriteOutcome, Error>) {
     let e = written.unwrap_err();
-    assert!(matches!(e, Error::Conflict(_)), "{e:?}");
+    let Error::Conflict(pg) = &e else {
+        panic!("not a conflict: {e:?}")
+    };
     assert!(e.can_run_again(), "{e:?}");
     assert_eq!(e.sqlstate().map(|c| c.code()), Some("40001"), "{e:?}");
-    let Error::Conflict(pg) = &e else {
-        unreachable!()
-    };
     let message = pg.as_db_error().map(|d| d.message()).unwrap_or_default();
     assert!(
         message.contains("a later transaction wrote") && message.contains("retry the write"),
@@ -880,10 +886,7 @@ async fn a_write_in_a_transaction_that_started_before_a_bound_statement_committe
     let later = w.read(node, at(2025, 1, 1)).await.unwrap();
     assert_eq!(
         later.valid_time.to,
-        Bound::Period {
-            at: at(2030, 1, 1),
-            precision: Precision::Year
-        },
+        in_2030(),
         "the bound statement still ends the Version after the patch"
     );
     assert_eq!(w.plan(node, at(2031, 6, 1)).await, None);
@@ -944,6 +947,150 @@ async fn a_write_in_a_transaction_that_started_before_retract_episode_closed_eve
         .unwrap();
     assert_eq!(w.plan(node, at(2024, 4, 1)).await.as_deref(), Some("pro"));
     assert_eq!(w.plan(node, at(2025, 1, 1)).await, None);
+}
+
+#[tokio::test]
+async fn a_write_in_a_transaction_that_started_before_retract_episode_opened_a_version_and_closed_none_is_refused()
+ {
+    // Basic over the first half of 2024, which a bound statement ends in
+    // April, and then pro over January to April from a later Episode, which
+    // wins wherever basic still holds. Retract Episode of the bound's
+    // Episode records no Retraction, since that Episode cites no Version,
+    // and gives basic back April to June, where nothing held: it opens a
+    // Version there and closes none. Only that Version shows the later
+    // write.
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .account(
+            first,
+            ValidTime::between(at(2024, 1, 1), at(2024, 6, 1)),
+            "basic",
+        )
+        .await;
+    let bounding = w.episode(at(2024, 2, 1), None).await;
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(
+            w.tenant,
+            node,
+            &BoundStatement {
+                episode: bounding,
+                version,
+                side: BoundSide::End,
+                bound: Bound::At(at(2024, 4, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    let later = w.episode(at(2024, 3, 1), None).await;
+    w.write(
+        node,
+        later,
+        ValidTime::between(at(2024, 1, 1), at(2024, 4, 1)),
+        json!({ "plan": "pro" }),
+    )
+    .await;
+    assert_eq!(w.plan(node, at(2024, 2, 1)).await.as_deref(), Some("pro"));
+    assert_eq!(w.plan(node, at(2024, 5, 1)).await, None);
+    let patching = w.episode(at(2024, 4, 1), None).await;
+    let patch = Patch::new(
+        patching,
+        ValidTime::between(at(2024, 5, 1), at(2024, 8, 1)),
+        values(json!({ "plan": "gold" })),
+    );
+
+    assert_overtaken(
+        w.write_after(Target::Node(node), &patch, async {
+            w.caller()
+                .retract_episode(w.tenant, bounding)
+                .await
+                .unwrap();
+            assert_eq!(w.plan(node, at(2024, 5, 1)).await.as_deref(), Some("basic"));
+        })
+        .await,
+    );
+
+    // Run again, the write merges with the bound withdrawn.
+    w.write_after(Target::Node(node), &patch, async {})
+        .await
+        .unwrap();
+    assert_eq!(w.plan(node, at(2024, 2, 1)).await.as_deref(), Some("pro"));
+    assert_eq!(
+        w.plan(node, at(2024, 4, 15)).await.as_deref(),
+        Some("basic")
+    );
+    assert_eq!(w.plan(node, at(2024, 7, 1)).await.as_deref(), Some("gold"));
+    assert_eq!(w.plan(node, at(2024, 9, 1)).await, None);
+}
+
+#[tokio::test]
+async fn a_write_in_a_transaction_that_started_before_retract_episode_closed_a_version_and_opened_none_is_refused()
+ {
+    // Basic over the first half of 2024, which a bound statement extends to
+    // 2026, and pro over March to December from a later Episode. Retract
+    // Episode of the bound's Episode records no Retraction, since that
+    // Episode cites no Version, and closes basic's Version from December
+    // without opening one. Only that closed Version shows the later write.
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .account(
+            first,
+            ValidTime::between(at(2024, 1, 1), at(2024, 6, 1)),
+            "basic",
+        )
+        .await;
+    let bounding = w.episode(at(2024, 2, 1), None).await;
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(
+            w.tenant,
+            node,
+            &BoundStatement {
+                episode: bounding,
+                version,
+                side: BoundSide::End,
+                bound: Bound::At(at(2026, 1, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    let later = w.episode(at(2024, 3, 1), None).await;
+    w.write(
+        node,
+        later,
+        ValidTime::between(at(2024, 3, 1), at(2024, 12, 1)),
+        json!({ "plan": "pro" }),
+    )
+    .await;
+    assert_eq!(w.plan(node, at(2025, 1, 1)).await.as_deref(), Some("basic"));
+    let patching = w.episode(at(2024, 4, 1), None).await;
+    let patch = Patch::new(
+        patching,
+        ValidTime::between(at(2025, 1, 1), at(2025, 6, 1)),
+        values(json!({ "plan": "gold" })),
+    );
+
+    assert_overtaken(
+        w.write_after(Target::Node(node), &patch, async {
+            w.caller()
+                .retract_episode(w.tenant, bounding)
+                .await
+                .unwrap();
+        })
+        .await,
+    );
+
+    // Run again, the write merges with the bound withdrawn: basic ends in
+    // June 2024 again, under pro.
+    w.write_after(Target::Node(node), &patch, async {})
+        .await
+        .unwrap();
+    assert_eq!(w.plan(node, at(2024, 2, 1)).await.as_deref(), Some("basic"));
+    assert_eq!(w.plan(node, at(2024, 8, 1)).await.as_deref(), Some("pro"));
+    assert_eq!(w.plan(node, at(2024, 12, 15)).await, None);
+    assert_eq!(w.plan(node, at(2025, 3, 1)).await.as_deref(), Some("gold"));
 }
 
 #[tokio::test]

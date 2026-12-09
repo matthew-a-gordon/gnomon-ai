@@ -1238,7 +1238,8 @@ async fn a_held_statement_committed_after_a_transaction_started_does_not_count_i
 }
 
 #[tokio::test]
-async fn a_held_statement_committed_after_a_transaction_started_does_not_count_in_its_patch() {
+async fn a_held_statement_committed_after_a_transaction_started_leaves_whole_the_version_its_patch_recomputes()
+ {
     // Each side: the held bound, the patch that touches the Version on that
     // side, an instant the bound would leave the plan out of, and one the
     // patch covers.

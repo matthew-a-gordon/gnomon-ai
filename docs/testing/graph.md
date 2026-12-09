@@ -83,7 +83,9 @@
   transaction that started before another transaction wrote the same Node or Edge is refused with
   `Error::Conflict` and SQLSTATE 40001, whatever committed in between: a bound statement on a Node
   or an Edge, Retract Episode of the Episode that made one or of a Node's only Episode, an End of
-  validity or a Retraction (#259). The transaction run again succeeds with the merged result. A
+  validity or a Retraction (#259). Retract Episode of an Episode whose only statement on the Node is
+  a bound statement records no Contribution, and is refused both where it opens a Version and
+  closes none and where it closes one and opens none. The transaction run again succeeds with the merged result. A
   transaction that started after the other committed, or that wrote the Node itself several times,
   is not refused, and one open while an Erasure commits merges what the Erasure left.
 - `crates/gnomon/tests/retract_episode.rs` is seam 1 for Retract Episode (ADR-0003, ADR-0007): a
