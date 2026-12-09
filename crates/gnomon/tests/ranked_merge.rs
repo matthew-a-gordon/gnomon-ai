@@ -1425,3 +1425,91 @@ async fn a_bound_where_contributions_meet_moves_both_when_its_authority_is_at_le
         }
     }
 }
+
+/// States the end of gold's Version in May, citing an Episode of Authority
+/// 2, which the higher Episode's basic plan holds.
+async fn held_may_end(w: &World, s: Subject, first: VersionId) {
+    let middle = w.episode(at(2024, 6, 1), Some(2)).await;
+    w.state_on(s, first, middle, BoundSide::End, at(2024, 5, 1))
+        .await;
+}
+
+/// Asserts that gold holds until 1 May and nothing holds after it.
+async fn assert_gold_ends_in_may(w: &World, on: On, s: Subject) {
+    for day in [at(2024, 2, 15), at(2024, 4, 15)] {
+        let gold = w
+            .read_at(s, day)
+            .await
+            .unwrap_or_else(|| panic!("{on:?}: no Version on {day}"));
+        assert_eq!(gold.values["plan"], "gold", "{on:?}: {day}");
+        assert_eq!(
+            gold.valid_time.to,
+            Bound::At(at(2024, 5, 1)),
+            "{on:?}: the held statement took effect"
+        );
+    }
+    assert!(w.read_at(s, at(2024, 5, 15)).await.is_none(), "{on:?}");
+}
+
+#[tokio::test]
+async fn erasing_the_higher_episode_lets_a_held_later_bound_where_contributions_meet_take_effect() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, first, high) = gold_then_basic(&w, on).await;
+        held_may_end(&w, s, first).await;
+        w.caller().erase_episode(w.tenant, high).await.unwrap();
+        assert_gold_ends_in_may(&w, on, s).await;
+    }
+}
+
+#[tokio::test]
+async fn retracting_the_higher_episode_lets_a_held_later_bound_where_contributions_meet_take_effect()
+ {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, first, high) = gold_then_basic(&w, on).await;
+        held_may_end(&w, s, first).await;
+        w.caller().retract_episode(w.tenant, high).await.unwrap();
+        assert_gold_ends_in_may(&w, on, s).await;
+    }
+}
+
+#[tokio::test]
+async fn retracting_the_higher_episode_brings_back_a_lower_value_it_outranked_as_erasure_does() {
+    // A Node only: on an Edge, gold's Episode supplies `holds` from January
+    // on, so the Version from April cites it too and Retract Episode leaves
+    // that Version alone (ADR-0003, #251).
+    let on = On::Node;
+    for retract in [false, true] {
+        let w = World::meeting().await;
+        // Gold from Authority 1 for all time, and basic from Authority 3
+        // from April, which outranks gold there.
+        let low = w.episode(at(2024, 1, 1), Some(1)).await;
+        let high = w.episode(at(2024, 2, 1), Some(3)).await;
+        let s = w
+            .subject(
+                on,
+                low,
+                ValidTime::since(at(2024, 1, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        w.write_to(
+            s,
+            high,
+            ValidTime::since(at(2024, 4, 1)),
+            json!({ "plan": "basic" }),
+        )
+        .await;
+        if retract {
+            w.caller().retract_episode(w.tenant, high).await.unwrap();
+        } else {
+            w.caller().erase_episode(w.tenant, high).await.unwrap();
+        }
+        let after = w
+            .read_at(s, at(2024, 5, 15))
+            .await
+            .unwrap_or_else(|| panic!("{on:?}, retract {retract}: no Version in May"));
+        assert_eq!(after.values["plan"], "gold", "{on:?}, retract {retract}");
+    }
+}
