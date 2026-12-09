@@ -93,7 +93,12 @@
   tests predate Erasure, so the ones that erase the higher-Authority Episode delete its rows as the
   operator. Two cases write after the Retraction (#196, ADR-0028): a write that cites the retracted
   Episode alone is refused at commit and leaves no row of it, and one that repeats a value a
-  standing Episode states commits and adds the retracted Episode's Citation.
+  standing Episode states commits and adds the retracted Episode's Citation. Eight cases run the
+  same setup and a later write twice, once with Retract Episode and once with Erase Episode, and
+  compare the Versions on a ranked Node and a ranked Edge (#256): a bound statement stated before
+  the Retraction and one stated after it, both from a lower Authority, one stated after it at the
+  retracted Episode's Authority, which moves the Retraction's bound too, and a Correction after it
+  over the retracted Episode's Valid time.
 - `crates/gnomon/tests/node_oracle.rs` is the oracle test (ADR-0020). An oracle picks each
   property's winner straight from the Contributions, and `proptest` compares it with As-of reads
   after random sequences of writes, some batched in one transaction. Each write states each bound as

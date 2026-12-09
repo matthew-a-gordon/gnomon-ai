@@ -1311,10 +1311,10 @@ create function gnomon.state_bound_of(
     -- retracted Episode stated does not hide the bound the Version has. It
     -- also leaves out the Contributions of that Episode's statements, so
     -- none of them is stated again. The Retractions that Retract Episode
-    -- made still count, as they do in the merge (#165), so where a bound
-    -- statement moves their Episode's Contributions it moves their edge too
-    -- and the Retraction still covers what it withdraws. They hold no group,
-    -- as no Contribution of a retracted Episode does (#256). Under ranked merge
+    -- made still count, as they do in the merge (#165), so a bound statement
+    -- that moves their Episode's Contributions moves their bound too, and
+    -- each still covers what it withdraws. They hold no group, as no
+    -- Contribution of a retracted Episode does (#256). Under ranked merge
     -- it leaves out the groups `gnomon.held_bound_groups` holds, as the
     -- merge does (#182). The order of the bound statements is the merge's:
     -- keep it in step with `gnomon.merge_versions` and

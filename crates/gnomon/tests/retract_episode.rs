@@ -1132,22 +1132,71 @@ enum Subject {
     Edge(EdgeId),
 }
 
-/// The write the comparison makes besides Retract Episode or Erase Episode.
+/// The write each comparison makes besides Retract Episode or Erase Episode.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum LaterWrite {
-    /// A bound statement that moves the start of the Version from July to
-    /// May, stated before the Episode is retracted or erased.
+enum OtherWrite {
+    /// A bound statement from an Episode of Authority 1 that moves the July
+    /// bound to May, stated before the Episode is retracted or erased.
     BoundBefore,
     /// The same bound statement, stated after.
     BoundAfter,
     /// A bound statement from an Episode of the retracted Episode's
-    /// Authority, after, that moves the start of the Version from July to
-    /// September. It moves the retracted Episode's Contributions too, and with
-    /// them the Retraction's edge, or the retracted value would come back
+    /// Authority, 3, stated after, that moves the July bound to September.
+    /// It moves the retracted Episode's Contributions too, and the
+    /// Retraction's end with them, or the retracted value would come back
     /// over [Jul, Sep).
     OutrankingBoundAfter,
-    /// A Correction of the Version from July, over [Jul, Oct), after.
+    /// A Correction from an Episode of Authority 1 over [Apr, Jul), where the
+    /// retracted Episode's value was, stated after.
     CorrectionAfter,
+}
+
+/// The days each comparison reads.
+const DAYS: [(i8, i8); 6] = [(2, 15), (4, 15), (5, 15), (6, 15), (8, 15), (11, 15)];
+
+/// [`DAYS`], in 2024.
+fn days() -> Vec<Timestamp> {
+    DAYS.iter().map(|&(m, d)| at(2024, m, d)).collect()
+}
+
+/// What a current read gave on one of [`DAYS`].
+fn on(t: &Timeline, m: i8, d: i8) -> Option<&(Map<String, Value>, ValidTime)> {
+    let i = DAYS
+        .iter()
+        .position(|&day| day == (m, d))
+        .expect("one of DAYS");
+    t[i].as_ref()
+}
+
+/// The values of a comparison: the lower Authority's over [Jan, Jul) and
+/// from July, the retracted Episode's over [Apr, Jul), and the
+/// Correction's.
+struct Values {
+    early: Value,
+    late: Value,
+    retracted: Value,
+    corrected: Value,
+}
+
+impl Values {
+    fn of(on_edge: bool) -> Values {
+        if on_edge {
+            // `World::edge` states a share of 40.
+            Values {
+                early: json!({ "share": 40 }),
+                late: json!({ "share": 50 }),
+                retracted: json!({ "share": 60 }),
+                corrected: json!({ "share": 70 }),
+            }
+        } else {
+            Values {
+                early: json!({ "plan": "silver" }),
+                late: json!({ "plan": "basic" }),
+                retracted: json!({ "plan": "gold" }),
+                corrected: json!({ "plan": "bronze" }),
+            }
+        }
+    }
 }
 
 impl World {
@@ -1209,12 +1258,8 @@ impl World {
         .unwrap()
     }
 
-    async fn correct_from_july(&self, s: Subject, episode: EpisodeId, v: Value) {
-        let patch = Patch::new(
-            episode,
-            ValidTime::between(at(2024, 7, 1), at(2024, 10, 1)),
-            values(v),
-        );
+    async fn correct_over(&self, s: Subject, episode: EpisodeId, vt: ValidTime, v: Value) {
+        let patch = Patch::new(episode, vt, values(v));
         match s {
             Subject::Node(n) => self.caller().correct_node(self.tenant, n, &patch).await,
             Subject::Edge(e) => self.caller().correct_edge(self.tenant, e, &patch).await,
@@ -1223,184 +1268,155 @@ impl World {
     }
 }
 
-/// The values the three Episodes state: the lower Authority's over
-/// [Jan, Apr) and from July, the retracted Episode's over [Apr, Jul), and
-/// the Correction's.
-fn spans_of(on_edge: bool) -> [Value; 4] {
-    if on_edge {
-        [
-            json!({ "share": 40 }),
-            json!({ "share": 50 }),
-            json!({ "share": 60 }),
-            json!({ "share": 70 }),
-        ]
-    } else {
-        [
-            json!({ "plan": "silver" }),
-            json!({ "plan": "basic" }),
-            json!({ "plan": "gold" }),
-            json!({ "plan": "bronze" }),
-        ]
-    }
-}
-
 /// A ranked Node or Edge whose values an Episode of Authority 1 states over
-/// [Jan, Apr) and from July, and an Episode of Authority 3 over [Apr, Jul).
-/// That Episode is retracted or erased, and an Episode of Authority 1, or 3
-/// for [`LaterWrite::OutrankingBoundAfter`], makes the later write. This returns what a current read gives on each of
-/// `days` afterwards.
-async fn after_retract_or_erase(
-    on_edge: bool,
-    later: LaterWrite,
-    retract: bool,
-    days: &[Timestamp],
-) -> Timeline {
+/// [Jan, Jul) and from July, and an Episode of Authority 3 over [Apr, Jul).
+/// That Episode is retracted or erased, and another Episode makes `other`.
+/// This returns what a current read gives on each of [`DAYS`] afterwards.
+async fn after_retract_or_erase(on_edge: bool, other: OtherWrite, retract: bool) -> Timeline {
     let w = World::erasing().await;
-    let [first, last, retracted, corrected] = spans_of(on_edge);
+    let v = Values::of(on_edge);
     let low = w.episode(at(2024, 1, 1), Some(1)).await;
-    let early = ValidTime::between(at(2024, 1, 1), at(2024, 4, 1));
+    let first_half = ValidTime::between(at(2024, 1, 1), at(2024, 7, 1));
     let s = if on_edge {
         w.set_rule("owns", MergeRule::Ranked).await;
-        Subject::Edge(w.edge(low, early).await)
+        Subject::Edge(w.edge(low, first_half).await)
     } else {
         w.set_rule("account", MergeRule::Ranked).await;
-        Subject::Node(w.account(low, early, first["plan"].as_str().unwrap()).await)
+        Subject::Node(
+            w.account(low, first_half, v.early["plan"].as_str().unwrap())
+                .await,
+        )
     };
-    w.write_to(s, low, ValidTime::since(at(2024, 7, 1)), last)
+    w.write_to(s, low, ValidTime::since(at(2024, 7, 1)), v.late)
         .await;
     let high = w.episode(at(2024, 2, 1), Some(3)).await;
-    w.write_to(
-        s,
-        high,
-        ValidTime::between(at(2024, 4, 1), at(2024, 7, 1)),
-        retracted.clone(),
-    )
-    .await;
-    if on_edge {
-        assert_eq!(
-            first,
-            json!({ "share": 40 }),
-            "World::edge states a share of 40"
-        );
-    }
-    let b_authority = if later == LaterWrite::OutrankingBoundAfter {
+    let middle = ValidTime::between(at(2024, 4, 1), at(2024, 7, 1));
+    w.write_to(s, high, middle, v.retracted).await;
+    let writer_authority = if other == OtherWrite::OutrankingBoundAfter {
         3
     } else {
         1
     };
-    let b = w.episode(at(2024, 9, 1), Some(b_authority)).await;
+    let writer = w.episode(at(2024, 9, 1), Some(writer_authority)).await;
 
-    if later == LaterWrite::BoundBefore {
-        let held = w.move_july_to(s, b, at(2024, 5, 1)).await;
+    if other == OtherWrite::BoundBefore {
+        let held = w.move_july_to(s, writer, at(2024, 5, 1)).await;
         assert!(
             held.opened.is_empty(),
             "the higher Authority's value over [Apr, Jul) holds the group"
         );
     }
     w.retract_or_erase(high, retract).await;
-    match later {
-        LaterWrite::BoundBefore => {}
-        LaterWrite::BoundAfter => {
-            w.move_july_to(s, b, at(2024, 5, 1)).await;
+    match other {
+        OtherWrite::BoundBefore => {}
+        OtherWrite::BoundAfter => {
+            w.move_july_to(s, writer, at(2024, 5, 1)).await;
         }
-        LaterWrite::OutrankingBoundAfter => {
-            w.move_july_to(s, b, at(2024, 9, 1)).await;
+        OtherWrite::OutrankingBoundAfter => {
+            w.move_july_to(s, writer, at(2024, 9, 1)).await;
         }
-        LaterWrite::CorrectionAfter => w.correct_from_july(s, b, corrected).await,
+        OtherWrite::CorrectionAfter => w.correct_over(s, writer, middle, v.corrected).await,
     }
-    w.timeline(s, days).await
+    w.timeline(s, &days()).await
 }
 
-/// Runs the same setup and later write once with Erase Episode and once with
+/// Runs the same setup and other write once with Erase Episode and once with
 /// Retract Episode, and asserts that both leave the same Versions. It
 /// returns them.
-async fn retract_matches_erase(on_edge: bool, later: LaterWrite) -> Timeline {
-    let days = [
-        at(2024, 2, 15),
-        at(2024, 4, 15),
-        at(2024, 5, 15),
-        at(2024, 6, 15),
-        at(2024, 8, 15),
-        at(2024, 11, 15),
-    ];
-    let erased = after_retract_or_erase(on_edge, later, false, &days).await;
-    let retracted = after_retract_or_erase(on_edge, later, true, &days).await;
+async fn retract_matches_erase(on_edge: bool, other: OtherWrite) -> Timeline {
+    let erased = after_retract_or_erase(on_edge, other, false).await;
+    let retracted = after_retract_or_erase(on_edge, other, true).await;
     assert_eq!(
         retracted,
         erased,
-        "{later:?} on {}: Retract Episode leaves what Erase Episode leaves",
+        "{other:?} on {}: Retract Episode leaves what Erase Episode leaves",
         if on_edge { "an Edge" } else { "a Node" }
     );
     erased
 }
 
-/// What a current read gives on 15 May: the value stated from July, whose
-/// start the bound statement moved to May, over [May, ∞).
+/// Asserts the Version a current read gave on a day: its values and Valid
+/// time.
+fn holds(t: &Timeline, (m, d): (i8, i8), values: &Value, vt: ValidTime) {
+    let (v, got) = on(t, m, d).unwrap_or_else(|| panic!("a Version holds on {m}-{d}"));
+    assert_eq!(&Value::Object(v.clone()), values, "on {m}-{d}");
+    assert_eq!(*got, vt, "on {m}-{d}");
+}
+
+/// The July bound moved to May: the lower Authority's earlier value over
+/// [Jan, May), and its later value from May.
 fn moved_to_may(t: &Timeline, on_edge: bool) {
-    let (v, vt) = t[2].as_ref().expect("a Version holds on 15 May");
-    assert_eq!(Value::Object(v.clone()), spans_of(on_edge)[1]);
-    assert_eq!(*vt, ValidTime::since(at(2024, 5, 1)));
-    assert_eq!(t[1], None, "nothing holds on 15 April");
+    let v = Values::of(on_edge);
+    let until_may = ValidTime::between(at(2024, 1, 1), at(2024, 5, 1));
+    holds(t, (4, 15), &v.early, until_may);
+    holds(t, (5, 15), &v.late, ValidTime::since(at(2024, 5, 1)));
+}
+
+/// The July bound moved to September: the lower Authority's earlier value
+/// over [Jan, Sep), and its later value from September.
+fn moved_to_september(t: &Timeline, on_edge: bool) {
+    let v = Values::of(on_edge);
+    let until_september = ValidTime::between(at(2024, 1, 1), at(2024, 9, 1));
+    holds(t, (8, 15), &v.early, until_september);
+    holds(t, (11, 15), &v.late, ValidTime::since(at(2024, 9, 1)));
+}
+
+/// The Correction over [Apr, Jul), between the lower Authority's values.
+fn corrected(t: &Timeline, on_edge: bool) {
+    let v = Values::of(on_edge);
+    let until_april = ValidTime::between(at(2024, 1, 1), at(2024, 4, 1));
+    holds(t, (2, 15), &v.early, until_april);
+    let middle = ValidTime::between(at(2024, 4, 1), at(2024, 7, 1));
+    holds(t, (5, 15), &v.corrected, middle);
+    holds(t, (8, 15), &v.late, ValidTime::since(at(2024, 7, 1)));
 }
 
 #[tokio::test]
 async fn a_bound_stated_after_retract_episode_takes_effect_on_a_node_as_after_erasure() {
-    let t = retract_matches_erase(false, LaterWrite::BoundAfter).await;
+    let t = retract_matches_erase(false, OtherWrite::BoundAfter).await;
     moved_to_may(&t, false);
 }
 
 #[tokio::test]
 async fn a_bound_stated_after_retract_episode_takes_effect_on_an_edge_as_after_erasure() {
-    let t = retract_matches_erase(true, LaterWrite::BoundAfter).await;
+    let t = retract_matches_erase(true, OtherWrite::BoundAfter).await;
     moved_to_may(&t, true);
-}
-
-/// What a current read gives on 15 August and 15 November: nothing, then the
-/// value stated from July, whose start the bound statement moved to
-/// September.
-fn moved_to_september(t: &Timeline, on_edge: bool) {
-    assert_eq!(t[4], None, "nothing holds on 15 August");
-    let (v, vt) = t[5].as_ref().expect("a Version holds on 15 November");
-    assert_eq!(Value::Object(v.clone()), spans_of(on_edge)[1]);
-    assert_eq!(*vt, ValidTime::since(at(2024, 9, 1)));
 }
 
 #[tokio::test]
 async fn an_outranking_bound_stated_after_retract_episode_moves_the_retraction_on_a_node_as_after_erasure()
  {
-    let t = retract_matches_erase(false, LaterWrite::OutrankingBoundAfter).await;
+    let t = retract_matches_erase(false, OtherWrite::OutrankingBoundAfter).await;
     moved_to_september(&t, false);
 }
 
 #[tokio::test]
 async fn an_outranking_bound_stated_after_retract_episode_moves_the_retraction_on_an_edge_as_after_erasure()
  {
-    let t = retract_matches_erase(true, LaterWrite::OutrankingBoundAfter).await;
+    let t = retract_matches_erase(true, OtherWrite::OutrankingBoundAfter).await;
     moved_to_september(&t, true);
 }
 
 #[tokio::test]
 async fn a_bound_stated_before_retract_episode_takes_effect_on_a_node_as_after_erasure() {
-    let t = retract_matches_erase(false, LaterWrite::BoundBefore).await;
+    let t = retract_matches_erase(false, OtherWrite::BoundBefore).await;
     moved_to_may(&t, false);
 }
 
 #[tokio::test]
 async fn a_bound_stated_before_retract_episode_takes_effect_on_an_edge_as_after_erasure() {
-    let t = retract_matches_erase(true, LaterWrite::BoundBefore).await;
+    let t = retract_matches_erase(true, OtherWrite::BoundBefore).await;
     moved_to_may(&t, true);
 }
 
 #[tokio::test]
 async fn a_correction_after_retract_episode_leaves_a_node_as_after_erasure() {
-    let t = retract_matches_erase(false, LaterWrite::CorrectionAfter).await;
-    let (v, _) = t[4].as_ref().expect("a Version holds on 15 August");
-    assert_eq!(Value::Object(v.clone()), spans_of(false)[3]);
+    let t = retract_matches_erase(false, OtherWrite::CorrectionAfter).await;
+    corrected(&t, false);
 }
 
 #[tokio::test]
 async fn a_correction_after_retract_episode_leaves_an_edge_as_after_erasure() {
-    let t = retract_matches_erase(true, LaterWrite::CorrectionAfter).await;
-    let (v, _) = t[4].as_ref().expect("a Version holds on 15 August");
-    assert_eq!(Value::Object(v.clone()), spans_of(true)[3]);
+    let t = retract_matches_erase(true, OtherWrite::CorrectionAfter).await;
+    corrected(&t, true);
 }
