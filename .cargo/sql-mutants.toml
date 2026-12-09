@@ -1096,3 +1096,94 @@ original = "v.tenant_id = n.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
 
+
+[[accepted]]
+function = "gnomon.erase_edge"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: erasure_check_tenant has refused a Tenant other than the caller's just before, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "and"
+original = "e.tenant_id = p_tenant_id and e.id = any(v_edges)"
+replacement = "e.tenant_id = p_tenant_id or e.id = any(v_edges)"
+reason = "Equivalent: each endpoint this adds joins an Edge the Erasure keeps, so erase_empty_nodes finds it joined and keeps it."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "drop term"
+original = "e.id = any(v_edges)"
+replacement = "true"
+reason = "Equivalent: each endpoint this adds joins an Edge the Erasure keeps, so erase_empty_nodes finds it joined and keeps it."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "drop term"
+original = "p_scope is not null"
+replacement = "true"
+reason = "Equivalent: with no Scope to erase, the Scope comparison beside it is null, so the select finds no row either way."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "drop term"
+original = "x.id <> all (v_nodes)"
+replacement = "true"
+reason = "Equivalent: the erased Nodes are deleted before erase_empty_nodes runs, so a candidate among them is no longer there to erase or name."
+
+[[accepted]]
+function = "gnomon.erase_node"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: erasure_check_tenant has refused a Tenant other than the caller's just before, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "m.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
