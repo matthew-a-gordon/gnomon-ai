@@ -98,7 +98,7 @@
   once with Retract Episode and once with Erase Episode, and compare the Versions on a ranked Node
   and a ranked Edge (#256): a bound statement stated before the Episode Retraction and one stated
   after it, both from a lower Authority, one stated after it at the retracted Episode's Authority,
-  and a Correction after it over the retracted Episode's Valid time. Five more do the same for an
+  and a Correction after it over the retracted Episode's Valid time. Four more do the same for an
   Episode retracted while another outranked it (#258): retracting the other then, on a Node and on
   an Edge where the outranked Episode alone states `holds`, leaves what Erasure of both leaves;
   erasing the other leaves the outranked value withdrawn; and erasing a third Episode that touched

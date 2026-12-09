@@ -206,7 +206,7 @@ In one measurement, over 50,000 Nodes with 5 hub Nodes of 5,000 Edges each, a hu
 
 ## Many workers writing to one Scope
 
-An application can run many model-driven workers at once: one step finds sources, many workers read them in parallel, others check what the readers found, and a last step reads the result. gnomon can be the memory they share. In this section a worker is one of your application's model-driven steps, not gnomon's queue worker. The test [`concurrent_writers.rs`](../crates/gnomon/tests/concurrent_writers.rs) runs this pattern with ten workers and four Retractions. It checks what Retract Episode ends and leaves current, the value ranked merge chooses, As-of reads from before each Retraction, and Context.
+An application can run many model-driven workers at once: one step finds sources, many workers read them in parallel, others check what the readers found, and a last step reads the result. gnomon can be the memory they share. In this section a worker is one of your application's model-driven steps, not gnomon's queue worker. The test [`concurrent_writers.rs`](../crates/gnomon/tests/concurrent_writers.rs) runs this pattern with ten workers and four Episode Retractions. It checks what Retract Episode ends and leaves current, the value ranked merge chooses, As-of reads from before each Episode Retraction, and Context.
 
 - **One Scope per run or phase.** Every worker of the run writes to it and the last step reads it. It keeps one run's findings apart from another's, and `erase_scope` removes a run whole.
 - **One Episode per worker output.** Pass each output to `add_episode`, with the Reference time of what the worker read.
@@ -219,7 +219,7 @@ What Retract Episode changes:
 - It records an Episode Retraction. From then on none of the Episode's values count, whether or not they were winning, so the current Versions read as an Erasure of the Episode would leave them, and keep doing so at every later write: a Version only the Episode supported stops being current, one another Episode also supports is replaced by one with only that Episode's values, and a value of the Episode's that another Episode outranked does not come back when that Episode goes. As-of reads at a later known-at instant, Search and Context no longer return the Episode's values.
 - The Episode's own Corrections, Ends of validity and Retractions stop counting.
 - Summaries and Communities that cite the Episode stay until the Pipeline regenerates them. A Summary that cites it is regenerated at the next refresh whatever the minimum, and no Summary or Community written after the Episode Retraction cites it.
-- It deletes nothing. The Episode, its Contributions and its Citations stay, and an As-of read at a known-at instant before the Retraction still returns the retracted Versions.
+- It deletes nothing. The Episode, its Contributions and its Citations stay, and an As-of read at a known-at instant before the Episode Retraction still returns the retracted Versions.
 
 What Retract Episode leaves current:
 

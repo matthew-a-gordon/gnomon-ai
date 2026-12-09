@@ -563,7 +563,7 @@ async fn a_model_failure_leaves_the_node_as_it_was() {
 async fn regenerating_a_summary_over_a_retracted_episode_succeeds_and_cites_it_nowhere() {
     // A retracted Episode takes no new Citation (#258). Here it states the
     // same name as another Episode, so the Node's Version stays current and
-    // still cites it after the retraction. The Summary written before it
+    // still cites it after the Episode Retraction. The Summary written before it
     // cites it too, which makes that Summary stale whatever the minimum, as
     // an Erasure of the Episode would have removed it.
     let w = World::new().await;

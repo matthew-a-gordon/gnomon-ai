@@ -40,8 +40,8 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   replaces and closes it. A Node of another Scope is refused as a Community's member even when the
   caller sees it, and so is a Community of no Node. Another Tenant and another Scope read neither.
   Retract Episode changes neither, and a Summary or Community that cites an Episode retracted by
-  then is refused at commit, even beside one that stands (#258). Erase Episode removes every Summary and Community that cites the
-  Episode, closed or open, and no other. Erasing a Node removes its Summaries in every Scope, one in
+  then is refused at commit, even beside one that stands (#258). Erase Episode removes every
+  Summary and Community that cites the Episode, closed or open, and no other. Erasing a Node removes its Summaries in every Scope, one in
   a Scope the worker cannot see among them, and the Communities that hold it, and leaves the Summary
   of a Node the Erasure did not list. Erasing a Scope removes its rows and the Summaries of its
   Nodes in other Scopes. A Node an Erasure would leave bare stays while a Summary that cites another

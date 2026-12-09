@@ -364,7 +364,7 @@ async fn decide(
         .await?
         .into_iter()
         .find(|s| s.scope == *scope);
-    let mut episodes = EpisodeScopes::default();
+    let mut episodes = CitableScopes::default();
     if let Some(current) = &current {
         // An Episode the Summary cites that is gone or retracted makes it
         // stale at once, because its prose may repeat what the Episode said.
@@ -451,11 +451,11 @@ fn changes(before: &SummaryInputs, now: &SummaryInputs) -> usize {
 /// is retracted. The commit-time check refuses a Summary or Community
 /// Citation of a retracted Episode (ADR-0028, #258).
 #[derive(Default)]
-pub(super) struct EpisodeScopes {
+pub(super) struct CitableScopes {
     seen: HashMap<EpisodeId, Option<Scope>>,
 }
 
-impl EpisodeScopes {
+impl CitableScopes {
     pub(super) async fn citable_scope_of(
         &mut self,
         tx: &mut crate::Transaction,

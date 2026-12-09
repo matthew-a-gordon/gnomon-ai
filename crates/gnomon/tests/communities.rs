@@ -1143,11 +1143,13 @@ async fn a_detector_that_never_settles_still_gives_a_second_refresh_nothing_to_d
 
 #[tokio::test]
 async fn regenerating_a_community_over_a_retracted_episode_succeeds_and_cites_it_nowhere() {
-    // A retracted Episode takes no new Citation (#258). Here it still
-    // corroborates an Edge between members, whose Version stays current and
-    // cites it, and a member's Summary written before the retraction cites
-    // it. The Community is written from both, and cites only the Episode
-    // that stands.
+    // A retracted Episode takes no new Citation (#258). Here it corroborates
+    // an Edge between members, whose Version stays current and still cites
+    // it after the Episode Retraction, and a member's Summary cites it. The
+    // Community written before the Episode Retraction cites it too, so it is
+    // written again whatever the minimum, as an Erasure would have deleted
+    // it. The new one leaves out that member's Summary, as an Erasure would
+    // have deleted that too, and cites only the Episode that stands.
     let w = World::new().await;
     let ep = w.episode(at(2024, 1, 1), None).await;
     let retracted = w.episode(at(2024, 1, 2), None).await;
@@ -1175,6 +1177,12 @@ async fn regenerating_a_community_over_a_retracted_episode_succeeds_and_cites_it
         .unwrap();
     w.write_edge(edge, retracted, ValidTime::UNKNOWN, json!({}))
         .await;
+    let model = Script::new();
+    let pipe = pipeline(&model).with_community_min_changes(1000);
+    refresh(&pipe, &w, SCOPE).await;
+    let first = current(&w, SCOPE).await.remove(0);
+    assert!(first.citations.iter().any(|c| c.episode == retracted));
+
     w.caller()
         .retract_episode(w.tenant, retracted)
         .await
@@ -1189,24 +1197,24 @@ async fn regenerating_a_community_over_a_retracted_episode_succeeds_and_cites_it
             .any(|c| c.episode == retracted),
         "the Edge's Version, kept current, still cites the retracted Episode"
     );
-    let model = Script::new();
 
-    let r = refresh(&pipeline(&model), &w, SCOPE).await;
+    let r = refresh(&pipe, &w, SCOPE).await;
 
     assert!(
         matches!(r.outcome_of(a[0]), Some(CommunityOutcome::Written(_))),
-        "{r:?}"
+        "written whatever the minimum: {r:?}"
     );
     let held = current(&w, SCOPE).await;
     assert_eq!(held.len(), 1);
+    assert_ne!(held[0].id, first.id);
+    assert_eq!(held[0].lasting_id, first.lasting_id);
     assert!(
         held[0].citations.iter().all(|c| c.episode == ep),
         "{:?}",
         held[0].citations
     );
-    assert!(
-        model.inputs()[0]["summaries"]
-            .to_string()
-            .contains("About a0, twice")
-    );
+    let input = model.inputs().pop().unwrap();
+    let summaries = input["summaries"].to_string();
+    assert!(!summaries.contains("About a0, twice"), "{summaries}");
+    assert!(summaries.contains("About a1"), "{summaries}");
 }

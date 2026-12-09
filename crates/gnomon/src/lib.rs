@@ -211,7 +211,7 @@ pub struct Episode {
     pub retracted: Option<EpisodeRetracted>,
 }
 
-/// The Retraction of an Episode: when Retract Episode recorded it, and who.
+/// An Episode's Episode Retraction: when Retract Episode recorded it, and who.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpisodeRetracted {
     /// When Retract Episode ran: when its transaction started.

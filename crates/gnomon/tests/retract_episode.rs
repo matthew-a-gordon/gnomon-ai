@@ -1451,12 +1451,12 @@ async fn retracting_the_episode_that_outranked_a_retracted_one_is_not_refused() 
     let then = w
         .read_as_of(node, at(2024, 5, 15), basic.recorded_from)
         .await
-        .expect("an As-of read before the retractions still finds the Version");
+        .expect("an As-of read before the Episode Retractions still finds the Version");
     assert_eq!(then.id, basic.id);
     assert_eq!(then.values["plan"], "basic");
 }
 
-/// What follows the outranked Episode's retraction or erasure in
+/// What follows the outranked Episode's Episode Retraction or Erasure in
 /// [`outranked_then`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Then {
@@ -1472,8 +1472,8 @@ enum Then {
 /// A ranked account whose plan an Episode of Authority 1 states as gold
 /// since January, and an Episode of Authority 3 as basic over the same Valid
 /// time. An Episode of Authority 0 gives it a name, so the Node keeps a
-/// Version. The outranked Episode is retracted or erased, and then `then`. This returns what a current read
-/// gives on each of [`DAYS`] afterwards.
+/// Version. The outranked Episode is retracted or erased, and then `then`.
+/// This returns what a current read gives on each of [`DAYS`] afterwards.
 async fn outranked_then(retract: bool, then: Then) -> Timeline {
     let w = World::erasing().await;
     w.set_rule("account", MergeRule::Ranked).await;

@@ -31,8 +31,8 @@
   creation on an affected Node waiting for the Erasure to commit while a write to an unaffected Node
   does not; the Sentence of every Edge Version the Erasure deletes or recomputes gone; a Version
   that a retracted Episode and the erased Episode both cite no longer current, because the replay
-  applies the Episode Retraction at its step; an Erasure of 500 Nodes holding 501 advisory locks; and Erasure
-  refused without the grant and for an Episode already erased. The no-residue test also writes a
+  applies the Episode Retraction at its step; an Erasure of 500 Nodes holding 501 advisory locks;
+  and Erasure refused without the grant and for an Episode already erased. The no-residue test also writes a
   Summary that cites the erased Episode and is then regenerated to cite another, so a closed row
   cites it, and a Community that cites both. Every row that cites the erased Episode goes, closed or
   open, with its Citations and members, and the rows that cite the other alone stand. Each of the
