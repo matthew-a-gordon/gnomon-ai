@@ -751,9 +751,16 @@ async fn a_retracted_episode_is_a_mention_only_at_a_known_at_before_its_retracti
     let e2 = w.episode(at(2024, 2, 1), None).await;
     w.write(a, e2, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
         .await;
+    // e3 states the name too, so A is still named "Cog a" once e1, which
+    // named it first, is retracted.
     let e3 = w.episode(at(2024, 3, 1), None).await;
     let before_retraction = w
-        .write(a, e3, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .write(
+            a,
+            e3,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Cog a", "plan": "pro" }),
+        )
         .await;
     for e in [e1, e2] {
         w.caller().retract_episode(w.tenant, e).await.unwrap();

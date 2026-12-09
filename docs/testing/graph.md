@@ -78,9 +78,12 @@
   `statement` and `bound_statement` rows as the operator and let the Node's next write recompute its
   current Versions. `erase_episode.rs` shows the same through Erasure itself.
 - `crates/gnomon/tests/retract_episode.rs` is seam 1 for Retract Episode (ADR-0003, ADR-0007): a
-  Retraction for every current Version, of a Node or an Edge, that only the Episode cites, no
-  Retraction for a Version another Episode also cites (a value both state, and a Valid time split so
-  that one half is shared), one Retraction for a Version the Episode cites twice, As-of reads before
+  Retraction for every current Version, of a Node or an Edge, that cites the Episode, whatever other
+  Episodes it also cites (a Valid time split so that one half is shared, a Version taking one
+  property from each of two Episodes, and an Edge whose `holds` the creating Episode supplies), with
+  the result matched against an Erasure control (#251), a Version another Episode corroborates left
+  current and unreported, an Erasure replaying the Retractions by the same rule, one Retraction for a
+  Version the Episode cites twice, As-of reads before
   the Retraction still returning the Version with no Contribution, Citation or Episode deleted, and
   a second call retracting nothing. It also covers the two criteria ticket #11 names for Retract
   Episode: the lower-Authority Episode's held End of validity or Correction stops counting, so
