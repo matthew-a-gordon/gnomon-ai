@@ -17,7 +17,7 @@ use gnomon::pipeline::{
     AddEpisode, KindBrief, Ontology, Pipeline, QueueSettings, QueueStop, Stop, Timing,
     WorkerSettings,
 };
-use gnomon::{EpisodeId, MaintainOutcome, Scope, StageStatus};
+use gnomon::{EpisodeId, MaintainOutcome, Scope, StageStatus, ValidTime};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
 
@@ -534,4 +534,228 @@ async fn the_worker_loop_stops_claiming_when_it_is_told_to_and_leaves_no_stage_r
     };
     let (rest, ()) = tokio::join!(p.work(&caller, w.tenant, &worker, &fresh), finish);
     assert_eq!(report.succeeded + rest.succeeded, 6);
+}
+
+/// A model that writes any Node Summary it is asked for.
+fn summarizer() -> Arc<Script> {
+    Script::new(|r| {
+        assert!(r.schema["properties"].get("summary").is_some(), "{r:?}");
+        Box::pin(async {
+            Ok(ModelReply::new(
+                json!({ "summary": "Jo's account." }).to_string(),
+            ))
+        })
+    })
+}
+
+/// A Scope with one Node that has no Summary, due for `maintain`.
+async fn due_for_maintain(w: &World) {
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    w.node("account", ep, ValidTime::UNKNOWN, json!({ "name": "Jo" }))
+        .await;
+    w.caller()
+        .schedule_maintain(w.tenant, Duration::from_secs(3600))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_maintain_run_the_store_fails_records_a_conflict_and_a_lost_connection_apart() {
+    let w = World::new().await;
+    due_for_maintain(&w).await;
+    let model = summarizer();
+    let p = pipeline(&model, fast(), settings());
+    let admin = w.db.admin().await;
+    // Each insert of a Summary fails, first with a serialization failure,
+    // then by losing its connection.
+    for (fail, code) in [
+        (
+            "raise exception using errcode = 'serialization_failure'",
+            "store.conflict",
+        ),
+        (
+            "perform pg_terminate_backend(pg_backend_pid())",
+            "store.unavailable",
+        ),
+    ] {
+        admin
+            .batch_execute(&format!(
+                "create or replace function public.fail_summary() returns trigger
+                   language plpgsql security definer as $$ begin {fail}; return new; end $$;
+                 create or replace trigger fail_summary before insert on gnomon.summary
+                   for each row execute function public.fail_summary();"
+            ))
+            .await
+            .unwrap();
+
+        let report = p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+
+        assert_eq!(report.maintained, 1, "{report:?}");
+        let recorded: Option<String> = admin
+            .query_one("select last_error_code from gnomon.maintain_request", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(recorded.as_deref(), Some(code));
+    }
+}
+
+#[tokio::test]
+async fn a_maintain_run_at_the_deadline_is_abandoned() {
+    let w = World::new().await;
+    due_for_maintain(&w).await;
+    let hung = Script::new(|_| Box::pin(std::future::pending()));
+    let p = pipeline(
+        &hung,
+        fast(),
+        QueueSettings {
+            deadline_grace: Duration::from_millis(100),
+            ..settings()
+        },
+    );
+
+    let report = p
+        .run_queue(&w.caller(), w.tenant, Duration::from_millis(200), 10)
+        .await
+        .unwrap();
+
+    assert_eq!((report.maintained, report.abandoned), (0, 1), "{report:?}");
+    assert_eq!(report.stopped, QueueStop::Deadline);
+}
+
+#[tokio::test]
+async fn the_worker_loop_adds_up_what_each_call_ran() {
+    let w = World::new().await;
+    // The model refuses the first Episode, which fails for good. Its first
+    // call for the second fails in a way that may pass, so that stage runs
+    // twice, and then both of its stages succeed. `maintain` runs once.
+    let flaked = Arc::new(AtomicUsize::new(0));
+    let flakes = flaked.clone();
+    let model = Script::new(move |r| {
+        let text = &r.messages[0].text;
+        let refused = text.contains("REFUSE");
+        let flaky = text.contains("FLAKY") && flakes.fetch_add(1, Ordering::SeqCst) == 0;
+        let reply = if r.schema["properties"].get("summary").is_some() {
+            ModelReply::new(json!({ "summary": "A summary." }).to_string())
+        } else {
+            canned(r)
+        };
+        Box::pin(async move {
+            if refused {
+                return Err(ModelError::Refused {
+                    reason: "no".into(),
+                });
+            }
+            if flaky {
+                return Err(ModelError::Network {
+                    reason: "dropped".into(),
+                });
+            }
+            Ok(reply)
+        })
+    });
+    let p = pipeline(&model, fast(), settings());
+    let refused = queue_episode(&w, &p, "REFUSE this one.").await;
+    let fine = queue_episode(&w, &p, "FLAKY: Jo's account owns Acme Ltd.").await;
+    w.caller()
+        .schedule_maintain(w.tenant, Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let stop = Stop::new();
+    // The loop waits only after a call that found nothing due, so this wait
+    // comes once, at the end, and the stop cuts it short.
+    let worker = WorkerSettings {
+        batch_deadline: LONG,
+        batch_stages: 1,
+        poll_interval: LONG,
+    };
+    let caller = w.caller();
+    // Stop once every stage has ended and nothing is due.
+    let until_done = async {
+        loop {
+            let ended = |records: Vec<gnomon::StageRecord>, n: usize| {
+                records.len() == n
+                    && records
+                        .iter()
+                        .all(|r| matches!(r.status, StageStatus::Succeeded | StageStatus::Failed))
+            };
+            let due = w.caller().count_due(w.tenant).await.unwrap();
+            if ended(w.stage_records_of(SCOPE, refused).await, 1)
+                && ended(w.stage_records_of(SCOPE, fine).await, 2)
+                && (due.stages, due.maintains) == (0, 0)
+            {
+                stop.stop();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    let (report, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(p.work(&caller, w.tenant, &worker, &stop), until_done)
+    })
+    .await
+    .expect("no wait between calls that ran something");
+
+    assert_eq!(
+        (
+            report.stages,
+            report.succeeded,
+            report.retried,
+            report.failed,
+            report.maintained,
+            report.abandoned,
+            report.errors
+        ),
+        (4, 2, 1, 1, 1, 0, 0),
+        "{report:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_worker_loop_counts_the_stages_it_abandons_and_the_calls_that_fail() {
+    let w = World::new().await;
+    let hung = Script::new(|_| Box::pin(std::future::pending()));
+    let p = pipeline(
+        &hung,
+        fast(),
+        QueueSettings {
+            deadline_grace: Duration::from_millis(50),
+            ..settings()
+        },
+    );
+    queue_episode(&w, &p, "Jo's account owns Acme Ltd.").await;
+    let worker = WorkerSettings {
+        batch_deadline: Duration::from_millis(100),
+        batch_stages: 10,
+        poll_interval: Duration::from_millis(20),
+    };
+    let caller = w.caller();
+    let stop_after = |stop: &Stop, wait: u64| {
+        let stop = stop.clone();
+        async move {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            stop.stop();
+        }
+    };
+
+    // The stage is still running at the deadline, and its lease outlasts the
+    // rest of the loop.
+    let stop = Stop::new();
+    let (report, ()) = tokio::join!(
+        p.work(&caller, w.tenant, &worker, &stop),
+        stop_after(&stop, 1000)
+    );
+    assert_eq!((report.stages, report.abandoned), (0, 1), "{report:?}");
+    assert_eq!(report.errors, 0);
+
+    // A call for a Tenant the worker is not for fails, each time.
+    let stop = Stop::new();
+    let other = gnomon::TenantId(uuid::Uuid::new_v4());
+    let (report, ()) = tokio::join!(
+        p.work(&caller, other, &worker, &stop),
+        stop_after(&stop, 300)
+    );
+    assert!(report.errors >= 1, "{report:?}");
+    assert_eq!(report.stages, 0);
 }

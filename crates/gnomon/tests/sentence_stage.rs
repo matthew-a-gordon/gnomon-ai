@@ -509,6 +509,73 @@ async fn sentences_are_written_in_batches_and_a_failed_batch_keeps_the_stored_on
 }
 
 #[tokio::test]
+async fn a_reply_that_leaves_a_version_without_a_sentence_fails_the_stage_and_keeps_the_rest() {
+    let w = World::new().await;
+    // Four Versions of the Episode lack a Sentence, as in the test above.
+    let mut stored = request(&w);
+    stored.wait = false;
+    let e = Pipeline::new(Script::steady().models(), ontology())
+        .add_episode(&w.caller(), stored)
+        .await
+        .unwrap()
+        .episode;
+    for i in 0..3 {
+        let a = w
+            .node(
+                "account",
+                e,
+                ValidTime::UNKNOWN,
+                json!({ "name": format!("Account {i}") }),
+            )
+            .await;
+        let c = w
+            .node(
+                "company",
+                e,
+                ValidTime::UNKNOWN,
+                json!({ "name": format!("Company {i}") }),
+            )
+            .await;
+        w.edge(a, c, e, ValidTime::UNKNOWN, json!({})).await;
+    }
+    // The first Sentence call's reply gives its second Version a blank
+    // Sentence, and adds one for an index the batch does not have.
+    let model = Script::new(|r, call| {
+        let mut reply = canned(r);
+        if call == 0 && r_is_sentence(&reply) {
+            let mut text: Value = serde_json::from_str(&reply.text).unwrap();
+            let sentences = text["sentences"].as_array_mut().unwrap();
+            sentences[1]["sentence"] = json!("  ");
+            sentences.push(json!({ "index": 7, "sentence": "A stray sentence" }));
+            reply = ModelReply::new(text.to_string());
+        }
+        Box::pin(async move { Ok(reply) })
+    });
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(fast())
+        .with_sentence_batch(2);
+
+    let mut first = request(&w);
+    first.id = Some(e);
+    let result = pipeline.add_episode(&w.caller(), first).await.unwrap();
+
+    match sentences(&result) {
+        StageReport::Failed(error) => assert_eq!(error.code, "model.invalid_reply"),
+        other => panic!("{other:?}"),
+    }
+    // Both batches were stored: one Sentence of the first, two of the second.
+    let stored: i64 =
+        w.db.admin()
+            .await
+            .query_one("select count(*) from gnomon.sentence", &[])
+            .await
+            .unwrap()
+            .get(0);
+    assert_eq!(stored, 3);
+    assert_eq!(model.sentence_requests().len(), 2);
+}
+
+#[tokio::test]
 async fn a_conflict_in_a_sentence_batch_runs_it_again_with_no_second_model_call() {
     let w = World::new().await;
     let admin = w.db.admin().await;
