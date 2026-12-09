@@ -20,14 +20,10 @@ import argparse
 import json
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 import sql_functions
-
-# The crates whose code is mutated (ADR-0027).
-CRATES = ("crates/gnomon", "crates/gnomon-server")
-MIGRATIONS = "crates/gnomon/migrations"
+from mutation_scope import COVERAGE_MAP, CRATES, MIGRATIONS, on_demand
 
 
 def in_crates(relative, *parts):
@@ -126,10 +122,7 @@ def test_files(root):
         tests = directory / "tests"
         found.update(tests.glob("*.rs"))
         found.update(tests.glob("*/main.rs"))
-        manifest = tomllib.loads((directory / "Cargo.toml").read_text())
-        for target in manifest.get("test", []):
-            if target.get("required-features"):
-                found.discard(directory / target.get("path", f"tests/{target['name']}.rs"))
+        found -= {root / path for path in on_demand(root, crate)}
     return sorted(path.relative_to(root).as_posix() for path in found)
 
 
@@ -158,7 +151,7 @@ def main():
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     root = args.root.resolve()
-    out = args.out or root / ".cargo" / "coverage-map.json"
+    out = args.out or root / COVERAGE_MAP
     result = coverage_map(root, args.exports)
     missing = [test_file for test_file in test_files(root) if test_file not in result["test_files"]]
     if missing:

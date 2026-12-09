@@ -17,6 +17,7 @@ test_tool = "nextest"
 # and the conformance tooling are left out (ADR-0027). They are excluded rather
 # than the two crates examined, because cargo-mutants adds examine_globs to
 # each --file, so a list here would widen every module's run to both crates.
+# The two crates are CRATES in scripts/mutation_scope.py.
 exclude_globs = ["crates/gnomon-conformance/**", "crates/gnomon-node/**", "crates/gnomon-python/**"]
 
 # A mutant's tests time out at three times the unmutated run, and never under
