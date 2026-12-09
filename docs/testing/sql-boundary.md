@@ -75,6 +75,12 @@
   reads are its own Scope's. No caller writes a search text, a token row, a count or a change to the
   counts, as its own statement or from a trigger of its own on a temporary table, and no caller
   calls the functions that write or delete the search texts and token rows.
+  Every read that a caller role may execute and that takes a Tenant, taken from the catalog, returns
+  rows to a direct call naming the caller's own Tenant and none to one naming another, or refuses
+  it (42501 or GNT02), under both caller roles, with the other Tenant's ids passed beside the
+  caller's. The data gives each read rows of its own: Nodes, Edges, a Correction, a Summary, a
+  Community, stage records, embeddings, gaps and a gap failure. A read the catalog lists that has no
+  call in the test fails it (#200).
   `gnomon.maintain_search_index`, the one function that writes the search tables, is a definer owned
   by `gnomon_definer` that no role may execute, so no caller attaches it to a table, and the caller
   roles hold SELECT on the five tables and nothing else. The catalog test names the definer's two
