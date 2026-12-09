@@ -1162,11 +1162,14 @@ async fn retracting_the_higher_episode_lets_a_held_later_bound_where_contributio
 
 #[tokio::test]
 async fn retracting_the_higher_episode_brings_back_a_lower_value_it_outranked_as_erasure_does() {
-    // A Node only: on an Edge, gold's Episode supplies `holds` from January
-    // on, so the Version from April cites it too and Retract Episode leaves
-    // that Version alone (ADR-0003, #251).
-    let on = On::Node;
-    for retract in [false, true] {
+    // On an Edge, gold's Episode supplies `holds` from January on, so the
+    // Version from April cites it too (#251).
+    for (on, retract) in [
+        (On::Node, false),
+        (On::Node, true),
+        (On::Edge, false),
+        (On::Edge, true),
+    ] {
         let w = World::meeting().await;
         // Gold from Authority 1 for all time, and basic from Authority 3
         // from April, which outranks gold there.

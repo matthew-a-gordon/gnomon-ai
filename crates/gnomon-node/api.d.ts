@@ -802,7 +802,7 @@ export interface RegisterKindRequest {
 }
 
 /**
- * Retracts an Episode: ends what it alone stated, and keeps the history.
+ * Retracts an Episode: withdraws what it stated, and keeps the history.
  */
 export interface RetractEpisodeRequest {
   episode_id: string
@@ -818,7 +818,8 @@ export interface RetractEpisodeResponse {
    */
   recorded_at: string
   /**
-   * The Versions retracted, each cited only by the Episode.
+   * The Versions retracted: each current Version that cited the Episode
+   * and changed when its values were withdrawn.
    */
   retracted: string[]
 }

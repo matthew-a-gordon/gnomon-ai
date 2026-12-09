@@ -71,14 +71,16 @@
 -- is its own, and it takes effect once the values it lost to are gone.
 --
 -- A Citation of a retracted Episode counts as a Citation of another Episode.
--- Its value Contributions still count in the merge, as Retract Episode left
--- them. But Retract Episode retracted only the Versions that
--- the Episode alone cited, and a Version that the erased Episode also cited
--- was not one of them. So the replay makes Retract Episode's choice again at
+-- Its value Contributions still count in the merge where no Retraction of
+-- Retract Episode covers them. Retract Episode retracted the Versions that
+-- cited the Episode then, and without the erased Episode the Versions at
+-- that step can differ: one the erased Episode outranked the retracted one
+-- in may now cite it. So the replay makes Retract Episode's choice again at
 -- the step where the Episode was retracted. Each current Version there that
--- only the retracted Episode cites gets the Retraction Retract Episode would
--- have made. A retracted Episode's value is never left current because
--- Erasure removed the Episode that corroborated it.
+-- cites the retracted Episode, and that no Retraction Retract Episode made
+-- covers, gets the Retraction Retract Episode would have made. A retracted
+-- Episode's value is never left current because Erasure removed the Episode
+-- that corroborated or outranked it.
 --
 -- Erasure also deletes what was derived from the text of every Version it
 -- deletes or recomputes, which is every Version of an affected Node or Edge
@@ -492,10 +494,10 @@ create function gnomon.replay_versions(
       end loop;
 
       -- Retract Episode's choice, made again for each Episode retracted at
-      -- this step: each current Version that only it cites gets the
-      -- Retraction Retract Episode makes, recorded at the
-      -- step. One that Retract Episode already made and that lost under
-      -- ranked merge is not made twice.
+      -- this step: each current Version that cites it gets the Retraction
+      -- Retract Episode makes, recorded at the step. As in Retract Episode,
+      -- the Version is chosen again after each Retraction, and one that a
+      -- Retraction of the step already covers gets no second one.
       for r in
         select er.episode_id, e.reference_time, e.recorded_at
           from gnomon.episode_retraction er
@@ -506,28 +508,21 @@ create function gnomon.replay_versions(
                           and c.scope = p_scope and c.versioned_id = p_id)
           order by er.episode_id
       loop
-        for v in
-          select x.id from gnomon.version x
-          where x.tenant_id = p_tenant_id and x.scope = p_scope and x.versioned_id = p_id
-            and x.recorded_to = 'infinity'
-            and exists (select from gnomon.citation c
-                        where c.tenant_id = x.tenant_id and c.version_id = x.id
-                          and c.episode_id = r.episode_id)
-            and not exists (select from gnomon.citation c
-                            where c.tenant_id = x.tenant_id and c.version_id = x.id
-                              and c.episode_id <> r.episode_id)
-          order by x.valid_from, x.id
         loop
           select * into v from gnomon.version x
-            where x.tenant_id = p_tenant_id and x.id = v.id and x.recorded_to = 'infinity';
-          if not found or exists (
-            select from gnomon.statement st
-            where st.tenant_id = p_tenant_id and st.scope = p_scope and st.versioned_id = p_id
-              and st.episode_id = r.episode_id and st.retracts_episode and st.recorded_at = s.at
-              and st.valid_from <= v.valid_from and st.valid_to >= v.valid_to
-          ) then
-            continue;
-          end if;
+            where x.tenant_id = p_tenant_id and x.scope = p_scope and x.versioned_id = p_id
+              and x.recorded_to = 'infinity'
+              and exists (select from gnomon.citation c
+                          where c.tenant_id = x.tenant_id and c.version_id = x.id
+                            and c.episode_id = r.episode_id)
+              and not exists (
+                select from gnomon.statement st
+                where st.tenant_id = p_tenant_id and st.scope = p_scope and st.versioned_id = p_id
+                  and st.episode_id = r.episode_id and st.retracts_episode and st.recorded_at = s.at
+                  and st.valid_from <= x.valid_from and st.valid_to >= x.valid_to)
+            order by x.valid_from, x.id
+            limit 1;
+          exit when not found;
           insert into gnomon.statement (
             tenant_id, scope, node_id, edge_id, episode_id, kind, version_id,
             valid_from, valid_from_precision, valid_to, valid_to_precision,
