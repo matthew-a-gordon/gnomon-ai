@@ -57,7 +57,7 @@ The recorded finding that what a Version stated was never true. The retracted Ve
 _Avoid_: Invalidation, deletion, revocation
 
 **Episode Retraction**:
-The recorded finding that nothing an Episode stated ever held. From then on none of its Contributions count, whether or not they were winning when it was recorded, so the graph is left as an Erasure of the Episode would leave it while the Episode itself stays readable.
+The recorded finding that nothing an Episode stated ever held. From then on none of its Contributions count, whether or not they were winning when it was recorded, so the graph is left as an Erasure of the Episode would leave it while the Episode itself stays readable. The Versions it ends stay readable in As-of reads, and a new Version holds whatever other Episodes still state.
 _Avoid_: soft delete, episode invalidation, revoking an Episode
 
 **Refinement**:
