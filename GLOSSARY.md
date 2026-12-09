@@ -53,7 +53,7 @@ A new Version recording that what an earlier one stated was true and stopped bei
 _Avoid_: Invalidation, expiry, close
 
 **Retraction**:
-The recorded finding that what a Version stated, or what one Episode stated in it, was never true. The retracted Version stays readable in As-of reads.
+The recorded finding that what a Version stated, or what one Episode stated in it, was never true. The retracted Version stays readable in As-of reads, and a new Version holds whatever other Episodes still state.
 _Avoid_: Invalidation, deletion, revocation
 
 **Refinement**:
