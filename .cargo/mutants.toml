@@ -137,4 +137,36 @@ exclude_re = [
     # pool's clock: an exact instant of the clock (ADR-0027). Its `==` and
     # `<` mutants are killed (`pool.rs`).
     'replace > with >= in ConnectOptions::pool',
+
+    # src/pipeline/embeddings.rs and src/pipeline/summaries.rs: a gap
+    # listing is followed to its next page only `if !page.gaps.is_empty()`.
+    # Equivalent with the guard `true`: `Transaction::list_gaps` gives a
+    # cursor only with a full page, so a page that has one is never empty.
+    # The guard `false` is killed in both.
+    'src/pipeline/embeddings\.rs:\d+:\d+: replace match guard !page\.gaps\.is_empty\(\) with true in gather_in',
+    'replace match guard !page\.gaps\.is_empty\(\) with true in gap_nodes',
+
+    # src/pipeline/sentences.rs: the same guard where `maintain` gathers
+    # Sentence gaps. The page is 200 gaps and the limit 200 Versions, so a
+    # full page ends the gathering before the cursor is read, at the limit
+    # or at its first gap that is not a Sentence's, and a page that is not
+    # full has no cursor: no change to the guard is seen. A change to either
+    # number does not bring these back, so the sweep after one looks again.
+    'src/pipeline/sentences\.rs:\d+:\d+: replace match guard !page\.gaps\.is_empty\(\) with (true|false) in gather_in',
+    'src/pipeline/sentences\.rs:\d+:\d+: delete ! in gather_in',
+
+    # src/pipeline/communities.rs: the warm start takes a stored member
+    # `in_graph.contains(n) && left.contains(n)`. Equivalent with `||`:
+    # `left` starts as the graph's Nodes, so the two differ only for a Node
+    # in two of the groups it is given, and no Node is: the stored
+    # Communities hold no Node twice (the Store refuses it), and the parts a
+    # round keeps take each Node once.
+    'replace && with \|\| in previous_partition',
+
+    # src/pipeline/communities.rs: `link` joins each new Community to the
+    # stored one it matched, `if a != b`. Equivalent with `==`: a match is a
+    # Jaccard above a half, so the two share a member, and the loop above
+    # has joined every pair that shares one. The `!=` of that loop has the
+    # same name and is killed, so this entry gives the column.
+    'src/pipeline/communities\.rs:\d+:18: replace != with == in link',
 ]
