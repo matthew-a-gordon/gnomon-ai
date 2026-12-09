@@ -171,7 +171,7 @@ fn alg_name(alg: SigningAlgorithm) -> Option<&'static str> {
 /// set another. The cut-off at [`MAX_STALE`] is a security property, so it
 /// has a test, and that test cannot wait an hour: the cache's own tests build
 /// a cache on a clock they move by hand (`keys/tests.rs`). Every reading of
-/// the time in the cache goes through [`Jwks::now`], so the clock a test moves
+/// the time in the cache goes through its `clock`, so the clock a test moves
 /// is the one each check reads.
 #[derive(Clone, Default)]
 struct Clock {
@@ -234,13 +234,9 @@ impl Jwks {
         }
     }
 
-    fn now(&self) -> Instant {
-        self.clock.now()
-    }
-
     /// How long ago `at` was.
     fn age(&self, at: Instant) -> Duration {
-        self.now().saturating_duration_since(at)
+        self.clock.now().saturating_duration_since(at)
     }
 
     fn snapshot(&self) -> Arc<State> {
@@ -305,12 +301,12 @@ impl Jwks {
         if current.attempted != seen.attempted || !allowed_now(&current) {
             return;
         }
-        let started = self.now();
+        let started = self.clock.now();
         let fetched = self.fetch().await;
         let next = match fetched {
             Some(keys) => State {
                 keys: Arc::new(keys),
-                fetched: Some(self.now()),
+                fetched: Some(self.clock.now()),
                 attempted: Some(started),
             },
             None => State {
