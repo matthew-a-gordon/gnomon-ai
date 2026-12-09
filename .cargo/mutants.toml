@@ -130,7 +130,7 @@ exclude_re = [
     # src/pipeline/communities.rs: the warm start takes a stored member
     # `in_graph.contains(n) && left.contains(n)`. Equivalent with `||`:
     # `left` starts as the graph's Nodes, so the two differ only for a Node
-    # in two of the groups it is given, and no Node is: the stored
+    # in two of the Communities it is given, and no Node is: the stored
     # Communities hold no Node twice (the Store refuses it), and the parts a
     # round keeps take each Node once.
     'replace && with \|\| in previous_partition',
