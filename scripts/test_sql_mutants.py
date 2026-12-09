@@ -174,6 +174,14 @@ class ListMode(unittest.TestCase):
         self.assertEqual(by_function, {"gnomon.other"})
         self.assertEqual(by_file, {"gnomon.find"})
 
+    def test_function_repeats_to_take_several(self):
+        self.checkout.write("0002_more.sql", "create function gnomon.other(p int) returns bool language sql as $$ select p < 1 $$;\n")
+        self.checkout.write("0003_last.sql", "create function gnomon.last(p int) returns bool language sql as $$ select p > 1 $$;\n")
+
+        chosen = {m[0] for m in self.checkout.mutants("--function", "gnomon.other", "--function", "gnomon.find")}
+
+        self.assertEqual(chosen, {"gnomon.other", "gnomon.find"})
+
     def test_an_unknown_function_fails_and_is_named(self):
         result = self.checkout.run("list", "--function", "gnomon.missing")
 
@@ -234,11 +242,33 @@ class Accepted(unittest.TestCase):
         self.assertIn("has no reason", result.stderr)
 
 
-# Stand-in commands for run mode. Each sees the migration files as mutated.
-# The apply command fails on a mutant that breaks the SQL, and the test
-# command fails when the Valid-time bound is flipped, as a real test would.
-APPLY = f"{sys.executable} -c \"import sys,pathlib; sys.exit('syntax' if 'p_at <= i.valid_to' in pathlib.Path('crates/gnomon/migrations/0001_search.sql').read_text() else 0)\""
-TESTS = f"{sys.executable} -c \"import sys,pathlib; sys.exit(1 if 'i.valid_from < p_at' in pathlib.Path('crates/gnomon/migrations/0001_search.sql').read_text() else 0)\""
+# Stand-in commands for run mode. Each reads the migration files as mutated
+# from the lane's copy, which GNOMON_TEST_MIGRATIONS_DIR names, as the test
+# harness does. The apply command fails on a mutant that breaks the SQL, and
+# the test command fails, with nextest's exit code for failed tests, when the
+# Valid-time bound is flipped, as a real test would.
+def stand_in(condition, code):
+    """A command that exits `code` when `condition`, a Python expression over
+    `sql`, the lane's copy of 0001_search.sql, holds, and 0 otherwise."""
+    read = "sql = pathlib.Path(os.environ['GNOMON_TEST_MIGRATIONS_DIR'], '0001_search.sql').read_text()"
+    return f"{sys.executable} -c \"import os, sys, pathlib; {read}; sys.exit({code} if {condition} else 0)\""
+
+
+# What nextest prints when a test fails twice, the second time after its retry,
+# while another test fails once and is ended by --max-fail before its retry
+# ends.
+NEXTEST_KILL = """\
+  TRY 1 FAIL [   5.722s] (───────) gnomon::search the_bound_holds
+  TRY 1 FAIL [   5.804s] (───────) gnomon::pool a_test_ended_before_its_retry_ended
+  TRY 2 TERM [   7.259s] ( 30/127) gnomon::pool a_test_ended_before_its_retry_ended
+  TRY 2 TERM [   5.699s] ( 31/127) gnomon::pool another_test_ended_by_max_fail
+     Summary [  13.802s] 31/127 tests run: 2 passed, 3 failed, 0 skipped
+  TRY 2 FAIL [   8.070s] (  3/127) gnomon::search the_bound_holds
+error: test run failed"""
+
+
+APPLY = stand_in("'p_at <= i.valid_to' in sql", "'syntax'")
+TESTS = stand_in("'i.valid_from < p_at' in sql", 100)
 
 
 class RunMode(unittest.TestCase):
@@ -262,7 +292,7 @@ class RunMode(unittest.TestCase):
         found = {}
         for line in stdout.splitlines():
             fields = line.split("\t")
-            if len(fields) >= 6 and fields[0] in ("killed", "survived", "unviable", "accepted"):
+            if len(fields) >= 6 and fields[0] in ("killed", "survived", "unviable", "accepted", "timeout", "unconfirmed"):
                 found[(fields[3], fields[4])] = fields[0]
         return found
 
@@ -280,7 +310,7 @@ class RunMode(unittest.TestCase):
 
     def test_an_accepted_mutant_is_still_run_and_reported_if_it_is_killed(self):
         # An accepted mutant that a test now kills no longer needs its entry.
-        result = self.run_mode(tests=f"{sys.executable} -c \"import sys,pathlib; sys.exit(1 if 'where true' in pathlib.Path('crates/gnomon/migrations/0001_search.sql').read_text() else 0)\"")
+        result = self.run_mode(tests=stand_in("'where true' in sql", 100))
 
         self.assertEqual(self.outcomes(result.stdout)[("drop term", "i.tenant_id = p_tenant_id")], "killed")
         self.assertIn("accepted but killed", result.stdout)
@@ -291,7 +321,7 @@ class RunMode(unittest.TestCase):
         for line in result.stdout.splitlines():
             fields = line.split("\t")
             if fields[0] in ("killed", "survived", "accepted"):
-                self.assertRegex(fields[-1], r"^apply \d+\.\ds build \d+\.\ds tests \d+\.\ds$")
+                self.assertRegex(fields[7], r"^apply \d+\.\ds tests \d+\.\ds( confirm \d+\.\ds)?$")
 
     def test_the_commands_get_the_functions_test_files_from_the_map(self):
         out = self.checkout.root / "args.txt"
@@ -310,18 +340,190 @@ class RunMode(unittest.TestCase):
         self.assertIn("gnomon.find", result.stderr)
         self.assertIn("no test files", result.stderr)
 
-    def test_the_file_is_restored_after_every_mutant_and_a_failing_command(self):
-        # The build passes on the unmutated file and fails on the first mutant.
+    def test_a_kill_is_confirmed_by_the_failing_tests_passing_on_the_unmutated_files(self):
+        runs = self.checkout.root / "runs.txt"
         original = self.checkout.root / "original.sql"
         original.write_text(SEARCH)
-        migration = self.checkout.migrations / "0001_search.sql"
-        build = f"{sys.executable} -c \"import sys,pathlib; sys.exit(pathlib.Path('{migration}').read_text() != pathlib.Path('{original}').read_text())\""
+        # Records whether each run saw the unmutated copy, and which failed
+        # tests it was asked to run again.
+        output = self.checkout.root / "nextest.txt"
+        output.write_text(NEXTEST_KILL)
+        tests = stand_in(
+            f"(open('{runs}', 'a').write(str(sql == pathlib.Path('{original}').read_text()) + ' ' + os.environ.get('SQL_MUTANTS_ONLY', '-') + chr(10)) "
+            f"and False) or ('i.valid_from < p_at' in sql and not print(pathlib.Path('{output}').read_text()))",
+            100,
+        )
 
-        result = self.run_mode(build=build)
+        result = self.run_mode(tests=tests)
+
+        self.assertEqual(self.outcomes(result.stdout)[("<=", "i.valid_from <= p_at")], "killed")
+        lines = runs.read_text().splitlines()
+        self.assertEqual(lines[0], "True -", "the baseline")
+        self.assertEqual([l for l in lines[1:] if l.startswith("True")], ["True gnomon::search the_bound_holds"], "one confirmation, of the failed test")
+        killed = [l for l in result.stdout.splitlines() if l.startswith("killed")]
+        self.assertTrue(killed[0].endswith("by gnomon::search the_bound_holds"), killed)
+
+    def test_a_mutant_runs_first_the_tests_that_killed_earlier_mutants_of_its_function(self):
+        runs = self.checkout.root / "runs.txt"
+        original = self.checkout.root / "original.sql"
+        original.write_text(SEARCH)
+        # The test the_tenant_holds fails on every mutant that changes the
+        # Tenant predicate; each run writes which tests it was asked for.
+        tests = stand_in(
+            f"(sql != pathlib.Path('{original}').read_text() and open('{runs}', 'a').write(os.environ.get('SQL_MUTANTS_ONLY', 'all') + chr(10)) and False) "
+            "or ('p_tenant_id' not in sql.split('where', 1)[1].split('and', 1)[0] or 'i.tenant_id <>' in sql) "
+            "and 'gnomon::search the_tenant_holds' in os.environ.get('SQL_MUTANTS_ONLY', 'gnomon::search the_tenant_holds') "
+            "and not print('  TRY 2 FAIL [   1.000s] (  1/9) gnomon::search the_tenant_holds')",
+            100,
+        )
+
+        result = self.run_mode(tests=tests)
+
+        outcomes = self.outcomes(result.stdout)
+        self.assertEqual(outcomes[("=", "i.tenant_id = p_tenant_id")], "killed")
+        self.assertEqual(outcomes[("drop term", "i.tenant_id = p_tenant_id")], "killed")
+        self.assertEqual(outcomes[("<=", "i.valid_from <= p_at")], "survived")
+        # The first kill takes the whole run, and its failed test runs alone
+        # on the mutant once more. Each later mutant runs the killer first:
+        # the second Tenant mutant dies there, and each other mutant goes on
+        # to the whole run.
+        asked = runs.read_text().splitlines()
+        self.assertEqual(asked.count("all"), 8 - 1)
+        self.assertEqual(asked.count("gnomon::search the_tenant_holds"), 1 + 8 - 2)
+
+    def test_a_test_that_fails_in_the_whole_run_but_passes_alone_on_the_mutant_is_unconfirmed(self):
+        # Load from the other tests, never the mutant, failed it: run alone on
+        # the mutant it passes, so no kill is counted.
+        output = self.checkout.root / "nextest.txt"
+        output.write_text(NEXTEST_KILL)
+        tests = stand_in(
+            f"'i.valid_from < p_at' in sql and 'SQL_MUTANTS_ONLY' not in os.environ and not print(pathlib.Path('{output}').read_text())",
+            100,
+        )
+
+        result = self.run_mode(tests=tests)
+
+        self.assertEqual(self.outcomes(result.stdout)[("<=", "i.valid_from <= p_at")], "unconfirmed")
+        self.assertNotIn("killed", self.outcomes(result.stdout).values())
+
+    def test_the_default_container_prefix_is_the_checkouts_own(self):
+        record = self.checkout.root / "prefixes.txt"
+        tests = stand_in(f"open('{record}', 'a').write(os.environ['GNOMON_TEST_CONTAINER_PREFIX'] + chr(10)) and False", 0)
+        other = Checkout(self.dir.name + "/other")
+        other.write("0001_search.sql", SEARCH)
+        other.write_map({"gnomon.find": ["crates/gnomon/tests/search.rs"]})
+        env = {k: v for k, v in os.environ.items() if k != "GNOMON_TEST_CONTAINER_PREFIX"}
+
+        for checkout in (self.checkout, other):
+            checkout.run("run", "--function", "gnomon.find", "--apply-command", APPLY, "--build-command", "true", "--test-command", tests, env=env)
+
+        prefixes = set(record.read_text().splitlines())
+        self.assertEqual(len(prefixes), 2, "two checkouts, two prefixes, so neither run removes the other's containers")
+        self.assertTrue(all(p.startswith("gnomon-sql-mutants-") for p in prefixes), prefixes)
+
+    def test_a_kill_whose_tests_fail_on_the_unmutated_files_too_is_unconfirmed(self):
+        # After the baseline, the tests fail whatever the files hold, as when
+        # the host or the database fails them.
+        count = self.checkout.root / "count"
+        tests = stand_in(f"len(open('{count}', 'a+').write('x') and open('{count}').read()) > 1", 100)
+
+        result = self.run_mode(tests=tests)
+
+        outcomes = self.outcomes(result.stdout)
+        self.assertEqual(set(outcomes.values()), {"unconfirmed", "unviable"})
+        self.assertIn("unconfirmed 8", result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_a_run_whose_only_failures_are_nextest_timeouts_is_a_timeout_not_a_kill(self):
+        tests = stand_in(
+            "'i.valid_from < p_at' in sql and not print('     TIMEOUT [ 180.003s] (1/2) gnomon::search a_slow_test')", 100
+        )
+
+        result = self.run_mode(tests=tests)
+
+        self.assertEqual(self.outcomes(result.stdout)[("<=", "i.valid_from <= p_at")], "timeout")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_two_lanes_give_the_outcomes_of_one(self):
+        one = self.outcomes(self.run_mode().stdout)
+
+        two = self.outcomes(self.run_mode("--lanes", "2").stdout)
+
+        self.assertEqual(len(one), 9)
+        self.assertEqual(two, one)
+
+    def test_each_lane_has_its_own_containers_and_copy_of_the_files_and_they_run_at_once(self):
+        record = self.checkout.root / "lanes.txt"
+        # Each run of the tests writes its lane's prefix, copy and times.
+        tests = stand_in(
+            f"open('{record}', 'a').write(' '.join([os.environ['GNOMON_TEST_CONTAINER_PREFIX'], os.environ['GNOMON_TEST_MIGRATIONS_DIR'], "
+            f"os.environ['TMPDIR'], str(__import__('time').time()), str(__import__('time').sleep(0.3) or __import__('time').time())]) + chr(10)) and False",
+            0,
+        )
+
+        result = self.run_mode("--lanes", "2", "--prefix", "t-sql", tests=tests)
+
+        self.assertIn("survived 7, unviable 1, accepted 1", result.stdout, result.stderr)
+        runs = [line.split() for line in record.read_text().splitlines()]
+        self.assertEqual({r[0] for r in runs}, {"t-sql-1", "t-sql-2"})
+        self.assertEqual(len({(r[0], r[1], r[2]) for r in runs}), 2, "one copy and one TMPDIR per lane")
+        spans = sorted((float(r[3]), float(r[4])) for r in runs)
+        self.assertTrue(any(b[0] < a[1] for a, b in zip(spans, spans[1:])), "two lanes' tests overlap")
+
+    def test_a_test_command_that_fails_other_than_by_failed_tests_stops_the_run(self):
+        # nextest exits 100 when tests fail. Any other failure, such as a test
+        # binary that does not build or list, says nothing about the mutant,
+        # and counting it killed would hide a survivor.
+        result = self.run_mode(tests=stand_in("'i.valid_from < p_at' in sql", 101))
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("the build failed on mutant 1", result.stderr)
+        self.assertIn("exited 101, which is no test failure", result.stderr)
+        self.assertNotIn("killed", self.outcomes(result.stdout).values())
         self.assertEqual((self.checkout.migrations / "0001_search.sql").read_text(), SEARCH)
+        self.assertEqual(list((self.checkout.root / "target" / "sql-mutants" / "lanes").iterdir()), [])
+
+    def test_a_failing_lane_stops_the_other_lanes_and_every_file_is_restored(self):
+        # One lane's tests fail other than by failed tests on the first mutant
+        # while the other lane's tests hang on the second.
+        original = self.checkout.root / "original.sql"
+        original.write_text(SEARCH)
+        finished = self.checkout.root / "finished"
+        tests = stand_in(
+            f"('p_at is null and p_tenant_id' in sql and sys.exit(101)) or (sql != pathlib.Path('{original}').read_text() "
+            f"and (__import__('time').sleep(30) or pathlib.Path('{finished}').touch()))",
+            0,
+        )
+        started = time.monotonic()
+
+        result = self.run_mode("--lanes", "2", apply="true", tests=tests)
+
+        self.assertLess(time.monotonic() - started, 25, "the hanging lane was stopped")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("which is no test failure", result.stderr)
+        self.assertIn("the run stopped", result.stderr)
+        self.assertEqual((self.checkout.migrations / "0001_search.sql").read_text(), SEARCH)
+        self.assertEqual(list((self.checkout.root / "target" / "sql-mutants" / "lanes").iterdir()), [])
+        time.sleep(1)
+        self.assertFalse(finished.exists(), "the other lane's tests were ended, not left running")
+
+    def test_a_mutant_is_written_to_the_lanes_copy_and_never_to_the_checkout(self):
+        checkout_file = self.checkout.migrations / "0001_search.sql"
+        original = self.checkout.root / "original.sql"
+        original.write_text(SEARCH)
+        seen = self.checkout.root / "seen.txt"
+        # Records whether the checkout's file was untouched while the lane's
+        # copy held a mutant.
+        record = stand_in(
+            f"open('{seen}', 'a').write(str(pathlib.Path('{checkout_file}').read_text() == pathlib.Path('{original}').read_text() != sql) + chr(10))",
+            0,
+        )
+
+        result = self.run_mode(tests=record)
+
+        # The baseline's run sees the unmutated copy, and each of the 8 viable
+        # mutants its own.
+        self.assertEqual(seen.read_text().split(), ["False"] + ["True"] * 8, result.stderr)
+        self.assertEqual(checkout_file.read_text(), SEARCH)
 
     def test_the_file_is_restored_after_a_full_run(self):
         self.run_mode()
@@ -334,11 +536,7 @@ class RunMode(unittest.TestCase):
         started = self.checkout.root / "started"
         original = self.checkout.root / "original.sql"
         original.write_text(SEARCH)
-        migration = self.checkout.migrations / "0001_search.sql"
-        slow = (
-            f"{sys.executable} -c \"import time,pathlib; m = pathlib.Path('{migration}').read_text() != pathlib.Path('{original}').read_text(); "
-            f"m and pathlib.Path('{started}').touch(); m and time.sleep(30)\""
-        )
+        slow = stand_in(f"sql != pathlib.Path('{original}').read_text() and (pathlib.Path('{started}').touch() or __import__('time').sleep(30))", 0)
         process = subprocess.Popen(
             [sys.executable, str(SCRIPT), "--root", str(self.checkout.root), "run", "--function", "gnomon.find",
              "--apply-command", "true", "--build-command", "true", "--test-command", slow],
@@ -352,7 +550,6 @@ class RunMode(unittest.TestCase):
             while not started.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertTrue(started.exists(), "the first mutant's tests started")
-            self.assertNotEqual((self.checkout.migrations / "0001_search.sql").read_text(), SEARCH, "a mutant is applied")
             os.killpg(process.pid, signal.SIGINT)
             process.communicate(timeout=20)
         finally:
@@ -362,19 +559,199 @@ class RunMode(unittest.TestCase):
 
         self.assertNotEqual(process.returncode, 0)
         self.assertEqual((self.checkout.migrations / "0001_search.sql").read_text(), SEARCH)
+        self.assertEqual(list((self.checkout.root / "target" / "sql-mutants" / "lanes").iterdir()), [])
 
-    def test_a_run_refuses_to_start_over_the_backup_of_an_unfinished_run(self):
-        # A run killed outright cannot restore its file, so it leaves the
-        # backup, and the next run stops rather than mutate a mutant.
-        backup = self.checkout.root / "target" / "sql-mutants" / "backup" / "0001_search.sql"
-        backup.parent.mkdir(parents=True)
-        backup.write_text(SEARCH)
 
-        result = self.run_mode()
+class Resume(unittest.TestCase):
+    """A sweep runs for hours: an interrupted run resumes without running
+    its finished mutants again, and chosen mutants run again on their own."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.checkout = Checkout(self.dir.name)
+        self.checkout.write("0001_search.sql", SEARCH)
+        self.checkout.write_map({"gnomon.find": ["crates/gnomon/tests/search.rs"]})
+        self.checkout.accept(Accepted.TENANT)
+        self.runs = self.checkout.root / "runs.txt"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def counting(self, condition="'i.valid_from < p_at' in sql"):
+        """The test stand-in, also writing a line to runs.txt for each run
+        of a mutant's whole set of tests, the unmutated files left out."""
+        original = self.checkout.root / "original.sql"
+        original.write_text((self.checkout.migrations / "0001_search.sql").read_text())
+        return stand_in(
+            f"(sql != pathlib.Path('{original}').read_text() and 'SQL_MUTANTS_ONLY' not in os.environ and open('{self.runs}', 'a').write(sql[-120:].replace(chr(10), ' ') + chr(10)) and False) or ({condition})",
+            100,
+        )
+
+    def run_mode(self, *args, tests=None):
+        return RunMode.run_mode(self, *args, tests=tests or self.counting())
+
+    def mutant_runs(self):
+        return len(self.runs.read_text().splitlines()) if self.runs.exists() else 0
+
+    def summary(self, stdout):
+        return [line for line in stdout.splitlines() if line.startswith("killed ")][0].split(";")[0]
+
+    def test_a_results_file_cut_off_part_way_through_a_line_resumes(self):
+        self.run_mode()
+        results = self.checkout.root / "target" / "sql-mutants" / "results.jsonl"
+        lines = results.read_text().splitlines()
+        cut = next(l for l in lines if '"outcome": "survived"' in l)
+        results.write_text("\n".join([l for l in lines if l != cut] + [cut[:-40]]))
+        runs = self.mutant_runs()
+
+        resumed = self.run_mode("--resume")
+
+        self.assertNotIn("Traceback", resumed.stderr)
+        self.assertEqual(self.mutant_runs() - runs, 1, "only the mutant whose line was cut off runs again")
+
+    def test_a_resumed_run_runs_none_of_the_mutants_an_earlier_run_finished(self):
+        first = self.run_mode()
+        runs = self.mutant_runs()
+
+        again = self.run_mode("--resume")
+
+        self.assertEqual(runs, 8, "8 viable mutants ran tests")
+        self.assertEqual(self.mutant_runs(), runs + 0, again.stderr)
+        self.assertEqual(self.summary(again.stdout), self.summary(first.stdout))
+        self.assertEqual(RunMode.outcomes(self, again.stdout), RunMode.outcomes(self, first.stdout))
+
+    def test_an_interrupted_run_resumes_where_it_stopped(self):
+        # The tests hang on the last viable mutant, and the run is interrupted
+        # there.
+        hang = "'i.valid_from < p_at' in sql or ('p_at < i.valid_to' not in sql and not __import__('time').sleep(30))"
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--root", str(self.checkout.root), "run", "--function", "gnomon.find",
+             "--apply-command", APPLY, "--build-command", "true", "--test-command", self.counting(hang)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 20
+            while self.mutant_runs() < 8 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            os.killpg(process.pid, signal.SIGINT)
+            process.communicate(timeout=20)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate()
+        self.runs.unlink()
+
+        resumed = self.run_mode("--resume")
+
+        self.assertEqual(self.mutant_runs(), 1, "only the interrupted mutant runs again")
+        self.assertEqual(len(RunMode.outcomes(self, resumed.stdout)), 9, resumed.stdout + resumed.stderr)
+        self.assertIn("killed 1, survived 6, unviable 1, accepted 1", resumed.stdout)
+
+    def test_results_from_other_migration_files_are_not_reused(self):
+        self.run_mode()
+        self.checkout.write("0001_search.sql", SEARCH.replace("-- A comment at the top", "-- An edited comment"))
+        self.runs.unlink()
+
+        self.run_mode("--resume")
+
+        self.assertEqual(self.mutant_runs(), 8)
+
+    def test_chosen_mutants_run_again_by_their_ids(self):
+        first = self.run_mode()
+        ids = {fields[6]: fields[0] for fields in (l.split("\t") for l in first.stdout.splitlines()) if len(fields) > 7}
+        chosen = [i for i, outcome in ids.items() if outcome == "survived"][:2]
+        self.runs.unlink()
+
+        again = self.run_mode("--mutant", chosen[0], "--mutant", chosen[1])
+
+        self.assertEqual(self.mutant_runs(), 2)
+        self.assertEqual(len(RunMode.outcomes(self, again.stdout)), 2)
+
+    def test_the_survivors_of_the_latest_results_run_again_once_a_test_kills_them(self):
+        self.run_mode()
+        self.runs.unlink()
+
+        # A new test kills every mutant.
+        original = self.checkout.root / "original.sql"
+        again = self.run_mode("--survivors", tests=self.counting(f"sql != pathlib.Path('{original}').read_text()"))
+
+        self.assertEqual(self.mutant_runs(), 6, "the 6 survivors, not the kill, the accepted or the unviable")
+        self.assertIn("killed 6, survived 0", again.stdout)
+        resumed = self.run_mode("--resume")
+        self.assertIn("killed 7, survived 0, unviable 1, accepted 1", resumed.stdout)
+
+    def test_a_second_run_in_the_same_checkout_is_refused_while_one_runs(self):
+        # The first run's tests hang on every mutant.
+        first = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--root", str(self.checkout.root), "run", "--function", "gnomon.find",
+             "--apply-command", "true", "--build-command", "true",
+             "--test-command", self.counting(f"sql != pathlib.Path('{self.checkout.root / 'original.sql'}').read_text() and not __import__('time').sleep(30)")],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 20
+            while self.mutant_runs() < 1 and time.monotonic() < deadline:
+                time.sleep(0.05)
+
+            second = self.run_mode()
+        finally:
+            os.killpg(first.pid, signal.SIGKILL)
+            first.communicate()
+
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("another run", second.stderr)
+        self.assertEqual(self.mutant_runs(), 1, "the second run ran no mutant")
+
+    def test_resume_does_not_combine_with_choosing_mutants(self):
+        for chosen in (["--survivors"], ["--mutant", "0123456789"]):
+            result = self.run_mode("--resume", *chosen)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--resume", result.stderr)
+        self.assertEqual(self.mutant_runs(), 0)
+
+    def test_an_interrupted_run_records_no_result_for_the_mutants_it_stopped(self):
+        # Every mutant's tests hang, in two lanes, and the run is interrupted.
+        # Ended, the tests exit 0, as if they had passed.
+        original = self.checkout.root / "original.sql"
+        passes_when_ended = "(__import__('signal').signal(2, lambda *_: sys.exit(0)) or True)"
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--root", str(self.checkout.root), "run", "--function", "gnomon.find", "--lanes", "2",
+             "--apply-command", "true", "--build-command", "true",
+             "--test-command", self.counting(f"sql != pathlib.Path('{original}').read_text() and {passes_when_ended} and not __import__('time').sleep(30)")],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 20
+            while self.mutant_runs() < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            os.killpg(process.pid, signal.SIGINT)
+            process.communicate(timeout=20)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate()
+        self.runs.unlink()
+
+        self.run_mode("--resume")
+
+        self.assertEqual(self.mutant_runs(), 8, "every viable mutant ran again: none was recorded as the run stopped")
+
+    def test_an_unknown_mutant_id_fails_before_any_mutant(self):
+        result = self.run_mode("--mutant", "0123456789")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(str(backup.relative_to(self.checkout.root)), result.stderr)
-        self.assertEqual(self.outcomes(result.stdout), {})
+        self.assertIn("0123456789", result.stderr)
+        self.assertEqual(self.mutant_runs(), 0)
+
+    def test_list_mode_prints_each_mutants_id(self):
+        listed = self.checkout.run("list").stdout.splitlines()
+        ran = self.run_mode().stdout
+
+        ids = [line.split("\t")[6] for line in listed]
+        self.assertEqual(len(set(ids)), 9)
+        for i in ids:
+            self.assertIn(i, ran)
 
 
 if __name__ == "__main__":

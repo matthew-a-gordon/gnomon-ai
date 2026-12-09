@@ -19,6 +19,9 @@ the SQL functions of the migration files ([SQL mutants](#sql-mutants)).
 - **Timeout**: the tests ran past the time limit. `cargo-mutants` reports it apart from the others.
   Look at each one: a mutant that made a loop never end is caught, and a test that was only slow
   needs a longer timeout before the mutant can be judged.
+- **Unconfirmed**: an outcome of the SQL mutation script alone. A test failed on the mutant and
+  failed again on the unmutated files, so the failure may not come from the mutant. Look at each
+  one and run it again ([SQL mutants](#sql-mutants)).
 - **Equivalent mutant**: a mutant no test can tell apart from the original, because it behaves the
   same, such as dropping a Tenant predicate that row-level security repeats, or a comparison that
   differs only at one exact instant of the clock.
@@ -200,7 +203,9 @@ failures, and on a host loaded by other sweeps they made mutants look killed:
 
 So a kill counts only when its test fails because of the mutant, not because of the host. Read the
 failure in each caught mutant's log, run again those that failed only in one of these ways, and
-run each survivor in place against the whole crate, as *Running a sweep* shows.
+run each survivor in place against the whole crate, as *Running a sweep* shows. The SQL mutation
+script does most of this itself: each lane has its own server, it builds once and copies no tree,
+and it confirms each kill on the unmutated files ([SQL mutants](#sql-mutants)).
 
 ## The lines a change touches
 
@@ -264,46 +269,130 @@ or a function's header. An `=` that assigns is no comparison: in a `set` list, t
 python3 scripts/sql-mutants.py list --function gnomon.search_vector
 python3 scripts/sql-mutants.py list --file crates/gnomon/migrations/0004_search.sql
 GNOMON_TEST_CONTAINER_PREFIX=gnomon-search \
-  python3 scripts/sql-mutants.py run --function gnomon.search_vector
+  python3 scripts/sql-mutants.py run --file crates/gnomon/migrations/0004_search.sql --lanes 6 --test-threads 4
 ```
 
 List mode prints a line per mutant, tab-separated: the file and line, the function, the operator,
-the original text, the replacement, and `accepted` or `-`. The line is for people. Nothing else
-uses it.
+the original text, the replacement, `accepted` or `-`, and the mutant's ID. The ID comes from the
+function, the operator, the text and which of the function's mutants with that text it is, never
+the line, so an edit elsewhere leaves it alone. The rest of the line is for people.
 
-Run mode takes one function or one migration file. It first runs the steps below on the unmutated
-files, and stops if they fail. Then, for each mutant, it writes the mutant into the migration file
-and:
+Run mode takes one migration file, or one or more functions (`--function`, repeated). It builds the
+test binaries of every function's test files once, in `target/sql-mutants/target`, a target
+directory of its own, so a build in the checkout while it runs, such as of a new test, changes
+nothing under it. It then runs the steps below on the unmutated files, once for each set of test
+files, and stops if they fail. Then it runs the mutants in lanes (`--lanes`, default 1), each lane
+taking the next mutant as it comes free. For each mutant, a lane writes it into the lane's own copy
+of the migration files and:
 
-1. applies all the migration files, each in one transaction, to a fresh database in a scratch
+1. applies its copy, each file in one transaction, to a fresh database in the lane's scratch
    container, as the test harness builds its template. A mutant that fails to apply is
    **unviable**: a syntax error fails every test, and would otherwise look killed;
-2. rebuilds the test binaries in the existing target directory. The migrations are compiled into
-   the crate, so only `gnomon` and the test binaries relink;
-3. runs the function's test files from the map's `sql` part with `cargo nextest`;
-4. reports the mutant **killed**, **survived**, **timeout**, **unviable** or **accepted**, with the
-   time each step took. The timeout is three times the unmutated tests, never under 60 seconds.
+2. runs the function's test files from the map's `sql` part with `cargo nextest`, reusing the one
+   build, with `GNOMON_TEST_MIGRATIONS_DIR` naming the lane's copy. The harness reads the migration
+   files from there in place of the SQL compiled into the crate ([Running the database
+   suites](running.md#the-shared-harness)), so nothing is rebuilt. The tests that killed the
+   function's latest mutants, up to five, run first, and the whole set only when they pass, since
+   mutants of one function mostly fail the same tests. The first test that fails ends a run
+   (`--max-fail=1:immediate`), since one failure kills the mutant, and a test that fails runs once
+   more (`--retries=1`): a test that fails and then passes is no failure;
+3. when a test failed, runs the tests that failed again at once, in the same lane: first alone on
+   the mutant, unless they ran alone already among the earlier killers, and then on the unmutated
+   copy. The mutant is **killed** only when they fail on the mutant and pass on the unmutated copy.
+   Otherwise something other than the mutant failed them, such as the load of the other tests or a
+   server that stopped, and the mutant is **unconfirmed**. When nextest's output names no failed
+   test, the whole set runs in their place. A run whose only failures are nextest's own time limit
+   (`TIMEOUT`), which load alone can pass, is a **timeout**, not a kill;
+4. reports the mutant **killed**, **survived**, **timeout**, **unconfirmed**, **unviable** or
+   **accepted**, with the time each step took and, for a kill, the test that killed it. The timeout
+   is three times the unmutated tests, never under 60 seconds.
 
-It prints the counts and the score at the end, and exits non-zero when a mutant survived or timed
-out. An accepted mutant still runs, and one that a test now kills is reported, since its entry can
-go. The logs, one per mutant, are in `target/sql-mutants/logs`.
+A test run that fails other than by failed tests, such as a test binary nextest cannot list, says
+nothing about the mutant, so it stops the run rather than count a kill. The script prints the counts
+and the score at the end, and exits non-zero when a mutant survived, timed out or is unconfirmed.
+Look at each unconfirmed mutant's log, and run it again. An accepted mutant still runs, and one that
+a test now kills is reported, since its entry can go. The logs, one per mutant and named by its ID,
+are in `target/sql-mutants/logs`.
 
-The scratch container is `<prefix>-scratch`, and the tests run with
-`GNOMON_TEST_CONTAINER_PREFIX=<prefix>`, so their container is `<prefix>-pgvector`. The prefix is
-`$GNOMON_TEST_CONTAINER_PREFIX-sql-mutants`, or `gnomon-sql-mutants` when the variable is unset, so
-two sweeps with their own prefixes never share a server. At the end the script removes every
-container whose name starts with the prefix, and with them the template database each mutant
-built: they would otherwise pile up, one per mutant.
+Each finished mutant is appended to `target/sql-mutants/results.jsonl` as it ends, and the latest
+line for an ID is its result. So a sweep that stops part way loses only the mutants that were
+running. A line cut off part way, by a run killed outright, is skipped, and its mutant runs
+again:
 
-The script puts each migration file back after its mutant, and on every way out, an interruption
-included. While a mutant is in the file, the original is copied under
-`target/sql-mutants/backup`. Only a run killed outright leaves that copy behind, and the next run
-refuses to start until you compare it with the migration file, copy it back if they differ, and
-delete it. Edit no migration file while a run is going.
+```sh
+python3 scripts/sql-mutants.py run --file <migration> --lanes 6 --test-threads 4 --resume
+python3 scripts/sql-mutants.py run --file <migration> --lanes 6 --test-threads 4 --survivors
+python3 scripts/sql-mutants.py run --function gnomon.search_vector --mutant 2a837cd89a --mutant 1896987663
+```
 
-On `gnomon.search_vector`, the prototype (branch `prototype/sql-mutants`) measured about 4 s to rebuild,
-about 1 s for the template and 30 to 35 s for the tests of its one test file, against about 180 s a
-mutant for the whole crate.
+`--resume` skips each mutant with a result that was made on the same migration files and the same
+test files from the map. `--survivors` runs again each mutant whose latest result is survived,
+timeout or unconfirmed, as after tests are added; `--mutant` runs the mutants it names. The summary
+of a resumed run counts the earlier results with the new ones. Delete the file to start a sweep
+afresh. One run at a time uses a checkout's `target/sql-mutants`, and a second is refused.
+
+Lane N's scratch container is `<prefix>-N-scratch`, and its tests run with
+`GNOMON_TEST_CONTAINER_PREFIX=<prefix>-N`, so their container is `<prefix>-N-pgvector` and no two
+lanes share a server, its connections or its template. The prefix is
+`$GNOMON_TEST_CONTAINER_PREFIX-sql-mutants`, or `gnomon-sql-mutants-` and six hex digits taken from
+the checkout's path when the variable is unset, so sweeps in two checkouts never share a server
+either, nor remove each other's containers. After each mutant a lane drops the
+databases of its test server, the template that mutant built among them, which would otherwise fill
+the server's tmpfs over a sweep. Each lane has its own `TMPDIR`, under its directory. At the end,
+and at the start in case a run killed outright left any, the script removes every container whose
+name starts with the prefix.
+
+The checkout's migration files are never written: each mutant is written only into its lane's copy,
+under `target/sql-mutants/lanes`, which the script deletes on every way out. An interruption
+(Ctrl-C, or `kill` with SIGTERM or SIGHUP) ends every lane's commands and records no result for the
+mutants they were running. A run started in the background from a script ignores SIGINT, so stop it
+with SIGTERM.
+
+### Lanes and the time a sweep takes
+
+Run a sweep with `--lanes 6 --test-threads 4`. Two sweeps then run at once on the 48-core host
+with 48 test threads between them. Their load peaked at 50, just over the cores, with no mutant
+unconfirmed or timed out. Measured on
+`gnomon.search_vector` (44 mutants, 18 test files) with the host otherwise quiet:
+
+| Lanes × test threads                | Wall-clock | Peak load (1 minute) |
+| ----------------------------------- | ---------- | -------------------- |
+| 1 × all cores                       | 2,113 s    | 11                   |
+| 6 × 4                               | 711 s      | 26                   |
+| 12 × 2                              | 1,258 s    | 28                   |
+| 6 × 4, with a second sweep at 6 × 4 | 881 s      | 50                   |
+
+Twelve lanes were slower than six: each lane's tests took four times as long, more than the extra
+lanes won back. Each of the four runs gave every mutant the same result, and none was unconfirmed.
+
+All of #215 (`0001_schema.sql` and `0002_kinds.sql`, 195 mutants, 16 functions, 11 sets of test
+files) took 4,194 s at 6 × 4, with a second sweep at 6 × 4 beside it for most of that time: 21.5 s
+of wall-clock per mutant, the 11 unmutated runs included. A killed mutant took a median 5 s of its
+lane's time, since the tests that killed the function's earlier mutants run first and the first
+failure ends the run; a survivor took a mean 305 s, the whole set. 150 were killed, 45 survived, and
+none was unconfirmed. Running the failed tests alone on the mutant (step 3) came after these
+runs; on `gnomon.call_tenant` it took a kill's confirmation from about 1.3 s to 2.4 to 2.8 s. So a
+sweep's time follows its survivors and the size of its functions' test sets. Scaled from #215 by
+each sweep's summed test time per mutant, with 15 to 35 per cent survivors:
+
+| Sweep | Mutants | Test files per mutant | Estimate at 6 × 4, two sweeps at once |
+| ----- | ------- | --------------------- | ------------------------------------- |
+| #215  | 195     | 41.7                  | 1.2 h (measured)                      |
+| #216  | 1,252   | 38.1                  | 4.5 to 7.5 h                          |
+| #217  | 557     | 12.7                  | 1.5 h                                 |
+| #218  | 1,381   | 24.7                  | 4 to 5.5 h                            |
+| #219  | 857     | 25.1                  | 2.5 to 4 h                            |
+
+About 17 hours of sweep time, or about 9 hours with two at a time. The script before lanes rebuilt
+the crate for each mutant (5 to 6 s here) and ran every test file to the end. On seven functions it
+took 2,321 s where 4 lanes of 6 test threads took 780 s, with the same results but one. That one it
+reported a timeout: 15 tests had failed before another hung to the limit, so lanes report it
+killed.
+
+Narrowing a function's test files to those that reach it directly, rather than through another
+function, would halve the test files per mutant (28.0 to 14.5) and cut the summed test time by 40
+per cent. On a sample of 22 mutants from three functions it missed 6 of 16 kills: 5 survived and 1
+timed out. The map's union stays.
 
 ### Accepting a SQL survivor
 

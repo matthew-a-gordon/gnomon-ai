@@ -45,3 +45,9 @@ The database suites share the harness in `crates/gnomon/tests/support`. Each tes
 database, created with `CREATE DATABASE ... TEMPLATE` from a template that holds the migration files
 of `gnomon::migrations::MIGRATIONS`, applied in order, each in one transaction, as the migration
 role. The harness builds that template once per server and migration set.
+
+`GNOMON_TEST_MIGRATIONS_DIR`, when set, names a directory the harness reads the migration files from,
+by their names, in place of the SQL compiled into the crate. The SQL mutation script sets it to a
+lane's copy of the files, so a mutant needs no rebuild ([Mutation testing](mutation.md#sql-mutants)).
+Every test that reads the migration SQL reads it through `support::migration_files`, so all of them
+see the directory's files. A file missing from the directory fails the test that reads it.

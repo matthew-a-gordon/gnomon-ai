@@ -184,19 +184,38 @@ async fn connect(config: &Config) -> Client {
 /// The migration files, in the order a chain applies them, with the
 /// dimension line changed to `dimension`, as a consumer whose model has
 /// another width edits it.
+///
+/// `GNOMON_TEST_MIGRATIONS_DIR`, when set, names a directory to read each file
+/// from in place of the SQL compiled into the crate. The SQL mutation script
+/// sets it to a lane's copy of the files, so a mutant needs no rebuild and
+/// every lane runs the same test binaries (#226). Every test that reads the
+/// migration SQL reads it here.
 pub fn migration_files(dimension: u32) -> Vec<(String, String)> {
+    let dir = server::env("GNOMON_TEST_MIGRATIONS_DIR").map(std::path::PathBuf::from);
+    migration_files_in(dir.as_deref(), dimension)
+}
+
+/// [`migration_files`], read from `dir` when given, else from the crate.
+pub fn migration_files_in(dir: Option<&Path>, dimension: u32) -> Vec<(String, String)> {
     // The line of `gnomon.embedding_dimension()` that states the dimension.
     let line = format!("as $$ select {DEFAULT_DIMENSION} $$");
     gnomon::migrations::MIGRATIONS
         .iter()
         .map(|m| {
+            let file = format!("{}.sql", m.name);
+            let sql = match dir {
+                None => m.sql.to_owned(),
+                Some(dir) => {
+                    let path = dir.join(&file);
+                    std::fs::read_to_string(&path)
+                        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+                }
+            };
             if m.version == 1 {
-                assert!(m.sql.contains(&line), "0001 states no dimension");
+                assert!(sql.contains(&line), "0001 states no dimension");
             }
-            let sql = m
-                .sql
-                .replace(&line, &format!("as $$ select {dimension} $$"));
-            (format!("{}.sql", m.name), sql)
+            let sql = sql.replace(&line, &format!("as $$ select {dimension} $$"));
+            (file, sql)
         })
         .collect()
 }

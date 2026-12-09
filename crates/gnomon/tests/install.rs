@@ -10,6 +10,10 @@
 //! role holds nothing, so the last file fails until a role with ADMIN on all
 //! three grants it ADMIN on all three too, with neither SET nor INHERIT. The
 //! README states the requirement.
+//!
+//! The harness reads the files from a directory instead of the crate when
+//! `GNOMON_TEST_MIGRATIONS_DIR` names one, as the SQL mutation script's lanes
+//! do (#226).
 
 mod support;
 
@@ -198,4 +202,56 @@ async fn a_second_migrating_role_needs_admin_on_the_definer_roles_and_nothing_mo
         .batch_execute(&format!("drop role {q}"))
         .await
         .unwrap();
+}
+
+/// A directory holding the compiled migration files, all but `except`.
+fn copy_of_the_files(except: Option<&str>) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (file, sql) in support::migration_files_in(None, support::DEFAULT_DIMENSION) {
+        if Some(file.as_str()) != except {
+            std::fs::write(dir.path().join(file), sql).unwrap();
+        }
+    }
+    dir
+}
+
+#[test]
+fn the_files_are_read_from_the_directory_the_mutation_script_names() {
+    let dir = copy_of_the_files(None);
+    let search = dir.path().join("0004_search.sql");
+    let original = std::fs::read_to_string(&search).unwrap();
+    let mutated = original.replacen("p_limit < 1", "p_limit <= 1", 1);
+    assert_ne!(mutated, original);
+    std::fs::write(&search, &mutated).unwrap();
+
+    let files = support::migration_files_in(Some(dir.path()), support::DEFAULT_DIMENSION);
+
+    let compiled = support::migration_files_in(None, support::DEFAULT_DIMENSION);
+    let names =
+        |files: &[(String, String)]| files.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&files), names(&compiled));
+    for ((file, sql), (_, compiled)) in files.iter().zip(&compiled) {
+        if file == "0004_search.sql" {
+            assert_eq!(sql, &mutated);
+        } else {
+            assert_eq!(sql, compiled, "{file}");
+        }
+    }
+}
+
+#[test]
+fn the_dimension_line_is_changed_in_files_read_from_a_directory() {
+    let dir = copy_of_the_files(None);
+
+    let files = support::migration_files_in(Some(dir.path()), 8);
+
+    assert_eq!(files, support::migration_files_in(None, 8));
+}
+
+#[test]
+#[should_panic(expected = "0006_grants.sql")]
+fn a_directory_missing_a_file_fails_and_names_it() {
+    let dir = copy_of_the_files(Some("0006_grants.sql"));
+
+    support::migration_files_in(Some(dir.path()), support::DEFAULT_DIMENSION);
 }

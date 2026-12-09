@@ -1,7 +1,8 @@
-"""Mutates the SQL functions of the migration files, one mutant at a time (#214, ADR-0027).
+"""Mutates the SQL functions of the migration files (#214, #226, ADR-0027).
 
-    python3 scripts/sql-mutants.py list [--function <name> | --file <migration>]
-    python3 scripts/sql-mutants.py run (--function <name> | --file <migration>)
+    python3 scripts/sql-mutants.py list [--function <name>]... [--file <migration>]
+    python3 scripts/sql-mutants.py run (--function <name>... | --file <migration>)
+        [--lanes N] [--test-threads N] [--resume | --mutant ID... | --survivors]
 
 A mutant is one change inside a function's body: a comparison flipped at its
 bound (`<` and `<=`, `>` and `>=`, `=` and `<>`), an `and` swapped with `or`,
@@ -10,29 +11,50 @@ in a chain of `and`, by `false` in a chain of `or`). Comments, string literals,
 top-level DDL and the function's header are never mutated.
 
 List mode prints one line per mutant, tab-separated: where it is, the function,
-the operator, the original text, the replacement, and `accepted` or `-`.
+the operator, the original text, the replacement, `accepted` or `-`, and its
+ID, which comes from the function, operator and text, never the line.
 
-Run mode, for each mutant of one function or one migration file:
-  1. applies the mutated migration files to a scratch database, and counts a
-     failure there as unviable;
-  2. rebuilds the test binaries in the existing target directory;
-  3. runs the function's test files from the coverage map's `sql` part;
-  4. reports it killed, survived, timeout, unviable or accepted, with its time.
-It first runs the same steps on the unmutated files, and stops if they fail.
-It restores every migration file on every exit path, interruption included.
-While a mutant is applied, a copy of each original file sits under
-target/sql-mutants/backup; a run that finds one there refuses to start, since
-only a run killed outright leaves one behind. Copy it back by hand.
+Run mode builds the test binaries once, then runs the mutants in lanes, each
+lane taking the next mutant as it comes free. A lane has its own copy of the
+migration files, under target/sql-mutants/lanes, its own containers and its
+own TMPDIR. The checkout's migration files are never written. For each mutant
+a lane writes it into its copy and:
+  1. applies its copy to a scratch database, and counts a failure there as
+     unviable;
+  2. runs the function's test files from the coverage map's `sql` part, with
+     GNOMON_TEST_MIGRATIONS_DIR naming its copy, which the test harness reads
+     in place of the SQL compiled into the crate, so nothing is rebuilt. The
+     tests that killed the function's latest mutants run first, and the rest
+     only when they pass. The first test failure ends a run, and a test that
+     fails once and then passes is no failure;
+  3. on a failure, runs the failed tests again alone on the mutant, unless
+     they ran alone already, and then on the unmutated copy: a kill counts
+     only when they fail on the mutant and pass on the unmutated copy, and is
+     otherwise unconfirmed;
+  4. reports it killed, survived, timeout, unconfirmed, unviable or accepted,
+     with its time, and appends it to target/sql-mutants/results.jsonl.
+A run whose only failures are nextest's time limit is a timeout, not a kill.
+A test command that fails other than by failed tests stops the run. It first
+runs the same steps on the unmutated files, once for each set of test files,
+and stops if they fail. --resume skips each mutant the results file holds a
+result for, made on the same migration files and test files; --mutant runs
+chosen mutants and --survivors those whose latest result is survived, timeout
+or unconfirmed. One run at a time uses a checkout.
 
-The scratch database is a container of its own, `<prefix>-scratch`, and the
-tests run with GNOMON_TEST_CONTAINER_PREFIX=<prefix>. The prefix is
-`$GNOMON_TEST_CONTAINER_PREFIX-sql-mutants`, or `gnomon-sql-mutants` when that
-is unset. At the end the script removes every container whose name starts
-with the prefix, and with them the template databases each mutant built.
+The prefix is `$GNOMON_TEST_CONTAINER_PREFIX-sql-mutants`, or
+`gnomon-sql-mutants-<six hex digits from the checkout's path>` when that is
+unset. Lane N's scratch database is
+`<prefix>-N-scratch`, and its tests run with
+GNOMON_TEST_CONTAINER_PREFIX=<prefix>-N. Between mutants a lane drops the
+databases of its test server, the template each mutant built among them. At
+the end the script removes every container whose name starts with the prefix.
 --apply-command, --build-command and --test-command replace the steps with
-shell commands, run in the checkout with SQL_MUTANTS_FUNCTION and
-SQL_MUTANTS_TEST_FILES (space-separated) set; the containers are left alone
-when no step uses them.
+shell commands, run in the checkout with GNOMON_TEST_MIGRATIONS_DIR,
+SQL_MUTANTS_FUNCTION and SQL_MUTANTS_TEST_FILES (space-separated) set, and
+SQL_MUTANTS_ONLY (`binary test`, separated by `, `) when only those tests are
+to run;
+the containers are left alone when no step uses them. The test command exits
+100 when tests fail, as nextest does.
 
 Accepted mutants are the entries of .cargo/sql-mutants.toml. An entry names the
 function, the operator, the original text and the replacement, never a line
@@ -43,20 +65,24 @@ Tests: python3 scripts/test_sql_mutants.py
 """
 
 import argparse
+import fcntl
+import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import sql_functions
-from mutation_scope import COVERAGE_MAP, MIGRATIONS, cargo_targets
+from mutation_scope import COVERAGE_MAP, MIGRATIONS, cargo_targets, package
 from sql_functions import COMPARISONS
 
 FLIP = {"<": "<=", "<=": "<", ">": ">=", ">=": ">", "=": "<>", "<>": "=", "!=": "="}
@@ -89,6 +115,7 @@ class Mutant:
     splice: str  # what the mutant writes over the file's text[start:end]
     replacement: str  # the original text as mutated, as people read it
     accepted: bool = False
+    id: str = ""  # stable across edits elsewhere; see `identify`
 
     def key(self):
         return (self.function, self.operator, self.original, self.replacement)
@@ -275,6 +302,16 @@ def function_mutants(function, text):
     return found
 
 
+def identify(mutants):
+    """Gives each mutant an ID from its function, operator and text, and
+    which of the function's mutants with that text it is, never its line,
+    so an edit elsewhere in the files leaves the ID alone."""
+    seen = {}
+    for m in mutants:
+        n = seen[m.key()] = seen.get(m.key(), 0) + 1
+        m.id = hashlib.sha256("\0".join((*m.key(), str(n))).encode()).hexdigest()[:10]
+
+
 def read_functions(root, migrations):
     found = []
     for path in sorted((root / migrations).glob("*.sql")):
@@ -301,15 +338,17 @@ def select(root, args):
     functions = read_functions(root, args.migrations)
     known = {f.name for f, _ in functions}
     if args.function:
-        if args.function not in known:
-            raise SystemExit(f"sql-mutants: no migration file creates {args.function}")
-        functions = [(f, t) for f, t in functions if f.name == args.function]
+        for name in args.function:
+            if name not in known:
+                raise SystemExit(f"sql-mutants: no migration file creates {name}")
+        functions = [(f, t) for f, t in functions if f.name in args.function]
     if args.file:
         wanted = (root / args.file).resolve()
         functions = [(f, t) for f, t in functions if Path(f.path).resolve() == wanted]
         if not functions:
             raise SystemExit(f"sql-mutants: {args.file} creates no function")
     found = [m for f, text in functions for m in function_mutants(f, text)]
+    identify(found)
     entries = read_accepted(args.accepted or root / ".cargo" / "sql-mutants.toml")
     keys = {entry_key(e) for e in entries}
     for m in found:
@@ -333,7 +372,7 @@ def select(root, args):
 
 def list_mode(root, args):
     for m in select(root, args):
-        print("\t".join(m.row(root) + ["accepted" if m.accepted else "-"]))
+        print("\t".join(m.row(root) + ["accepted" if m.accepted else "-", m.id]))
     return 0
 
 
@@ -345,12 +384,91 @@ def on_signal(signum, frame):
     raise Interrupted(signal.Signals(signum).name)
 
 
-class Scratch:
-    """The scratch database container, started on first use."""
+class LaneError(Exception):
+    """A failure that says nothing about a mutant, such as a database that
+    will not start, so the run stops rather than report a false outcome."""
 
-    def __init__(self, prefix, root, migrations):
+
+# nextest's exit code for a run in which tests failed. Any other non-zero
+# code, such as a build or a test listing that failed, is no kill.
+TESTS_FAILED = 100
+
+# The status nextest prints for each test as it ends, such as
+# `FAIL [   0.123s] (  3/127) gnomon::install the_test`, after `TRY 2 ` when
+# retried. The counter may be `(───────)`.
+STATUS = re.compile(r"^\s*(?:TRY \d+ )?([A-Z][A-Z-]*)\s+\[\s*[\d.]+s\]\s+\([^)]*\)\s+(\S+)\s+(\S+)\s*$")
+
+# The statuses of a test that failed on its own. TERM is a test that
+# --max-fail ended because another failed; PASS after a failed try is a test
+# that failed once and then passed, which is no failure.
+FAILED = re.compile(r"FAIL|TIMEOUT|ABORT|LEAK-FAIL|SIG[A-Z]+")
+
+
+def failures(output):
+    """The tests that a nextest run's output shows failing on their own, as
+    {(binary, test): status}, each by the last status nextest gave it."""
+    last = {}
+    for line in output.splitlines():
+        match = STATUS.match(line)
+        if match:
+            last[(match.group(2), match.group(3))] = match.group(1)
+    return {test: status for test, status in last.items() if FAILED.fullmatch(status)}
+
+
+class Processes:
+    """The process groups the lanes are running, so a stop can end them all."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.running = set()
+        self.stopping = threading.Event()
+
+    def shell(self, command, root, env, log, timeout=None):
+        """Runs a shell command in its own process group, appending its
+        output to `log`; its exit code, or None on timeout."""
+        with open(log, "a") as out:
+            out.write(f"$ {command}\n")
+            out.flush()
+            with self.lock:
+                if self.stopping.is_set():
+                    raise LaneError("stopped")
+                process = subprocess.Popen(
+                    command, shell=True, cwd=root, env=env, stdout=out, stderr=out, start_new_session=True
+                )
+                self.running.add(process)
+            try:
+                return process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                return None
+            finally:
+                with self.lock:
+                    self.running.discard(process)
+
+    def stop(self):
+        """Ends every running command: SIGINT, then SIGKILL after 10 s."""
+        with self.lock:
+            self.stopping.set()
+            running = list(self.running)
+        for process in running:
+            try:
+                os.killpg(process.pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
+        for process in running:
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+
+
+class Scratch:
+    """A lane's scratch database container, started on first use."""
+
+    def __init__(self, prefix, migrations):
         self.name = f"{prefix}-scratch"
-        self.root, self.migrations = root, migrations
+        self.migrations = migrations
         self.started = False
 
     def start(self):
@@ -369,14 +487,14 @@ class Scratch:
             if setup_done and subprocess.run(["docker", "exec", self.name, "pg_isready", "-U", "postgres", "-q"]).returncode == 0:
                 break
             if time.monotonic() > deadline:
-                raise SystemExit(f"sql-mutants: the scratch database {self.name} did not start")
+                raise LaneError(f"the scratch database {self.name} did not start")
             time.sleep(0.5)
         self.started = True
 
     def apply(self, log_path):
-        """Applies the migration files, each in one transaction, to a fresh
-        database, as the test harness builds its template, writing psql's
-        output to `log_path`. True if they apply."""
+        """Applies the lane's migration files, each in one transaction, to a
+        fresh database, as the test harness builds its template, writing
+        psql's output to `log_path`. True if they apply."""
         if not self.started:
             self.start()
         psql = ["docker", "exec", "-i", self.name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-q"]
@@ -386,13 +504,29 @@ class Scratch:
                 stdout=log, stderr=log,
             )
             if reset.returncode != 0:
-                raise SystemExit(f"sql-mutants: could not create the scratch database; see {log_path}")
-            for path in sorted((self.root / self.migrations).glob("*.sql")):
+                raise LaneError(f"could not create the scratch database; see {log_path}")
+            for path in sorted(self.migrations.glob("*.sql")):
                 with open(path) as sql:
                     result = subprocess.run(psql + ["-d", "scratch", "--single-transaction", "-f", "-"], stdin=sql, stdout=log, stderr=log)
                 if result.returncode != 0:
                     return False
         return True
+
+
+def drop_test_databases(prefix):
+    """Drops every database of a lane's test server but Postgres's own: the
+    template each mutant built and anything a test left, which would
+    otherwise fill the server's tmpfs over a sweep. A server that has
+    stopped holds none."""
+    drop = (
+        "select format('drop database %I with (force)', datname) from pg_database "
+        "where datname not in ('postgres', 'template0', 'template1') \\gexec\n"
+    )
+    subprocess.run(
+        ["docker", "exec", "-i", f"{prefix}-pgvector", "sh", "-c",
+         'psql -X -q -h /var/run/postgresql -U "$GNOMON_ADMIN" -d postgres'],
+        input=drop, text=True, capture_output=True,
+    )
 
 
 def remove_containers(prefix):
@@ -403,31 +537,90 @@ def remove_containers(prefix):
         subprocess.run(["docker", "rm", "-f", *names], stdout=subprocess.DEVNULL)
 
 
-def shell(command, root, env, log, timeout=None):
-    """Runs a shell command in its own process group; its exit code, or None
-    on timeout."""
-    with open(log, "a") as out:
-        out.write(f"$ {command}\n")
-        out.flush()
-        process = subprocess.Popen(command, shell=True, cwd=root, env=env, stdout=out, stderr=out, start_new_session=True)
-        try:
-            return process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-            return None
-        except BaseException:
-            try:
-                os.killpg(process.pid, signal.SIGINT)
-                process.wait(timeout=10)
-            except (ProcessLookupError, subprocess.TimeoutExpired):
-                os.killpg(process.pid, signal.SIGKILL)
-            raise
+def binary_filter(root, test_file):
+    """The nextest filter that selects `test_file`'s test binary."""
+    parts = Path(test_file).parts
+    name = package(root, test_file)
+    if parts[2] == "tests":
+        return f"binary_id({name}::{Path(parts[3]).stem})"
+    return {"lib.rs": f"binary_id({name})", "main.rs": f"(package({name}) & kind(bin))"}[parts[-1]]
+
+
+class Lane:
+    """One lane: its own copy of the migration files, which its mutants are
+    written to, its own containers and its own TMPDIR. The checkout's files
+    are never written."""
+
+    def __init__(self, number, work, prefix, originals):
+        self.number = number
+        self.dir = work / "lanes" / str(number)
+        self.migrations = self.dir / "migrations"
+        self.tmp = self.dir / "tmp"
+        self.prefix = f"{prefix}-{number}"
+        self.originals = originals
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.migrations.mkdir(parents=True)
+        self.tmp.mkdir()
+        for path, text in originals.items():
+            (self.migrations / path.name).write_text(text)
+        self.scratch = Scratch(self.prefix, self.migrations)
+
+    def write(self, mutant):
+        text = self.originals[mutant.path]
+        (self.migrations / mutant.path.name).write_text(text[: mutant.start] + mutant.splice + text[mutant.end :])
+
+    def restore(self, mutant):
+        (self.migrations / mutant.path.name).write_text(self.originals[mutant.path])
+
+
+# How many of the tests that killed a function's latest mutants run first on
+# its next mutant.
+KILLERS = 5
+
+# The outcomes `--survivors` runs again: each needs a look, and a new test
+# may have killed it.
+RUN_AGAIN = {"survived", "timeout", "unconfirmed"}
+
+
+class Results:
+    """target/sql-mutants/results.jsonl: one line for each mutant a run
+    finished, written as it finishes. The latest line for a mutant's ID is
+    its result. A line counts for `--resume` only while the migration files
+    and the function's test files are what they were when it was written."""
+
+    def __init__(self, path):
+        self.path = path
+        self.latest = {}
+        if path.exists():
+            text = path.read_text()
+            for line in text.splitlines():
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    # A run killed outright part way through writing a
+                    # line: that mutant has no result and runs again.
+                    continue
+                self.latest[record["id"]] = record
+            if text and not text.endswith("\n"):
+                with open(path, "a") as f:
+                    f.write("\n")
+
+    def add(self, record):
+        with open(self.path, "a") as f:
+            f.write(json.dumps(record) + "\n")
+            f.flush()
+            self.latest[record["id"]] = record
+
+
+def fingerprint(*parts):
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
 
 def run_mode(root, args):
     if not (args.function or args.file):
         raise SystemExit("sql-mutants: run takes --function or --file")
+    if args.lanes < 1:
+        raise SystemExit("sql-mutants: --lanes takes 1 or more")
     found = select(root, args)
     coverage_map = json.loads((args.map or root / COVERAGE_MAP).read_text())
     tests_of = {}
@@ -438,137 +631,334 @@ def run_mode(root, args):
         tests_of[name] = test_files
 
     work = root / "target" / "sql-mutants"
-    backup = work / "backup"
-    if backup.exists() and any(backup.iterdir()):
-        left = sorted(p.relative_to(root).as_posix() for p in backup.iterdir())
-        raise SystemExit(
-            "sql-mutants: an earlier run did not finish and left the original of each file it mutated in "
-            + ", ".join(left)
-            + ". Compare each with its migration file, copy it back if it differs, and delete it."
-        )
     logs = work / "logs"
-    shutil.rmtree(logs, ignore_errors=True)
-    logs.mkdir(parents=True)
-    prefix = args.prefix or f"{os.environ.get('GNOMON_TEST_CONTAINER_PREFIX', 'gnomon')}-sql-mutants"
+    logs.mkdir(parents=True, exist_ok=True)
+    # The lanes, logs and results are the checkout's, so one run at a time.
+    # The lock goes with the process, however it ends.
+    run_lock = open(work / "run.lock", "w")
+    try:
+        fcntl.flock(run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit(f"sql-mutants: another run is using {work.relative_to(root)}; wait for it to end") from None
+    # Without the variable, a prefix of the checkout's own, so that a sweep
+    # in another checkout never removes this one's containers.
+    own = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:6]
+    prefix = args.prefix or (
+        f"{os.environ['GNOMON_TEST_CONTAINER_PREFIX']}-sql-mutants"
+        if os.environ.get("GNOMON_TEST_CONTAINER_PREFIX")
+        else f"gnomon-sql-mutants-{own}"
+    )
     uses_docker = args.apply_command is None or args.test_command is None
-    scratch = Scratch(prefix, root, args.migrations)
-    tmp = root / "target" / "mutants-tmp"
-    tmp.mkdir(parents=True, exist_ok=True)
+    migration_dir = root / args.migrations
+    originals = {p: p.read_text() for p in sorted(migration_dir.glob("*.sql"))}
+    found = [replace(m, path=Path(m.path).resolve()) for m in found]
+    originals = {p.resolve(): t for p, t in originals.items()}
+    results = Results(work / "results.jsonl")
+    migrations_print = fingerprint(sorted((p.name, t) for p, t in originals.items()))
 
-    paths = sorted({m.path for m in found})
-    originals = {p: Path(p).read_text() for p in paths}
+    def tests_print(function):
+        return fingerprint(tests_of[function])
 
-    def restore():
-        for p, text in originals.items():
-            if Path(p).read_text() != text:
-                Path(p).write_text(text)
-        shutil.rmtree(backup, ignore_errors=True)
+    if args.resume and (args.mutant or args.survivors):
+        raise SystemExit("sql-mutants: --resume skips mutants with a result, so it takes no --mutant or --survivors")
+    if args.mutant:
+        unknown = sorted(set(args.mutant) - {m.id for m in found})
+        if unknown:
+            raise SystemExit(f"sql-mutants: no mutant of the functions named has the ID {', '.join(unknown)}")
+        found = [m for m in found if m.id in args.mutant]
+    if args.survivors:
+        found = [m for m in found if results.latest.get(m.id, {}).get("outcome") in RUN_AGAIN]
+    earlier = {}
+    if args.resume:
+        for m in found:
+            record = results.latest.get(m.id)
+            if record and record["migrations"] == migrations_print and record["tests"] == tests_print(m.function):
+                earlier[m.id] = record
+    todo = [m for m in found if m.id not in earlier]
+    processes = Processes()
+    # Held to print, count and record an outcome, which the lanes do at once.
+    print_lock = threading.Lock()
+    counts = {"killed": 0, "survived": 0, "timeout": 0, "unconfirmed": 0, "unviable": 0, "accepted": 0}
+    notes = []
 
-    def env_for(function):
+    def say(line):
+        with print_lock:
+            print(line, flush=True)
+
+    def report(m, outcome, times, by):
+        with print_lock:
+            if outcome == "killed" and m.accepted:
+                notes.append(f"accepted but killed, so its entry can go: {' '.join(m.row(root))}")
+            counts[outcome] += 1
+            results.add({
+                "id": m.id, "function": m.function, "operator": m.operator, "original": m.original,
+                "replacement": m.replacement, "outcome": outcome, "times": " ".join(times), "by": by,
+                "migrations": migrations_print, "tests": tests_print(m.function),
+            })
+            print("\t".join([outcome] + m.row(root) + [m.id, " ".join(times)] + ([f"by {by}"] if by else [])), flush=True)
+
+    def finish():
+        for note in notes:
+            print(note)
+        viable = counts["killed"] + counts["survived"]
+        score = f"{counts['killed']}/{viable}" if viable else "-"
+        print(
+            f"killed {counts['killed']}, survived {counts['survived']}, unviable {counts['unviable']}, "
+            f"accepted {counts['accepted']}, timeout {counts['timeout']}, unconfirmed {counts['unconfirmed']}; "
+            f"score {score}; logs in {logs.relative_to(root)}, results in {results.path.relative_to(root)}"
+        )
+        return 1 if counts["survived"] or counts["timeout"] or counts["unconfirmed"] else 0
+
+    def env_for(lane, function):
         return {
             **os.environ,
-            "GNOMON_TEST_CONTAINER_PREFIX": prefix,
-            "TMPDIR": str(tmp),
+            "GNOMON_TEST_CONTAINER_PREFIX": lane.prefix,
+            "GNOMON_TEST_MIGRATIONS_DIR": str(lane.migrations),
+            "TMPDIR": str(lane.tmp),
             "SQL_MUTANTS_FUNCTION": function,
             "SQL_MUTANTS_TEST_FILES": " ".join(tests_of[function]),
         }
 
-    def step_commands(function):
-        if args.build_command and args.test_command:
-            return args.build_command, args.test_command
-        targets = shlex.join(cargo_targets(root, tests_of[function]))
-        build = args.build_command or f"cargo nextest run --no-run {targets}"
-        test = args.test_command or f"cargo nextest run --no-fail-fast {targets}"
-        return build, test
+    def targets_of(test_files):
+        return shlex.join(cargo_targets(root, test_files))
 
-    def apply(function, log):
+    # The test binaries are built once, in a target directory of the run's
+    # own, and every run of the tests reuses that build: nextest reads the
+    # binaries from the files the build writes and never calls cargo, so a
+    # build in the checkout during a sweep changes nothing under it.
+    all_test_files = sorted({t for files in tests_of.values() for t in files})
+    binaries, cargo_metadata = work / "binaries.json", work / "cargo-metadata.json"
+    build = args.build_command or (
+        f"cargo nextest list --list-type binaries-only --message-format json {targets_of(all_test_files)} > {shlex.quote(str(binaries))}"
+        f" && cargo metadata --format-version 1 --all-features --no-deps > {shlex.quote(str(cargo_metadata))}"
+    )
+    build_env = {**os.environ, "CARGO_TARGET_DIR": str(work / "target")}
+
+    def test_command(function, only=None):
+        """The command that runs `function`'s test files, or only the tests
+        in `only`, {(binary, test): _}, when given."""
+        if args.test_command:
+            return args.test_command
+        # The first failure ends the run, since one kills the mutant; a test
+        # that fails once and then passes is no failure.
+        threads = f" --test-threads={args.test_threads}" if args.test_threads else ""
+        if only:
+            tests = " | ".join(f"(binary_id({b}) & test(={t}))" for b, t in only)
+        else:
+            tests = " | ".join(binary_filter(root, t) for t in tests_of[function])
+        return (
+            f"cargo nextest run --binaries-metadata {shlex.quote(str(binaries))} --cargo-metadata {shlex.quote(str(cargo_metadata))}"
+            f" --max-fail=1:immediate --retries=1{threads} -E {shlex.quote(tests)}"
+        )
+
+    def apply(lane, function, log):
         if args.apply_command is None:
-            return scratch.apply(log)
-        return shell(args.apply_command, root, env_for(function), log) == 0
+            applied = lane.scratch.apply(log)
+        else:
+            applied = processes.shell(args.apply_command, root, env_for(lane, function), log) == 0
+        if processes.stopping.is_set():
+            raise LaneError("stopped")
+        return applied
 
-    if uses_docker:
-        # A container an earlier run left, killed outright, would block the
-        # scratch container's name.
-        remove_containers(prefix)
-    counts = {"killed": 0, "survived": 0, "timeout": 0, "unviable": 0, "accepted": 0}
-    notes = []
+    def run_tests(lane, function, log, timeout=None, only=None):
+        """The test command's exit code, or None on timeout, and its output.
+        With `only`, {(binary, test): _}, only those tests run, and
+        SQL_MUTANTS_ONLY names them, as `binary test`, separated by `, `."""
+        before = log.stat().st_size if log.exists() else 0
+        env = env_for(lane, function)
+        if only is not None:
+            env["SQL_MUTANTS_ONLY"] = ", ".join(" ".join(t) for t in only)
+        code = processes.shell(test_command(function, only), root, env, log, timeout=timeout)
+        if processes.stopping.is_set():
+            # The run is stopping and ended the command: its code says
+            # nothing about the mutant.
+            raise LaneError("stopped")
+        with open(log) as f:
+            f.seek(before)
+            return code, f.read()
+
+    # Each function's tests that killed its latest mutants, newest first,
+    # from the results file and then this run.
+    killers = {}
+
+    def killed_by(function, tests):
+        known = [t for t in killers.get(function, []) if t not in tests]
+        killers[function] = (list(tests) + known)[:KILLERS]
+
+    for record in results.latest.values():
+        if record["outcome"] == "killed" and record.get("by") and record["migrations"] == migrations_print:
+            killed_by(record["function"], [tuple(t.split(" ", 1)) for t in record["by"].split(", ")])
+    errors = []
+    lanes = []
     previous = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGHUP)}
-    try:
-        timeouts, baselines = {}, {}
-        for function in tests_of:
-            # The baseline: the unmutated files must apply and pass, once for
-            # each set of test files.
-            if tuple(tests_of[function]) in baselines:
-                timeouts[function] = baselines[tuple(tests_of[function])]
-                continue
-            log = logs / f"baseline-{function}.log"
-            build, test = step_commands(function)
-            if not apply(function, log):
-                raise SystemExit(f"sql-mutants: the unmutated migration files do not apply; see {log}")
-            if shell(build, root, env_for(function), log) != 0:
-                raise SystemExit(f"sql-mutants: the unmutated build failed; see {log}")
-            started = time.monotonic()
-            if shell(test, root, env_for(function), log) != 0:
-                raise SystemExit(f"sql-mutants: the unmutated tests of {function} fail; see {log}")
-            timeouts[function] = args.timeout or max(60.0, 3 * (time.monotonic() - started))
-            baselines[tuple(tests_of[function])] = timeouts[function]
-            print(f"baseline\t{function}\ttests {time.monotonic() - started:.1f}s, timeout {timeouts[function]:.0f}s", flush=True)
 
-        backup.mkdir(parents=True, exist_ok=True)
-        for p in paths:
-            (backup / Path(p).name).write_text(originals[p])
-        for n, m in enumerate(found, 1):
+    def in_lanes(items, work_on):
+        """Runs `work_on(lane, item)` for each item, the lanes taking the next
+        item as each comes free, and raises the first lane's failure."""
+        queue = list(items)
+        queue.reverse()
+        queue_lock = threading.Lock()
+
+        def worker(lane):
+            try:
+                while not processes.stopping.is_set():
+                    with queue_lock:
+                        if not queue:
+                            return
+                        item = queue.pop()
+                    work_on(lane, item)
+            except BaseException as e:  # noqa: BLE001 - every failure stops the run
+                if not processes.stopping.is_set():
+                    errors.append(e)
+                processes.stop()
+
+        threads = [threading.Thread(target=worker, args=(lane,), daemon=True) for lane in lanes]
+        for t in threads:
+            t.start()
+        try:
+            for t in threads:
+                while t.is_alive():
+                    t.join(0.2)
+        finally:
+            if any(t.is_alive() for t in threads):
+                processes.stop()
+                for t in threads:
+                    t.join()
+        if errors:
+            raise errors[0]
+
+    for m in found:
+        if m.id in earlier:
+            record = earlier[m.id]
+            counts[record["outcome"]] += 1
+            by = [f"by {record['by']}"] if record.get("by") else []
+            say("\t".join([record["outcome"]] + m.row(root) + [m.id, "earlier run"] + by))
+    try:
+        if not todo:
+            return finish()
+        if uses_docker:
+            # A container an earlier run left, killed outright, would block a
+            # lane's container names.
+            remove_containers(prefix)
+        lanes.extend(Lane(n, work, prefix, originals) for n in range(1, args.lanes + 1))
+        (logs / "build.log").write_text("")
+        if processes.shell(build, root, build_env, logs / "build.log") != 0:
+            raise SystemExit(f"sql-mutants: the build failed; see {logs / 'build.log'}")
+
+        # The baseline: the unmutated files must apply and pass, once for each
+        # set of test files.
+        timeouts = {}
+        sets = {}
+        for function in sorted({m.function for m in todo}):
+            sets.setdefault(tuple(tests_of[function]), function)
+
+        def baseline(lane, item):
+            test_files, function = item
+            log = logs / f"baseline-{function}.log"
+            log.write_text("")
+            if not apply(lane, function, log):
+                raise LaneError(f"the unmutated migration files do not apply; see {log}")
+            started = time.monotonic()
+            code, _ = run_tests(lane, function, log)
+            if code != 0:
+                raise LaneError(f"the unmutated tests of {function} fail; see {log}")
+            took = time.monotonic() - started
+            timeouts[test_files] = args.timeout or max(60.0, 3 * took)
+            say(f"baseline\t{function}\ttests {took:.1f}s, timeout {timeouts[test_files]:.0f}s")
+
+        in_lanes(sets.items(), baseline)
+
+        def mutant(lane, m):
             function = m.function
-            build, test = step_commands(function)
-            log = logs / f"{n:03}.log"
-            text = originals[m.path]
-            Path(m.path).write_text(text[: m.start] + m.splice + text[m.end :])
+            log = logs / f"{m.id}.log"
             with open(log, "w") as out:
                 out.write("\t".join(m.row(root)) + "\n")
-            times = []
-            t0 = time.monotonic()
-            applied = apply(function, log)
-            times.append(f"apply {time.monotonic() - t0:.1f}s")
-            if not applied:
-                outcome = "unviable"
-            else:
+            lane.write(m)
+            by = None
+            try:
+                times = []
                 t0 = time.monotonic()
-                if shell(build, root, env_for(function), log) != 0:
-                    raise SystemExit(f"sql-mutants: the build failed on mutant {n}, which changes only SQL; see {log}")
-                times.append(f"build {time.monotonic() - t0:.1f}s")
-                t0 = time.monotonic()
-                code = shell(test, root, env_for(function), log, timeout=timeouts[function])
-                times.append(f"tests {time.monotonic() - t0:.1f}s")
-                if code is None:
-                    outcome = "timeout"
-                elif code != 0:
-                    outcome = "killed"
-                    if m.accepted:
-                        notes.append(f"accepted but killed, so its entry can go: {' '.join(m.row(root))}")
+                applied = apply(lane, function, log)
+                times.append(f"apply {time.monotonic() - t0:.1f}s")
+                if not applied:
+                    outcome = "unviable"
                 else:
-                    outcome = "accepted" if m.accepted else "survived"
-            Path(m.path).write_text(text)
-            counts[outcome] += 1
-            print("\t".join([outcome] + m.row(root) + [" ".join(times)]), flush=True)
+                    t0 = time.monotonic()
+                    timeout = timeouts[tuple(tests_of[function])]
+                    # The tests that killed the function's earlier mutants
+                    # run first: when one fails, the whole run is not needed.
+                    code = 0
+                    first = killers.get(function)
+                    if first:
+                        code, output = run_tests(lane, function, log, timeout=timeout, only=dict.fromkeys(first))
+                    # Whether the tests that failed ran without the others.
+                    alone = code != 0
+                    if code == 0:
+                        code, output = run_tests(lane, function, log, timeout=timeout)
+                    times.append(f"tests {time.monotonic() - t0:.1f}s")
+                    if code is None:
+                        outcome = "timeout"
+                    elif code == TESTS_FAILED:
+                        failed = failures(output)
+                        if failed and set(failed.values()) == {"TIMEOUT"}:
+                            # nextest's own time limit, which load alone can
+                            # pass: looked at, never counted a kill.
+                            outcome = "timeout"
+                        else:
+                            # A kill counts only when the tests that failed
+                            # fail again run alone on the mutant, so the load
+                            # of the other tests did not fail them, and pass
+                            # on the unmutated files, run again at once in
+                            # the same lane. Failed tests nextest's output
+                            # does not name leave the whole set to run.
+                            t0 = time.monotonic()
+                            again = TESTS_FAILED
+                            if not alone:
+                                again, output = run_tests(lane, function, log, timeout=timeout, only=failed)
+                                if again == TESTS_FAILED:
+                                    failed = failures(output) or failed
+                            if again == TESTS_FAILED:
+                                lane.restore(m)
+                                again, _ = run_tests(lane, function, log, timeout=timeout, only=failed)
+                            elif again == 0:
+                                again = TESTS_FAILED  # unconfirmed, below
+                            times.append(f"confirm {time.monotonic() - t0:.1f}s")
+                            if again == 0:
+                                outcome = "killed"
+                                by = ", ".join(" ".join(t) for t in failed)
+                                with print_lock:
+                                    killed_by(function, failed)
+                            elif again in (None, TESTS_FAILED):
+                                outcome = "unconfirmed"
+                            else:
+                                raise LaneError(f"the confirming tests of mutant {m.id} exited {again}, which is no test failure; see {log}")
+                    elif code != 0:
+                        raise LaneError(f"the tests of mutant {m.id} exited {code}, which is no test failure; see {log}")
+                    else:
+                        outcome = "accepted" if m.accepted else "survived"
+            finally:
+                lane.restore(m)
+                if uses_docker:
+                    drop_test_databases(lane.prefix)
+            report(m, outcome, times, by)
+
+        in_lanes(todo, mutant)
     except (KeyboardInterrupt, Interrupted) as e:
-        print(f"sql-mutants: interrupted ({e or 'SIGINT'}); the migration files are restored", file=sys.stderr)
+        processes.stop()
+        print(f"sql-mutants: interrupted ({e or 'SIGINT'}); the checkout's migration files were never changed", file=sys.stderr)
         return 130
+    except LaneError as e:
+        raise SystemExit(f"sql-mutants: {e}; the run stopped")
     finally:
-        restore()
+        processes.stop()
+        for lane in lanes:
+            shutil.rmtree(lane.dir, ignore_errors=True)
         for s, handler in previous.items():
             signal.signal(s, handler)
         if uses_docker:
             remove_containers(prefix)
 
-    for note in notes:
-        print(note)
-    viable = counts["killed"] + counts["survived"]
-    score = f"{counts['killed']}/{viable}" if viable else "-"
-    print(
-        f"killed {counts['killed']}, survived {counts['survived']}, unviable {counts['unviable']}, "
-        f"accepted {counts['accepted']}, timeout {counts['timeout']}; score {score}; logs in {logs.relative_to(root)}"
-    )
-    return 1 if counts["survived"] or counts["timeout"] else 0
+    return finish()
 
 
 def main():
@@ -580,13 +970,18 @@ def main():
     sub = parser.add_subparsers(dest="mode", required=True)
     for mode in ("list", "run"):
         p = sub.add_parser(mode)
-        p.add_argument("--function", help="one function, such as gnomon.search_vector")
+        p.add_argument("--function", action="append", help="a function, such as gnomon.search_vector; repeat for more")
         p.add_argument("--file", help="one migration file, such as crates/gnomon/migrations/0004_search.sql")
     run = sub.choices["run"]
     run.add_argument("--prefix", help="the container prefix; default $GNOMON_TEST_CONTAINER_PREFIX-sql-mutants")
     run.add_argument("--timeout", type=float, help="seconds; default three times the unmutated tests, at least 60")
     run.add_argument("--apply-command", help="replaces applying the files to the scratch database")
-    run.add_argument("--build-command", help="replaces the cargo build of the test binaries")
+    run.add_argument("--resume", action="store_true", help="skip the mutants the results file has a current result for")
+    run.add_argument("--mutant", action="append", metavar="ID", help="run only this mutant; repeat for more")
+    run.add_argument("--survivors", action="store_true", help="run only the mutants whose latest result is survived, timeout or unconfirmed")
+    run.add_argument("--lanes", type=int, default=1, help="mutants run at once, each lane with its own containers; default 1")
+    run.add_argument("--test-threads", type=int, help="tests each lane runs at once; default nextest's, one per core")
+    run.add_argument("--build-command", help="replaces the one cargo build of the test binaries")
     run.add_argument("--test-command", help="replaces the cargo test run")
     args = parser.parse_args()
     root = args.root.resolve()
