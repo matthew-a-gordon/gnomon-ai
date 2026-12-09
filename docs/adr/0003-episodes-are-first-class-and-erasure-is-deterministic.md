@@ -4,7 +4,7 @@ status: accepted
 
 # Episodes are first-class records, and Erasure is deterministic
 
-An Episode is an immutable record of its own, not a Node. A Version, Summary, Community or embedding links to the Episodes it was derived from by Citations, which may name a property and a place in the Episode. The Store offers Retract Episode, which records a Retraction for every Version cited only by that Episode and keeps history readable, and Erase Episode, which physically deletes the Episode, its Citations, every Version cited only by it, and every derived item that cites it, in one transaction. We chose this because erasure on request is a legal obligation for some consumers, and it is simpler and safer to guarantee when a source cannot be edited, resolved or merged like an ordinary Node.
+An Episode is an immutable record of its own, not a Node. A Version, Summary, Community or embedding links to the Episodes it was derived from by Citations, which may name a property and a place in the Episode. The Store offers Retract Episode, which records a Retraction for every Version that cites that Episode and keeps history readable, and Erase Episode, which physically deletes the Episode, its Citations, every Version cited only by it, and every derived item that cites it, in one transaction. We chose this because erasure on request is a legal obligation for some consumers, and it is simpler and safer to guarantee when a source cannot be edited, resolved or merged like an ordinary Node.
 
 ## Considered options
 
@@ -14,6 +14,7 @@ An Episode is an immutable record of its own, not a Node. A Version, Summary, Co
 ## Consequences
 
 - A Version cited by another Episode survives Erasure, but loses the Citation and every value the erased Episode alone supplied. Its values are recomputed from the Contributions that remain, in closed Versions as well as current ones (ADR-0007).
+- Retract Episode retracts a Version that another Episode also cites, not only one cited by the retracted Episode alone (#251). Each Retraction withdraws only its own Episode's Contributions where it covers them (#222, #252), so the Version that replaces it keeps the other Episodes' values, and the current Versions read as an Erasure of the Episode would leave them. The narrower rule protected the other Episodes' values when a Retraction competed as a null. Once it no longer did, the rule protected nothing and left the Episode's values current wherever another Episode was cited too: on almost every Edge, whose creating Episode keeps supplying `holds`, and on a Version that takes one property from each of two Episodes. A Version stays current when another Episode states every value the retracted one did over the same Valid time.
 - After an Erasure, a Summary or Community that drew on the erased Episode is missing until the Pipeline regenerates it from the remaining Episodes.
 - Erasure deletes Search's derived rows in the same transaction (ADR-0010):
   - the search text, with its bits, of every Version it deletes or recomputes and every Summary and Community it deletes;
@@ -21,7 +22,7 @@ An Episode is an immutable record of its own, not a Node. A Version, Summary, Co
   - the token rows and the BM25 counts they feed;
   - the name and Alias rows.
 
-  The Pipeline re-embeds recomputed text afterwards. There is no adjacency table to delete from: the neighbourhood branch of Search reads `gnomon.edge` and `gnomon.version` under RLS, through the `edge_source` and `edge_target` indexes, and the Search budgets are measured that way. ADR-0010 has the results, including two runs after #86 that missed one.
+  A full vector whose text a reopened or replayed Version still has stays (#191). The Pipeline embeds a new recomputed text afterwards. There is no adjacency table to delete from: the neighbourhood branch of Search reads `gnomon.edge` and `gnomon.version` under RLS, through the `edge_source` and `edge_target` indexes, and the Search budgets are measured that way. ADR-0010 has the results, including two runs after #86 that missed one.
 - An Erasure is complete at commit, when no role can read anything derived from the erased Episode.
   - Dead tuples and index pages keep copies of the erased bytes until Postgres vacuums the tables, which autovacuum does, or until the operator runs `VACUUM`.
   - gnomon offers no call for it and promises nothing about the bytes on disk, in WAL, in backups or on replicas.

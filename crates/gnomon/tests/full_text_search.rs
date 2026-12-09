@@ -9,6 +9,7 @@ use gnomon::{AsOf, Caller, KindOf, NewKind, ValidTime, Versioned};
 use gnomon::{NewEdge, NewNode, Patch, Scope};
 use jiff::SignedDuration;
 use serde_json::json;
+use support::bm25::Ranked;
 use support::branches::{self, Found};
 use support::erasure::{SCOPE, World, assert_search_counts_match_the_token_rows, at, values};
 use tokio_postgres::Client;
@@ -140,6 +141,60 @@ async fn the_score_is_bm25_over_the_scope() {
         (found[0].value - std::f64::consts::LN_2).abs() < 1e-12,
         "score {} is not ln 2",
         found[0].value
+    );
+}
+
+#[tokio::test]
+async fn a_search_in_the_transaction_that_wrote_a_text_counts_it_in_the_scope() {
+    // The counts change at commit, so a Search in the writing transaction
+    // adds that transaction's own changes to them. The numbers are those of
+    // the test above: N = 2 with the uncommitted text, df = 1, and the score
+    // of "alpha" is ln 2. Counting the committed text alone, N would be 1.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    w.node(
+        "company",
+        e,
+        ValidTime::UNKNOWN,
+        json!({ "name": "gamma delta" }),
+    )
+    .await;
+
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let (a, _) = tx
+        .create_node(
+            &NewNode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "company".into(),
+            },
+            &Patch::new(
+                e,
+                ValidTime::UNKNOWN,
+                values(json!({ "name": "alpha beta" })),
+            ),
+        )
+        .await
+        .unwrap();
+    let results = tx
+        .search(
+            &gnomon::SearchRequest::text("alpha", now()).weights(branches::FULL_TEXT),
+            10,
+        )
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(
+        matches!(results[0].hit, gnomon::SearchHit::Version { of, .. } if of == Versioned::Node(a)),
+        "{results:?}"
+    );
+    let score = results[0].full_text.as_ref().unwrap().value;
+    assert!(
+        (score - std::f64::consts::LN_2).abs() < 1e-12,
+        "score {score} is not ln 2"
     );
 }
 
@@ -441,6 +496,215 @@ async fn results_honour_the_as_of_instants() {
         first.recorded_from - SignedDuration::from_secs(1),
     );
     assert_eq!(found(&caller, &w, "umbrella", before_all).await, vec![]);
+}
+
+#[tokio::test]
+async fn results_include_a_versions_valid_from_and_exclude_its_valid_to() {
+    // A query of one word is scored in one statement, and one of two words
+    // by each word's token rows; each checks the Valid time of its results.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let n = w
+        .node(
+            "company",
+            e,
+            ValidTime::between(at(2024, 3, 1), at(2024, 6, 1)),
+            json!({ "name": "Umbrella Corporation" }),
+        )
+        .await;
+    let caller = w.caller();
+    for query in ["umbrella", "umbrella corporation"] {
+        assert_eq!(
+            found(&caller, &w, query, AsOf::current(at(2024, 3, 1))).await,
+            vec![Versioned::Node(n)],
+            "{query}"
+        );
+        assert_eq!(
+            found(&caller, &w, query, AsOf::current(at(2024, 6, 1))).await,
+            vec![],
+            "{query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_query_of_two_words_honours_the_as_of_instants() {
+    // With fewer texts than the limit, a query of two words scores both from
+    // their token rows and checks each text at the As-of instants after.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let n = w
+        .node(
+            "company",
+            e,
+            ValidTime::between(at(2024, 3, 1), at(2024, 6, 1)),
+            json!({ "name": "Umbrella Biotech" }),
+        )
+        .await;
+    let first = w.read(n, at(2024, 4, 1)).await.unwrap();
+    let renamed_at = w
+        .write(
+            n,
+            e,
+            ValidTime::between(at(2024, 3, 1), at(2024, 6, 1)),
+            json!({ "name": "Tricell Pharma" }),
+        )
+        .await;
+    let caller = w.caller();
+    let node = vec![Versioned::Node(n)];
+    let found = async |query, as_of| found(&caller, &w, query, as_of).await;
+
+    // Valid time: from its start, and not at its end or before its start.
+    assert_eq!(
+        found("tricell pharma", AsOf::current(at(2024, 3, 1))).await,
+        node
+    );
+    assert_eq!(
+        found("tricell pharma", AsOf::current(at(2024, 6, 1))).await,
+        vec![]
+    );
+    assert_eq!(
+        found("tricell pharma", AsOf::current(at(2024, 2, 1))).await,
+        vec![]
+    );
+    // Recorded time: the first name from its start until the rename.
+    assert_eq!(
+        found(
+            "umbrella biotech",
+            AsOf::at(at(2024, 4, 1), first.recorded_from)
+        )
+        .await,
+        node
+    );
+    assert_eq!(
+        found("umbrella biotech", AsOf::at(at(2024, 4, 1), renamed_at)).await,
+        vec![]
+    );
+    assert_eq!(
+        found("umbrella biotech", AsOf::current(at(2024, 4, 1))).await,
+        vec![]
+    );
+}
+
+#[tokio::test]
+async fn a_query_of_several_words_includes_a_texts_valid_from_and_excludes_its_valid_to() {
+    // As below, the branch at a limit of 1 checks its best texts by the
+    // rarer word at the As-of instants before it scores the other word. B
+    // holds from March to June 2024 alone.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let c = w
+        .node(
+            "company",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": "rare common other" }),
+        )
+        .await;
+    for i in 0..10 {
+        w.node(
+            "company",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": format!("common filler{i}") }),
+        )
+        .await;
+    }
+    let b = w
+        .node(
+            "company",
+            e,
+            ValidTime::between(at(2024, 3, 1), at(2024, 6, 1)),
+            json!({ "name": "rare rare common" }),
+        )
+        .await;
+    let b = w.read(b, at(2024, 4, 1)).await.unwrap().id.0;
+    let c = w.read(c, at(2024, 4, 1)).await.unwrap().id.0;
+    let mut client = w.db.login().await;
+    let tx = seeing_raw(&w, &mut client, &[SCOPE]).await;
+    let best = async |valid_at| {
+        let hits = support::bm25::ranked(
+            &tx,
+            support::bm25::BRANCH,
+            w.tenant,
+            "rare common",
+            valid_at,
+            None,
+            1,
+        )
+        .await;
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        hits[0].id
+    };
+
+    assert_eq!(best(at(2024, 3, 1)).await, b);
+    assert_eq!(best(at(2024, 6, 1)).await, c);
+    assert_eq!(best(at(2024, 2, 1)).await, c);
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_query_of_several_words_includes_a_texts_recorded_from_and_excludes_its_recorded_to() {
+    // At a limit of 1, two words, and more texts with the rarer word than
+    // the limit, the branch takes its best texts by the rarer word's score
+    // and checks them at the As-of instants before it scores the other word.
+    // B says `rare` twice, so it scores above C, until a write renames it
+    // and closes that Version. At a known-at of the Version's Recorded-time
+    // start it is the best result, and at its end it is not found.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let c = w
+        .node(
+            "company",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": "rare common other" }),
+        )
+        .await;
+    for i in 0..10 {
+        w.node(
+            "company",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": format!("common filler{i}") }),
+        )
+        .await;
+    }
+    let b = w
+        .node(
+            "company",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": "rare rare common" }),
+        )
+        .await;
+    let first = w.read(b, at(2024, 6, 1)).await.unwrap();
+    let renamed_at = w
+        .write(b, e, ValidTime::UNKNOWN, json!({ "name": "common again" }))
+        .await;
+    // Search asks the branch for 100 at least, so the branch is called
+    // directly.
+    let mut client = w.db.login().await;
+    let tx = seeing_raw(&w, &mut client, &[SCOPE]).await;
+    let best = async |known_at| {
+        let hits = support::bm25::ranked(
+            &tx,
+            support::bm25::BRANCH,
+            w.tenant,
+            "rare common",
+            at(2024, 6, 1),
+            Some(known_at),
+            1,
+        )
+        .await;
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        hits[0].id
+    };
+
+    assert_eq!(best(first.recorded_from).await, first.id.0);
+    let current = w.read(c, at(2024, 6, 1)).await.unwrap();
+    assert_eq!(best(renamed_at).await, current.id.0);
+    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]
@@ -972,6 +1236,206 @@ async fn erasing_a_words_only_text_keeps_the_count_of_a_concurrent_write() {
     erase_the_only_text_during_a_write("xenon argon").await;
 }
 
+/// An Edge of `scope` between two new Nodes, with the Sentence `sentence`.
+/// Returns its Version.
+async fn edge_saying(w: &World, scope: &str, sentence: &str) -> uuid::Uuid {
+    let e = w.episode_in(scope, at(2024, 1, 1), "an Episode").await;
+    let ada = w
+        .node_in(scope, "account", e, json!({ "name": "Ada" }))
+        .await;
+    let acme = w
+        .node_in(scope, "company", e, json!({ "name": "Acme" }))
+        .await;
+    let owns = w.edge_in(scope, ada, acme, e, json!({ "share": 7 })).await;
+    let version = w.versions_of(&[owns.0]).await[0];
+    w.store_sentence_in(scope, version, sentence).await;
+    version
+}
+
+async fn replace_sentence(
+    tx: &tokio_postgres::Transaction<'_>,
+    w: &World,
+    version: uuid::Uuid,
+    sentence: &str,
+) {
+    tx.execute_typed(
+        "select gnomon.store_sentence($1, $2, $3)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&version, Type::UUID),
+            (&sentence, Type::TEXT),
+        ],
+    )
+    .await
+    .unwrap();
+}
+
+/// Commits `writer`, and fails as soon as any backend waits on a lock.
+async fn commit_without_waiting(admin: &Client, writer: tokio_postgres::Transaction<'_>) {
+    tokio::select! {
+        done = writer.commit() => done.unwrap(),
+        () = a_backend_waits_on_a_lock(admin) => {
+            panic!("the commit waited for a count row it did not need")
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_commit_that_removes_a_word_locks_that_words_count_in_its_scope_alone() {
+    // A first writer applies its counts and stays open, holding the count
+    // rows of `yttrium` in one Scope and of `xenon` in the other. A second
+    // writer that removes `xenon` from the first Scope, and changes the
+    // other Scope too, locks and changes only `xenon`'s row of the first
+    // Scope at its commit, so it waits for neither. Every Sentence is
+    // replaced by one of one word, so no commit changes a Scope's totals
+    // row. The other Scope says `xenon` twice, so its count stays above zero.
+    let w = World::new().await;
+    let held_here = edge_saying(&w, SCOPE, "yttrium").await;
+    let held_there = edge_saying(&w, "billing", "xenon").await;
+    edge_saying(&w, "billing", "xenon").await;
+    let removed = edge_saying(&w, SCOPE, "xenon").await;
+    let changed_there = edge_saying(&w, "billing", "neon").await;
+    let admin = w.db.admin().await;
+    let scopes = [SCOPE, "billing"];
+
+    let mut c1 = w.db.login().await;
+    let mut c2 = w.db.login().await;
+    let holder = seeing_raw(&w, &mut c1, &scopes).await;
+    replace_sentence(&holder, &w, held_here, "krypton").await;
+    replace_sentence(&holder, &w, held_there, "krypton").await;
+    holder
+        .batch_execute("set constraints gnomon.search_count_delta_apply immediate")
+        .await
+        .unwrap();
+    let writer = seeing_raw(&w, &mut c2, &scopes).await;
+    replace_sentence(&writer, &w, removed, "argon").await;
+    replace_sentence(&writer, &w, changed_there, "radon").await;
+    commit_without_waiting(&admin, writer).await;
+    holder.commit().await.unwrap();
+
+    assert_search_counts_match_the_token_rows(&admin).await;
+}
+
+#[tokio::test]
+async fn a_commit_whose_changes_to_a_word_and_a_scope_net_to_zero_locks_neither_row() {
+    // The first writer adds a word to the Scope and `xenon` to a text, and
+    // holds the Scope's totals row and `xenon`'s row. The second writer's
+    // Sentence keeps `xenon` and swaps its other word, so its changes to
+    // `xenon`'s count and to the Scope's totals are zero, and its commit
+    // leaves both rows alone.
+    let w = World::new().await;
+    let held = edge_saying(&w, SCOPE, "neon").await;
+    let kept = edge_saying(&w, SCOPE, "xenon alpha").await;
+    let admin = w.db.admin().await;
+
+    let mut c1 = w.db.login().await;
+    let mut c2 = w.db.login().await;
+    let holder = seeing_raw(&w, &mut c1, &[SCOPE]).await;
+    replace_sentence(&holder, &w, held, "xenon two").await;
+    holder
+        .batch_execute("set constraints gnomon.search_count_delta_apply immediate")
+        .await
+        .unwrap();
+    let writer = seeing_raw(&w, &mut c2, &[SCOPE]).await;
+    replace_sentence(&writer, &w, kept, "xenon beta").await;
+    commit_without_waiting(&admin, writer).await;
+    holder.commit().await.unwrap();
+
+    assert_search_counts_match_the_token_rows(&admin).await;
+    let (frequencies, _) = counts(&admin).await;
+    assert!(
+        frequencies.contains(&format!("{SCOPE} xenon 2")),
+        "{frequencies:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_commit_that_removes_a_text_locks_the_totals_of_its_scope_alone() {
+    // The first writer adds a word to the other Scope and holds that Scope's
+    // totals row. The second erases the first Scope's one text, which locks
+    // that Scope's totals row before it lowers them, and swaps a Sentence of
+    // the other Scope with no change to its totals. It waits for nothing.
+    let w = World::new().await;
+    let held = edge_saying(&w, "billing", "argon").await;
+    let changed_there = edge_saying(&w, "billing", "neon").await;
+    let e = w.episode_in(SCOPE, at(2024, 1, 1), "an Episode").await;
+    let erased = w
+        .node_in(SCOPE, "company", e, json!({ "name": "Solo" }))
+        .await;
+    let admin = w.db.admin().await;
+
+    let mut c1 = w.db.login().await;
+    let mut c2 = w.db.login().await;
+    let holder = seeing_raw(&w, &mut c1, &["billing"]).await;
+    replace_sentence(&holder, &w, held, "argon two").await;
+    holder
+        .batch_execute("set constraints gnomon.search_count_delta_apply immediate")
+        .await
+        .unwrap();
+    // The worker of both Scopes, which may erase.
+    let writer = c2.transaction().await.unwrap();
+    writer
+        .batch_execute("set local role gnomon_worker")
+        .await
+        .unwrap();
+    let claims = json!({
+        "role": "gnomon_worker",
+        "app_metadata": { "tenant_id": w.tenant.0.to_string(), "scopes": [SCOPE, "billing"] }
+    });
+    writer
+        .query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&claims.to_string(), Type::TEXT)],
+        )
+        .await
+        .unwrap();
+    writer
+        .query_typed(
+            "select * from gnomon.erase_node($1, $2)",
+            &[(&w.tenant.0, Type::UUID), (&erased.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    replace_sentence(&writer, &w, changed_there, "radon").await;
+    commit_without_waiting(&admin, writer).await;
+    holder.commit().await.unwrap();
+
+    assert_search_counts_match_the_token_rows(&admin).await;
+    assert!(found(&w.caller(), &w, "solo", now()).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_direct_call_of_the_full_text_branch_with_no_limit_or_one_below_1_is_refused() {
+    // Search refuses such a limit before it calls the branch, but a caller
+    // may call the branch itself, and only the branch's own check refuses it
+    // then. Without it, no limit would return every match.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    w.node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let mut client = w.db.login().await;
+    for limit in [None, Some(0), Some(-1)] {
+        let tx = w.raw(&mut client).await;
+        let refused = tx
+            .query_typed(
+                "select id from gnomon.search_full_text($1, 'acme', $2, null, $3)",
+                &[
+                    (&w.tenant.0, Type::UUID),
+                    (&at(2024, 6, 1), Type::TIMESTAMPTZ),
+                    (&limit, Type::INT4),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code().map(|c| c.code()),
+            Some("22023"),
+            "limit {limit:?}: {refused:?}"
+        );
+        tx.rollback().await.unwrap();
+    }
+}
+
 // ---- query plans (#122) ----
 //
 // Under RLS the planner can misjudge row counts, so a join of the rows a
@@ -1489,5 +1953,155 @@ async fn the_cutoff_keeps_the_rarest_word_when_every_word_is_in_more_than_x_of_t
     assert_eq!(got.len(), 10);
     assert_eq!(got, rarest, "the branch scores `e` alone");
     assert_ne!(got, both, "`c` adds to the scores of unpruned BM25");
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_cutoff_leaves_out_no_word_when_the_reads_come_to_exactly_m() {
+    // `c` and `e` are each in 6,000 of 12,500 texts, always together, so
+    // both are in more than X of them. Reading both words' token rows is
+    // 12,000 rows, M, and not more, so no word is left out, and the branch
+    // gives unpruned BM25's results for both. Max-score cannot stop after
+    // the first word: `e`'s bound, 2.2 times its idf of about 0.73, is above
+    // every text's whole score, about 1.21.
+    let w = World::new().await;
+    let names: Vec<String> = (0..12_500)
+        .map(|i| {
+            if i < 6_000 {
+                format!("c e b{i}")
+            } else {
+                format!("b{i}")
+            }
+        })
+        .collect();
+    support::texts::load(&w.db, w.tenant, SCOPE, &names, &vec![None; names.len()]).await;
+    support::bm25::install(&w.db.admin().await).await;
+    let mut client = w.db.login().await;
+    let tx = seeing_raw(&w, &mut client, &[SCOPE]).await;
+    let ranked = async |function, query| {
+        support::bm25::ranked(&tx, function, w.tenant, query, at(2024, 6, 1), None, 10).await
+    };
+    let got = ranked(support::bm25::BRANCH, "c e").await;
+    let both = ranked(support::bm25::UNPRUNED, "c e").await;
+    let one = ranked(support::bm25::UNPRUNED, "c").await;
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, both, "the branch scores both words");
+    assert_ne!(got, one, "`e` adds to the scores of unpruned BM25");
+    tx.rollback().await.unwrap();
+}
+
+/// Loads `names` into the default Scope, and returns what the branch and
+/// unpruned BM25 give for `query` at a limit of 10.
+async fn branch_and_unpruned(names: &[String], query: &str) -> (Vec<Ranked>, Vec<Ranked>) {
+    let w = World::new().await;
+    support::texts::load(&w.db, w.tenant, SCOPE, names, &vec![None; names.len()]).await;
+    support::bm25::install(&w.db.admin().await).await;
+    let mut client = w.db.login().await;
+    let tx = seeing_raw(&w, &mut client, &[SCOPE]).await;
+    let mut got = Vec::new();
+    for function in [support::bm25::BRANCH, support::bm25::UNPRUNED] {
+        got.push(
+            support::bm25::ranked(&tx, function, w.tenant, query, at(2024, 6, 1), None, 10).await,
+        );
+    }
+    tx.rollback().await.unwrap();
+    let unpruned = got.pop().unwrap();
+    (got.pop().unwrap(), unpruned)
+}
+
+#[tokio::test]
+async fn max_score_counts_only_the_texts_that_can_reach_the_threshold_against_m() {
+    // `w` is in 7,000 of 7,500 texts and `c` in all. The 100 texts that say
+    // `w` twice are the best. After scoring `w`, 7,040 rows are read, and of
+    // the other texts only those 60 can still reach the threshold, so the
+    // lookups of `c` for them stay within M, 12,000, and nothing is cut. The
+    // 6,900 texts that say `w` once cannot reach it, and counting their
+    // lookups would pass M and leave `c` out.
+    let names: Vec<String> = (0..7_500)
+        .map(|i| match i {
+            0..100 => "w w c".to_string(),
+            100..7_000 => format!("w c b{i} q{i}"),
+            _ => format!("c z{i}"),
+        })
+        .collect();
+    let (got, unpruned) = branch_and_unpruned(&names, "w c").await;
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, unpruned);
+}
+
+#[tokio::test]
+async fn max_score_drops_a_text_that_can_no_longer_reach_the_threshold_before_the_next_word() {
+    // Ten texts say `p` and `q` three times each and are the best. The other
+    // 4,090 that say `p` could reach the threshold until `q` is scored, and
+    // none says `q`, so all are dropped then, and the lookups of `r` for
+    // them are never counted. Counting them would pass M, 12,000, and leave
+    // every word but `p` out.
+    let names: Vec<String> = (0..12_500)
+        .map(|i| match i {
+            0..10 => "p p p q q q r".to_string(),
+            10..4_100 => format!("p r x{i}"),
+            4_100..9_090 => format!("q r y{i}"),
+            _ => format!("r z{i}"),
+        })
+        .collect();
+    let (got, unpruned) = branch_and_unpruned(&names, "p q r").await;
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, unpruned);
+}
+
+#[tokio::test]
+async fn max_score_reads_up_to_exactly_m_rows_without_a_cut() {
+    // As above, but 5,000 texts say `w` twice. Scoring `w` reads 7,000 rows,
+    // the best 40 add 40 lookups of `c`, and the other 4,960 that say `w`
+    // twice can still reach the threshold: 12,000 rows in all, M, and not
+    // more, so nothing is cut.
+    let names: Vec<String> = (0..7_500)
+        .map(|i| match i {
+            0..5_000 => "w w c".to_string(),
+            5_000..7_000 => format!("w c b{i} q{i}"),
+            _ => format!("c z{i}"),
+        })
+        .collect();
+    let (got, unpruned) = branch_and_unpruned(&names, "w c").await;
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, unpruned);
+}
+
+#[tokio::test]
+async fn the_cutoff_keeps_a_word_in_exactly_x_of_the_texts() {
+    // Of 61,000 texts, `j` is in 6,050 and `k` in exactly 6,100, X of them,
+    // so the cutoff keeps both. Reading both words' token rows is 12,150,
+    // more than M, so the cutoff applies, and both words are scored whole.
+    let names: Vec<String> = (0..61_000)
+        .map(|i| match i {
+            0..6_050 => format!("j k b{i}"),
+            6_050..6_100 => format!("k b{i}"),
+            _ => format!("b{i}"),
+        })
+        .collect();
+    let (got, unpruned) = branch_and_unpruned(&names, "j k").await;
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, unpruned);
+}
+
+#[tokio::test]
+async fn the_cutoff_ignores_a_word_whose_only_text_the_callers_transaction_replaced() {
+    // As above, both words are in more than X of the texts and the cutoff
+    // keeps the rarer, `e`. The query also says `zulu`, whose only text, a
+    // Sentence, the caller's own transaction has replaced. Its count with
+    // that change is zero, so it is no word of the query and changes nothing.
+    let w = World::new().await;
+    load_cutoff_texts(&w).await;
+    let zulu = edge_saying(&w, SCOPE, "zulu").await;
+    let mut client = w.db.login().await;
+    let tx = seeing_raw(&w, &mut client, &[SCOPE, "billing"]).await;
+    replace_sentence(&tx, &w, zulu, "yankee").await;
+    let ranked = async |function, query| {
+        support::bm25::ranked(&tx, function, w.tenant, query, at(2024, 6, 1), None, 10).await
+    };
+    let got = ranked(support::bm25::BRANCH, "c e zulu").await;
+    let rarest = ranked(support::bm25::UNPRUNED, "e").await;
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, rarest, "the branch scores `e` alone");
     tx.rollback().await.unwrap();
 }

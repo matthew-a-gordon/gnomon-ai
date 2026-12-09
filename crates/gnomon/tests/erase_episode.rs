@@ -239,9 +239,6 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     ] {
         assert!(embedded.contains_key(&text), "{text:?} is embedded");
     }
-    // Last, E is retracted, which marks it and retracts what only it cites.
-    w.caller().retract_episode(w.tenant, e).await.unwrap();
-
     // Every Version the Erasure deletes or recomputes: those of a Node or
     // Edge E touched, held at or after the first Recorded time E touched it.
     let admin = w.db.admin().await;
@@ -313,6 +310,11 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         embedded >= 1,
         "E's Alias is embedded in each current Version of a"
     );
+
+    // Last, E is retracted, which marks it and retracts every Version that
+    // cites it. It comes after the checks above, which find E's words in
+    // current Versions.
+    w.caller().retract_episode(w.tenant, e).await.unwrap();
 
     let erasure = w.erase(e).await;
     assert_eq!(erasure.erased_edges, vec![e_only]);

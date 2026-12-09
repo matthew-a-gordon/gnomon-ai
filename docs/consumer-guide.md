@@ -216,13 +216,14 @@ An application can run many model-driven workers at once: one step finds sources
 
 What Retract Episode changes:
 
-- It records a Retraction for every current Version that only the retracted Episode cites. Those Versions stop being current, so As-of reads at a later known-at instant, Search and Context no longer return them.
+- It records a Retraction for every current Version that cites the retracted Episode. Each withdraws the Episode's values, so the current Versions read as an Erasure of the Episode would leave them: a Version only the Episode supported stops being current, and one another Episode also supports is replaced by one with only that Episode's values. As-of reads at a later known-at instant, Search and Context no longer return the Episode's values.
 - The Episode's own Corrections, Ends of validity and Retractions stop counting.
 - It deletes nothing. The Episode, its Contributions and its Citations stay, and an As-of read at a known-at instant before the Retraction still returns the retracted Versions.
 
 What Retract Episode leaves current:
 
-- Every Version that an Episode still standing also cites stays current, with all its values. That includes a value the retracted Episode supplied, because its value Contributions still count in ranked merge. So retracting the highest-Authority Episode does not change a property whose Version another Episode also cites, such as a Node that another Episode named first: its value stays the one the retracted Episode stated. To remove an Episode's values from every Version, erase the Episode instead (`erase_episode`). Erasure recomputes each Version from the Contributions that remain.
+- A Version where another Episode states every value the retracted Episode did, over the same Valid time, stays current and is not reported as retracted.
+- Retracting the highest-Authority Episode brings back the value it outranked, as Erasure would. Unlike Erasure, Retract Episode deletes nothing and rewrites no closed history.
 
 ## Errors
 

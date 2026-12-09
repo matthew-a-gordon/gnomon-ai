@@ -7535,6 +7535,24 @@ async fn a_caller_stores_a_sentence_only_of_an_edge_version_it_sees() {
                 .await;
             assert_refused_sentence(r, &format!("{role} storing through the function {what}"));
         }
+        // Another Tenant is refused as such, before any Version is read.
+        let mut client = w.db.login().await;
+        let tx = as_caller(&mut client, role, &claims(t1, &["support"])).await;
+        let r = tx
+            .execute_typed(
+                STORE_SENTENCE,
+                &[
+                    (&t2, Type::UUID),
+                    (&s.e2_open, Type::UUID),
+                    (&"A forged Sentence.", Type::TEXT),
+                ],
+            )
+            .await;
+        assert_eq!(
+            r.as_ref().err().and_then(|e| e.code()),
+            Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+            "{role} naming another Tenant: {r:?}"
+        );
         // Another Tenant's and another Scope's Sentences are not there to
         // read.
         let mut client = w.db.login().await;
@@ -7896,6 +7914,30 @@ async fn the_gap_listing_names_only_the_callers_tenant_and_scope() {
                 .query_typed(LIST_GAPS, &[(&tenant, Type::UUID), (&scope, Type::TEXT)])
                 .await;
             assert_refused_write(r, &format!("{role} listing the gaps of {what}"));
+            // And so is the listing of one Episode's gaps.
+            let mut client = w.db.login().await;
+            let tx = as_caller(&mut client, role, &claims).await;
+            let r = tx
+                .query_typed(
+                    "select kind from gnomon.list_episode_gaps($1, $2, $3, 100)",
+                    &[
+                        (&tenant, Type::UUID),
+                        (&scope, Type::TEXT),
+                        (&w.t1_support, Type::UUID),
+                    ],
+                )
+                .await;
+            assert_refused_write(r, &format!("{role} listing an Episode's gaps of {what}"));
+            // And the reading of the failure records.
+            let mut client = w.db.login().await;
+            let tx = as_caller(&mut client, role, &claims).await;
+            let r = tx
+                .query_typed(
+                    "select kind from gnomon.read_gap_failures($1, $2)",
+                    &[(&tenant, Type::UUID), (&scope, Type::TEXT)],
+                )
+                .await;
+            assert_refused_write(r, &format!("{role} reading the failure records of {what}"));
         }
         let mut client = w.db.login().await;
         let tx = as_caller(&mut client, role, &claims(t1, &["support"])).await;
@@ -7911,15 +7953,17 @@ async fn the_gap_listing_names_only_the_callers_tenant_and_scope() {
             "{role}: a page token of no kind"
         );
         // A token of a missing embedding names its text's hash and no ID, and
-        // one of another kind its ID and no hash.
+        // one of another kind its ID and no hash. Every token has a kind.
         let id = Some(s.e.e1_open);
         for (kind, id, hash) in [
-            ("embedding", None, None),
-            ("embedding", id, None),
-            ("embedding", id, Some("ab")),
-            ("sentence", id, Some("ab")),
-            ("sentence", None, Some("ab")),
-            ("sentence", None, None),
+            (Some("embedding"), None, None),
+            (Some("embedding"), id, None),
+            (Some("embedding"), id, Some("ab")),
+            (Some("sentence"), id, Some("ab")),
+            (Some("sentence"), None, Some("ab")),
+            (Some("sentence"), None, None),
+            (None, id, None),
+            (None, None, Some("ab")),
         ] {
             let mut client = w.db.login().await;
             let tx = as_caller(&mut client, role, &claims(t1, &["support"])).await;
@@ -7937,9 +7981,70 @@ async fn the_gap_listing_names_only_the_callers_tenant_and_scope() {
             assert_eq!(
                 r.unwrap_err().code(),
                 Some(&SqlState::INVALID_PARAMETER_VALUE),
-                "{role}: a {kind} token with ID {id:?} and hash {hash:?}"
+                "{role}: a {kind:?} token with ID {id:?} and hash {hash:?}"
             );
         }
+    }
+}
+
+/// A direct call to record or reset a failure names gaps as the Store does:
+/// a known kind, and the hash of an embedding's text or the ID of any other
+/// gap, never both. Anything else is a bad parameter.
+#[tokio::test]
+async fn a_direct_call_to_record_or_reset_a_failure_names_gaps_as_the_store_does() {
+    let s = sentenced().await;
+    let w = &s.e.n.w;
+    let t1 = w.t1;
+    let id = Some(s.e.e1_open);
+    let hash = Some("ab");
+    let records: [(Option<&str>, Option<Uuid>, Option<&str>); 4] = [
+        (None, id, None),
+        (Some("bogus"), id, None),
+        (Some("sentence"), id, hash),
+        (Some("embedding"), id, hash),
+    ];
+    let resets: [(Option<&str>, Option<Uuid>, Option<&str>); 5] = [
+        (None, id, None),
+        (None, None, hash),
+        (Some("bogus"), None, None),
+        (Some("embedding"), id, None),
+        (Some("sentence"), None, hash),
+    ];
+    let calls = records
+        .iter()
+        .map(|k| {
+            (
+                "record",
+                "select gnomon.record_gap_failure($1, 'support', $2, $3, $4, 'model.refused')",
+                k,
+            )
+        })
+        .chain(resets.iter().map(|k| {
+            (
+                "reset",
+                "select gnomon.reset_gap_failures($1, 'support', $2, $3, $4)",
+                k,
+            )
+        }));
+    for (what, sql, (kind, id, hash)) in calls {
+        let mut client = w.db.login().await;
+        let tx = as_caller(&mut client, WORKER, &claims(t1, &["support"])).await;
+        let r = tx
+            .query_typed(
+                sql,
+                &[
+                    (&t1, Type::UUID),
+                    (kind, Type::TEXT),
+                    (id, Type::UUID),
+                    (hash, Type::TEXT),
+                ],
+            )
+            .await;
+        assert_eq!(
+            r.as_ref().err().and_then(|e| e.code()),
+            Some(&SqlState::INVALID_PARAMETER_VALUE),
+            "{what} {kind:?} {id:?} {hash:?}: {r:?}"
+        );
     }
 }
 
@@ -8141,9 +8246,11 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "select r.* from pg_catalog.unnest($5) e(id), gnomon.read_stage_usage($1, e.id) r",
         ),
         // Search and Resolution.
+        // Each source is a branch of its own, with its own Tenant check.
         (
             "search_texts",
-            "select * from gnomon.search_texts($1, 'version', $4)",
+            "select * from gnomon.search_texts($1, 'version', $4)
+             union all select * from gnomon.search_texts($1, 'community', $8)",
         ),
         (
             "search_full_text",

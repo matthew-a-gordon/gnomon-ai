@@ -164,9 +164,7 @@ const FINDINGS: [Finding; 10] = [
 
 /// The Finding whose plan ranked merge chooses for the shared account from
 /// these Contributions, by Authority, then Reference time (ADR-0007). The
-/// Recorded time never decides here, as [`FINDINGS`] says. A retracted
-/// Episode's value Contribution still counts, so the caller passes every
-/// Episode.
+/// Recorded time never decides here, as [`FINDINGS`] says.
 fn ranked_choice(contributions: &[Finding]) -> &Finding {
     contributions
         .iter()
@@ -535,7 +533,7 @@ async fn concurrent_writers_and_checkers_in_one_scope_leave_what_ranked_merge_an
         "the control: a Retraction committed while {HELD_BACK}'s graph stage was still running"
     );
 
-    retract_episode_ends_only_the_versions_that_retracted_episodes_alone_cite(
+    retract_episode_ends_every_version_whose_values_a_retracted_episode_supplied(
         &w,
         &retracted,
         &by_episode,
@@ -544,7 +542,7 @@ async fn concurrent_writers_and_checkers_in_one_scope_leave_what_ranked_merge_an
         account,
     )
     .await;
-    the_shared_accounts_plan_is_the_one_ranked_merge_chooses_from_every_contribution(
+    the_shared_accounts_plan_is_the_one_ranked_merge_chooses_from_the_standing_episodes(
         &w,
         account,
         seed_episode,
@@ -566,10 +564,10 @@ async fn concurrent_writers_and_checkers_in_one_scope_leave_what_ranked_merge_an
     .await;
 }
 
-/// Check 1: every current Version cited only by retracted Episodes carries a
-/// Retraction, and every Version a standing Episode also cites stays current
-/// (as retract_episode.rs defines).
-async fn retract_episode_ends_only_the_versions_that_retracted_episodes_alone_cite(
+/// Check 1: every Version a retracted Episode supplied a value of carries a
+/// Retraction of it, and the standing Episodes' Versions stay current (as
+/// retract_episode.rs defines, #251).
+async fn retract_episode_ends_every_version_whose_values_a_retracted_episode_supplied(
     w: &World,
     retracted: &[Retracted],
     by_episode: &HashMap<EpisodeId, &Added>,
@@ -580,13 +578,42 @@ async fn retract_episode_ends_only_the_versions_that_retracted_episodes_alone_ci
     let name = "check 1, Retract Episode";
     // A retracted worker's company and Edge were cited by its Episode alone:
     // each was retracted, by a Retraction of that Episode, and none is
-    // current.
+    // current. The shared account's Version was retracted too when it held
+    // the worker's plan, which the concurrent run decides, except for the
+    // highest-ranked worker, whose plan wins whenever it is written.
+    let winner = ranked_choice(&FINDINGS).company;
     for r in retracted {
         let a = by_episode[&r.episode];
+        let then = AsOf::at(valid_at(), r.before);
+        let read_then = |id: NodeId| async move {
+            w.caller()
+                .read_node(w.tenant, id, then)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let shared_then = read_then(account).await;
+        let mut expected = vec![
+            read_then(a.company).await.id,
+            w.caller()
+                .read_edge(w.tenant, a.owns, then)
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+        ];
+        if shared_then.values["plan"] == a.finding.plan {
+            expected.push(shared_then.id);
+        } else {
+            assert_ne!(a.finding.company, winner, "{name}");
+        }
+        expected.sort_by_key(|v| v.0);
+        let mut got = r.retraction.retracted.clone();
+        got.sort_by_key(|v| v.0);
         assert_eq!(
-            r.retraction.retracted.len(),
-            2,
-            "{name}: {} retracted its company's Version and its Edge's",
+            got, expected,
+            "{name}: {} retracted its company's Version, its Edge's, and the shared \
+             account's when it held its plan",
             a.finding.company
         );
         assert!(
@@ -664,18 +691,20 @@ async fn retract_episode_ends_only_the_versions_that_retracted_episodes_alone_ci
 }
 
 /// Check 2: the shared account's plan is the value ranked merge chooses from
-/// the Contributions that count, computed from the scripted Episodes. The
-/// retracted Episodes' value Contributions still count, so retracting the
-/// highest Authority's Episode leaves its value, whose Version the seed also
-/// cites.
-async fn the_shared_accounts_plan_is_the_one_ranked_merge_chooses_from_every_contribution(
+/// the standing Episodes' Contributions, computed from the scripted Episodes,
+/// as an Erasure of the retracted ones would leave it. Retracting the highest
+/// Authority's Episode brings back the value it outranked.
+async fn the_shared_accounts_plan_is_the_one_ranked_merge_chooses_from_the_standing_episodes(
     w: &World,
     account: NodeId,
     seed: EpisodeId,
 ) {
     let name = "check 2, ranked merge";
-    let contributions = every_contribution();
-    let expected = ranked_choice(&contributions);
+    let standing: Vec<Finding> = every_contribution()
+        .into_iter()
+        .filter(|f| !f.retract)
+        .collect();
+    let expected = ranked_choice(&standing);
     let shared = current_node(w, account).await.unwrap();
     assert_eq!(
         shared.values["plan"],
@@ -683,8 +712,9 @@ async fn the_shared_accounts_plan_is_the_one_ranked_merge_chooses_from_every_con
         "{name}: the plan of {SHARED}"
     );
     assert!(
-        expected.retract,
-        "{name}: the control, the winning Episode is one a checker retracts"
+        ranked_choice(&every_contribution()).retract,
+        "{name}: the control, the Episode that would win over every Episode is one a checker \
+         retracts"
     );
     assert!(citing(w, shared.id).await.contains(&seed), "{name}");
 }

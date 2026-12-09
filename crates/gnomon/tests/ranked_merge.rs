@@ -718,15 +718,19 @@ async fn a_lower_group_is_held_by_the_retraction_retract_episode_wrote() {
     let seats = w.episode(at(2024, 1, 3), Some(0)).await;
     w.write(node, seats, ValidTime::since(apr), json!({ "seats": 5 }))
         .await;
-    // The Retractions of the higher Episode keep its Authority, so nothing
-    // holds before April.
+    // The Retraction withdraws the higher Episode's gold, so basic comes
+    // back before April, as after an Erasure of the Episode (#222).
     w.caller().retract_episode(w.tenant, high).await.unwrap();
-    assert_eq!(w.read(node, at(2024, 2, 1)).await, None);
+    let before = w.read(node, at(2024, 2, 1)).await.unwrap();
+    assert_eq!(before.values["plan"], "basic");
+    assert_eq!(before.valid_time.to, Bound::At(apr));
     let v = w.read(node, at(2024, 5, 1)).await.unwrap();
     assert_eq!(v.valid_time.from, Bound::At(apr));
 
-    // Moving the start to March names the Retraction, which outranks the
-    // statement, and the seats, which do not: it is held whole.
+    // Moving the start to March names the Retraction, which ends there with
+    // its Episode's Authority, and the seats, which begin there. The
+    // Retraction outranks the statement, so the group is held whole and the
+    // seats still begin in April.
     let middle = w.episode(at(2024, 6, 1), Some(1)).await;
     let outcome = w
         .caller()
@@ -743,7 +747,9 @@ async fn a_lower_group_is_held_by_the_retraction_retract_episode_wrote() {
         .await
         .unwrap();
     assert!(outcome.opened.is_empty());
-    assert_eq!(w.read(node, at(2024, 3, 15)).await, None);
+    let march = w.read(node, at(2024, 3, 15)).await.unwrap();
+    assert_eq!(march.values["plan"], "basic");
+    assert!(!march.values.contains_key("seats"));
 }
 
 #[tokio::test]
@@ -1423,5 +1429,130 @@ async fn a_bound_where_contributions_meet_moves_both_when_its_authority_is_at_le
             assert_eq!(basic.values["plan"], "basic", "{on:?}");
             assert_eq!(basic.valid_time.from, Bound::At(at(2024, 3, 1)), "{on:?}");
         }
+    }
+}
+
+/// States the end of gold's Version in May, citing an Episode of Authority
+/// 2, which the higher Episode's basic plan holds.
+async fn held_may_end(w: &World, s: Subject, first: VersionId) {
+    let middle = w.episode(at(2024, 6, 1), Some(2)).await;
+    w.state_on(s, first, middle, BoundSide::End, at(2024, 5, 1))
+        .await;
+}
+
+/// Asserts that gold holds until 1 May and nothing holds after it.
+async fn assert_gold_ends_in_may(w: &World, on: On, s: Subject) {
+    for day in [at(2024, 2, 15), at(2024, 4, 15)] {
+        let gold = w
+            .read_at(s, day)
+            .await
+            .unwrap_or_else(|| panic!("{on:?}: no Version on {day}"));
+        assert_eq!(gold.values["plan"], "gold", "{on:?}: {day}");
+        assert_eq!(
+            gold.valid_time.to,
+            Bound::At(at(2024, 5, 1)),
+            "{on:?}: the held statement took effect"
+        );
+    }
+    assert!(w.read_at(s, at(2024, 5, 15)).await.is_none(), "{on:?}");
+}
+
+#[tokio::test]
+async fn erasing_the_higher_episode_lets_a_held_later_bound_where_contributions_meet_take_effect() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, first, high) = gold_then_basic(&w, on).await;
+        held_may_end(&w, s, first).await;
+        w.caller().erase_episode(w.tenant, high).await.unwrap();
+        assert_gold_ends_in_may(&w, on, s).await;
+    }
+}
+
+#[tokio::test]
+async fn retracting_the_higher_episode_lets_a_held_later_bound_where_contributions_meet_take_effect()
+ {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, first, high) = gold_then_basic(&w, on).await;
+        held_may_end(&w, s, first).await;
+        w.caller().retract_episode(w.tenant, high).await.unwrap();
+        assert_gold_ends_in_may(&w, on, s).await;
+    }
+}
+
+#[tokio::test]
+async fn retracting_the_higher_episode_brings_back_a_lower_value_it_outranked_as_erasure_does() {
+    // On an Edge, gold's Episode supplies `holds` from January on, so the
+    // Version from April cites it too (#251).
+    for (on, retract) in [
+        (On::Node, false),
+        (On::Node, true),
+        (On::Edge, false),
+        (On::Edge, true),
+    ] {
+        let w = World::meeting().await;
+        // Gold from Authority 1 for all time, and basic from Authority 3
+        // from April, which outranks gold there.
+        let low = w.episode(at(2024, 1, 1), Some(1)).await;
+        let high = w.episode(at(2024, 2, 1), Some(3)).await;
+        let s = w
+            .subject(
+                on,
+                low,
+                ValidTime::since(at(2024, 1, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        w.write_to(
+            s,
+            high,
+            ValidTime::since(at(2024, 4, 1)),
+            json!({ "plan": "basic" }),
+        )
+        .await;
+        if retract {
+            w.caller().retract_episode(w.tenant, high).await.unwrap();
+        } else {
+            w.caller().erase_episode(w.tenant, high).await.unwrap();
+        }
+        let after = w
+            .read_at(s, at(2024, 5, 15))
+            .await
+            .unwrap_or_else(|| panic!("{on:?}, retract {retract}: no Version in May"));
+        assert_eq!(after.values["plan"], "gold", "{on:?}, retract {retract}");
+    }
+}
+
+#[tokio::test]
+async fn a_held_statement_committed_after_a_transaction_started_does_not_count_in_it() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, first, _) = gold_then_basic(&w, on).await;
+        let strong = w.episode(at(2024, 6, 2), Some(3)).await;
+        let statement = BoundStatement {
+            episode: strong,
+            version: first,
+            side: BoundSide::End,
+            bound: Bound::At(at(2024, 3, 1)),
+        };
+
+        // A starts, then another call states the same end from Authority 2
+        // and commits. Ranked merge holds that group whole, and A's start
+        // and merge never see it, so A's bound check must not count it.
+        let mut a = w.caller().transaction(w.tenant).await.unwrap();
+        held_march_end(&w, s, first).await;
+        let outcome = match s {
+            Subject::Node(n) => a.state_bound(n, &statement).await,
+            Subject::Edge(e) => a.state_edge_bound(e, &statement).await,
+        }
+        .unwrap_or_else(|e| panic!("{on:?}: the statement was refused: {e}"));
+        assert!(!outcome.opened.is_empty(), "{on:?}");
+        a.commit().await.unwrap();
+
+        let gold = w.read_at(s, at(2024, 2, 15)).await.unwrap();
+        assert_eq!(gold.valid_time.to, Bound::At(at(2024, 3, 1)), "{on:?}");
+        let basic = w.read_at(s, at(2024, 3, 15)).await.unwrap();
+        assert_eq!(basic.values["plan"], "basic", "{on:?}");
+        assert_eq!(basic.valid_time.from, Bound::At(at(2024, 3, 1)), "{on:?}");
     }
 }

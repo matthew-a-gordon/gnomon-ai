@@ -71,14 +71,16 @@
 -- is its own, and it takes effect once the values it lost to are gone.
 --
 -- A Citation of a retracted Episode counts as a Citation of another Episode.
--- Its value Contributions still count in the merge, as Retract Episode left
--- them. But Retract Episode retracted only the Versions that
--- the Episode alone cited, and a Version that the erased Episode also cited
--- was not one of them. So the replay makes Retract Episode's choice again at
+-- Its value Contributions still count in the merge where no Retraction of
+-- Retract Episode covers them. Retract Episode retracted the Versions that
+-- cited the Episode then, and without the erased Episode the Versions at
+-- that step can differ: one the erased Episode outranked the retracted one
+-- in may now cite it. So the replay makes Retract Episode's choice again at
 -- the step where the Episode was retracted. Each current Version there that
--- only the retracted Episode cites gets the Retraction Retract Episode would
--- have made. A retracted Episode's value is never left current because
--- Erasure removed the Episode that corroborated it.
+-- cites the retracted Episode, and that no Retraction Retract Episode made
+-- covers, gets the Retraction Retract Episode would have made. A retracted
+-- Episode's value is never left current because Erasure removed the Episode
+-- that corroborated or outranked it.
 --
 -- Erasure also deletes what was derived from the text of every Version it
 -- deletes or recomputes, which is every Version of an affected Node or Edge
@@ -112,11 +114,14 @@
 --      then locks whatever those writes touched, and from then on a write
 --      that cites the Episode waits for the Erasure and fails its foreign key.
 --
--- Then, for each full vector its deleted texts used that another row still
--- appears to use, it takes the advisory lock of that vector, in order of
--- Scope and hash (`gnomon.delete_unused_embeddings`, see 0004). It does so
--- once, after every lock above, before it deletes any full vector, and before
--- it reopens or replays any Version.
+-- Then, for each full vector its deleted texts used, it takes the advisory
+-- lock of that vector, in order of Scope and hash (`gnomon.embedding_lock_key`,
+-- see 0004), whether or not another row still appears to use it. It does so
+-- once, after every lock above and before it reopens or replays any Version,
+-- because a reopened or replayed Version that has one of those texts takes
+-- its full vector. Only after the reopen and the replay does it delete the
+-- full vectors nothing uses (`gnomon.delete_unused_embeddings`), so one whose
+-- text a kept Version still has stays (#191).
 --
 -- Two Erasures can still deadlock on the full vectors themselves. A replay
 -- takes the stored full vector of each text it writes, and waits for a
@@ -196,8 +201,9 @@
 --                                and BM25 counts, name rows and Sentences.
 --   `gnomon.delete_unused_embeddings`
 --                                the full vectors that only the rows deleted
---                                in the other two used. `gnomon.erase_episode`
---                                calls it once.
+--                                in the other two used and that no Version
+--                                it reopens or replays takes again.
+--                                `gnomon.erase_episode` calls it once.
 --
 -- Erase a Node, an Edge or a Scope. Erasure physically deletes what it names
 -- and leaves no tombstone (ADR-0003, GLOSSARY.md: Erasure). Beside Erase
@@ -250,7 +256,8 @@
 --      them waits, and fails its foreign key once the Erasure commits;
 --   4. the advisory lock (`gnomon.embedding_lock_key`) of each full vector
 --      its deleted texts used that another row still appears to use, once,
---      in order of Scope and hash, as Erase Episode does.
+--      in order of Scope and hash. Erase Episode locks every one, used or
+--      not, because it replays; these replay nothing.
 --
 -- Each lock step re-reads what it erases, since a write that held a lock
 -- first may have added an Edge or a Node, and locks what is new until nothing
@@ -487,10 +494,10 @@ create function gnomon.replay_versions(
       end loop;
 
       -- Retract Episode's choice, made again for each Episode retracted at
-      -- this step: each current Version that only it cites gets the
-      -- Retraction Retract Episode makes, recorded at the
-      -- step. One that Retract Episode already made and that lost under
-      -- ranked merge is not made twice.
+      -- this step: each current Version that cites it gets the Retraction
+      -- Retract Episode makes, recorded at the step. As in Retract Episode,
+      -- the Version is chosen again after each Retraction, and one that a
+      -- Retraction of the step already covers gets no second one.
       for r in
         select er.episode_id, e.reference_time, e.recorded_at
           from gnomon.episode_retraction er
@@ -501,28 +508,21 @@ create function gnomon.replay_versions(
                           and c.scope = p_scope and c.versioned_id = p_id)
           order by er.episode_id
       loop
-        for v in
-          select x.id from gnomon.version x
-          where x.tenant_id = p_tenant_id and x.scope = p_scope and x.versioned_id = p_id
-            and x.recorded_to = 'infinity'
-            and exists (select from gnomon.citation c
-                        where c.tenant_id = x.tenant_id and c.version_id = x.id
-                          and c.episode_id = r.episode_id)
-            and not exists (select from gnomon.citation c
-                            where c.tenant_id = x.tenant_id and c.version_id = x.id
-                              and c.episode_id <> r.episode_id)
-          order by x.valid_from, x.id
         loop
           select * into v from gnomon.version x
-            where x.tenant_id = p_tenant_id and x.id = v.id and x.recorded_to = 'infinity';
-          if not found or exists (
-            select from gnomon.statement st
-            where st.tenant_id = p_tenant_id and st.scope = p_scope and st.versioned_id = p_id
-              and st.episode_id = r.episode_id and st.retracts_episode and st.recorded_at = s.at
-              and st.valid_from <= v.valid_from and st.valid_to >= v.valid_to
-          ) then
-            continue;
-          end if;
+            where x.tenant_id = p_tenant_id and x.scope = p_scope and x.versioned_id = p_id
+              and x.recorded_to = 'infinity'
+              and exists (select from gnomon.citation c
+                          where c.tenant_id = x.tenant_id and c.version_id = x.id
+                            and c.episode_id = r.episode_id)
+              and not exists (
+                select from gnomon.statement st
+                where st.tenant_id = p_tenant_id and st.scope = p_scope and st.versioned_id = p_id
+                  and st.episode_id = r.episode_id and st.retracts_episode and st.recorded_at = s.at
+                  and st.valid_from <= x.valid_from and st.valid_to >= x.valid_to)
+            order by x.valid_from, x.id
+            limit 1;
+          exit when not found;
           insert into gnomon.statement (
             tenant_id, scope, node_id, edge_id, episode_id, kind, version_id,
             valid_from, valid_from_precision, valid_to, valid_to_precision,
@@ -765,9 +765,11 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     v_texts := gnomon.erase_episode_rows(p_tenant_id, p_episode_id);
 
     -- The text derived from every Version held at or after T0 goes, of every
-    -- Node and Edge. Then the full vectors only those texts used go, before
-    -- any Version is reopened or replayed. A text indexed first would take
-    -- the bits of one of them.
+    -- Node and Edge. Then the advisory lock of the full vector of each text
+    -- the Erasure deleted is taken, in order of Scope and hash, used or not,
+    -- before any Version is reopened or replayed. A reopened or replayed
+    -- Version that has one of those texts takes its full vector, so its lock
+    -- must not come after that wait (see the header).
     for it in
       select (p ->> 'id')::uuid as id, (p ->> 't0')::timestamptz as t0
       from jsonb_array_elements(v_plan) p
@@ -781,7 +783,14 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
           and v.recorded_to = 'infinity' and v.recorded_from < it.t0);
       v_texts := v_texts || gnomon.erase_version_text(p_tenant_id, v_text);
     end loop;
-    perform gnomon.delete_unused_embeddings(p_tenant_id, v_texts);
+    for it in
+      select x.scope, x.text_hash from unnest(v_texts) x
+      group by x.scope, x.text_hash
+      order by x.scope collate "C", x.text_hash collate "C"
+    loop
+      perform pg_catalog.pg_advisory_xact_lock(
+        gnomon.embedding_lock_key(p_tenant_id, it.scope, it.text_hash));
+    end loop;
 
     -- Each Node and Edge back to where it stood just before T0.
     for it in
@@ -818,6 +827,11 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     -- for it twice.
     update gnomon.version v set recorded_to = v.recorded_to
       where v.tenant_id = p_tenant_id and v.id = any(v_open);
+
+    -- Only now, once every Version that stays is indexed, do the full
+    -- vectors that nothing uses go. One whose text a reopened or replayed
+    -- Version still holds stays with it (#191).
+    perform gnomon.delete_unused_embeddings(p_tenant_id, v_texts);
 
     -- What is left of nothing: each Edge the Episode touched that no row
     -- names any more, then each such Node, and each endpoint of an erased
