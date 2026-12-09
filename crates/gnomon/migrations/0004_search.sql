@@ -259,7 +259,8 @@
 --               returns the texts whose full vectors they used.
 --               `gnomon.delete_unused_embeddings` then deletes each of those
 --               that nothing uses. An Erasure calls it once, for all the rows
---               it deletes, and before any Version is indexed again.
+--               it deletes, and after every Version it keeps is indexed
+--               again.
 --   by a key    A transaction that replaces a source it wrote itself deletes
 --               the source, and its rows by the foreign key (ADR-0008). The
 --               full vector cannot go then, because the replacement may have
@@ -330,8 +331,9 @@
 -- used. The Erasure passes them all to `gnomon.delete_unused_embeddings`
 -- once, which deletes each that nothing else uses. The counts go down
 -- at commit. A full vector shared with a surviving row that has its bits
--- stays. One that a recomputed Version alone used goes with its rows, and the
--- Pipeline embeds the recomputed text afterwards. No search row names an
+-- stays, and so does one whose text a reopened or replayed Version still has
+-- (#191). One that only erased or recomputed text used goes with its rows,
+-- and the Pipeline embeds a new recomputed text afterwards. No search row names an
 -- Episode, so `gnomon.erase_episode_rows` needs nothing more.
 --
 -- Erase Episode inserts the Versions it replays, so they are indexed from
