@@ -198,3 +198,55 @@ async fn a_set_that_cannot_be_refreshed_is_used_until_max_stale_past_its_cache_t
     jwks.key("k1", SigningAlgorithm::ES256).await.unwrap();
     assert_eq!(server.hits(), 3);
 }
+
+/// The cut-off falls just after `MAX_STALE` past the cache time: at that
+/// instant exactly the old set is still used, and a nanosecond later it is
+/// not.
+#[tokio::test]
+async fn a_set_that_cannot_be_refreshed_is_used_at_max_stale_past_its_cache_time_exactly() {
+    let ttl = Duration::from_secs(600);
+    let cooldown = Duration::from_secs(30);
+    let server = Served::start(vec![ec("k1")]).await;
+    let (jwks, clock) = on_a_manual_clock(&server.url, ttl, cooldown);
+    jwks.key("k1", SigningAlgorithm::ES256).await.unwrap();
+
+    server.fail();
+    clock.advance(ttl + MAX_STALE);
+    jwks.key("k1", SigningAlgorithm::ES256).await.unwrap();
+    assert_eq!(server.hits(), 2, "the lookup tried a refresh, which failed");
+
+    clock.advance(Duration::from_nanos(1));
+    assert_eq!(
+        jwks.key("k1", SigningAlgorithm::ES256).await.err(),
+        Some(AuthError::KeysUnavailable)
+    );
+}
+
+/// A set is fresh while it is younger than its cache time: a nanosecond
+/// before, a lookup uses it without a fetch, and at the cache time exactly
+/// the lookup fetches it again.
+#[tokio::test]
+async fn a_set_is_fetched_again_at_its_cache_time_exactly() {
+    let ttl = Duration::from_secs(600);
+    let cooldown = Duration::from_secs(30);
+    let server = Served::start(vec![ec("k1")]).await;
+    let (jwks, clock) = on_a_manual_clock(&server.url, ttl, cooldown);
+    jwks.key("k1", SigningAlgorithm::ES256).await.unwrap();
+    assert_eq!(server.hits(), 1);
+
+    clock.advance(ttl - Duration::from_nanos(1));
+    jwks.key("k1", SigningAlgorithm::ES256).await.unwrap();
+    assert_eq!(
+        server.hits(),
+        1,
+        "a set younger than its cache time is fresh"
+    );
+
+    clock.advance(Duration::from_nanos(1));
+    jwks.key("k1", SigningAlgorithm::ES256).await.unwrap();
+    assert_eq!(
+        server.hits(),
+        2,
+        "a set its cache time old is fetched again"
+    );
+}

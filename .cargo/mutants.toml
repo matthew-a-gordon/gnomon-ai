@@ -28,27 +28,6 @@ minimum_test_timeout = 60
 
 # The accepted survivors.
 exclude_re = [
-    # src/auth/keys.rs: whether the cached key set is still fresh,
-    # `age < ttl`. `<=` differs only when the set is exactly its cache time
-    # old, to the nanosecond: an exact instant of the clock (ADR-0027). The
-    # cache's manual clock exists for the security cut-off below; a test
-    # that set it to the exact instant would pin a boundary that no issuer
-    # or caller can observe on the monotonic clock.
-    'replace < with <= in Jwks::key',
-
-    # src/auth/keys.rs: the cut-off at `MAX_STALE` past the cache time,
-    # `age > ttl + MAX_STALE`. `>=` differs only at that exact instant. The
-    # cut-off itself is tested on a clock the test moves
-    # (`a_set_that_cannot_be_refreshed_is_used_until_max_stale_past_its_cache_time`),
-    # which kills its other mutants.
-    'replace > with >= in Jwks::key',
-
-    # src/auth/mod.rs: a worker token's longest expiry,
-    # `exp > now + MAX_WORKER_TOKEN_SECONDS + CLOCK_SKEW`, in whole seconds
-    # of the system clock. `>=` differs only for a token whose `exp` is that
-    # second exactly, and a test cannot know which second `verify` reads.
-    'replace > with >= in check_trust_set',
-
     # src/leiden/algorithm.rs: aggregation takes each edge, stored from both
     # ends, from the end with the lower number, `v > u`. `<` takes it from the
     # other end, under the same key and with the same weight. `>=` is `>`
