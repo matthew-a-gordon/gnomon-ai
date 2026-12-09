@@ -718,15 +718,19 @@ async fn a_lower_group_is_held_by_the_retraction_retract_episode_wrote() {
     let seats = w.episode(at(2024, 1, 3), Some(0)).await;
     w.write(node, seats, ValidTime::since(apr), json!({ "seats": 5 }))
         .await;
-    // The Retractions of the higher Episode keep its Authority, so nothing
-    // holds before April.
+    // The Retraction withdraws the higher Episode's gold, so basic comes
+    // back before April, as after an Erasure of the Episode (#222).
     w.caller().retract_episode(w.tenant, high).await.unwrap();
-    assert_eq!(w.read(node, at(2024, 2, 1)).await, None);
+    let before = w.read(node, at(2024, 2, 1)).await.unwrap();
+    assert_eq!(before.values["plan"], "basic");
+    assert_eq!(before.valid_time.to, Bound::At(apr));
     let v = w.read(node, at(2024, 5, 1)).await.unwrap();
     assert_eq!(v.valid_time.from, Bound::At(apr));
 
-    // Moving the start to March names the Retraction, which outranks the
-    // statement, and the seats, which do not: it is held whole.
+    // Moving the start to March names the Retraction, which ends there with
+    // its Episode's Authority, and the seats, which begin there. The
+    // Retraction outranks the statement, so the group is held whole and the
+    // seats still begin in April.
     let middle = w.episode(at(2024, 6, 1), Some(1)).await;
     let outcome = w
         .caller()
@@ -743,7 +747,9 @@ async fn a_lower_group_is_held_by_the_retraction_retract_episode_wrote() {
         .await
         .unwrap();
     assert!(outcome.opened.is_empty());
-    assert_eq!(w.read(node, at(2024, 3, 15)).await, None);
+    let march = w.read(node, at(2024, 3, 15)).await.unwrap();
+    assert_eq!(march.values["plan"], "basic");
+    assert!(!march.values.contains_key("seats"));
 }
 
 #[tokio::test]
