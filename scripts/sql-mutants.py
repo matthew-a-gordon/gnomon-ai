@@ -55,11 +55,10 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-import mutants
 import sql_functions
+from mutation_scope import COVERAGE_MAP, MIGRATIONS, cargo_targets
 from sql_functions import COMPARISONS
 
-MIGRATIONS = Path("crates/gnomon/migrations")
 FLIP = {"<": "<=", "<=": "<", ">": ">=", ">=": ">", "=": "<>", "<>": "=", "!=": "="}
 
 # Words that end an operand of a comparison, and of `and` and `or`.
@@ -426,17 +425,11 @@ def shell(command, root, env, log, timeout=None):
             raise
 
 
-def cargo_targets(root, test_files):
-    packages = sorted({mutants.package(root, t) for t in test_files})
-    targets = sorted({mutants.target_argument(t) for t in test_files})
-    return [f"--package={p}" for p in packages] + targets
-
-
 def run_mode(root, args):
     if not (args.function or args.file):
         raise SystemExit("sql-mutants: run takes --function or --file")
     found = select(root, args)
-    coverage_map = json.loads((args.map or root / ".cargo" / "coverage-map.json").read_text())
+    coverage_map = json.loads((args.map or root / COVERAGE_MAP).read_text())
     tests_of = {}
     for name in sorted({m.function for m in found}):
         test_files = coverage_map.get("sql", {}).get(name, [])

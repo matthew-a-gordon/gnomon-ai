@@ -160,8 +160,10 @@ jobs:
   # Mutation testing of the lines the pull request changes (ADR-0027, #205).
   # scripts/mutants.py takes the changed source files of gnomon and
   # gnomon-server, and their test files from the committed coverage map. The
-  # job summary lists the survivors, and the job fails when there are any. A
-  # pull request that changes no such file ends after the first step.
+  # job is advisory: it reports its survivors in the job summary, and it is
+  # not a required check, so the failure it shows when there are survivors or
+  # timeouts blocks no merge. It becomes required once ADR-0027's conditions
+  # hold. A pull request that changes no such file ends after the first step.
   #
   # The mutation step has 30 minutes inside the job's 40, so that a run stopped
   # for time still reports what it found. It mutates the checkout and builds one

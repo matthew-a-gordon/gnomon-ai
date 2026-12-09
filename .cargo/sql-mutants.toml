@@ -20,8 +20,10 @@
 # decision). Row-level security repeats each of them for a caller naming its
 # own Tenant, and for a direct SQL call naming another Tenant, any one of the
 # remaining checks keeps the result empty (#200's triage measured it). So
-# dropping one is equivalent. Dropping them all together is not, and #200's
-# boundary test covers that.
+# dropping one is equivalent. Dropping them all together is not: then
+# `every_read_returns_nothing_to_a_direct_call_naming_another_tenant`
+# (crates/gnomon/tests/sql_boundary.rs) finds the caller's own rows through a
+# call that names another Tenant, and fails (#200).
 [[accepted]]
 function = "gnomon.search_vector"
 operator = "drop term"

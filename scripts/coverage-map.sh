@@ -31,6 +31,8 @@ done
 export COVERAGE_MAP_PROFILES="$work/profiles"
 export "CARGO_TARGET_$(echo "$host" | tr 'a-z-' 'A-Z_')_RUNNER=$PWD/scripts/coverage-runner.sh"
 tests=0
+# The crates mutation testing mutates, which CRATES in scripts/mutation_scope.py
+# lists (ADR-0027).
 cargo llvm-cov nextest --no-report --no-fail-fast --package gnomon --package gnomon-server "$@" || tests=$?
 
 # Each test binary's nextest ID and its source file, from Cargo's metadata.

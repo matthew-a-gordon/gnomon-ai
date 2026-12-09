@@ -17,6 +17,7 @@ test_tool = "nextest"
 # and the conformance tooling are left out (ADR-0027). They are excluded rather
 # than the two crates examined, because cargo-mutants adds examine_globs to
 # each --file, so a list here would widen every module's run to both crates.
+# The two crates are CRATES in scripts/mutation_scope.py.
 exclude_globs = ["crates/gnomon-conformance/**", "crates/gnomon-node/**", "crates/gnomon-python/**"]
 
 # A mutant's tests time out at three times the unmutated run, and never under
@@ -28,27 +29,6 @@ minimum_test_timeout = 60
 
 # The accepted survivors.
 exclude_re = [
-    # src/auth/keys.rs: whether the cached key set is still fresh,
-    # `age < ttl`. `<=` differs only when the set is exactly its cache time
-    # old, to the nanosecond: an exact instant of the clock (ADR-0027). The
-    # cache's manual clock exists for the security cut-off below; a test
-    # that set it to the exact instant would pin a boundary that no issuer
-    # or caller can observe on the monotonic clock.
-    'replace < with <= in Jwks::key',
-
-    # src/auth/keys.rs: the cut-off at `MAX_STALE` past the cache time,
-    # `age > ttl + MAX_STALE`. `>=` differs only at that exact instant. The
-    # cut-off itself is tested on a clock the test moves
-    # (`a_set_that_cannot_be_refreshed_is_used_until_max_stale_past_its_cache_time`),
-    # which kills its other mutants.
-    'replace > with >= in Jwks::key',
-
-    # src/auth/mod.rs: a worker token's longest expiry,
-    # `exp > now + MAX_WORKER_TOKEN_SECONDS + CLOCK_SKEW`, in whole seconds
-    # of the system clock. `>=` differs only for a token whose `exp` is that
-    # second exactly, and a test cannot know which second `verify` reads.
-    'replace > with >= in check_trust_set',
-
     # src/leiden/algorithm.rs: aggregation takes each edge, stored from both
     # ends, from the end with the lower number, `v > u`. `<` takes it from the
     # other end, under the same key and with the same weight. `>=` is `>`
@@ -68,14 +48,6 @@ exclude_re = [
     # above epsilon, or lists a candidate again, which the strict `>` of
     # find_best_community passes over.
     'replace && with \|\| in refine_community_generic',
-
-    # src/leiden/partition.rs: the count of communities that from_membership
-    # and move_node keep. It is read only by refinement, on a partition that
-    # renumber has just counted again, so what these two leave in it is never
-    # read.
-    'replace \+ with \* in Partition::from_membership',
-    'replace >= with < in Partition::move_node',
-    'replace \+ with \* in Partition::move_node',
 
     # src/model/schema.rs: whether a number is an "integer",
     # `value.is_i64() || value.is_u64() || <as_f64 with no fraction>`.
@@ -158,7 +130,7 @@ exclude_re = [
     # src/pipeline/communities.rs: the warm start takes a stored member
     # `in_graph.contains(n) && left.contains(n)`. Equivalent with `||`:
     # `left` starts as the graph's Nodes, so the two differ only for a Node
-    # in two of the groups it is given, and no Node is: the stored
+    # in two of the Communities it is given, and no Node is: the stored
     # Communities hold no Node twice (the Store refuses it), and the parts a
     # round keeps take each Node once.
     'replace && with \|\| in previous_partition',

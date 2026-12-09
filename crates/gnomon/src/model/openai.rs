@@ -489,28 +489,33 @@ mod tests {
             "properties": {"end": {"type": "string"}, "lat": {"type": "number"}},
             "required": ["start"]
         });
-        // With each, whether the reply as read passes the check.
-        for (schemas, content, fits) in [
-            ([&city, &ended], json!({"end": null}), true),
-            ([&nested, &of_ended], json!({"of": {"end": null}}), true),
-            ([&wrapped, &ended], json!({"end": null}), true),
-            ([&incomplete, &ended], json!({"end": null}), true),
+        // With each, what the check of the reply as read gives: nothing, or
+        // the violations it names.
+        for (schemas, content, checks) in [
+            ([&city, &ended], json!({"end": null}), Ok(())),
+            ([&nested, &of_ended], json!({"of": {"end": null}}), Ok(())),
+            ([&wrapped, &ended], json!({"end": null}), Ok(())),
+            ([&incomplete, &ended], json!({"end": null}), Ok(())),
             (
                 [&text_tags, &list_tags],
                 json!({"tags": [1, 2, 3], "count": 1, "end": null}),
-                false,
+                // The null is kept for the schema that requires it, so the
+                // reply fits neither.
+                Err("/place fits none of its anyOf schemas: \
+                     (/place/end must be of type string; /place/tags must be of type string) \
+                     or (/place/count must be of type string)"),
             ),
             (
                 [&anything, &needs_more],
                 json!({"lat": 1, "end": null}),
-                true,
+                Ok(()),
             ),
         ] {
             let schema = json!({"type": "object", "properties": {"place": {"anyOf": schemas}}});
             let content = json!({"place": content});
             let (reply, checked) = read(&schema, &content);
             assert_eq!(reply, content, "{schema}");
-            assert_eq!(checked.is_ok(), fits, "{schema}: {checked:?}");
+            assert_eq!(checked, checks.map_err(str::to_owned), "{schema}");
         }
     }
 

@@ -278,11 +278,11 @@ fn heavier_edges_pull_a_node_to_their_group() {
 }
 
 #[test]
-fn a_node_that_no_previous_group_holds_starts_on_its_own() {
+fn a_node_that_no_previous_community_holds_starts_on_its_own() {
     for seed in 0..40 {
         let n = 6 + (seed as usize % 20);
         let g = graph(n, &planted(seed, n));
-        // With no previous group at all, that is a cold detection.
+        // With no previous Community at all, that is a cold detection.
         assert_eq!(
             detect_from(0, &g, &[], seed),
             detect(0, &g, seed),
@@ -356,7 +356,8 @@ impl Digest {
     }
 
     /// Adds what a cold detection finds, what a warm start from that finds,
-    /// and what a warm start from groups that cut across it finds.
+    /// and what a warm start from previous Communities that cut across it
+    /// finds.
     fn add_detections(&mut self, cap: usize, n: usize, edges: &Edges, seed: u64) {
         let g = graph(n, edges);
         let cold = detect(cap, &g, seed);

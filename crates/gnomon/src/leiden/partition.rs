@@ -6,8 +6,6 @@
 pub struct Partition {
     /// `community[node_index]` = community_id
     community: Vec<usize>,
-    /// Number of distinct communities
-    num_communities: usize,
 }
 
 impl Partition {
@@ -16,17 +14,14 @@ impl Partition {
     pub fn new(n: usize) -> Self {
         Self {
             community: (0..n).collect(),
-            num_communities: n,
         }
     }
 
     /// Create a partition from an existing membership mapping.
     #[must_use = "constructor returns a new instance"]
     pub fn from_membership(membership: Vec<usize>) -> Self {
-        let num_communities = membership.iter().max().map_or(0, |max| max + 1);
         Self {
             community: membership,
-            num_communities,
         }
     }
 
@@ -39,14 +34,12 @@ impl Partition {
     /// Move a node to a different community.
     pub fn move_node(&mut self, node: usize, new_community: usize) {
         self.community[node] = new_community;
-        if new_community >= self.num_communities {
-            self.num_communities = new_community + 1;
-        }
     }
 
-    /// Number of distinct communities.
-    pub fn num_communities(&self) -> usize {
-        self.num_communities
+    /// One more than the highest community ID: the number of communities
+    /// once [`Partition::renumber`] has made the IDs contiguous.
+    pub fn community_count(&self) -> usize {
+        self.community.iter().max().map_or(0, |max| max + 1)
     }
 
     /// Renumber communities to be contiguous 0..k.
@@ -62,8 +55,6 @@ impl Partition {
             }
             *comm = mapping[*comm];
         }
-
-        self.num_communities = next_id;
     }
 
     /// Get the raw membership slice.

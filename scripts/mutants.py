@@ -33,35 +33,15 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
+from mutation_scope import COVERAGE_MAP, CRATES, cargo_targets, on_demand
 
-# The crates whose code is mutated (ADR-0027).
-CRATES = ("crates/gnomon", "crates/gnomon-server")
 MUTATED = tuple(f"{c}/src/" for c in CRATES)
 TESTS = tuple(f"{c}/tests/" for c in CRATES)
 
 # The lists of mutants cargo-mutants writes, by outcome.
 OUTCOMES = ("caught", "missed", "timeout", "unviable")
-
-
-def target_argument(test_file):
-    """The cargo argument that selects `test_file`'s test binary."""
-    parts = Path(test_file).parts
-    if parts[2] == "tests":
-        return f"--test={Path(parts[3]).stem}"
-    return {"lib.rs": "--lib", "main.rs": "--bins"}[parts[-1]]
-
-
-def manifest(root, path):
-    """The Cargo.toml of the crate directory that holds `path`."""
-    return tomllib.loads(root.joinpath(*Path(path).parts[:2], "Cargo.toml").read_text())
-
-
-def package(root, test_file):
-    """The name of the package whose crate directory holds `test_file`."""
-    return manifest(root, test_file)["package"]["name"]
 
 
 def changed_files(diff):
@@ -91,8 +71,7 @@ def is_test_target(root, path):
     parts = Path(path).parts
     if len(parts) != 4 or parts[2] != "tests" or not path.endswith(".rs"):
         return False
-    targets = manifest(root, path).get("test", [])
-    return not any(t.get("required-features") for t in targets if t["name"] == Path(path).stem)
+    return path not in on_demand(root, Path(*parts[:2]).as_posix())
 
 
 def diff_modules(root, coverage_map, changed):
@@ -130,8 +109,6 @@ def command(root, sources, described, extra):
     test_files = sorted({t for tests in sources.values() for t in tests})
     if not test_files:
         raise SystemExit(f"mutants: no test file executes {described}, so every mutant would survive")
-    packages = sorted({package(root, t) for t in test_files})
-    targets = sorted({target_argument(t) for t in test_files})
     # The packages go in as cargo arguments, not --test-package, because
     # cargo-mutants 27.1 builds and tests the unmutated baseline with only the
     # mutated package, where a test file of the other crate is no target.
@@ -139,8 +116,7 @@ def command(root, sources, described, extra):
         "cargo",
         "mutants",
         *(f"--file={s}" for s in sorted(sources)),
-        *(f"--cargo-arg=--package={p}" for p in packages),
-        *(f"--cargo-arg={t}" for t in targets),
+        *(f"--cargo-arg={a}" for a in cargo_targets(root, test_files)),
         *extra,
     ]
 
@@ -221,7 +197,7 @@ def main():
         return 0
     if bool(args.modules) == bool(args.in_diff):
         parser.error("name modules, or give --in-diff, but not both")
-    coverage_map = json.loads((args.map or root / ".cargo" / "coverage-map.json").read_text())
+    coverage_map = json.loads((args.map or root / COVERAGE_MAP).read_text())
     env = {"TMPDIR": str(root / "target" / "mutants-tmp")}
     if "CARGO_MUTANTS_OUTPUT" not in os.environ:
         env["CARGO_MUTANTS_OUTPUT"] = str(out)
