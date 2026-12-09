@@ -321,7 +321,8 @@ pub(crate) fn refinement_generic(
 ) -> Partition {
     let mut refined = Partition::new(n);
 
-    let num_comms = partition.num_communities();
+    // Each caller passes a renumbered partition, so no list is left empty.
+    let num_comms = partition.community_count();
     let mut community_nodes: Vec<Vec<usize>> = vec![Vec::new(); num_comms];
     for node in 0..n {
         community_nodes[partition.community_of(node)].push(node);

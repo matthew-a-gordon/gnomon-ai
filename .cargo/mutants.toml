@@ -49,14 +49,6 @@ exclude_re = [
     # find_best_community passes over.
     'replace && with \|\| in refine_community_generic',
 
-    # src/leiden/partition.rs: the count of communities that from_membership
-    # and move_node keep. It is read only by refinement, on a partition that
-    # renumber has just counted again, so what these two leave in it is never
-    # read.
-    'replace \+ with \* in Partition::from_membership',
-    'replace >= with < in Partition::move_node',
-    'replace \+ with \* in Partition::move_node',
-
     # src/model/schema.rs: whether a number is an "integer",
     # `value.is_i64() || value.is_u64() || <as_f64 with no fraction>`.
     # Equivalent: the first `||` as `&&` leaves the `as_f64` term, which is
