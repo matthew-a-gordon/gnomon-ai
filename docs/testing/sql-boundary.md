@@ -27,7 +27,11 @@
   committed Version, Citation, Summary, Community, member or Citation of either, can reopen or move
   no closed Recorded time, can close an open one only at its own start, and can change no value,
   Recorded-time start or closing mark, while it may delete the rows its own write made and reopen a
-  Version it closed itself. No function commits a Summary or Community without a Citation, or a
+  Version it closed itself. Its inserts meet the checks the write functions make first: no Citation
+  of a closed Version, no Sentence of a Node's Version, no statement's Contribution that differs from
+  the statement, no bound statement naming another Node or Edge than its Contribution's, and no
+  statement while another transaction holds its Node's lock. The checks it calls find nothing of
+  the caller's when they name another Tenant. No function commits a Summary or Community without a Citation, or a
   Community without a Node, even when the claims change before the commit (#75), and the write,
   patch, Retract Episode and Erasure paths commit only Versions that Episodes cite. For bound
   statements they show that a caller cannot state a bound across a Tenant or Scope or of closed

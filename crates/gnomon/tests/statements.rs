@@ -712,21 +712,49 @@ async fn a_statement_with_nothing_to_act_on_is_refused() {
     let version = w.read(node, at(2024, 3, 1)).await.unwrap();
     let ep = w.episode(at(2024, 7, 1), None).await;
 
-    // A Correction of a Valid time no current Version covers.
-    let e = w
-        .caller()
-        .correct_node(
-            w.tenant,
-            node,
-            &Patch::new(
-                ep,
-                ValidTime::between(at(2025, 1, 1), at(2025, 2, 1)),
-                values(json!({ "plan": "x" })),
-            ),
+    // A Correction of a Valid time no current Version of the Node covers:
+    // one another Node's Version covers, one that only touches the Version
+    // at either end, one before it, and one only a closed Version covers.
+    let other = w
+        .account(first, ValidTime::since(at(2024, 1, 1)), "silver")
+        .await;
+    let ended = w
+        .account(
+            first,
+            ValidTime::between(at(2024, 1, 1), at(2024, 12, 1)),
+            "bronze",
         )
-        .await
-        .unwrap_err();
-    assert!(matches!(e, Error::InvalidWrite(m) if m.contains("to correct")));
+        .await;
+    w.end(ended, ep, at(2024, 6, 1)).await;
+    assert_eq!(
+        w.plan(other, at(2025, 1, 15)).await.as_deref(),
+        Some("silver")
+    );
+    for (node, from, to) in [
+        (node, at(2025, 1, 1), at(2025, 2, 1)),
+        (node, at(2024, 6, 1), at(2024, 7, 1)),
+        (node, at(2023, 12, 1), at(2024, 1, 1)),
+        (node, at(2023, 1, 1), at(2023, 2, 1)),
+        (ended, at(2024, 8, 1), at(2024, 9, 1)),
+    ] {
+        let e = w
+            .caller()
+            .correct_node(
+                w.tenant,
+                node,
+                &Patch::new(
+                    ep,
+                    ValidTime::between(from, to),
+                    values(json!({ "plan": "x" })),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, Error::InvalidWrite(m) if m.contains("to correct")),
+            "[{from}, {to}): {e}"
+        );
+    }
 
     // An End of validity at an instant no current Version spans, or at its start.
     for when in [at(2024, 7, 1), at(2024, 1, 1)] {

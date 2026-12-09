@@ -6,9 +6,9 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, BoundChange, BoundOutcome, BoundSide, BoundStatement, EdgeId, EpisodeId, Error,
-    KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, NodeVersion, Patch,
-    Precision, Scope, Store, TenantId, ValidTime, VersionId,
+    AsOf, Bound, BoundChange, BoundOutcome, BoundSide, BoundStatement, EdgeId, EndOfValidity,
+    EpisodeId, Error, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId,
+    NodeVersion, Patch, Precision, Scope, Store, TenantId, ValidTime, VersionId,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -91,6 +91,18 @@ impl World {
             })
             .await
             .unwrap()
+    }
+
+    /// Retracts an Episode of the Tenant that no statement of the test is
+    /// about.
+    async fn retract_an_unrelated_episode(&self) {
+        let gone = self.episode(at(2024, 1, 1), Some(0)).await;
+        self.create("account", gone, ValidTime::UNKNOWN, json!({ "plan": "z" }))
+            .await;
+        self.caller()
+            .retract_episode(self.tenant, gone)
+            .await
+            .unwrap();
     }
 
     async fn create(&self, kind: &str, episode: EpisodeId, vt: ValidTime, v: Value) -> NodeId {
@@ -615,6 +627,179 @@ async fn a_bound_statement_from_a_lower_authority_episode_loses_and_stays_held()
 }
 
 #[tokio::test]
+async fn the_higher_of_two_counted_bound_statements_gives_the_bound_a_later_statement_moves() {
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await.unwrap();
+    let (node, version, _) = account_to_april(&w, 1).await;
+
+    // Both statements outrank the Contribution, so both count, and the
+    // higher one wins though the lower one is later.
+    let high = w.episode(at(2024, 6, 1), Some(9)).await;
+    state_end(&w, node, version, high, at(2024, 5, 1)).await;
+    let current = w.read(node, at(2024, 2, 1)).await.unwrap().id;
+    let lower = w.episode(at(2024, 6, 5), Some(5)).await;
+    state_end(&w, node, current, lower, at(2024, 2, 1)).await;
+    let v = w.read(node, at(2024, 2, 15)).await.unwrap();
+    assert_eq!(v.valid_time.to, Bound::At(at(2024, 5, 1)));
+
+    // So a statement about the May end finds the Contribution that has it,
+    // and the end the lower statement named is a change.
+    let again = w.episode(at(2024, 6, 9), Some(9)).await;
+    let outcome = state_end(&w, node, v.id, again, at(2024, 2, 1)).await;
+    assert_eq!(outcome.change, BoundChange::Correction);
+    assert_eq!(w.read(node, at(2024, 2, 15)).await, None);
+}
+
+#[tokio::test]
+async fn a_lower_statement_gives_no_bound_to_the_contribution_of_a_higher_retracted_episode() {
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await.unwrap();
+    // The Tenant's first Episode has no Authority.
+    w.episode(at(2023, 1, 1), None).await;
+    let (jan, mar, apr) = (at(2024, 1, 1), at(2024, 3, 1), at(2024, 4, 1));
+    // A higher and a lower Episode state gold over [January, April), and
+    // the higher one is retracted. Its Contribution of a value still counts,
+    // and the Version cites the lower one too, so nothing retracts it.
+    let high = w.episode(at(2024, 1, 1), Some(5)).await;
+    let low = w.episode(at(2024, 1, 2), Some(0)).await;
+    let node = w
+        .create(
+            "account",
+            high,
+            ValidTime::between(jan, apr),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    w.write(
+        node,
+        low,
+        ValidTime::between(jan, apr),
+        json!({ "plan": "gold" }),
+    )
+    .await;
+    w.caller().retract_episode(w.tenant, high).await.unwrap();
+    let v = w.read(node, at(2024, 2, 1)).await.unwrap();
+    assert_eq!(v.valid_time.to, Bound::At(apr));
+
+    // A statement of Authority 0 moves the lower Contribution's end only:
+    // the higher one still gives gold to April.
+    let weak = w.episode(at(2024, 6, 1), Some(0)).await;
+    state_end(&w, node, v.id, weak, mar).await;
+    let v = w.read(node, at(2024, 2, 1)).await.unwrap();
+    assert_eq!(v.valid_time.to, Bound::At(apr));
+    // So stating March again is a change for the higher one.
+    let again = w.episode(at(2024, 6, 2), Some(0)).await;
+    let outcome = state_end(&w, node, v.id, again, mar).await;
+    assert_eq!(outcome.change, BoundChange::Correction);
+}
+
+#[tokio::test]
+async fn a_lower_group_is_held_by_the_retraction_retract_episode_wrote() {
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await.unwrap();
+    let (jan, apr) = (at(2024, 1, 1), at(2024, 4, 1));
+    let base = w.episode(at(2024, 1, 1), Some(0)).await;
+    let node = w
+        .create(
+            "team_account",
+            base,
+            ValidTime::since(jan),
+            json!({ "plan": "basic" }),
+        )
+        .await;
+    let high = w.episode(at(2024, 1, 2), Some(5)).await;
+    w.write(
+        node,
+        high,
+        ValidTime::between(jan, apr),
+        json!({ "plan": "gold" }),
+    )
+    .await;
+    let seats = w.episode(at(2024, 1, 3), Some(0)).await;
+    w.write(node, seats, ValidTime::since(apr), json!({ "seats": 5 }))
+        .await;
+    // The Retractions of the higher Episode keep its Authority, so nothing
+    // holds before April.
+    w.caller().retract_episode(w.tenant, high).await.unwrap();
+    assert_eq!(w.read(node, at(2024, 2, 1)).await, None);
+    let v = w.read(node, at(2024, 5, 1)).await.unwrap();
+    assert_eq!(v.valid_time.from, Bound::At(apr));
+
+    // Moving the start to March names the Retraction, which outranks the
+    // statement, and the seats, which do not: it is held whole.
+    let middle = w.episode(at(2024, 6, 1), Some(1)).await;
+    let outcome = w
+        .caller()
+        .state_bound(
+            w.tenant,
+            node,
+            &BoundStatement {
+                episode: middle,
+                version: v.id,
+                side: BoundSide::Start,
+                bound: Bound::At(at(2024, 3, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(outcome.opened.is_empty());
+    assert_eq!(w.read(node, at(2024, 3, 15)).await, None);
+}
+
+#[tokio::test]
+async fn retracting_the_episode_of_a_higher_end_of_validity_lets_a_group_it_held_take_effect() {
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await.unwrap();
+    let (jan, apr) = (at(2024, 1, 1), at(2024, 4, 1));
+    let base = w.episode(at(2024, 1, 1), Some(0)).await;
+    let node = w
+        .create(
+            "team_account",
+            base,
+            ValidTime::since(jan),
+            json!({ "plan": "basic" }),
+        )
+        .await;
+    let high = w.episode(at(2024, 1, 2), Some(5)).await;
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            node,
+            &EndOfValidity {
+                episode: high,
+                at: Bound::At(apr),
+            },
+        )
+        .await
+        .unwrap();
+    let seats = w.episode(at(2024, 1, 3), Some(0)).await;
+    w.write(node, seats, ValidTime::since(apr), json!({ "seats": 5 }))
+        .await;
+    let v = w.read(node, at(2024, 2, 1)).await.unwrap();
+    assert_eq!(v.valid_time.to, Bound::At(apr));
+
+    // Moving the end to March names the End of validity, which outranks the
+    // statement, and the seats, which do not: it is held whole.
+    let middle = w.episode(at(2024, 6, 1), Some(1)).await;
+    let outcome = state_end(&w, node, v.id, middle, at(2024, 3, 1)).await;
+    assert!(outcome.opened.is_empty());
+    assert!(
+        !w.read(node, at(2024, 3, 15))
+            .await
+            .unwrap()
+            .values
+            .contains_key("seats")
+    );
+
+    // Once its Episode is retracted the End of validity holds nothing, and
+    // the statement moves the seats' start to March.
+    w.caller().retract_episode(w.tenant, high).await.unwrap();
+    let after = w.read(node, at(2024, 3, 15)).await.unwrap();
+    assert_eq!(after.values["seats"], 5);
+    assert_eq!(after.values["plan"], "basic");
+}
+
+#[tokio::test]
 async fn a_held_bound_statement_takes_effect_when_the_higher_authority_statement_is_erased() {
     let w = World::new().await;
     w.set_rule("account", MergeRule::Ranked).await.unwrap();
@@ -966,6 +1151,65 @@ async fn assert_meeting_on_april(w: &World, on: On, s: Subject, version: Version
 }
 
 #[tokio::test]
+async fn a_peer_restating_the_bound_of_a_held_statement_makes_a_correction() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        w.retract_an_unrelated_episode().await;
+        // Other Nodes or Edges of the Tenant, so the statements below must
+        // find their own one's Kind.
+        let other = w.episode(at(2024, 1, 1), Some(0)).await;
+        for _ in 0..2 {
+            w.subject(on, other, ValidTime::UNKNOWN, json!({ "plan": "x" }))
+                .await;
+        }
+        let first = w.episode(at(2024, 1, 1), Some(5)).await;
+        let s = w
+            .subject(
+                on,
+                first,
+                ValidTime::between(at(2024, 1, 1), at(2024, 4, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        let version = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        let weak = w.episode(at(2024, 6, 1), Some(0)).await;
+        let held = w
+            .state_on(s, version, weak, BoundSide::End, at(2024, 2, 15))
+            .await;
+        assert!(held.opened.is_empty(), "{on:?}");
+
+        // The held statement gave the end it names to no Version, so stating
+        // the same end with an equal Authority corrects the April end.
+        let peer = w.episode(at(2024, 6, 2), Some(5)).await;
+        let outcome = w
+            .state_on(s, version, peer, BoundSide::End, at(2024, 2, 15))
+            .await;
+        assert_eq!(outcome.change, BoundChange::Correction, "{on:?}");
+        assert_eq!(outcome.opened.len(), 1, "{on:?}");
+        assert!(w.read_at(s, at(2024, 3, 1)).await.is_none(), "{on:?}");
+
+        // The end an equal Authority gave counts, so another equal
+        // Authority can move it again.
+        let version = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        let again = w.episode(at(2024, 6, 3), Some(5)).await;
+        let outcome = w
+            .state_on(s, version, again, BoundSide::End, at(2024, 2, 10))
+            .await;
+        assert_eq!(outcome.opened.len(), 1, "{on:?}");
+        assert!(w.read_at(s, at(2024, 2, 12)).await.is_none(), "{on:?}");
+
+        // And the April end the Contribution itself gives is a change too.
+        let version = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        let back = w.episode(at(2024, 6, 4), Some(5)).await;
+        let outcome = w
+            .state_on(s, version, back, BoundSide::End, at(2024, 4, 1))
+            .await;
+        assert_eq!(outcome.change, BoundChange::Correction, "{on:?}");
+        assert!(w.read_at(s, at(2024, 3, 15)).await.is_some(), "{on:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_bound_where_contributions_meet_is_held_whole_when_its_authority_falls_between_theirs() {
     for on in [On::Node, On::Edge] {
         let w = World::meeting().await;
@@ -1007,6 +1251,30 @@ async fn a_bound_where_contributions_meet_is_held_whole_when_its_authority_falls
         );
         assert_meeting_on_april(&w, on, s, first).await;
         assert_eq!(w.bound_statements(s).await, stored + per_call, "{on:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_statement_that_outranks_a_held_group_makes_a_correction_of_its_bound() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, first, _) = gold_then_basic(&w, on).await;
+        w.retract_an_unrelated_episode().await;
+        let middle = w.episode(at(2024, 6, 1), Some(2)).await;
+        w.state_on(s, first, middle, BoundSide::End, at(2024, 3, 1))
+            .await;
+        assert_meeting_on_april(&w, on, s, first).await;
+
+        // The held statement gave no Contribution its March bound, so
+        // Authority 3 can state it.
+        let strong = w.episode(at(2024, 6, 2), Some(3)).await;
+        let outcome = w
+            .state_on(s, first, strong, BoundSide::End, at(2024, 3, 1))
+            .await;
+        assert_eq!(outcome.change, BoundChange::Correction, "{on:?}");
+        assert!(!outcome.opened.is_empty(), "{on:?}");
+        let moved = w.read_at(s, at(2024, 3, 15)).await.unwrap();
+        assert_eq!(moved.values["plan"], "basic", "{on:?}");
     }
 }
 
@@ -1077,6 +1345,52 @@ async fn erasing_the_higher_episode_lets_a_held_bound_where_contributions_meet_t
         let (s, first, high) = gold_then_basic(&w, on).await;
         held_march_end(&w, s, first).await;
         w.caller().erase_episode(w.tenant, high).await.unwrap();
+        assert_gold_ends_in_march(&w, on, s).await;
+    }
+}
+
+#[tokio::test]
+async fn an_erasure_replays_a_held_bound_as_held_until_the_retraction_that_let_it_take_effect() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, first, high) = gold_then_basic(&w, on).await;
+        // An Episode whose Erasure replays the subject's history.
+        let erased = w.episode(at(2024, 1, 15), Some(0)).await;
+        w.write_to(
+            s,
+            erased,
+            ValidTime::between(at(2024, 6, 1), at(2024, 7, 1)),
+            json!({ "seats": 5 }),
+        )
+        .await;
+        let middle = w.episode(at(2024, 6, 1), Some(2)).await;
+        let held = w
+            .state_on(s, first, middle, BoundSide::End, at(2024, 3, 1))
+            .await;
+        w.caller().retract_episode(w.tenant, high).await.unwrap();
+        w.caller().erase_episode(w.tenant, erased).await.unwrap();
+
+        // Between the statement and the Retraction, gold still ran to April.
+        let as_of = AsOf::at(at(2024, 3, 15), held.recorded_at);
+        let plan = match s {
+            Subject::Node(n) => w
+                .caller()
+                .read_node(w.tenant, n, as_of)
+                .await
+                .unwrap()
+                .map(|v| v.values),
+            Subject::Edge(e) => w
+                .caller()
+                .read_edge(w.tenant, e, as_of)
+                .await
+                .unwrap()
+                .map(|v| v.values),
+        };
+        assert_eq!(
+            plan.as_ref().map(|v| v["plan"].clone()),
+            Some(json!("gold")),
+            "{on:?}"
+        );
         assert_gold_ends_in_march(&w, on, s).await;
     }
 }

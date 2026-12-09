@@ -577,6 +577,29 @@ async fn retracting_an_episode_again_retracts_nothing_and_an_unknown_episode_is_
     );
 }
 
+#[tokio::test]
+async fn an_episode_reads_as_retracted_only_once_it_is_retracted_itself() {
+    let w = World::new().await;
+    let retracted = w.episode(at(2024, 1, 1), None).await;
+    let standing = w.episode(at(2024, 1, 2), None).await;
+    w.account(retracted, ValidTime::since(at(2024, 1, 1)), "gold")
+        .await;
+    let retraction = w.retract_episode(retracted).await;
+
+    let read = async |id| {
+        w.caller()
+            .read_episode(w.tenant, id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        read(retracted).await.retracted.map(|x| x.recorded_at),
+        Some(retraction.recorded_at)
+    );
+    assert_eq!(read(standing).await.retracted, None);
+}
+
 // The criteria #11 gives for Retract Episode, under ranked merge.
 
 /// A ranked account whose plan a higher Authority states as gold since
