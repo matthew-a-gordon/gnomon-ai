@@ -113,11 +113,23 @@ async fn community(
     members: Vec<NodeId>,
     episode: EpisodeId,
 ) -> CommunityId {
-    w.caller()
+    community_in(&w.caller(), w, SCOPE, replaces, members, episode).await
+}
+
+/// As [`community`], in `scope`, written by `caller`.
+async fn community_in(
+    caller: &Caller<'_>,
+    w: &World,
+    scope: &str,
+    replaces: Vec<CommunityId>,
+    members: Vec<NodeId>,
+    episode: EpisodeId,
+) -> CommunityId {
+    caller
         .write_community(
             w.tenant,
             &NewCommunity {
-                scope: Scope::new(SCOPE),
+                scope: Scope::new(scope),
                 replaces,
                 inherits: None,
                 members,
@@ -355,6 +367,11 @@ async fn a_community_whose_replacement_an_erasure_removed_is_listed_until_its_no
     let c1 = community(&w, vec![], vec![ada, acme], f).await;
     let c2 = community(&w, vec![c1], vec![acme, bob], f).await;
     let c3 = community(&w, vec![c2], vec![bob], e).await;
+    // And a current Community of another Node, which replaces none of them.
+    let dan = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Dan" }))
+        .await;
+    community(&w, vec![], vec![dan], f).await;
     assert_eq!(communities(gaps(&w).await), vec![]);
 
     w.erase(e).await;
@@ -392,6 +409,28 @@ async fn a_community_whose_replacement_an_erasure_removed_is_listed_until_its_no
             .is_empty()
     );
     assert_eq!(communities(gaps(&w).await), vec![]);
+}
+
+#[tokio::test]
+async fn a_node_whose_current_summary_an_erasure_removed_is_listed_though_the_one_it_replaced_stays()
+ {
+    // Ada's first Summary cites F. A later one, which closes it, cites E.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let ada = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Ada" }))
+        .await;
+    let first = summary(&w, ada, "Ada.", f).await;
+    summary(&w, ada, "Ada again.", e).await;
+    let needs_summary = |gaps: Vec<Gap>| gaps.contains(&Gap::Summary { node: ada });
+    assert!(!needs_summary(gaps(&w).await));
+
+    w.erase(e).await;
+
+    // The closed first Summary stays, and Ada has no current one.
+    assert!(w.exists("summary", first.0).await);
+    assert!(needs_summary(gaps(&w).await));
 }
 
 #[tokio::test]
@@ -630,6 +669,43 @@ async fn the_listing_pages_by_key_in_one_order_on_every_call() {
             "limit {limit}: {pages} pages"
         );
     }
+}
+
+#[tokio::test]
+async fn the_listing_pages_through_community_gaps_by_key() {
+    // Two Communities, each closed by a replacement an Erasure removes.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let mut lost = Vec::new();
+    for node in named_nodes(&w, f, 0, 2).await {
+        let first = community(&w, vec![], vec![node], f).await;
+        community(&w, vec![first], vec![node], e).await;
+        lost.push(Gap::Community { community: first });
+    }
+    w.erase(e).await;
+    let full = gaps(&w).await;
+    let listed: Vec<Gap> = communities(full.clone());
+    assert_eq!(set(listed.clone()), set(lost));
+    assert_eq!(listed.len(), 2);
+
+    let mut paged = Vec::new();
+    let mut after = None;
+    loop {
+        let page = w
+            .caller()
+            .list_gaps(w.tenant, &Scope::new(SCOPE), after.as_ref(), 1)
+            .await
+            .unwrap();
+        paged.extend(page.gaps);
+        // A page of one names each gap once, so no more pages than gaps.
+        assert!(paged.len() <= full.len(), "{paged:?}");
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(paged, full);
 }
 
 #[tokio::test]
@@ -883,6 +959,112 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
 }
 
 #[tokio::test]
+async fn a_node_with_a_summary_in_another_scope_alone_still_needs_one_in_its_own() {
+    // Ada is support's, and billing, whose Edge joins Ada, has written her a
+    // Summary. Support has none, and this caller sees both.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let ada = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Ada" }))
+        .await;
+    let billing = w
+        .episode_in("billing", at(2024, 1, 2), "a billing Episode")
+        .await;
+    let acme = w
+        .node_in("billing", "company", billing, json!({ "name": "Acme" }))
+        .await;
+    w.edge_in("billing", ada, acme, billing, json!({})).await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    both.write_summary(
+        w.tenant,
+        &NewSummary {
+            scope: Scope::new("billing"),
+            node: ada,
+            content: "Owns Acme.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(billing)],
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        all_gaps(&both, &w, SCOPE)
+            .await
+            .contains(&Gap::Summary { node: ada })
+    );
+}
+
+#[tokio::test]
+async fn a_community_gap_of_another_scope_is_listed_only_in_its_own() {
+    // A billing Community lost its replacement to an Erasure. This caller
+    // sees both Scopes.
+    let w = World::new().await;
+    let billing = w
+        .episode_in("billing", at(2024, 1, 1), "a billing Episode")
+        .await;
+    let e = w.episode_in("billing", at(2024, 2, 1), "erased").await;
+    let cy = w
+        .node_in("billing", "account", billing, json!({ "name": "Cy" }))
+        .await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let first = community_in(&both, &w, "billing", vec![], vec![cy], billing).await;
+    community_in(&both, &w, "billing", vec![first], vec![cy], e).await;
+    w.worker_in("billing")
+        .erase_episode(w.tenant, e)
+        .await
+        .unwrap();
+    let gap = Gap::Community { community: first };
+
+    assert!(all_gaps(&both, &w, "billing").await.contains(&gap));
+    assert!(!all_gaps(&both, &w, SCOPE).await.contains(&gap));
+}
+
+#[tokio::test]
+async fn a_community_written_in_another_scope_when_one_closed_is_not_its_replacement() {
+    // One transaction replaces a support Community and writes a billing one.
+    // An Erasure then removes the replacement, so the support Community is
+    // closed with no replacement in its own Scope.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let ada = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Ada" }))
+        .await;
+    let billing = w
+        .episode_in("billing", at(2024, 1, 1), "a billing Episode")
+        .await;
+    let cy = w
+        .node_in("billing", "account", billing, json!({ "name": "Cy" }))
+        .await;
+    let first = community(&w, vec![], vec![ada], f).await;
+    let new = |scope: &str, replaces, member, episode| NewCommunity {
+        scope: Scope::new(scope),
+        replaces,
+        inherits: None,
+        members: vec![member],
+        content: "A group.".into(),
+        as_of_valid: at(2024, 6, 1),
+        citations: vec![DerivedCitation::of(episode)],
+    };
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let mut tx = both.transaction(w.tenant).await.unwrap();
+    tx.write_community(&new(SCOPE, vec![first], ada, e))
+        .await
+        .unwrap();
+    tx.write_community(&new("billing", vec![], cy, billing))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    w.erase(e).await;
+
+    assert_eq!(
+        communities(all_gaps(&both, &w, SCOPE).await),
+        vec![Gap::Community { community: first }]
+    );
+}
+
+#[tokio::test]
 async fn a_scope_the_caller_cannot_see_another_tenant_and_a_limit_below_one_are_refused() {
     let w = World::new().await;
     let refused = w
@@ -923,6 +1105,51 @@ async fn a_scope_the_caller_cannot_see_another_tenant_and_a_limit_below_one_are_
         .unwrap();
     assert_eq!(page.gaps, vec![]);
     assert_eq!(page.next, None);
+}
+
+#[tokio::test]
+async fn an_episodes_embedding_gaps_hold_the_current_names_of_its_versions() {
+    // An Alias is a name and no part of its Version's text. A later Episode
+    // replaces one Node's Alias.
+    let w = World::new().await;
+    let mine = w.episode(at(2024, 1, 1), None).await;
+    let later = w.episode(at(2024, 1, 2), None).await;
+    w.node(
+        "account",
+        mine,
+        ValidTime::UNKNOWN,
+        json!({ "name": "Kept", "aliases": ["Kept Alias"] }),
+    )
+    .await;
+    let renamed = w
+        .node(
+            "account",
+            mine,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Old", "aliases": ["Old Alias"] }),
+        )
+        .await;
+    w.write(
+        renamed,
+        later,
+        ValidTime::UNKNOWN,
+        json!({ "aliases": ["New Alias"] }),
+    )
+    .await;
+
+    let texts: Vec<String> = w
+        .caller()
+        .list_episode_gaps(w.tenant, &Scope::new(SCOPE), mine, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|g| match g {
+            Gap::Embedding { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == "Kept Alias"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "Old Alias"), "{texts:?}");
 }
 
 #[tokio::test]

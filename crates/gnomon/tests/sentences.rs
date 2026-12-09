@@ -266,6 +266,60 @@ async fn replacing_a_sentence_removes_its_old_embedding_from_vector_search_and_t
 }
 
 #[tokio::test]
+async fn storing_the_same_sentence_again_keeps_its_embedding() {
+    let w = World::new().await;
+    let (owns, version) = owned(&w).await;
+    let v = Rng::new(27).unit();
+    let text = "Ada holds seven percent of Acme";
+    w.caller()
+        .store_sentence(w.tenant, version, text)
+        .await
+        .unwrap();
+    embed_text(&w, "support", text, &v).await.unwrap();
+
+    w.caller()
+        .store_sentence(w.tenant, version, text)
+        .await
+        .unwrap();
+
+    let hits = branches::vector(&w.caller(), w.tenant, &v, now(), 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].of, Versioned::Edge(owns));
+}
+
+#[tokio::test]
+async fn a_caller_of_two_scopes_stores_a_sentence_in_its_versions_own_scope() {
+    // An Edge of billing is written first, then one of support, and this
+    // caller writes in both.
+    let w = World::new().await;
+    let billing = w
+        .episode_in("billing", at(2024, 1, 1), "a billing Episode")
+        .await;
+    let a = w
+        .node_in("billing", "account", billing, json!({ "name": "Cy" }))
+        .await;
+    let b = w
+        .node_in("billing", "company", billing, json!({ "name": "Globex" }))
+        .await;
+    w.edge_in("billing", a, b, billing, json!({ "share": 3 }))
+        .await;
+    let (owns, version) = owned(&w).await;
+
+    w.seeing(&["support", "billing"])
+        .store_sentence(w.tenant, version, "Ada holds seven percent of Acme")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        w.sentence_of(version).await.as_deref(),
+        Some("Ada holds seven percent of Acme")
+    );
+    assert_eq!(found(&w, "seven").await, vec![Versioned::Edge(owns)]);
+}
+
+#[tokio::test]
 async fn replacing_a_sentence_keeps_a_full_vector_another_version_or_a_name_still_uses() {
     let w = World::new().await;
     let (_, version) = owned(&w).await;

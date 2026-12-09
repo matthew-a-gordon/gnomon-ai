@@ -394,6 +394,107 @@ async fn a_vector_never_attaches_to_the_same_text_of_another_scope() {
         found(nearest(&w.caller(), &w, &vb, now()).await),
         vec![a_version]
     );
+    // Resolution measures each name by its own Scope's vector too.
+    let resolved = both
+        .resolve(w.tenant, &Mention::embedding(&vb), 10)
+        .await
+        .unwrap();
+    let distance = |n: NodeId| {
+        let c = resolved.iter().find(|c| c.node == n);
+        c.unwrap_or_else(|| panic!("{n:?} is not in {resolved:?}"))
+            .vector
+            .as_ref()
+            .unwrap()
+            .distance
+    };
+    assert!(distance(b).abs() < 1e-5, "{resolved:?}");
+    assert!(
+        (distance(a) - cosine_distance(&vb, &va)).abs() < 1e-5,
+        "{resolved:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_text_only_another_scope_has_is_no_text_of_the_scope_for_a_caller_of_both() {
+    let w = World::new().await;
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    w.node_in("billing", "account", billing, json!({ "name": "Acme" }))
+        .await;
+    // This caller writes both Scopes, so only the call's Scope can refuse.
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let hash = text_hash(&w, "Acme").await;
+    let v = Rng::new(9).unit();
+    let refused = async || {
+        let refused = both
+            .store_embedding(w.tenant, &Scope::new(SCOPE), &hash, &v)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused, gnomon::Error::InvalidWrite(_)),
+            "{refused:?}"
+        );
+    };
+
+    // Before billing's text has its vector, and after.
+    refused().await;
+    both.store_embedding(w.tenant, &Scope::new("billing"), &hash, &v)
+        .await
+        .unwrap();
+    refused().await;
+    assert_eq!(
+        count(
+            &w,
+            "select count(*) from gnomon.embedding where scope <> 'billing'"
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn storing_again_the_embedding_of_a_text_only_a_summary_or_an_alias_has_keeps_the_first() {
+    // A Summary's text has no name row, and an Alias's text is no Version's
+    // or Summary's text, so only one kind of row says each is the Scope's.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let a = w
+        .node(
+            "account",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Ada", "aliases": ["Countess"] }),
+        )
+        .await;
+    let content = "Ada writes programs for the engine.";
+    let s = summary(&w, a, content, e).await;
+    let mut rng = Rng::new(10);
+    let (first, second, alias, other) = (rng.unit(), rng.unit(), rng.unit(), rng.unit());
+
+    embed_text(&w, SCOPE, content, &first).await.unwrap();
+    embed_text(&w, SCOPE, content, &second).await.unwrap();
+    embed_text(&w, SCOPE, "Countess", &alias).await.unwrap();
+    embed_text(&w, SCOPE, "Countess", &other).await.unwrap();
+
+    let request = SearchRequest::text("", now())
+        .with_embedding(&first)
+        .weights(VECTOR);
+    let results = w.caller().search(w.tenant, &request, 10).await.unwrap();
+    let hit = SearchHit::Summary {
+        summary: s,
+        node: a,
+    };
+    let r = results.iter().find(|r| r.hit == hit);
+    let r = r.unwrap_or_else(|| panic!("{hit:?} is not in {results:#?}"));
+    assert!(r.vector.unwrap().value.abs() < 1e-5, "{r:?}");
+    let matched = w
+        .caller()
+        .resolve(w.tenant, &Mention::text("").with_embedding(&alias), 10)
+        .await
+        .unwrap();
+    assert_eq!(matched.len(), 1, "{matched:?}");
+    assert_eq!((matched[0].node, matched[0].name.as_str()), (a, "Countess"));
+    let vector = matched[0].vector.as_ref().unwrap();
+    assert!(vector.alias && vector.distance.abs() < 1e-5, "{matched:?}");
 }
 
 #[tokio::test]
@@ -516,6 +617,20 @@ async fn a_row_a_race_leaves_without_bits_is_a_gap_and_the_next_call_attaches_th
         nodes(nearest(&w.caller(), &w, &stored, now()).await),
         vec![Versioned::Node(first)]
     );
+    // Nor does Resolution match the name that has no bits yet.
+    let resolved = async || {
+        let mut found: Vec<NodeId> = w
+            .caller()
+            .resolve(w.tenant, &Mention::embedding(&stored), 10)
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| c.node)
+            .collect();
+        found.sort_by_key(|n| n.0);
+        found
+    };
+    assert_eq!(resolved().await, vec![first]);
 
     embed_text(&w, SCOPE, "Acme", &other).await.unwrap();
     assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
@@ -528,8 +643,12 @@ async fn a_row_a_race_leaves_without_bits_is_a_gap_and_the_next_call_attaches_th
     both.sort_by_key(|n| n.0);
     assert_eq!(
         nodes(hits),
-        both.into_iter().map(Versioned::Node).collect::<Vec<_>>()
+        both.iter()
+            .copied()
+            .map(Versioned::Node)
+            .collect::<Vec<_>>()
     );
+    assert_eq!(resolved().await, both);
 }
 
 #[tokio::test]
@@ -664,6 +783,77 @@ async fn no_call_leaves_a_full_vector_that_no_row_uses() {
     assert_no_unused_full_vector(&w.db.admin().await).await;
     w.erase(e).await;
     assert_eq!(vectors().await, 0, "E gave every text there was");
+}
+
+#[tokio::test]
+async fn an_erasure_deletes_its_scopes_full_vector_of_a_text_another_scope_has_too() {
+    // Each Scope stores its own full vector of a text. The Erasure runs past
+    // the Scopes of the caller's claims, so it sees the other Scope's rows
+    // with the same text, and those must not keep this Scope's full vector.
+    let w = World::new().await;
+    let mut rng = Rng::new(31);
+    let mut acme = Vec::new();
+    for scope in [SCOPE, "billing"] {
+        let e = w.episode_in(scope, at(2024, 1, 1), "an Episode").await;
+        acme.push(
+            w.node_in(scope, "company", e, json!({ "name": "Acme" }))
+                .await,
+        );
+        embed_text(&w, scope, "Acme", &rng.unit()).await.unwrap();
+        assert_eq!(missing_texts(&w, scope).await, [""; 0]);
+    }
+
+    w.erase_node(acme[0]).await;
+
+    // A new Node of the same text in the erased Scope finds no full vector
+    // to take, so its text is a gap again. The other Scope keeps its own.
+    let e = w.episode_in(SCOPE, at(2024, 2, 1), "another Episode").await;
+    w.node_in(SCOPE, "company", e, json!({ "name": "Acme" }))
+        .await;
+    assert_eq!(missing_texts(&w, SCOPE).await, ["Acme"]);
+    assert_eq!(missing_texts(&w, "billing").await, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_commit_deletes_its_scopes_unused_full_vector_and_keeps_another_scopes_of_the_text() {
+    // A caller who sees two Scopes writes a text in one, stores its vector
+    // and replaces the text in the same transaction. At the commit that
+    // Scope's full vector has no use and goes, and the other Scope's full
+    // vector of the same text stays with the row that uses it.
+    let w = World::new().await;
+    let mut rng = Rng::new(32);
+    let e = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    w.node_in("billing", "company", e, json!({ "name": "Gone" }))
+        .await;
+    embed_text(&w, "billing", "Gone", &rng.unit())
+        .await
+        .unwrap();
+
+    let caller = w.seeing(&[SCOPE, "billing"]);
+    let scope = Scope::new(SCOPE);
+    let e = w.episode_in(SCOPE, at(2024, 1, 1), "another Episode").await;
+    let patch = |name: &str| Patch::new(e, ValidTime::UNKNOWN, values(json!({ "name": name })));
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let (node, _) = tx
+        .create_node(
+            &NewNode {
+                tenant: Some(w.tenant),
+                scope: scope.clone(),
+                kind: "company".into(),
+            },
+            &patch("Gone"),
+        )
+        .await
+        .unwrap();
+    tx.store_embedding(&scope, &text_hash(&w, "Gone").await, &rng.unit())
+        .await
+        .unwrap();
+    tx.write_node(node, &patch("Kept")).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(missing_texts(&w, SCOPE).await, ["Kept"]);
+    assert_eq!(missing_texts(&w, "billing").await, [""; 0]);
+    assert_no_unused_full_vector(&w.db.admin().await).await;
 }
 
 #[tokio::test]
@@ -930,6 +1120,38 @@ async fn a_direct_call_of_the_vector_branch_with_no_limit_or_one_below_1_is_refu
             refused.code().map(|c| c.code()),
             Some("22023"),
             "limit {limit:?}: {refused:?}"
+        );
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_direct_call_with_an_embedding_of_two_dimensions_or_with_a_null_is_refused() {
+    // The Store sends a list of finite numbers, but a caller may call the
+    // branch itself with any array, and only the check of the embedding
+    // refuses these then, as an invalid parameter.
+    let w = World::new().await;
+    let mut client = w.db.login().await;
+    for embedding in [
+        "pg_catalog.array_fill(0.5::real, array[2, gnomon.embedding_dimension() / 2])",
+        "pg_catalog.array_fill(0.5::real, array[gnomon.embedding_dimension() - 1]) \
+         || array[null::real]",
+    ] {
+        let tx = w.raw(&mut client).await;
+        let refused = tx
+            .query_typed(
+                &format!("select id from gnomon.search_vector($1, {embedding}, $2, null, 10)"),
+                &[
+                    (&w.tenant.0, Type::UUID),
+                    (&at(2024, 6, 1), Type::TIMESTAMPTZ),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code().map(|c| c.code()),
+            Some("22023"),
+            "{embedding}: {refused:?}"
         );
         tx.rollback().await.unwrap();
     }
@@ -1900,9 +2122,11 @@ async fn a_sentence_replaced_while_its_version_is_closed_does_not_deadlock() {
     // Sentence's vector, so the replacement waits between its delete and its
     // write, while the Version is closed. The replacement and the close must
     // not wait for each other.
+    // Another Edge, written first, has its own lock.
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
     let node = named(&w, e, "Acme").await;
+    edge_saying(&w, e, "Other").await;
     let (edge, version) = edge_saying(&w, e, "Shared").await;
     embed_text(&w, SCOPE, "Shared", &Rng::new(93).unit())
         .await

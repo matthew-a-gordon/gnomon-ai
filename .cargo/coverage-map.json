@@ -234,9 +234,13 @@
       "crates/gnomon-server/tests/operations.rs",
       "crates/gnomon-server/tests/serve.rs",
       "crates/gnomon-server/tests/stdio.rs",
+      "crates/gnomon/src/lib.rs",
       "crates/gnomon/tests/conformance.rs",
       "crates/gnomon/tests/jwt.rs",
       "crates/gnomon/tests/worker_tokens.rs"
+    ],
+    "crates/gnomon/src/auth/tests.rs": [
+      "crates/gnomon/src/lib.rs"
     ],
     "crates/gnomon/src/auth/worker.rs": [
       "crates/gnomon-server/tests/http.rs",
@@ -354,6 +358,7 @@
       "crates/gnomon/tests/statements.rs",
       "crates/gnomon/tests/store_api.rs",
       "crates/gnomon/tests/summaries.rs",
+      "crates/gnomon/tests/supabase_cli.rs",
       "crates/gnomon/tests/tenancy.rs",
       "crates/gnomon/tests/times.rs",
       "crates/gnomon/tests/untrusted_episode.rs",
@@ -404,7 +409,8 @@
     ],
     "crates/gnomon/src/gap.rs": [
       "crates/gnomon/tests/gaps.rs",
-      "crates/gnomon/tests/maintain.rs"
+      "crates/gnomon/tests/maintain.rs",
+      "crates/gnomon/tests/sql_boundary.rs"
     ],
     "crates/gnomon/src/kind.rs": [
       "crates/gnomon-server/tests/http.rs",
@@ -652,6 +658,7 @@
       "crates/gnomon/tests/statements.rs",
       "crates/gnomon/tests/store_api.rs",
       "crates/gnomon/tests/summaries.rs",
+      "crates/gnomon/tests/supabase_cli.rs",
       "crates/gnomon/tests/tenancy.rs",
       "crates/gnomon/tests/times.rs",
       "crates/gnomon/tests/untrusted_episode.rs",
@@ -1340,6 +1347,7 @@
       "crates/gnomon/tests/statements.rs",
       "crates/gnomon/tests/store_api.rs",
       "crates/gnomon/tests/summaries.rs",
+      "crates/gnomon/tests/supabase_cli.rs",
       "crates/gnomon/tests/tenancy.rs",
       "crates/gnomon/tests/times.rs",
       "crates/gnomon/tests/untrusted_episode.rs",
@@ -1355,6 +1363,7 @@
       "crates/gnomon/tests/context.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/gap_failures.rs",
       "crates/gnomon/tests/gaps.rs",
       "crates/gnomon/tests/search.rs",
       "crates/gnomon/tests/sql_boundary.rs",
@@ -1422,6 +1431,7 @@
       "crates/gnomon/tests/statements.rs",
       "crates/gnomon/tests/store_api.rs",
       "crates/gnomon/tests/summaries.rs",
+      "crates/gnomon/tests/supabase_cli.rs",
       "crates/gnomon/tests/tenancy.rs",
       "crates/gnomon/tests/times.rs",
       "crates/gnomon/tests/untrusted_episode.rs",
@@ -1787,6 +1797,7 @@
       "crates/gnomon/tests/context.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/gap_failures.rs",
       "crates/gnomon/tests/gaps.rs",
       "crates/gnomon/tests/maintain.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
@@ -1803,6 +1814,7 @@
       "crates/gnomon/tests/context.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/gap_failures.rs",
       "crates/gnomon/tests/gaps.rs",
       "crates/gnomon/tests/maintain.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
@@ -2303,6 +2315,7 @@
       "crates/gnomon/tests/context.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/gap_failures.rs",
       "crates/gnomon/tests/gaps.rs",
       "crates/gnomon/tests/maintain.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
@@ -2327,6 +2340,7 @@
       "crates/gnomon/tests/context.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/gap_failures.rs",
       "crates/gnomon/tests/gaps.rs",
       "crates/gnomon/tests/maintain.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
@@ -2544,6 +2558,7 @@
       "crates/gnomon/tests/statements.rs",
       "crates/gnomon/tests/store_api.rs",
       "crates/gnomon/tests/summaries.rs",
+      "crates/gnomon/tests/supabase_cli.rs",
       "crates/gnomon/tests/tenancy.rs",
       "crates/gnomon/tests/times.rs",
       "crates/gnomon/tests/untrusted_episode.rs",
@@ -3831,11 +3846,13 @@
       "crates/gnomon/tests/concurrent_writers.rs",
       "crates/gnomon/tests/conformance.rs",
       "crates/gnomon/tests/embedding_stage.rs",
+      "crates/gnomon/tests/gap_failures.rs",
       "crates/gnomon/tests/gaps.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/node_properties.rs",
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/sentence_stage.rs",
+      "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/untrusted_episode.rs",
       "crates/gnomon/tests/usage.rs",
       "crates/gnomon/tests/usage_tracing.rs",
@@ -3874,6 +3891,7 @@
       "crates/gnomon/tests/concurrent_writers.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/retract_episode.rs",
+      "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/statements.rs",
       "crates/gnomon/tests/untrusted_episode.rs"
     ],
@@ -4405,6 +4423,7 @@
     ],
     "gnomon.read_community": [
       "crates/gnomon/tests/context.rs",
+      "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/summaries.rs"
     ],
     "gnomon.read_edge": [
@@ -4460,6 +4479,7 @@
       "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/sentence_stage.rs",
+      "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/untrusted_episode.rs",
       "crates/gnomon/tests/usage.rs",
       "crates/gnomon/tests/usage_tracing.rs",
@@ -4507,7 +4527,8 @@
     ],
     "gnomon.read_gap_failures": [
       "crates/gnomon/tests/gap_failures.rs",
-      "crates/gnomon/tests/maintain.rs"
+      "crates/gnomon/tests/maintain.rs",
+      "crates/gnomon/tests/sql_boundary.rs"
     ],
     "gnomon.read_kind": [
       "crates/gnomon-server/tests/http.rs",
@@ -4578,6 +4599,7 @@
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
       "crates/gnomon/tests/full_text_search.rs",
+      "crates/gnomon/tests/gap_failures.rs",
       "crates/gnomon/tests/gaps.rs",
       "crates/gnomon/tests/maintain.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
@@ -4642,7 +4664,8 @@
       "crates/gnomon/tests/maintain.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/queue.rs",
-      "crates/gnomon/tests/sentence_stage.rs"
+      "crates/gnomon/tests/sentence_stage.rs",
+      "crates/gnomon/tests/sql_boundary.rs"
     ],
     "gnomon.read_scope_edges": [
       "crates/gnomon-server/tests/http.rs",
@@ -4654,7 +4677,8 @@
       "crates/gnomon/tests/maintain.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/queue.rs",
-      "crates/gnomon/tests/sentence_stage.rs"
+      "crates/gnomon/tests/sentence_stage.rs",
+      "crates/gnomon/tests/sql_boundary.rs"
     ],
     "gnomon.read_scope_summaries": [
       "crates/gnomon-server/tests/http.rs",
@@ -4665,7 +4689,8 @@
       "crates/gnomon/tests/maintain.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/queue.rs",
-      "crates/gnomon/tests/sentence_stage.rs"
+      "crates/gnomon/tests/sentence_stage.rs",
+      "crates/gnomon/tests/sql_boundary.rs"
     ],
     "gnomon.read_stage_records": [
       "crates/gnomon-server/tests/http.rs",
@@ -4688,6 +4713,7 @@
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/sentence_stage.rs",
       "crates/gnomon/tests/sentences.rs",
+      "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/stages.rs",
       "crates/gnomon/tests/summaries.rs",
       "crates/gnomon/tests/tenancy.rs",
@@ -5169,7 +5195,8 @@
     ],
     "gnomon.reset_gap_failures": [
       "crates/gnomon/tests/gap_failures.rs",
-      "crates/gnomon/tests/maintain.rs"
+      "crates/gnomon/tests/maintain.rs",
+      "crates/gnomon/tests/sql_boundary.rs"
     ],
     "gnomon.resolve": [
       "crates/gnomon-server/tests/http.rs",
@@ -5611,6 +5638,7 @@
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/resolution.rs",
+      "crates/gnomon/tests/search.rs",
       "crates/gnomon/tests/sentence_stage.rs",
       "crates/gnomon/tests/sentences.rs",
       "crates/gnomon/tests/sql_boundary.rs",
@@ -5801,6 +5829,7 @@
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/resolution.rs",
+      "crates/gnomon/tests/search.rs",
       "crates/gnomon/tests/sentence_stage.rs",
       "crates/gnomon/tests/sentences.rs",
       "crates/gnomon/tests/sql_boundary.rs",
@@ -6322,6 +6351,7 @@
       "crates/gnomon/tests/context.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/gap_failures.rs",
       "crates/gnomon/tests/gaps.rs",
       "crates/gnomon/tests/maintain.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
