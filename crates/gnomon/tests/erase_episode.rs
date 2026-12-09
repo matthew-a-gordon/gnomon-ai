@@ -1080,7 +1080,7 @@ async fn a_citation_of_a_retracted_episode_does_not_keep_a_version_current_once_
 }
 
 #[tokio::test]
-async fn the_replay_retracts_each_version_the_retracted_episode_alone_now_cites_and_no_other() {
+async fn the_replay_leaves_current_no_value_only_the_retracted_episode_states() {
     let w = World::new().await;
     let r = w.episode(at(2024, 1, 1), None).await;
     let f = w.episode(at(2024, 1, 2), None).await;
@@ -1125,7 +1125,7 @@ async fn the_replay_retracts_each_version_the_retracted_episode_alone_now_cites_
 
     // As if E never existed, Retract Episode found b's January and May cited
     // by R alone too, and retracted them, recorded with its Retraction of
-    // March. It left a, which F also cites.
+    // March. a keeps the plan F also states.
     assert_eq!(
         w.current_values(a, at(2024, 1, 15)).await,
         Some(json!({ "plan": "basic" }))
@@ -1155,13 +1155,6 @@ async fn the_replay_retracts_each_version_the_retracted_episode_alone_now_cites_
             .all(|s| s.episode == r && s.recorded_at == retraction.recorded_at),
         "{statements:?}"
     );
-    assert!(
-        w.caller()
-            .list_node_statements(w.tenant, a)
-            .await
-            .unwrap()
-            .is_empty()
-    );
     assert_eq!(
         w.caller()
             .list_node_statements(w.tenant, c)
@@ -1173,7 +1166,7 @@ async fn the_replay_retracts_each_version_the_retracted_episode_alone_now_cites_
 }
 
 #[tokio::test]
-async fn the_replay_retracts_a_version_the_retracted_episode_alone_now_cites_though_it_corrected_it_at_that_step()
+async fn the_replay_retracts_a_version_the_retracted_episode_cites_though_it_corrected_it_at_that_step()
  {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
@@ -1194,7 +1187,7 @@ async fn the_replay_retracts_a_version_the_retracted_episode_alone_now_cites_tho
     w.write(control, r, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
         .await;
     // One transaction: R corrects both accounts' Aliases, and R is
-    // retracted. E's Citation keeps the first account's Version current.
+    // retracted.
     let aliases = |episode| {
         Patch::new(
             episode,
@@ -1205,21 +1198,22 @@ async fn the_replay_retracts_a_version_the_retracted_episode_alone_now_cites_tho
     let mut tx = w.caller().transaction(w.tenant).await.unwrap();
     tx.correct_node(acct, &aliases(r)).await.unwrap();
     tx.correct_node(control, &aliases(r)).await.unwrap();
-    let retraction = tx.retract_episode(r).await.unwrap();
+    tx.retract_episode(r).await.unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(retraction.retracted.len(), 1, "{retraction:?}");
+    // E still states the plan R stated.
     assert_eq!(
         w.current_values(acct, at(2024, 6, 1)).await,
         Some(json!({ "plan": "pro" }))
     );
-    assert_eq!(w.read(control, at(2024, 6, 1)).await, None);
+    let without_e = w.current_values(control, at(2024, 6, 1)).await;
+    assert_ne!(without_e, Some(json!({ "plan": "pro" })));
 
     w.erase(e).await;
 
-    // As if E never existed, Retract Episode found the Version cited by R
-    // alone and retracted it, as it did the other account's. R's own
-    // Correction at that step is no Retraction Retract Episode made.
-    assert_eq!(w.read(acct, at(2024, 6, 1)).await, None);
+    // As if E never existed, Retract Episode found the Version citing R and
+    // retracted it, as it did the other account's. R's own Correction at
+    // that step is no Retraction Retract Episode made.
+    assert_eq!(w.current_values(acct, at(2024, 6, 1)).await, without_e);
 }
 
 #[tokio::test]

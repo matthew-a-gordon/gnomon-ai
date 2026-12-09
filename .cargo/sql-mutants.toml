@@ -2081,41 +2081,6 @@ reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant
 
 [[accepted]]
 function = "gnomon.replay_versions"
-operator = "<="
-original = "st.valid_from <= v.valid_from"
-replacement = "st.valid_from < v.valid_from"
-reason = "Equivalent: the check matches only a Retraction by the same Episode at this step that lost the merge, and that Retraction never loses for a Version only that Episode cites: its nulls carry the Episode's Authority and Reference time and a later Recorded time than its values. The check never matches, so narrowing it changes nothing."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "="
-original = "st.recorded_at = s.at"
-replacement = "st.recorded_at <> s.at"
-reason = "Equivalent: the check matches only a Retraction by the same Episode at this step that lost the merge, and that Retraction never loses for a Version only that Episode cites: its nulls carry the Episode's Authority and Reference time and a later Recorded time than its values. The check never matches, so narrowing it changes nothing."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "="
-original = "st.scope = p_scope"
-replacement = "st.scope <> p_scope"
-reason = "Equivalent: the check matches only a Retraction by the same Episode at this step that lost the merge, and that Retraction never loses for a Version only that Episode cites: its nulls carry the Episode's Authority and Reference time and a later Recorded time than its values. The check never matches, so narrowing it changes nothing."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "="
-original = "st.tenant_id = p_tenant_id"
-replacement = "st.tenant_id <> p_tenant_id"
-reason = "Equivalent: the check matches only a Retraction by the same Episode at this step that lost the merge, and that Retraction never loses for a Version only that Episode cites: its nulls carry the Episode's Authority and Reference time and a later Recorded time than its values. The check never matches, so narrowing it changes nothing."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = ">="
-original = "st.valid_to >= v.valid_to"
-replacement = "st.valid_to > v.valid_to"
-reason = "Equivalent: the check matches only a Retraction by the same Episode at this step that lost the merge, and that Retraction never loses for a Version only that Episode cites: its nulls carry the Episode's Authority and Reference time and a later Recorded time than its values. The check never matches, so narrowing it changes nothing."
-
-[[accepted]]
-function = "gnomon.replay_versions"
 operator = "and"
 original = "b.episode_id = er.episode_id and b.scope = p_scope"
 replacement = "b.episode_id = er.episode_id or b.scope = p_scope"
@@ -2155,20 +2120,6 @@ operator = "and"
 original = "c.tenant_id = er.tenant_id and c.episode_id = er.episode_id"
 replacement = "c.tenant_id = er.tenant_id or c.episode_id = er.episode_id"
 reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "and"
-original = "c.tenant_id = x.tenant_id and c.version_id = x.id"
-replacement = "c.tenant_id = x.tenant_id or c.version_id = x.id"
-reason = "Equivalent: every Version has a Citation (merge_versions checks it), so the not-exists beside it, which allows no Citation but the retracted Episode's, already implies one of its."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "and"
-original = "c.version_id = x.id and c.episode_id = r.episode_id"
-replacement = "c.version_id = x.id or c.episode_id = r.episode_id"
-reason = "Equivalent: every Version has a Citation (merge_versions checks it), so the not-exists beside it, which allows no Citation but the retracted Episode's, already implies one of its."
 
 [[accepted]]
 function = "gnomon.replay_versions"
@@ -2222,13 +2173,6 @@ reason = "Equivalent: each step or retracted Episode this lets in has no Contrib
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "drop term"
-original = "c.episode_id = r.episode_id"
-replacement = "true"
-reason = "Equivalent: every Version has a Citation (merge_versions checks it), so the not-exists beside it, which allows no Citation but the retracted Episode's, already implies one of its."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
 original = "c.scope = p_scope"
 replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it picks rows of this Scope only, because a Node or Edge is in one Scope and every key that names it includes the Scope."
@@ -2257,13 +2201,6 @@ reason = "Equivalent: row-level security shows the caller only its own Tenant's 
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "drop term"
-original = "c.version_id = x.id"
-replacement = "true"
-reason = "Equivalent: every Version has a Citation (merge_versions checks it), so the not-exists beside it, which allows no Citation but the retracted Episode's, already implies one of its."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
 original = "c.versioned_id = p_id"
 replacement = "true"
 reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
@@ -2285,13 +2222,6 @@ reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "drop term"
-original = "exists (select from gnomon.citation c where c.tenant_id = x.tenant_id and c.version_id = x.id and c.episode_id = r.episode_id)"
-replacement = "true"
-reason = "Equivalent: every Version has a Citation (merge_versions checks it), so the not-exists beside it, which allows no Citation but the retracted Episode's, already implies one of its."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
 original = "exists (select from gnomon.contribution c where c.tenant_id = er.tenant_id and c.episode_id = er.episode_id and c.scope = p_scope and c.versioned_id = p_id)"
 replacement = "true"
 reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
@@ -2302,13 +2232,6 @@ operator = "drop term"
 original = "not v_whole"
 replacement = "true"
 reason = "Equivalent: when v_whole holds, the whole Valid time sorts first and is merged first, and merging a window again at the same step under the same rule changes nothing."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
-original = "st.recorded_at = s.at"
-replacement = "true"
-reason = "Equivalent: an Episode is retracted once, so every Retraction Retract Episode made for it is recorded at the step this loop runs for."
 
 [[accepted]]
 function = "gnomon.replay_versions"
@@ -2327,13 +2250,6 @@ reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "drop term"
-original = "x.recorded_to = 'infinity'"
-replacement = "true"
-reason = "Equivalent: the loop lists current Versions, which never overlap, and each Retraction merges only its own Version's Valid time, so the second select always finds the Version still current, and a closed Version the first select let in, the second drops."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
 original = "x.scope = p_scope"
 replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it picks rows of this Scope only, because a Node or Edge is in one Scope and every key that names it includes the Scope."
@@ -2344,13 +2260,6 @@ operator = "drop term"
 original = "x.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "or"
-original = "not found or exists ( select from gnomon.statement st where st.tenant_id = p_tenant_id and st.scope = p_scope and st.versioned_id = p_id and st.episode_id = r.episode_id and st.retracts_episode and st.recorded_at = s.at and st.valid_from <= v.valid_from and st.valid_to >= v.valid_to )"
-replacement = "not found and exists ( select from gnomon.statement st where st.tenant_id = p_tenant_id and st.scope = p_scope and st.versioned_id = p_id and st.episode_id = r.episode_id and st.retracts_episode and st.recorded_at = s.at and st.valid_from <= v.valid_from and st.valid_to >= v.valid_to )"
-reason = "Equivalent: the select before it always finds the Version current (the listed Versions never overlap and each Retraction merges only its own), so `not found` never holds, and the exists never matches: a Retraction by the same Episode at this step never loses the merge for a Version only that Episode cites."
 
 [[accepted]]
 function = "gnomon.erase_empty_nodes"
