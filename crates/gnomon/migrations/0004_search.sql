@@ -697,10 +697,25 @@ create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[
                           'strict $.** ? (@.type() == "string" || @.type() == "number")')
                           with ordinality u(value, ord)) end as embed_text
       from gnomon.version v
-      left join gnomon.node n on n.tenant_id = v.tenant_id and n.id = v.node_id
-      left join gnomon.edge e on e.tenant_id = v.tenant_id and e.id = v.edge_id
-      left join gnomon.sentence s
-        on s.tenant_id = v.tenant_id and s.scope = v.scope and s.version_id = v.id
+      -- The Version's Node or Edge, and its Sentence, each by its key in a
+      -- lateral subquery with `offset 0`: plain joins let the planner, on
+      -- tables with no statistics, read every Node and every Edge of the
+      -- Scope for 3 Versions (#224).
+      left join lateral (
+        select x.kind from gnomon.node x
+        where x.tenant_id = v.tenant_id and x.id = v.node_id
+        offset 0
+      ) n on true
+      left join lateral (
+        select x.kind from gnomon.edge x
+        where x.tenant_id = v.tenant_id and x.id = v.edge_id
+        offset 0
+      ) e on true
+      left join lateral (
+        select x.sentence from gnomon.sentence x
+        where x.tenant_id = v.tenant_id and x.scope = v.scope and x.version_id = v.id
+        offset 0
+      ) s on true
       cross join lateral (
         select gnomon.kind_search(v.tenant_id, coalesce(n.kind, e.kind)) as marks
         offset 0
@@ -2229,10 +2244,15 @@ create function gnomon.search_connectedness(
                   when p_known_at is null then y.recorded_to = 'infinity'
                   else y.recorded_from <= p_known_at and p_known_at < y.recorded_to
                 end)
+        -- Each endpoint is probed by its key: `offset 0` keeps the planner
+        -- from turning the check into a join, which on tables with no
+        -- statistics read every Node of the Scope for each Edge (#224).
         and exists (select from gnomon.node a
-                    where a.tenant_id = p_tenant_id and a.id = e.source_id)
+                    where a.tenant_id = p_tenant_id and a.id = e.source_id
+                    offset 0)
         and exists (select from gnomon.node b
-                    where b.tenant_id = p_tenant_id and b.id = e.target_id)
+                    where b.tenant_id = p_tenant_id and b.id = e.target_id
+                    offset 0)
     )
     select j.key, pg_catalog.count(distinct j.id)
     from joining j
@@ -2285,8 +2305,11 @@ create function gnomon.neighbourhood_edges(
               end
         limit 1
       ) v
+      -- The neighbour is probed by its key, as `search_connectedness` probes
+      -- an Edge's endpoints (#224).
       where exists (select from gnomon.node n
-                    where n.tenant_id = p_tenant_id and n.id = j.neighbour)
+                    where n.tenant_id = p_tenant_id and n.id = j.neighbour
+                    offset 0)
     ),
     edges as materialized (
       select distinct h.id, h.scope from held h
@@ -2335,10 +2358,18 @@ create function gnomon.search_neighbourhood(
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
+    -- Each seed, and each Node reached, is found by its key in a lateral
+    -- subquery with `offset 0`, then the reached Node's Version by its key:
+    -- plain joins let the planner, on tables with no statistics, read every
+    -- Node of the Scope for each one (#224).
     with seeds as materialized (
       select distinct n.id
       from pg_catalog.unnest(p_seeds) s(id)
-      join gnomon.node n on n.tenant_id = p_tenant_id and n.id = s.id
+      cross join lateral (
+        select x.id from gnomon.node x
+        where x.tenant_id = p_tenant_id and x.id = s.id
+        offset 0
+      ) n
     ),
     depth_one as materialized (
       select 1 as depth, e.*
@@ -2382,11 +2413,15 @@ create function gnomon.search_neighbourhood(
              nv.scope, n.depth, n.times
       from nodes n
       cross join lateral (
-        select y.id, y.scope
-        from gnomon.node x
-        join gnomon.version y
-          on y.tenant_id = x.tenant_id and y.scope = x.scope and y.node_id = x.id
+        select x.tenant_id, x.scope, x.id from gnomon.node x
         where x.tenant_id = p_tenant_id and x.id = n.neighbour_id
+        offset 0
+      ) nx
+      cross join lateral (
+        select y.id, y.scope
+        from gnomon.version y
+        where y.tenant_id = nx.tenant_id and y.scope = nx.scope and y.node_id = nx.id
+          and y.versioned_id = nx.id
           and y.valid_from <= p_valid_at and p_valid_at < y.valid_to
           and case
                 when p_known_at is null then y.recorded_to = 'infinity'

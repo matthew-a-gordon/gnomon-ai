@@ -48,11 +48,15 @@
   As-of an instant with the neighbours' Versions then, a Node with no Versions staying while an Edge
   joins it, the batch As-of read of many Nodes, same-transaction replacement, and ranked merge and
   bound statements on Edges. A Scope's Edges, as Community detection reads them, are those joining
-  two of its Nodes, with their Sentences. Last, a plan test (#221): a traversal reads its Node's Edges by one
-  index scan of each endpoint's key and no other Edge of the Scope, then each Edge's Version, its
-  Sentence and the neighbour's Version by key, with nested loops on or off. Its cost follows the
-  Node's Edges, not the Scope's Nodes and Edges. The Node reads are not counted: on tables with no
-  statistics the planner reads every Node of the Scope for each, as `traverse`'s comment records.
+  two of its Nodes, with their Sentences. Last, three plan tests in one Scope of 60 Nodes and 120
+  Edges with no statistics (`support::graph_plans`), each with nested loops on and off. A traversal
+  (#221) reads its Node and its Node's Edges by one index scan of each key and no other Node or Edge
+  of the Scope, then each Edge's Version, its Sentence, the neighbour and the neighbour's Version by
+  key, so its cost follows the Node's Edges, not the Scope's Nodes and Edges. The batch As-of read of
+  3 Nodes, an unknown ID and a Node of a Scope the caller cannot see (#224) reads one index entry of
+  `node` for each Node the caller sees and one of `version` for each Version. A read of one Edge,
+  and of one Edge Version, reads the Edge, its Version, its Sentence and its two endpoints by key:
+  two index entries of `node`.
 - `crates/gnomon/tests/reserved_edge_kinds.rs` is seam 1 for the reserved Edge Kinds `same_as` and
   `different_from` (ADR-0012). A fresh deployment, which has granted no one Kind registration, reads
   both as Edge Kinds below `edge`. Each joins `node` to `node` and is symmetric. They read the same
