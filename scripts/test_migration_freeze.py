@@ -154,7 +154,8 @@ class MigrationFreeze(unittest.TestCase):
     def test_a_path_outside_any_repository_fails(self):
         with tempfile.TemporaryDirectory() as elsewhere:
             run = self.repo.check(elsewhere)
-        self.assertNotIn(run.returncode, (0, 1), run.stdout + run.stderr)
+        self.assertEqual(run.returncode, 128, run.stdout + run.stderr)
+        self.assertIn("not a git repository", run.stderr)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,9 @@
 -- `gnomon_definer` and `gnomon_eraser` (ADR-0009).
 
 -- Later files. A migration file after this one may replace, recreate or add
--- a definer function, which only its owner may do. It is laid out as:
+-- a definer function, which only its owner may do. It runs in one
+-- transaction, because `open_change()`'s record of its grants ends with the
+-- transaction, and is laid out as:
 --
 --   1. `call gnomon.open_change();`
 --   2. for each definer function, `set local role <owner>;`, the
@@ -13,12 +15,19 @@
 --   4. `call gnomon.close_change();`
 --   5. its own `gnomon.schema_version` insert.
 --
+-- A grant in step 3 on an owner role's function needs that role's
+-- privileges, which SET without INHERIT does not carry. A NOINHERIT
+-- migrating role, or one already holding SET on an owner role without
+-- INHERIT, runs its step-3 grants under `set local role <owner>`.
+--
 -- `create or replace function` keeps the function's owner and grants. A
 -- dropped and recreated function loses both, so the file grants again. An
 -- invoker function is created by the migrating role, as in the files before
 -- this one, and the file revokes PUBLIC's EXECUTE on it, or
--- `close_change()` refuses the file. The hand-over at the end of this file
--- uses the same two procedures.
+-- `close_change()` refuses the file. The role that applied this file, or a
+-- superuser, applies a later one: that role owns the `gnomon` schema and
+-- the two procedures. The hand-over at the end of this file uses the same
+-- two procedures.
 
 -- Lets the migrating role create functions as the owner roles until
 -- `close_change()`. For each owner role it grants the migrating role SET on
@@ -589,21 +598,36 @@ grant execute on function gnomon.list_node_episodes(uuid, uuid)
 --
 -- Every other function stays an invoker, and `close_change()` refuses a
 -- definer function none of the three roles owns.
-call gnomon.open_change();
-alter function gnomon.register_kind(uuid, text, text, text, jsonb, text[], text[], text[])
-  owner to gnomon_definer;
-alter function gnomon.set_merge_rule(uuid, text, text) owner to gnomon_definer;
-alter function gnomon.erase_episode(uuid, uuid) owner to gnomon_eraser;
-alter function gnomon.erase_node(uuid, uuid) owner to gnomon_eraser;
-alter function gnomon.erase_edge(uuid, uuid) owner to gnomon_eraser;
-alter function gnomon.erase_scope(uuid, text) owner to gnomon_eraser;
-alter function gnomon.maintain_search_index() owner to gnomon_definer;
-alter function gnomon.forget_gap_failure() owner to gnomon_eraser;
-alter function gnomon.request_maintain_after_erasure() owner to gnomon_eraser;
+--
+-- A function a later file creates under an owner role holds no PUBLIC
+-- EXECUTE: each owner role's default privileges take it away. They are set
+-- under `set local role <owner>`, so they apply to that role and need only
+-- SET on it. Naming the role with `for role` would need its privileges, and
+-- so INHERIT, which a NOINHERIT migrating role lacks. The statement names no
+-- schema: a default privilege given for one schema is added to the global
+-- defaults and cannot take PUBLIC's EXECUTE away. The owner roles create
+-- objects nowhere else.
+--
+-- One DO block holds the hand-over, so it is one transaction even when a
+-- tool runs each statement in its own. After each owner role it sets the
+-- role that ran the block again. `reset role` would return to the session's
+-- own role, which differs when a tool applies the file under `set role`.
 do $$
 declare
   f regprocedure;
+  v_migrator text := current_user;
 begin
+  call gnomon.open_change();
+  alter function gnomon.register_kind(uuid, text, text, text, jsonb, text[], text[], text[])
+    owner to gnomon_definer;
+  alter function gnomon.set_merge_rule(uuid, text, text) owner to gnomon_definer;
+  alter function gnomon.erase_episode(uuid, uuid) owner to gnomon_eraser;
+  alter function gnomon.erase_node(uuid, uuid) owner to gnomon_eraser;
+  alter function gnomon.erase_edge(uuid, uuid) owner to gnomon_eraser;
+  alter function gnomon.erase_scope(uuid, text) owner to gnomon_eraser;
+  alter function gnomon.maintain_search_index() owner to gnomon_definer;
+  alter function gnomon.forget_gap_failure() owner to gnomon_eraser;
+  alter function gnomon.request_maintain_after_erasure() owner to gnomon_eraser;
   for f in
     select p.oid::regprocedure from pg_catalog.pg_proc p
     where p.pronamespace = 'gnomon'::regnamespace
@@ -618,14 +642,17 @@ begin
   loop
     execute format('alter function %s owner to gnomon_writer', f);
   end loop;
+  set local role gnomon_writer;
+  alter default privileges revoke execute on functions from public;
+  execute format('set local role %I', v_migrator);
+  set local role gnomon_definer;
+  alter default privileges revoke execute on functions from public;
+  execute format('set local role %I', v_migrator);
+  set local role gnomon_eraser;
+  alter default privileges revoke execute on functions from public;
+  execute format('set local role %I', v_migrator);
+  call gnomon.close_change();
 end
 $$;
--- A function a later file creates under an owner role holds no PUBLIC
--- EXECUTE. The statement names no schema: a default privilege given for one
--- schema is added to the global defaults and cannot take PUBLIC's EXECUTE
--- away. The owner roles create objects nowhere else.
-alter default privileges for role gnomon_writer, gnomon_definer, gnomon_eraser
-  revoke execute on functions from public;
-call gnomon.close_change();
 
 insert into gnomon.schema_version (version, name) values (6, '0006_grants');

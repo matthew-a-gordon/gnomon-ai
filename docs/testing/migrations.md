@@ -17,12 +17,24 @@
   functions to `gnomon_definer`, `gnomon_writer` and `gnomon_eraser` until a role with ADMIN on all
   three grants the migrating role ADMIN on all three too, with neither SET nor INHERIT: ADMIN on
   `gnomon_definer` alone still fails on `gnomon_writer`, and ADMIN on both still fails on
-  `gnomon_eraser`. Then the migrating role keeps no SET on any of them and the Store accepts the
-  schema. It changes cluster-wide roles, so the step that lets the migrating role act as the three
+  `gnomon_eraser`. Then the migrating role keeps no SET on any of them, the owner roles' default
+  privileges are those the last file gives them, and the Store accepts the schema. Then, as
+  the same migrating role, it applies the upgrade test's seventh file, checks what it left with
+  `support::upgrade::check_what_the_seventh_file_left`, and the migrating role holds no SET on an
+  owner role afterwards. A second case does the same as a migrating role created NOINHERIT, which
+  installs the six files with the same grants, since the last file sets the owner roles' default
+  privileges under `set local role` and needs only SET. The seventh file then fails, rolled back,
+  because its grants on an owner role's function need that role's privileges, which SET without
+  INHERIT does not carry. With those grants made under `set local role <owner>`
+  (`support::upgrade::seventh_file_granting_as_the_owners`), it goes through. A third case applies
+  the last file one statement at a time, as a tool that commits each statement does, and the
+  migrating role still keeps no SET and the owner roles no CREATE, because the hand-over is one
+  DO block. It changes cluster-wide roles, so the step that lets the migrating role act as the three
   roles holds the server's lock, as does the test that no role may act as any of them.
-  Three more tests, which need no server, show that the harness reads the files from the directory
+  Four more tests, which need no server, show that the harness reads the files from the directory
   `GNOMON_TEST_MIGRATIONS_DIR` names, as the SQL mutation script's lanes use it, sets the dimension
-  in them as in the compiled files, and names a file the directory lacks.
+  in them as in the compiled files, and names a file the directory lacks, and that the third case's
+  splitter keeps a `;` inside a comment, a string, a quoted name or a `$$` body.
 - `crates/gnomon/tests/upgrade.rs` applies a later migration file on top of the six (#273). The
   test-only seventh file, `crates/gnomon/tests/support/upgrade/0007_later_file.sql`, follows the
   layout the last file describes: `gnomon.open_change()`, each definer function created under its

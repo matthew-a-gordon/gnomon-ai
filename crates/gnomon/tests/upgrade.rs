@@ -40,10 +40,29 @@ async fn after_the_six_files_the_owner_roles_hold_no_create_and_the_migrating_ro
         upgrade::public_functions(&migrator).await,
         Vec::<String>::new()
     );
+    assert_eq!(
+        upgrade::owner_roles_default_privileges(&migrator).await,
+        upgrade::OWNER_ROLES_DEFAULT_PRIVILEGES
+    );
+    // The migrating role owns the schema and both procedures, so it, or a
+    // superuser, applies a later file.
+    let (me, schema_owner): (String, String) = {
+        let row = migrator
+            .query_one(
+                "select current_user::text, nspowner::regrole::text
+                 from pg_namespace where nspname = 'gnomon'",
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(schema_owner, me);
     for procedure in ["gnomon.open_change()", "gnomon.close_change()"] {
         let found = upgrade::function(&migrator, procedure)
             .await
             .unwrap_or_else(|| panic!("{procedure} is missing"));
+        assert_eq!(found.owner, me, "{procedure}");
         assert_eq!(found.grantees, Vec::<String>::new(), "{procedure}");
         assert!(
             !found.definer,
@@ -182,8 +201,8 @@ fn assert_refused_by_close_change(err: &tokio_postgres::Error, words: &[&str]) {
             .is_some_and(|w| w.contains("gnomon.close_change()")),
         "failed outside close_change(): {db_error:?}"
     );
-    for words in words {
-        assert!(db_error.message().contains(words), "{}", db_error.message());
+    for word in words {
+        assert!(db_error.message().contains(word), "{}", db_error.message());
     }
 }
 

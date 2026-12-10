@@ -93,6 +93,28 @@ pub fn flawed_seventh_file(flaw: Flaw) -> String {
     SEVENTH_FILE.replacen(close, &format!("{}\n\n{close}", flaw.sql()), 1)
 }
 
+/// The seventh file with each of its grants made under `set local role` to
+/// the function's owner, as a migrating role must write them when it holds
+/// SET on an owner role without INHERIT: a NOINHERIT role, whose SET from
+/// `open_change()` takes no INHERIT either. Granting on a function needs the
+/// privileges of its owner, which only INHERIT carries.
+pub fn seventh_file_granting_as_the_owners() -> String {
+    let grants =
+        "grant execute on function gnomon.count_due(uuid, text) to authenticated, gnomon_worker;
+grant execute on function gnomon.count_kinds(uuid) to authenticated;";
+    assert_eq!(SEVENTH_FILE.matches(grants).count(), 1);
+    SEVENTH_FILE.replacen(
+        grants,
+        "set local role gnomon_writer;
+grant execute on function gnomon.count_due(uuid, text) to authenticated, gnomon_worker;
+reset role;
+set local role gnomon_definer;
+grant execute on function gnomon.count_kinds(uuid) to authenticated;
+reset role;",
+        1,
+    )
+}
+
 /// Applies `sql` as one file, in one transaction, under the server's lock:
 /// `open_change()` may let the migrating role act as the owner roles until
 /// `close_change()`, which the test of the definer roles' members must not
@@ -200,6 +222,33 @@ pub async fn owner_roles_with_create(client: &Client) -> Vec<String> {
         }
     }
     found
+}
+
+/// The default privileges 0006 gives the owner roles: no PUBLIC EXECUTE on
+/// a function any of them creates, in any schema.
+pub const OWNER_ROLES_DEFAULT_PRIVILEGES: [&str; 3] = [
+    "gnomon_definer in 0 on f: {gnomon_definer=X/gnomon_definer}",
+    "gnomon_eraser in 0 on f: {gnomon_eraser=X/gnomon_eraser}",
+    "gnomon_writer in 0 on f: {gnomon_writer=X/gnomon_writer}",
+];
+
+/// The owner roles' rows in `pg_default_acl`, in order, as lines to compare
+/// with [`OWNER_ROLES_DEFAULT_PRIVILEGES`].
+pub async fn owner_roles_default_privileges(client: &Client) -> Vec<String> {
+    client
+        .query(
+            "select format('%s in %s on %s: %s', d.defaclrole::regrole, d.defaclnamespace,
+                           d.defaclobjtype, d.defaclacl)
+             from pg_default_acl d
+             where d.defaclrole::regrole::text = any($1)
+             order by 1",
+            &[&OWNER_ROLES.as_slice()],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
 }
 
 /// The memberships in an owner role that let the connection's own role act

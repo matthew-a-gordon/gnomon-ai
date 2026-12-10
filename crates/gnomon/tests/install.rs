@@ -10,7 +10,11 @@
 //! role holds nothing, so the last file fails until a role with ADMIN on all
 //! three grants it ADMIN on all three too, with neither SET nor INHERIT. The
 //! README states the requirement. The same grant lets it apply a later
-//! file: the test-only seventh file of the upgrade test (#274).
+//! file: the test-only seventh file of the upgrade test (#274). A second
+//! migrating role created NOINHERIT installs the six files with the same
+//! grant, and applies the seventh once its grants run as their owners. The
+//! last file also leaves no grant behind when a tool commits each of its
+//! statements on its own.
 //!
 //! The harness reads the files from a directory instead of the crate when
 //! `GNOMON_TEST_MIGRATIONS_DIR` names one, as the SQL mutation script's lanes
@@ -44,38 +48,130 @@ async fn apply(client: &mut Client, sql: &str) -> Result<(), tokio_postgres::Err
     tx.commit().await
 }
 
+/// A database a second team applies the files to, as the role `migrator`,
+/// which owns it and may not create roles. `roles` runs the cluster-wide
+/// statements as `admin`.
+struct SecondTeam {
+    roles: TestDb,
+    admin: Client,
+    second: TestDb,
+    migrator: String,
+}
+
+impl SecondTeam {
+    /// Creates the migrator with `attributes` beside LOGIN, and its database.
+    async fn new(attributes: &str) -> SecondTeam {
+        let roles = TestDb::empty_with_login().await;
+        let second = TestDb::empty_with_login().await;
+        let migrator = format!("gnomon_test_migrator_{}", uuid::Uuid::new_v4().simple());
+        let q = quote_ident(&migrator);
+        let admin = roles.admin().await;
+        admin
+            .batch_execute(&format!(
+                "create role {q} login {attributes} password '{PASSWORD}';
+                 alter database {} owner to {q};",
+                quote_ident(&second.name)
+            ))
+            .await
+            .unwrap();
+        // The host's administrator installs the extensions, as a managed host
+        // lets a project's own role do.
+        second
+            .admin()
+            .await
+            .batch_execute(
+                "create extension if not exists vector; create extension if not exists btree_gist",
+            )
+            .await
+            .unwrap();
+        SecondTeam {
+            roles,
+            admin,
+            second,
+            migrator,
+        }
+    }
+
+    /// The migrator, logged in to its database.
+    async fn client(&self) -> Client {
+        connect_as(&self.second, &self.migrator).await
+    }
+
+    /// Grants the migrator ADMIN on `role`, with neither SET nor INHERIT, as
+    /// the README asks of a second migrating role.
+    async fn grant_admin_on(&self, role: &str) {
+        self.admin
+            .batch_execute(&format!(
+                "grant {role} to {} with admin option, inherit false, set false",
+                quote_ident(&self.migrator)
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// Drops the database, then the migrator.
+    async fn drop_all(self) {
+        let SecondTeam {
+            roles,
+            admin,
+            second,
+            migrator,
+        } = self;
+        drop(second);
+        admin
+            .batch_execute(&format!("drop role {}", quote_ident(&migrator)))
+            .await
+            .unwrap();
+        drop(roles);
+    }
+}
+
+/// Applies the last of the six files under the server's lock: it lets the
+/// migrator act as `gnomon_definer`, `gnomon_writer` and `gnomon_eraser`
+/// for one step, which the test of the definer roles' members must not see.
+async fn apply_last_locked(client: &mut Client, sql: &str) -> Result<(), tokio_postgres::Error> {
+    let _lock = Server::get().await.lock();
+    apply(client, sql).await
+}
+
+/// Checks the owners of three definer functions, one per owner role, and
+/// that the migrator holds SET on none of the owner roles, after the six
+/// files.
+async fn check_the_hand_over(client: &Client) {
+    for (function, owner) in [
+        (support::REGISTER_KIND, "gnomon_definer"),
+        (
+            "gnomon.record_episode(uuid, text, text, timestamptz, integer)",
+            "gnomon_writer",
+        ),
+        ("gnomon.erase_episode(uuid, uuid)", "gnomon_eraser"),
+    ] {
+        let (found, acting): (String, bool) = {
+            let row = client
+                .query_one(
+                    "select proowner::regrole::text, pg_has_role(current_user, $2, 'SET')
+                     from pg_proc where oid = to_regprocedure($1)",
+                    &[&function, &owner],
+                )
+                .await
+                .unwrap();
+            (row.get(0), row.get(1))
+        };
+        assert_eq!(found, owner, "{function}");
+        assert!(!acting, "the migrator kept SET on {owner}");
+    }
+    assert_eq!(
+        support::upgrade::owner_roles_default_privileges(client).await,
+        support::upgrade::OWNER_ROLES_DEFAULT_PRIVILEGES
+    );
+}
+
 #[tokio::test]
 async fn a_second_migrating_role_needs_admin_on_the_definer_roles_and_nothing_more() {
-    // `roles` runs the cluster-wide statements. `second` is the database a
-    // second team applies the files to, as the role `migrator`, which owns it
-    // and may not create roles.
-    let roles = TestDb::empty_with_login().await;
-    let second = TestDb::empty_with_login().await;
-    let migrator = format!("gnomon_test_migrator_{}", uuid::Uuid::new_v4().simple());
-    let q = quote_ident(&migrator);
-    let admin = roles.admin().await;
-    admin
-        .batch_execute(&format!(
-            "create role {q} login password '{PASSWORD}';
-             alter database {} owner to {q};",
-            quote_ident(&second.name)
-        ))
-        .await
-        .unwrap();
-    // The host's administrator installs the extensions, as a managed host
-    // lets a project's own role do.
-    second
-        .admin()
-        .await
-        .batch_execute(
-            "create extension if not exists vector; create extension if not exists btree_gist",
-        )
-        .await
-        .unwrap();
-
+    let team = SecondTeam::new("").await;
     let files = support::migration_files(support::DEFAULT_DIMENSION);
     let (last, earlier) = files.split_last().unwrap();
-    let mut client = connect_as(&second, &migrator).await;
+    let mut client = team.client().await;
     for (file, sql) in earlier {
         apply(&mut client, sql)
             .await
@@ -97,102 +193,29 @@ async fn a_second_migrating_role_needs_admin_on_the_definer_roles_and_nothing_mo
     );
 
     // ADMIN on one of the three roles is not enough, nor on two.
-    admin
-        .batch_execute(&format!(
-            "grant gnomon_definer to {q} with admin option, inherit false, set false"
-        ))
+    team.grant_admin_on("gnomon_definer").await;
+    let err = apply_last_locked(&mut client, &last.1)
         .await
-        .unwrap();
-    let err = {
-        let _lock = Server::get().await.lock();
-        apply(&mut client, &last.1)
-            .await
-            .expect_err("the last file handed the write functions over without the grant")
-    };
+        .expect_err("the last file handed the write functions over without the grant");
     assert!(
         support::chain(&err).contains("gnomon_writer"),
         "{}",
         support::chain(&err)
     );
-    admin
-        .batch_execute(&format!(
-            "grant gnomon_writer to {q} with admin option, inherit false, set false"
-        ))
+    team.grant_admin_on("gnomon_writer").await;
+    let err = apply_last_locked(&mut client, &last.1)
         .await
-        .unwrap();
-    let err = {
-        let _lock = Server::get().await.lock();
-        apply(&mut client, &last.1)
-            .await
-            .expect_err("the last file handed Erasure over without the grant")
-    };
+        .expect_err("the last file handed Erasure over without the grant");
     assert!(
         support::chain(&err).contains("gnomon_eraser"),
         "{}",
         support::chain(&err)
     );
-    admin
-        .batch_execute(&format!(
-            "grant gnomon_eraser to {q} with admin option, inherit false, set false"
-        ))
+    team.grant_admin_on("gnomon_eraser").await;
+    apply_last_locked(&mut client, &last.1)
         .await
-        .unwrap();
-    {
-        // The last file lets the migrator act as `gnomon_definer`,
-        // `gnomon_writer` and `gnomon_eraser` for one step, which the test of
-        // the definer roles' members must not see.
-        let _lock = Server::get().await.lock();
-        apply(&mut client, &last.1)
-            .await
-            .unwrap_or_else(|e| panic!("{}: {}", last.0, support::chain(&e)));
-    }
-    let owner: String = client
-        .query_one(
-            &format!(
-                "select proowner::regrole::text from pg_proc where oid = '{}'::regprocedure",
-                support::REGISTER_KIND
-            ),
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(owner, "gnomon_definer");
-    let acting: bool = client
-        .query_one(
-            "select pg_has_role(current_user, 'gnomon_definer', 'SET')",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert!(!acting, "the migrator kept SET on gnomon_definer");
-    let (owner, acting): (String, bool) = {
-        let row = client
-            .query_one(
-                "select proowner::regrole::text, pg_has_role(current_user, 'gnomon_writer', 'SET')
-                 from pg_proc where oid = 'gnomon.record_episode(uuid, text, text, timestamptz, integer)'::regprocedure",
-                &[],
-            )
-            .await
-            .unwrap();
-        (row.get(0), row.get(1))
-    };
-    assert_eq!(owner, "gnomon_writer");
-    assert!(!acting, "the migrator kept SET on gnomon_writer");
-    let (owner, acting): (String, bool) = {
-        let row = client
-            .query_one(
-                "select proowner::regrole::text, pg_has_role(current_user, 'gnomon_eraser', 'SET')
-                 from pg_proc where oid = 'gnomon.erase_episode(uuid, uuid)'::regprocedure",
-                &[],
-            )
-            .await
-            .unwrap();
-        (row.get(0), row.get(1))
-    };
-    assert_eq!(owner, "gnomon_eraser");
-    assert!(!acting, "the migrator kept SET on gnomon_eraser");
+        .unwrap_or_else(|e| panic!("{}: {}", last.0, support::chain(&e)));
+    check_the_hand_over(&client).await;
 
     // A later file (#274). `open_change()` grants the migrator SET on each
     // owner role for the file, from its ADMIN, and `close_change()` takes
@@ -206,17 +229,162 @@ async fn a_second_migrating_role_needs_admin_on_the_definer_roles_and_nothing_mo
         .await
         .unwrap_or_else(|e| panic!("the seventh file: {}", support::chain(&e)));
     support::upgrade::check_what_the_seventh_file_left(&client, &[]).await;
-    support::upgrade::accept_in_this_build(&second).await;
-    support::connect_and_check(&second.login_url(), &support::connect_options())
+    support::upgrade::accept_in_this_build(&team.second).await;
+    support::connect_and_check(&team.second.login_url(), &support::connect_options())
         .await
         .expect("the Store accepts the second database");
 
     drop(client);
-    drop(second);
-    admin
-        .batch_execute(&format!("drop role {q}"))
+    team.drop_all().await;
+}
+
+#[tokio::test]
+async fn a_noinherit_migrating_role_installs_the_files_and_grants_as_the_owner_in_a_later_file() {
+    // The SET grants `open_change()` makes take the migrator's NOINHERIT, so
+    // it may act as each owner role, under `set role`, and holds none of
+    // their privileges otherwise.
+    let team = SecondTeam::new("noinherit").await;
+    for role in support::upgrade::OWNER_ROLES {
+        team.grant_admin_on(role).await;
+    }
+    let files = support::migration_files(support::DEFAULT_DIMENSION);
+    let (last, earlier) = files.split_last().unwrap();
+    let mut client = team.client().await;
+    for (file, sql) in earlier {
+        apply(&mut client, sql)
+            .await
+            .unwrap_or_else(|e| panic!("{file}: {}", support::chain(&e)));
+    }
+    apply_last_locked(&mut client, &last.1)
         .await
-        .unwrap();
+        .unwrap_or_else(|e| panic!("{}: {}", last.0, support::chain(&e)));
+    check_the_hand_over(&client).await;
+
+    // The seventh file grants on an owner role's function as the migrator,
+    // which needs the owner's privileges, and so INHERIT. The file rolls
+    // back.
+    let before = support::upgrade::state(&client).await;
+    let err = support::upgrade::apply(&mut client, support::upgrade::SEVENTH_FILE)
+        .await
+        .expect_err("a NOINHERIT migrator granted on an owner role's function");
+    assert_eq!(
+        err.code(),
+        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+        "{}",
+        support::chain(&err)
+    );
+    assert!(
+        support::chain(&err).contains("count_due"),
+        "{}",
+        support::chain(&err)
+    );
+    assert_eq!(support::upgrade::state(&client).await, before);
+
+    // Made under `set local role <owner>`, the same grants go through.
+    support::upgrade::apply(
+        &mut client,
+        &support::upgrade::seventh_file_granting_as_the_owners(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("the seventh file: {}", support::chain(&e)));
+    support::upgrade::check_what_the_seventh_file_left(&client, &[]).await;
+    support::upgrade::accept_in_this_build(&team.second).await;
+    support::connect_and_check(&team.second.login_url(), &support::connect_options())
+        .await
+        .expect("the Store accepts the second database");
+
+    drop(client);
+    team.drop_all().await;
+}
+
+/// Splits a migration file into its statements, each with its `;`. It
+/// knows the quoting the files use: `$$` bodies, string literals, quoted
+/// names and `--` comments.
+fn statements(sql: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut chars = sql.chars().peekable();
+    let (mut dollar, mut single, mut double) = (false, false, false);
+    while let Some(c) = chars.next() {
+        if !dollar && !single && !double && c == '-' && chars.peek() == Some(&'-') {
+            for c in chars.by_ref() {
+                if c == '\n' {
+                    break;
+                }
+            }
+            current.push('\n');
+            continue;
+        }
+        current.push(c);
+        match c {
+            '$' if !single && !double && chars.peek() == Some(&'$') => {
+                current.push(chars.next().unwrap());
+                dollar = !dollar;
+            }
+            '\'' if !dollar && !double => single = !single,
+            '"' if !dollar && !single => double = !double,
+            ';' if !dollar && !single && !double => {
+                out.push(std::mem::take(&mut current).trim().to_owned());
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        current.trim().is_empty(),
+        "a statement lacks its `;`: {current}"
+    );
+    out
+}
+
+#[test]
+fn a_file_splits_into_its_statements() {
+    let sql = "-- a comment; with a semicolon
+select 'a;''b' as \"c;d\";
+do $$ begin perform 1; end $$;
+";
+    assert_eq!(
+        statements(sql),
+        [
+            "select 'a;''b' as \"c;d\";",
+            "do $$ begin perform 1; end $$;"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_last_file_hands_over_in_one_statement_so_a_tool_committing_each_leaves_no_grant() {
+    // A tool that runs a file without one transaction around it commits
+    // each statement on its own. `open_change()`'s record of its grants ends
+    // with its statement, so the hand-over is one statement.
+    let team = SecondTeam::new("").await;
+    for role in support::upgrade::OWNER_ROLES {
+        team.grant_admin_on(role).await;
+    }
+    let files = support::migration_files(support::DEFAULT_DIMENSION);
+    let (last, earlier) = files.split_last().unwrap();
+    let mut client = team.client().await;
+    for (file, sql) in earlier {
+        apply(&mut client, sql)
+            .await
+            .unwrap_or_else(|e| panic!("{file}: {}", support::chain(&e)));
+    }
+    {
+        let _lock = Server::get().await.lock();
+        for statement in statements(&last.1) {
+            client
+                .batch_execute(&statement)
+                .await
+                .unwrap_or_else(|e| panic!("{statement}\n{}", support::chain(&e)));
+        }
+    }
+    check_the_hand_over(&client).await;
+    assert_eq!(
+        support::upgrade::owner_roles_with_create(&client).await,
+        Vec::<String>::new()
+    );
+
+    drop(client);
+    team.drop_all().await;
 }
 
 /// A directory holding the compiled migration files, all but `except`.
