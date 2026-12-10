@@ -96,11 +96,14 @@ fn every_image_build_context_holds_the_licence() {
         ".github/workflows/packages.yml",
         ".github/workflows/release.yml",
     ] {
-        let text = read(workflow);
-        let contexts = text.matches("mkdir context").count();
+        let commands = commands(&read(workflow));
+        let contexts = commands.iter().filter(|c| *c == "mkdir context").count();
         assert!(contexts > 0, "{workflow} lays out no build context");
         assert_eq!(
-            text.matches("LICENSE context/").count(),
+            commands
+                .iter()
+                .filter(|c| *c == "cp LICENSE context/LICENSE")
+                .count(),
             contexts,
             "{workflow} lays out a build context without LICENSE"
         );
@@ -109,29 +112,41 @@ fn every_image_build_context_holds_the_licence() {
 
 #[test]
 fn the_github_release_attaches_the_licence_under_its_checksums() {
-    let release = read(".github/workflows/release.yml");
-    let sums = release
-        .lines()
-        .find(|l| l.contains("sha256sum"))
+    let commands = commands(&read(".github/workflows/release.yml"));
+    let sums = commands
+        .iter()
+        .find(|c| c.contains("sha256sum"))
         .expect("release.yml writes SHA256SUMS");
     assert!(
-        sums.contains("LICENSE"),
+        sums.split_whitespace().any(|w| w == "LICENSE"),
         "SHA256SUMS leaves out LICENSE: {sums}"
     );
-    // The command runs on to the first line that does not end in a backslash.
-    let start = release
-        .find("gh release create")
+    let create = commands
+        .iter()
+        .find(|c| c.starts_with("gh release create"))
         .expect("release.yml creates the release");
-    let command: String = release[start..]
-        .lines()
-        .scan(true, |more, line| {
-            let this = more.then_some(line);
-            *more = line.trim_end().ends_with('\\');
-            this
-        })
-        .collect();
     assert!(
-        command.contains("LICENSE"),
-        "the release leaves out LICENSE: {command}"
+        create.split_whitespace().any(|w| w == "server/LICENSE"),
+        "the release leaves out LICENSE: {create}"
     );
+}
+
+/// The shell commands of a workflow, one per entry: comment lines left out,
+/// each line trimmed, and a line that ends in a backslash joined to the next.
+fn commands(workflow: &str) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut pending = String::new();
+    for line in workflow.lines().map(str::trim) {
+        if line.starts_with('#') {
+            continue;
+        }
+        match line.strip_suffix('\\') {
+            Some(start) => pending.push_str(start),
+            None => {
+                pending.push_str(line);
+                commands.push(std::mem::take(&mut pending));
+            }
+        }
+    }
+    commands
 }

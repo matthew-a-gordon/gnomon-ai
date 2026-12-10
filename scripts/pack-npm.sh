@@ -30,6 +30,9 @@ cp LICENSE "$pkg/"
 $napi create-npm-dirs --cwd "$pkg" --npm-dir npm >/dev/null
 shopt -s nullglob
 found=0
+# The tarballs this run packs, by the name `npm pack` prints, so that one
+# already in <out> is not checked in their place.
+packed=()
 for addon in "$addons"/gnomon.*.node; do
   platform=$(basename "$addon" .node)
   platform=${platform#gnomon.}
@@ -39,7 +42,7 @@ for addon in "$addons"/gnomon.*.node; do
   fi
   cp "$addon" "$pkg/npm/$platform/"
   cp LICENSE "$pkg/npm/$platform/"
-  (cd "$pkg/npm/$platform" && npm pack --silent --pack-destination "$out" >/dev/null)
+  packed+=("$(cd "$pkg/npm/$platform" && npm pack --silent --pack-destination "$out")")
   found=$((found + 1))
 done
 targets=$(find "$pkg/npm" -mindepth 1 -maxdepth 1 -type d | wc -l)
@@ -61,11 +64,11 @@ node -e '
   }
   fs.writeFileSync(file, JSON.stringify(main, null, 2))
 ' "$pkg" "$pkg/npm"
-(cd "$pkg" && npm pack --silent --pack-destination "$out" >/dev/null)
+packed+=("$(cd "$pkg" && npm pack --silent --pack-destination "$out")")
 
 # Every artifact carries the root LICENSE (docs/releasing.md).
-for tarball in "$out"/*.tgz; do
-  tar -xzOf "$tarball" package/LICENSE 2>/dev/null | cmp -s - LICENSE ||
-    { echo "$(basename "$tarball") does not hold the root LICENSE, or cannot be read" >&2; exit 1; }
+for tarball in "${packed[@]}"; do
+  tar -xzOf "$out/$tarball" package/LICENSE 2>/dev/null | cmp -s - LICENSE ||
+    { echo "$tarball does not hold the root LICENSE, or cannot be read" >&2; exit 1; }
 done
 ls "$out"
