@@ -52,7 +52,7 @@ files must be rebuilt at 0.1.
 A 0.x release is a stop-the-world deploy. It accepts one schema version, so once an operator applies
 its files, every older binary's Store refuses the database. The operator stops every older binary,
 applies the new files, then starts the new release (README, Upgrading; ADR-0029). The release notes
-name the new files. Rolling deploys are #270.
+name the new files. #270 tracks rolling deploys.
 
 ## Smoke tests
 

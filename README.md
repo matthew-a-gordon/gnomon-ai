@@ -98,7 +98,9 @@ Each 0.x release accepts one schema version, so an upgrade is a stop-the-world d
 
 Rolling deploys are not supported yet (#270).
 
-For contributors: a later file that replaces, recreates or adds a definer function creates it under the role that owns it, between `call gnomon.open_change()` and `call gnomon.close_change()`:
+#### Writing a later file
+
+This part is for contributors. A later file that replaces, recreates or adds a definer function creates it under the role that owns it, between `call gnomon.open_change()` and `call gnomon.close_change()`:
 
 1. `call gnomon.open_change();`
 2. For each definer function: `set local role <owner>;`, the `create or replace function`, then `reset role;`.
@@ -106,7 +108,17 @@ For contributors: a later file that replaces, recreates or adds a definer functi
 4. `call gnomon.close_change();`
 5. The file's own `gnomon.schema_version` insert.
 
-`close_change()` rolls the file back when a definer function in `gnomon` is owned by none of `gnomon_writer`, `gnomon_definer` and `gnomon_eraser`, when PUBLIC may execute a function in `gnomon`, or when one of those roles owns anything else in the database. Revoke PUBLIC's EXECUTE on each new invoker function explicitly. Step 3 needs the migrating role to inherit the owner role's rights. The SET grant that `open_change()` makes carries INHERIT by default, so it does. A migrating role that already holds SET on an owner role without INHERIT must run its grants for that role's functions under `set local role <owner>` too. The comment near the top of `crates/gnomon/migrations/0006_grants.sql` documents the layout, and `crates/gnomon/tests/support/upgrade/0007_later_file.sql` is an example.
+`close_change()` rolls the file back when:
+
+- a definer function in `gnomon` is owned by none of `gnomon_writer`, `gnomon_definer` and `gnomon_eraser`;
+- PUBLIC may execute a function or procedure in `gnomon`;
+- one of those three roles owns anything else in the database.
+
+So revoke PUBLIC's EXECUTE on each new invoker function explicitly.
+
+Step 3 needs the migrating role to inherit the owner role's rights. The grant `open_change()` makes gives it them when the migrating role has the INHERIT attribute, as roles do unless created NOINHERIT. A NOINHERIT migrating role, or one that already holds SET on an owner role without INHERIT, must run its grants for that role's functions under `set local role <owner>` too.
+
+The comment above the procedures in `crates/gnomon/migrations/0006_grants.sql` gives the same layout, and `crates/gnomon/tests/support/upgrade/0007_later_file.sql` is an example. ADR-0029 records why.
 
 ### What the database needs
 

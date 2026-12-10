@@ -42,7 +42,7 @@ alter default privileges for role gnomon_writer, gnomon_definer, gnomon_eraser
   revoke execute on functions from public;
 ```
 
-So a function an owner role creates never holds PUBLIC EXECUTE. The statement names no schema. In PostgreSQL, default privileges given `in schema` are added to the global defaults, so the per-schema form cannot take away PUBLIC's EXECUTE: #273 measured it on PostgreSQL 17, where a function created afterwards kept a null ACL under the per-schema form and got `{w=X/w}` under the global one. The owner roles create objects nowhere but `gnomon`, and `close_change()` refuses anything else they own.
+So a function an owner role creates never holds PUBLIC EXECUTE. The statement names no schema. In PostgreSQL, default privileges given `in schema` are added to the global defaults, so the per-schema form cannot take away PUBLIC's EXECUTE: #273 measured it on PostgreSQL 17: a function an owner role created afterwards kept the built-in default ACL, which grants PUBLIC EXECUTE, under the per-schema form, and an ACL that grants only its owner under the global one. The owner roles create objects nowhere but `gnomon`, and `close_change()` refuses anything else they own.
 
 ## The layout of a later file
 
@@ -54,9 +54,9 @@ So a function an owner role creates never holds PUBLIC EXECUTE. The statement na
 
 `create or replace function` keeps the function's owner and its grants. A function dropped and recreated loses both, so the file grants again in step 3. Grants are never restored automatically: a function whose signature or meaning changed gets only the grants the file states. An invoker function is created by the migrating role, as in the six files, and the file revokes PUBLIC's EXECUTE on it explicitly, or `close_change()` refuses the file. Each owner and each grant appears in the file beside the definition, where a reviewer reads it. The comment near the top of `0006_grants.sql` documents the layout.
 
-Step 3 relies on the SET grant `open_change()` makes. The grant carries INHERIT by default, so the migrating role may grant EXECUTE on a function an owner role owns. A migrating role that already holds SET on an owner role without INHERIT gets no grant from `open_change()`, so it holds no INHERIT on that role. It must run its grants under `set local role <owner>`.
+Step 3 relies on the grant `open_change()` makes. A grant with no INHERIT option takes the member's own INHERIT attribute, which a role has unless it was created NOINHERIT. So a migrating role with that attribute inherits the owner role's rights and may grant EXECUTE on its functions. Two kinds of migrating role do not inherit them: one created NOINHERIT, and one that already holds SET on an owner role without INHERIT, to which `open_change()` grants nothing. Either must run its grants under `set local role <owner>`.
 
-`crates/gnomon/tests/upgrade.rs` applies a test-only seventh file, `crates/gnomon/tests/support/upgrade/0007_later_file.sql`, which the crate never embeds. The file replaces a function `gnomon_writer` owns, drops one and recreates it with a new signature, and adds a definer function under `gnomon_definer`. Flawed variants show `close_change()` refusing each case and leaving the catalog as it was. #274 proves the layout for a second migrating role.
+`crates/gnomon/tests/upgrade.rs` applies a test-only seventh file, `crates/gnomon/tests/support/upgrade/0007_later_file.sql`, which the crate never embeds. The file replaces a function `gnomon_writer` owns, drops one and recreates it with a new signature, and adds a definer function under `gnomon_definer`. Flawed variants show `close_change()` refusing each case and leaving the catalog as it was. #274 tracks the same proof for a second migrating role.
 
 ## Deploys in 0.x stop everything
 
