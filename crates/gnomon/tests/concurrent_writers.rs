@@ -29,7 +29,7 @@ use gnomon::pipeline::{
 };
 use gnomon::{
     AsOf, EdgeId, EpisodeId, EpisodeRetraction, MergeRule, NodeId, Scope, StageError, StageStatus,
-    StatementKind, VersionId,
+    VersionId,
 };
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -333,14 +333,14 @@ async fn database_now(w: &World) -> Timestamp {
         .get(0)
 }
 
-/// The Store's guarantee that this case decides: after Retract Episode, the
-/// retracted Episode has no current Version that only it cites
-/// (`gnomon.episode_retraction_check_complete`). Here the Retraction commits
-/// while the Episode's graph stage is blocked in its last model call, before
-/// it has written anything. The stage's write cites the Episode, so the check
-/// at its commit reads the Retraction and refuses it (#196, ADR-0028). The
-/// stage fails for good, with no retry, and leaves no Version that only the
-/// retracted Episode cites.
+/// The Store's guarantee that this case decides: a retracted Episode takes
+/// no new rows, so it is left no current Version that only it cites
+/// (`gnomon.write_of_retracted_episode_check`, #258). Here the Episode
+/// Retraction commits while the Episode's graph stage is blocked in its last
+/// model call, before it has written anything. The stage's write cites the
+/// Episode, so the check at its commit reads the Episode Retraction and
+/// refuses it (#196, ADR-0028). The stage fails for good, with no retry, and
+/// leaves no Version that only the retracted Episode cites.
 #[tokio::test]
 async fn a_retraction_that_lands_while_the_episodes_graph_stage_runs_leaves_no_version_only_it_cites()
  {
@@ -564,9 +564,10 @@ async fn concurrent_writers_and_checkers_in_one_scope_leave_what_ranked_merge_an
     .await;
 }
 
-/// Check 1: every Version a retracted Episode supplied a value of carries a
-/// Retraction of it, and the standing Episodes' Versions stay current (as
-/// retract_episode.rs defines, #251).
+/// Check 1: every Version a retracted Episode supplied a value of is closed by
+/// its Episode Retraction, which writes no statement, and the standing
+/// Episodes' Versions stay current (as retract_episode.rs defines, #251,
+/// #258).
 async fn retract_episode_ends_every_version_whose_values_a_retracted_episode_supplied(
     w: &World,
     retracted: &[Retracted],
@@ -577,7 +578,7 @@ async fn retract_episode_ends_every_version_whose_values_a_retracted_episode_sup
 ) {
     let name = "check 1, Retract Episode";
     // A retracted worker's company and Edge were cited by its Episode alone:
-    // each was retracted, by a Retraction of that Episode, and none is
+    // each was retracted, by that Episode's Episode Retraction, and none is
     // current. The shared account's Version was retracted too when it held
     // the worker's plan, which the concurrent run decides, except for the
     // highest-ranked worker, whose plan wins whenever it is written.
@@ -636,15 +637,10 @@ async fn retract_episode_ends_every_version_whose_values_a_retracted_episode_sup
             .list_edge_statements(w.tenant, a.owns)
             .await
             .unwrap();
-        for s in node_statements.iter().chain(&edge_statements) {
-            assert_eq!(s.kind, StatementKind::Retraction, "{name}");
-            assert_eq!(s.episode, r.episode, "{name}");
-            assert_eq!(s.recorded_at, r.retraction.recorded_at, "{name}");
-        }
         assert_eq!(
             (node_statements.len(), edge_statements.len()),
-            (1, 1),
-            "{name}: one Retraction each for {}",
+            (0, 0),
+            "{name}: Retract Episode wrote no statement for {}",
             a.finding.company
         );
     }

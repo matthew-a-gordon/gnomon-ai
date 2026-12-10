@@ -4258,7 +4258,8 @@ async fn a_correction_closes_the_earlier_version_and_no_caller_can_reopen_or_rew
 // Retract Episode (ADR-0003, ADR-0007, ADR-0009). It runs as the invoker, so
 // a caller gets no UPDATE or DELETE right from it, deletes no committed
 // history, and cannot retract an Episode outside its Tenant and Scopes. The
-// marker that stops an Episode's statements counting is written only by it.
+// marker that stops an Episode's Contributions counting is written only by
+// it.
 
 const RETRACT_EPISODE: &str = "select versions from gnomon.retract_episode($1, $2)";
 
@@ -4301,7 +4302,10 @@ async fn retract_episode_deletes_no_committed_row_and_closes_the_version_in_reco
     let after = counts().await;
     assert_eq!(after[0], before[0], "no Version row deleted or added");
     assert_eq!(after[1], before[1], "no Citation deleted");
-    assert!(after[2] > before[2], "Contributions only added to");
+    assert_eq!(
+        after[2], before[2],
+        "no Contribution deleted or added (#258)"
+    );
     assert_eq!(after[3], before[3], "the Episode stays");
     let open = admin
         .query_typed(

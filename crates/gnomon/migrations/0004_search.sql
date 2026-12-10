@@ -485,7 +485,7 @@
 --                   cited by a Citation recorded at or before `k`, of a
 --                   Version whose Valid time contains `v`, or of the
 --                   Summary or Community itself. A
---                   retracted Episode counts until its Retraction is
+--                   retracted Episode counts until its Episode Retraction is
 --                   recorded: at a known-at before that it is a mention, and
 --                   at or after it, or in a read of the current belief, it
 --                   is not. A retracted Episode was found to state what was
