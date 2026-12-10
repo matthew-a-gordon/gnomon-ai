@@ -13,7 +13,7 @@ use gnomon::{
     NodeId, Scope, Summary, SummaryId,
 };
 use serde_json::json;
-use support::erasure::{ALL_SCOPES, SCOPE, World, at};
+use support::erasure::{ALL_SCOPES, SCOPE, World, at, values};
 use tokio_postgres::types::Type;
 use uuid::Uuid;
 
@@ -192,6 +192,44 @@ async fn regenerating_a_summary_closes_the_old_row_which_an_earlier_known_at_sti
     assert_eq!(
         rows_naming(&w, "summary_citation", "summary_id", second.0).await,
         2
+    );
+}
+
+#[tokio::test]
+async fn regenerating_a_summary_its_own_transaction_wrote_replaces_that_row_alone() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let pro = json!({ "plan": "pro" });
+    let a = w.node("account", f, gnomon::ValidTime::UNKNOWN, pro).await;
+    let basic = json!({ "plan": "basic" });
+    let b = w
+        .node("account", f, gnomon::ValidTime::UNKNOWN, basic)
+        .await;
+    let caller = w.seeing(ALL_SCOPES);
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.write_summary(&summary(SCOPE, a, "a first draft", &[f]))
+        .await
+        .unwrap();
+    let other = tx
+        .write_summary(&summary(SCOPE, b, "the other account", &[f]))
+        .await
+        .unwrap();
+    tx.write_summary(&summary(SCOPE, a, "a second draft", &[f]))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let contents = |s: Vec<Summary>| s.into_iter().map(|s| s.content).collect::<Vec<_>>();
+    assert_eq!(contents(current_summaries(&w, a).await), ["a second draft"]);
+    assert_eq!(
+        contents(current_summaries(&w, b).await),
+        ["the other account"]
+    );
+    // The first draft left no row, and the other Summary keeps its Citation.
+    assert_eq!(rows_naming(&w, "summary", "node_id", a.0).await, 1);
+    assert_eq!(
+        rows_naming(&w, "summary_citation", "summary_id", other.0).await,
+        1
     );
 }
 
@@ -519,6 +557,354 @@ async fn a_community_holds_only_nodes_of_its_own_scope_even_one_the_caller_sees(
     // In billing alone it is written.
     write_community(&w, &community(BILLING, &[acme], "Acme", &[b], &[])).await;
     assert_eq!(current_communities(&w, acme).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_community_replaces_only_a_current_community_of_its_own_scope() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
+    let pro = json!({ "plan": "pro" });
+    let a = w.node("account", f, gnomon::ValidTime::UNKNOWN, pro).await;
+    let acme = w
+        .node_in(BILLING, "company", b, json!({ "name": "Acme" }))
+        .await;
+    let billing = write_community(&w, &community(BILLING, &[acme], "Acme alone", &[b], &[])).await;
+
+    let replaced = w
+        .seeing(ALL_SCOPES)
+        .write_community(
+            w.tenant,
+            &community(SCOPE, &[a], "the account alone", &[f], &[billing]),
+        )
+        .await;
+    assert_invalid_write(
+        replaced,
+        &format!(
+            "Community {} is not a current Community of Scope {SCOPE} the caller sees",
+            billing.0
+        ),
+        "replacing a Community of another Scope",
+    );
+    assert_eq!(current_communities(&w, acme).await.len(), 1);
+}
+
+#[tokio::test]
+async fn ending_or_replacing_a_community_takes_that_community_alone() {
+    // Communities an earlier transaction wrote, and in one transaction more
+    // that it ends or replaces beside one it keeps.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
+    let mut accounts = Vec::new();
+    for plan in ["a", "c", "d", "e", "g"] {
+        let values = json!({ "plan": plan });
+        accounts.push(
+            w.node("account", f, gnomon::ValidTime::UNKNOWN, values)
+                .await,
+        );
+    }
+    let [a, c, d, e, g] = <[NodeId; 5]>::try_from(accounts).unwrap();
+    let acme = w
+        .node_in(BILLING, "company", b, json!({ "name": "Acme" }))
+        .await;
+    let first = write_community(&w, &community(SCOPE, &[a], "a", &[f], &[])).await;
+    let kept = write_community(&w, &community(SCOPE, &[c], "c", &[f], &[])).await;
+    let billing = write_community(&w, &community(BILLING, &[acme], "Acme", &[b], &[])).await;
+
+    let caller = w.seeing(ALL_SCOPES);
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let ended = tx
+        .write_community(&community(SCOPE, &[d], "d", &[f], &[]))
+        .await
+        .unwrap();
+    let stays = tx
+        .write_community(&community(SCOPE, &[e], "e", &[f], &[]))
+        .await
+        .unwrap();
+    let draft = tx
+        .write_community(&community(SCOPE, &[g], "g draft", &[f], &[]))
+        .await
+        .unwrap();
+    let redrafted = tx
+        .write_community(&community(SCOPE, &[g], "g", &[f], &[draft]))
+        .await
+        .unwrap();
+    let support = Scope::new(SCOPE);
+    tx.end_community(&support, ended).await.unwrap();
+    tx.end_community(&support, first).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mut current: Vec<CommunityId> = Vec::new();
+    for node in [a, c, d, e, g, acme] {
+        current.extend(current_communities(&w, node).await.iter().map(|c| c.id));
+    }
+    assert_eq!(current, [kept, stays, redrafted, billing]);
+    // What the transaction wrote and then ended or replaced left no row, and
+    // what it kept has its Node and its Citation.
+    for (id, rows) in [(ended, 0), (draft, 0), (stays, 1), (redrafted, 1)] {
+        assert_eq!(rows_naming(&w, "community", "id", id.0).await, rows);
+        for table in ["community_member", "community_citation"] {
+            assert_eq!(
+                rows_naming(&w, table, "community_id", id.0).await,
+                rows,
+                "{table} of {id:?}"
+            );
+        }
+    }
+
+    // A Community of another Scope is not ended through this one.
+    let refused = caller.end_community(w.tenant, &support, billing).await;
+    assert_invalid_write(
+        refused,
+        &format!(
+            "Community {} is not a current Community of Scope {SCOPE} the caller sees",
+            billing.0
+        ),
+        "ending a Community of another Scope",
+    );
+    assert_eq!(current_communities(&w, acme).await.len(), 1);
+}
+
+#[tokio::test]
+async fn ending_a_community_holds_the_lock_of_each_of_its_nodes_and_of_no_other() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let pro = json!({ "plan": "pro" });
+    let held = w.node("account", f, gnomon::ValidTime::UNKNOWN, pro).await;
+    let basic = json!({ "plan": "basic" });
+    let other = w
+        .node("account", f, gnomon::ValidTime::UNKNOWN, basic)
+        .await;
+    let ended = write_community(&w, &community(SCOPE, &[held], "held", &[f], &[])).await;
+    write_community(&w, &community(SCOPE, &[other], "other", &[f], &[])).await;
+
+    let caller = w.seeing(ALL_SCOPES);
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.end_community(&Scope::new(SCOPE), ended).await.unwrap();
+    let admin = w.db.admin().await;
+    let mut free = Vec::new();
+    for (name, node) in [("held", held), ("other", other)] {
+        let taken: bool = admin
+            .query_typed(
+                "select pg_try_advisory_xact_lock(gnomon.node_lock_key($1, $2))",
+                &[(&w.tenant.0, Type::UUID), (&node.0, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        if taken {
+            free.push(name);
+        }
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(free, ["other"], "the locks the end did not hold");
+}
+
+#[tokio::test]
+async fn a_community_another_transaction_replaced_or_ended_meanwhile_is_refused() {
+    // The first transaction closes the Community and holds its row. The
+    // second, which read it as current, waits for the row, and then finds
+    // it closed: it retries, and is refused.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let mut accounts = Vec::new();
+    for plan in ["a", "b", "c"] {
+        let values = json!({ "plan": plan });
+        accounts.push(
+            w.node("account", f, gnomon::ValidTime::UNKNOWN, values)
+                .await,
+        );
+    }
+    let [a, b, c] = <[NodeId; 3]>::try_from(accounts).unwrap();
+    for end in [false, true] {
+        let old = write_community(&w, &community(SCOPE, &[a], "a", &[f], &[])).await;
+        let caller = w.seeing(ALL_SCOPES);
+        let mut first = caller.transaction(w.tenant).await.unwrap();
+        first
+            .write_community(&community(SCOPE, &[b], "b", &[f], &[old]))
+            .await
+            .unwrap();
+        let tenant = w.tenant;
+        let second = tokio::spawn({
+            let store = w.db.store().await;
+            async move {
+                let caller = store.as_user(values(json!({
+                    "role": "authenticated",
+                    "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": ALL_SCOPES },
+                })));
+                if end {
+                    caller.end_community(tenant, &Scope::new(SCOPE), old).await
+                } else {
+                    caller
+                        .write_community(tenant, &community(SCOPE, &[c], "c", &[f], &[old]))
+                        .await
+                        .map(|_| ())
+                }
+            }
+        });
+        let admin = w.db.admin().await;
+        let mut waiting = 0;
+        for _ in 0..200 {
+            waiting = admin
+                .query_typed(
+                    "select count(*) from pg_stat_activity
+                     where wait_event_type = 'Lock' and datname = current_database()",
+                    &[],
+                )
+                .await
+                .unwrap()[0]
+                .get::<_, i64>(0);
+            if waiting >= 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting, 1, "the second transaction waits on the first");
+        first.commit().await.unwrap();
+        let second = tokio::time::timeout(std::time::Duration::from_secs(30), second)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_invalid_write(
+            second,
+            &format!("Community {} is not a current Community", old.0),
+            if end { "ending" } else { "replacing" },
+        );
+        // Clear the way for the next round.
+        let current = current_communities(&w, b).await;
+        caller
+            .end_community(w.tenant, &Scope::new(SCOPE), current[0].id)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_reads_of_a_scope_and_a_community_take_their_own_rows_as_of_the_instants_asked() {
+    // A Summary and a Community of `a`, each regenerated once, a Community
+    // of `c` citing another Episode, and a Summary of billing's Node.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let g = w.episode(at(2024, 1, 3), None).await;
+    let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
+    let pro = json!({ "plan": "pro" });
+    let a = w.node("account", f, gnomon::ValidTime::UNKNOWN, pro).await;
+    let basic = json!({ "plan": "basic" });
+    let c = w
+        .node("account", g, gnomon::ValidTime::UNKNOWN, basic)
+        .await;
+    let acme = w
+        .node_in(BILLING, "company", b, json!({ "name": "Acme" }))
+        .await;
+    write_summary(&w, &summary(SCOPE, a, "a first", &[f])).await;
+    let second = write_summary(&w, &summary(SCOPE, a, "a second", &[f])).await;
+    write_summary(&w, &summary(BILLING, acme, "Acme", &[b])).await;
+    let old = write_community(&w, &community(SCOPE, &[a], "a first", &[f], &[])).await;
+    let new = write_community(&w, &community(SCOPE, &[a], "a second", &[f], &[old])).await;
+    let other = write_community(&w, &community(SCOPE, &[c], "c", &[g], &[])).await;
+    let caller = w.seeing(ALL_SCOPES);
+    let support = Scope::new(SCOPE);
+    let late = at(2025, 1, 1);
+    // `at(2024, 6, 1)` is the valid-at instant every row was written for.
+    let written_for = at(2024, 6, 1);
+    let too_early = at(2024, 5, 31);
+    let summaries = caller
+        .read_scope_summaries(w.tenant, &support, AsOf::current(late))
+        .await
+        .unwrap();
+    let replaced_at = summaries[0].recorded_from;
+    let episodes = |c: &[DerivedCitation]| c.iter().map(|c| c.episode).collect::<Vec<_>>();
+
+    // The Scope's Summaries: at the instant the second replaced the first,
+    // the second alone, with its Citation; none before the valid-at instant
+    // they were written for.
+    let then = caller
+        .read_scope_summaries(w.tenant, &support, AsOf::at(late, replaced_at))
+        .await
+        .unwrap();
+    let seen: Vec<_> = then
+        .iter()
+        .map(|s| (s.id, episodes(&s.citations)))
+        .collect();
+    assert_eq!(seen, [(second, vec![f])]);
+    let ids = |s: &[Summary]| s.iter().map(|s| s.id).collect::<Vec<_>>();
+    assert_eq!(ids(&summaries), [second], "support's alone, not billing's");
+    // A Node's Summaries, likewise.
+    let of_a = caller
+        .read_summaries(w.tenant, a, AsOf::at(late, replaced_at))
+        .await
+        .unwrap();
+    assert_eq!(ids(&of_a), [second]);
+    let early = caller
+        .read_scope_summaries(w.tenant, &support, AsOf::current(too_early))
+        .await
+        .unwrap();
+    assert!(early.is_empty(), "{early:?}");
+
+    // A Node's Communities: at the instant the new one replaced the old, the
+    // new one alone, with its own Nodes and Citation; none too early.
+    let new_row = caller
+        .read_community(w.tenant, new, AsOf::current(late))
+        .await
+        .unwrap()
+        .unwrap();
+    let swapped = AsOf::at(late, new_row.recorded_from);
+    let held = caller.read_communities(w.tenant, a, swapped).await.unwrap();
+    let seen: Vec<_> = held
+        .iter()
+        .map(|k| (k.id, k.members.clone(), episodes(&k.citations)))
+        .collect();
+    assert_eq!(seen, [(new, vec![a], vec![f])]);
+    let early = caller
+        .read_communities(w.tenant, a, AsOf::current(too_early))
+        .await
+        .unwrap();
+    assert!(early.is_empty(), "{early:?}");
+
+    // One Community by ID, likewise.
+    assert_eq!(
+        (new_row.members.clone(), episodes(&new_row.citations)),
+        (vec![a], vec![f])
+    );
+    let other_row = caller
+        .read_community(w.tenant, other, AsOf::current(late))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            other_row.id,
+            other_row.members,
+            episodes(&other_row.citations)
+        ),
+        (other, vec![c], vec![g])
+    );
+    let read = async |id: CommunityId, as_of: AsOf| {
+        caller
+            .read_community(w.tenant, id, as_of)
+            .await
+            .unwrap()
+            .map(|k| k.id)
+    };
+    assert_eq!(read(new, swapped).await, Some(new));
+    assert_eq!(
+        read(old, swapped).await,
+        None,
+        "the old one was closed then"
+    );
+    assert_eq!(read(old, AsOf::current(late)).await, None);
+    let first_known = AsOf::at(
+        late,
+        new_row.recorded_from - jiff::SignedDuration::from_micros(1),
+    );
+    assert_eq!(
+        read(new, first_known).await,
+        None,
+        "the new one was not yet held"
+    );
+    assert_eq!(read(new, AsOf::current(written_for)).await, Some(new));
+    assert_eq!(read(new, AsOf::current(too_early)).await, None);
 }
 
 #[tokio::test]

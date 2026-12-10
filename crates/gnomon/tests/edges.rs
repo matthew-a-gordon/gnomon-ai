@@ -1614,3 +1614,91 @@ async fn a_scope_s_edges_are_those_that_join_two_of_its_nodes() {
         Some("The account owns a tenth of the company.")
     );
 }
+
+/// The Edges a Scope's Community detection reads hold at the valid-at
+/// instant asked and were held at the known-at instant asked. An Edge of
+/// another Scope, one from a Node to itself, and one from or to a Node of
+/// another Scope are left out, though the caller sees both Scopes.
+#[tokio::test]
+async fn a_scope_s_edges_are_read_as_of_the_instants_asked() {
+    use support::erasure::{ALL_SCOPES, World, at};
+
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let later = w.episode(at(2024, 2, 1), None).await;
+    let billing = w
+        .episode_in("billing", at(2024, 1, 1), "a billing Episode")
+        .await;
+    let a = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    let b = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let d = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let c = w
+        .node_in("billing", "account", billing, json!({ "plan": "gold" }))
+        .await;
+    let summer = ValidTime::between(at(2024, 3, 1), at(2024, 9, 1));
+    let held = w.edge(a, b, e, summer, json!({ "share": 10 })).await;
+    let restated = w
+        .edge(d, b, e, ValidTime::UNKNOWN, json!({ "share": 1 }))
+        .await;
+    w.write_edge(restated, later, ValidTime::UNKNOWN, json!({ "share": 2 }))
+        .await;
+    w.edge_in("billing", a, b, billing, json!({ "share": 3 }))
+        .await;
+    w.seeing(ALL_SCOPES)
+        .create_edge(
+            &gnomon::NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: gnomon::ROOT_EDGE_KIND.into(),
+                source: a,
+                target: a,
+            },
+            &gnomon::Patch::new(e, ValidTime::UNKNOWN, Map::new()),
+        )
+        .await
+        .unwrap();
+    w.edge_in(SCOPE, c, b, e, json!({ "share": 5 })).await;
+    let initech = w
+        .node_in("billing", "company", billing, json!({ "name": "Initech" }))
+        .await;
+    w.edge_in(SCOPE, a, initech, e, json!({ "share": 6 })).await;
+
+    let caller = w.seeing(ALL_SCOPES);
+    let read = async |as_of: AsOf| {
+        caller
+            .read_scope_edges(w.tenant, &Scope::new(SCOPE), as_of)
+            .await
+            .unwrap()
+    };
+    let now = read(AsOf::current(at(2024, 6, 1))).await;
+    let edges = |read: &[gnomon::ScopeEdge]| read.iter().map(|r| r.edge).collect::<Vec<_>>();
+    assert_eq!(edges(&now), [held, restated]);
+    // The valid-at instant: from the start of the held Edge's Valid time, and
+    // not from its end.
+    for (valid_at, expected) in [
+        (at(2024, 2, 1), vec![restated]),
+        (at(2024, 3, 1), vec![held, restated]),
+        (at(2024, 9, 1), vec![restated]),
+    ] {
+        assert_eq!(
+            edges(&read(AsOf::current(valid_at)).await),
+            expected,
+            "at {valid_at}"
+        );
+    }
+    // The known-at instant the restatement was recorded at reads its Version
+    // alone.
+    let restatement = now[1].clone();
+    let then = read(AsOf::at(at(2024, 6, 1), restatement.recorded_from)).await;
+    let versions: Vec<_> = then.iter().map(|r| (r.edge, r.version)).collect();
+    assert_eq!(
+        versions,
+        [(held, now[0].version), (restated, restatement.version)]
+    );
+}

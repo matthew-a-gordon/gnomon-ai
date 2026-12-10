@@ -256,6 +256,18 @@ fn cases() -> Vec<Case> {
             vec![long(301)],
         ),
         case(
+            json!({ "type": "string", "minLength": 0 }),
+            vec![json!("")],
+            vec![json!(0)],
+        ),
+        // 255 characters is the most one count of the rule's regular
+        // expression holds, and the first length split into groups is 256.
+        case(
+            json!({ "type": "string", "minLength": 255 }),
+            vec![long(255)],
+            vec![long(254)],
+        ),
+        case(
             json!({ "type": "string", "minLength": 1000, "maxLength": 1000 }),
             vec![long(1000)],
             vec![long(999), long(1001)],
@@ -313,6 +325,11 @@ fn cases() -> Vec<Case> {
                 json!([{}]),
                 json!([{ "id": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b" }, 1]),
             ],
+        ),
+        case(
+            json!({ "type": "object", "required": [] }),
+            vec![json!({})],
+            vec![json!([])],
         ),
         case(
             json!({ "type": "object", "properties": { "we\"ird/key~": { "type": "integer" } } }),
@@ -388,6 +405,16 @@ async fn every_keyword_of_the_profile_compiles_to_a_rule_that_jsonb_path_match_e
         .expect("a Kind using every keyword of the profile registers");
 
     assert_eq!(kind.rules.len(), cases.len(), "one rule per property");
+    // A minLength of 0 holds for every string, so it adds nothing to the
+    // rule.
+    let rule_of = |schema: Value| {
+        let i = cases.iter().position(|c| c.schema == schema).unwrap();
+        &kind.rules[&format!("p{i:02}")]
+    };
+    assert_eq!(
+        rule_of(json!({ "type": "string", "minLength": 0 })),
+        rule_of(json!({ "type": "string" }))
+    );
     let server = db.admin().await;
     for (i, c) in cases.iter().enumerate() {
         let name = format!("p{i:02}");
@@ -592,11 +619,19 @@ async fn malformed_schemas_are_refused_with_a_clear_reason() {
             "distinct property names",
         ),
         (
+            prop(json!({ "required": [1] })),
+            "\"required\" at /properties/p must be a list of distinct property names",
+        ),
+        (
             prop(json!({ "type": ["string", "string"] })),
             "non-empty list of distinct ones",
         ),
         (
             json!({ "properties": { "a": {} }, "required": ["a", "a"] }),
+            "\"required\" at the top level must be a list of distinct property names",
+        ),
+        (
+            json!({ "properties": { "1": {} }, "required": [1] }),
             "\"required\" at the top level must be a list of distinct property names",
         ),
         (
@@ -735,6 +770,13 @@ async fn a_child_kind_inherits_its_parents_properties_required_properties_and_se
     assert_eq!(key_customer.properties, customer.properties);
     assert_eq!(key_customer.rules, customer.rules);
     assert_eq!(key_customer.search, customer.search);
+
+    // The parent still reads back with its own rules, and none of its
+    // children's.
+    assert_eq!(
+        caller.read_kind(t, "organisation").await.unwrap(),
+        Some(organisation)
+    );
 }
 
 #[tokio::test]
@@ -1060,6 +1102,12 @@ async fn registering_the_same_kind_again_changes_nothing_and_another_definition_
             json!({ "properties": { "role": { "type": "string" } } }),
         )
     };
+    // Another Kind of the Tenant, registered first, is no part of the
+    // comparison.
+    caller
+        .register_kind(&node_kind(t, "account", json!({})))
+        .await
+        .unwrap();
 
     let first = caller.register_kind(&person).await.unwrap();
     let again = caller
@@ -1171,30 +1219,65 @@ async fn a_schema_that_would_compile_to_an_unbounded_rule_is_refused() {
     let nest = |depth: usize, wrap: &dyn Fn(Value) -> Value| {
         (0..depth).fold(json!({ "type": "string" }), |inner, _| wrap(inner))
     };
-    let kind = |schema: Value| node_kind(t, "deep", json!({ "properties": { "p": schema } }));
+    let objects = |depth: usize| {
+        nest(
+            depth,
+            &|inner| json!({ "type": "object", "properties": { "x": inner } }),
+        )
+    };
+    let kind =
+        |name: &str, schema: Value| node_kind(t, name, json!({ "properties": { "p": schema } }));
 
     // Each array in an array doubles the rule.
     let arrays = nest(20, &|inner| json!({ "type": "array", "items": inner }));
-    let m = invalid(caller.register_kind(&kind(arrays)).await);
+    let m = invalid(caller.register_kind(&kind("deep", arrays)).await);
     assert!(
         m.contains("compiles to a rule longer than 65536 characters"),
         "{m}"
     );
 
-    let objects = nest(
-        40,
-        &|inner| json!({ "type": "object", "properties": { "x": inner } }),
+    // A rule of exactly the limit registers. An enum of one string compiles
+    // to `($.type() != "object" && $.type() != "array" && ($ == "…"))`, 58
+    // characters around the string's own.
+    let one_string = |length: usize| json!({ "enum": ["x".repeat(length)] });
+    let m = invalid(
+        caller
+            .register_kind(&kind("longer", one_string(65_479)))
+            .await,
     );
-    let m = invalid(caller.register_kind(&kind(objects)).await);
+    assert!(
+        m.contains("compiles to a rule longer than 65536 characters"),
+        "{m}"
+    );
+    caller
+        .register_kind(&kind("longest", one_string(65_478)))
+        .await
+        .expect("a rule of exactly 65536 characters registers");
+
+    let m = invalid(caller.register_kind(&kind("deep", objects(40))).await);
     assert!(
         m.contains("nests deeper than the profile allows (32 levels)"),
         "{m}"
     );
 
+    // The bound is 64 segments of the schema's JSON Pointer. With `p` an
+    // object and 30 more objects nested in it, the string in the innermost
+    // is at `/properties/p` and 31 times `/properties/x`, 64 segments, and
+    // registers. One object more is refused.
+    let m = invalid(caller.register_kind(&kind("too_deep", objects(32))).await);
+    assert!(
+        m.contains("nests deeper than the profile allows (32 levels)"),
+        "{m}"
+    );
+    caller
+        .register_kind(&kind("deepest", objects(31)))
+        .await
+        .expect("the deepest nesting the profile allows registers");
+
     // Ordinary nesting still registers.
     let shallow = nest(4, &|inner| json!({ "type": "array", "items": inner }));
     caller
-        .register_kind(&kind(shallow))
+        .register_kind(&kind("deep", shallow))
         .await
         .expect("four nested arrays register");
 }
