@@ -143,6 +143,62 @@ fn the_github_release_attaches_the_licence_and_notices_under_its_checksums() {
     }
 }
 
+// A migration file that a v* tag released never changes (ADR-0006, #272).
+// scripts/check-migration-freeze.sh enforces it from the newest v* tag the
+// commit descends from, and passes when it finds none, so the lint job's
+// checkout must fetch the tags and the history down to them: a shallow clone
+// would pass by seeing no tag.
+
+#[test]
+fn the_lint_job_refuses_a_change_to_a_released_migration_file() {
+    let lint = job(&read(".github/workflows/ci.yml"), "lint");
+    let commands = commands(&lint);
+    for command in [
+        "run: python3 scripts/test_migration_freeze.py",
+        "run: scripts/check-migration-freeze.sh",
+    ] {
+        assert!(
+            commands.iter().any(|c| c == command),
+            "the lint job does not {command}"
+        );
+    }
+}
+
+#[test]
+fn the_lint_job_checks_out_the_tags_and_their_history() {
+    let lint = job(&read(".github/workflows/ci.yml"), "lint");
+    let checkout: Vec<&str> = lint
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| !l.starts_with("- uses: actions/checkout@"))
+        .take_while({
+            let mut first = true;
+            move |l| std::mem::take(&mut first) || !l.starts_with("- ")
+        })
+        .collect();
+    assert!(!checkout.is_empty(), "the lint job checks nothing out");
+    for option in ["fetch-depth: 0", "fetch-tags: true"] {
+        assert!(
+            checkout.contains(&option),
+            "the lint job's checkout lacks {option}: {checkout:?}"
+        );
+    }
+}
+
+/// One job of a workflow: its key's line and every line indented under it.
+fn job(workflow: &str, name: &str) -> String {
+    let key = format!("  {name}:");
+    let mut lines = workflow.lines().skip_while(|l| *l != key);
+    let first = lines
+        .next()
+        .unwrap_or_else(|| panic!("the workflow has no job {name}"));
+    let body = lines.take_while(|l| l.is_empty() || l.starts_with("   "));
+    std::iter::once(first)
+        .chain(body)
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
 /// The shell commands of a workflow, one per entry: comment lines left out,
 /// each line trimmed, and a line that ends in a backslash joined to the next.
 fn commands(workflow: &str) -> Vec<String> {
