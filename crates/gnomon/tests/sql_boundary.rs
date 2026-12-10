@@ -1456,6 +1456,234 @@ async fn history_rows(db: &TestDb) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn as_the_writer_role_a_retraction_of_an_episode_that_alone_cites_a_current_version_is_refused_at_commit()
+ {
+    // Only Retract Episode records the Retractions first. The billing
+    // Episode alone cites the billing Node's one Version, and the support
+    // Episode cites Versions of its own beside it.
+    let e = edges().await;
+    let (t1, billing) = (e.n.w.t1, e.n.w.t1_billing);
+    let mut client = e.n.w.db.admin().await;
+    let tx = as_writer(&mut client, &claims(t1, &["support", "billing"])).await;
+    tx.execute_typed(
+        "insert into gnomon.episode_retraction (tenant_id, episode_id) values ($1, $2)",
+        &[(&t1, Type::UUID), (&billing, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    assert_invalid_write(
+        tx.commit().await,
+        &format!(
+            "Episode {billing} still has a current Version that only it cites; \
+             retract it with gnomon.retract_episode"
+        ),
+    );
+    let retracted: i64 =
+        e.n.w
+            .db
+            .admin()
+            .await
+            .query_typed("select count(*) from gnomon.episode_retraction", &[])
+            .await
+            .unwrap()[0]
+            .get(0);
+    assert_eq!(retracted, 0);
+}
+
+#[tokio::test]
+async fn as_the_writer_role_a_retraction_commits_beside_a_current_version_no_episode_cites() {
+    // The commit's checks, and Retract Episode, ask for a current Version
+    // cited by the retracted Episode and by no other. Here the Episode cites only Versions the
+    // support Episode cites too, and the first transaction leaves a current
+    // Version with no Citation at all, which no Episode alone cites.
+    let w = world().await;
+    let store = Store::connect(&w.db.login_url(), &support::connect_options())
+        .await
+        .unwrap();
+    let EpisodeId(retracted) = store
+        .as_worker(TenantId(w.t1), Scope::new("support"), None)
+        .record_episode(&NewEpisode {
+            tenant: Some(TenantId(w.t1)),
+            scope: Scope::new("support"),
+            content: "an Episode to retract".into(),
+            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
+            authority: None,
+        })
+        .await
+        .unwrap();
+    let mut client = w.db.admin().await;
+    let tx = as_writer(&mut client, &claims(w.t1, &["support"])).await;
+    tx.batch_execute(&format!(
+        "do $$ declare shared uuid := gnomon.create_node('{t1}', 'support', '{kind}');
+                       uncited uuid := gnomon.create_node('{t1}', 'support', '{kind}'); begin
+           perform gnomon.write_node('{t1}', shared, '{standing}', null, 'unknown', null,
+                                     'unknown', '{{\"name\": \"shared\"}}', null);
+           perform gnomon.write_node('{t1}', shared, '{retracted}', null, 'unknown', null,
+                                     'unknown', '{{\"name\": \"shared\"}}', null);
+           perform gnomon.write_node('{t1}', uncited, '{standing}', null, 'unknown', null,
+                                     'unknown', '{{\"name\": \"uncited\"}}', null);
+           delete from gnomon.citation c using gnomon.version x
+             where x.id = c.version_id and x.node_id = uncited;
+           insert into gnomon.episode_retraction (tenant_id, episode_id)
+             values ('{t1}', '{retracted}');
+         end $$",
+        t1 = w.t1,
+        kind = gnomon::ROOT_NODE_KIND,
+        standing = w.t1_support,
+    ))
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // A later write that cites the retracted Episode beside the support one
+    // commits beside the uncited Version too.
+    let tx = as_writer(&mut client, &claims(w.t1, &["support"])).await;
+    tx.batch_execute(&format!(
+        "do $$ declare later uuid := gnomon.create_node('{t1}', 'support', '{kind}'); begin
+           perform gnomon.write_node('{t1}', later, '{standing}', null, 'unknown', null,
+                                     'unknown', '{{\"name\": \"later\"}}', null);
+           perform gnomon.write_node('{t1}', later, '{retracted}', null, 'unknown', null,
+                                     'unknown', '{{\"name\": \"later\"}}', null);
+         end $$",
+        t1 = w.t1,
+        kind = gnomon::ROOT_NODE_KIND,
+        standing = w.t1_support,
+    ))
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // Retract Episode of an Episode that cites only a Version the support
+    // Episode cites too retracts nothing, and leaves the uncited Version.
+    let caller = store.as_worker(TenantId(w.t1), Scope::new("support"), None);
+    let another = caller
+        .record_episode(&NewEpisode {
+            tenant: Some(TenantId(w.t1)),
+            scope: Scope::new("support"),
+            content: "an Episode that cites alongside".into(),
+            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
+            authority: None,
+        })
+        .await
+        .unwrap();
+    let alongside = |episode| {
+        gnomon::Patch::new(
+            episode,
+            gnomon::ValidTime::UNKNOWN,
+            serde_json::from_value(json!({ "name": "alongside" })).unwrap(),
+        )
+    };
+    let (node, _) = caller
+        .create_node(
+            &gnomon::NewNode {
+                tenant: Some(TenantId(w.t1)),
+                scope: Scope::new("support"),
+                kind: gnomon::ROOT_NODE_KIND.into(),
+            },
+            &alongside(EpisodeId(w.t1_support)),
+        )
+        .await
+        .unwrap();
+    caller
+        .write_node(TenantId(w.t1), node, &alongside(another))
+        .await
+        .unwrap();
+    let done = caller
+        .retract_episode(TenantId(w.t1), another)
+        .await
+        .unwrap();
+    assert_eq!(done.retracted, vec![]);
+}
+
+#[tokio::test]
+async fn as_the_writer_role_a_retraction_that_retracts_its_episode_needs_that_episodes_retraction_in_its_own_transaction()
+ {
+    // A Retraction marked as Retract Episode's commits only beside the
+    // Retraction of its own Episode, recorded in the same transaction.
+    let e = edges().await;
+    let (t1, n1, open) = (e.n.w.t1, e.n.n1, e.n.open);
+    let (support_ep, billing_ep) = (e.n.w.t1_support, e.n.w.t1_billing);
+    let both = claims(t1, &["support", "billing"]);
+    let refused = "only Retract Episode makes a Retraction that retracts its Episode";
+    let mark =
+        "select gnomon.write_ending_as($1, $2, false, $3, 'retraction', $4, null, null, true)";
+
+    // Another Episode's Retraction in the same transaction.
+    let mut client = e.n.w.db.admin().await;
+    let tx = as_writer(&mut client, &both).await;
+    tx.query_typed(
+        "select gnomon.retract_episode($1, $2)",
+        &[(&t1, Type::UUID), (&billing_ep, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.query_typed(
+        mark,
+        &[
+            (&t1, Type::UUID),
+            (&n1, Type::UUID),
+            (&support_ep, Type::UUID),
+            (&open, Type::UUID),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_invalid_write(tx.commit().await, refused);
+
+    // The Episode's own Retraction, by an earlier transaction.
+    let store = Store::connect(&e.n.w.db.login_url(), &support::connect_options())
+        .await
+        .unwrap();
+    let caller = store.as_worker(TenantId(t1), Scope::new("support"), None);
+    let earlier = caller
+        .record_episode(&NewEpisode {
+            tenant: Some(TenantId(t1)),
+            scope: Scope::new("support"),
+            content: "an Episode retracted earlier".into(),
+            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
+            authority: None,
+        })
+        .await
+        .unwrap();
+    caller.retract_episode(TenantId(t1), earlier).await.unwrap();
+    let tx = as_writer(&mut client, &both).await;
+    tx.query_typed(
+        mark,
+        &[
+            (&t1, Type::UUID),
+            (&n1, Type::UUID),
+            (&earlier.0, Type::UUID),
+            (&open, Type::UUID),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_invalid_write(tx.commit().await, refused);
+}
+
+#[tokio::test]
+async fn as_the_writer_role_the_merge_takes_only_recency_or_ranked() {
+    let n = nodes().await;
+    let mut client = n.w.db.admin().await;
+    for rule in [None, Some("latest")] {
+        let tx = as_writer(&mut client, &claims(n.w.t1, &["support"])).await;
+        assert_invalid_write(
+            tx.query_typed(
+                "select gnomon.merge_versions($1, 'support', $2, false, '-infinity', 'infinity', \
+                 transaction_timestamp(), $3, false)",
+                &[
+                    (&n.w.t1, Type::UUID),
+                    (&n.n1, Type::UUID),
+                    (&rule, Type::TEXT),
+                ],
+            )
+            .await,
+            "a merge rule is recency or ranked",
+        );
+    }
+}
+
+#[tokio::test]
 async fn as_the_writer_role_inserting_a_row_no_write_function_makes_is_refused() {
     // The write functions check each row before they insert it, and the
     // tables' insert checks hold the writer role itself to the same rules.
@@ -4096,6 +4324,37 @@ const END_VALIDITY: &str =
 const RETRACT_VERSION: &str = "select status from gnomon.retract_version($1, $2, false, $3, $4)";
 
 #[tokio::test]
+async fn a_caller_ending_validity_gives_a_finite_instant_and_a_precision_of_the_four() {
+    // The Rust core cannot pass these: an SQL caller can.
+    let n = nodes().await;
+    let t1 = n.w.t1;
+    for (when, precision) in [
+        (Some("infinity"), Some("day")),
+        (Some("-infinity"), Some("day")),
+        (None, Some("day")),
+        (Some("2024-03-01"), None),
+        (Some("2024-03-01"), Some("week")),
+    ] {
+        let mut client = n.w.db.login().await;
+        let tx = as_caller(&mut client, USER, &claims(t1, &["support"])).await;
+        assert_invalid_write(
+            tx.query_typed(
+                "select status from gnomon.end_validity($1, $2, false, $3, $4::text::timestamptz, $5)",
+                &[
+                    (&t1, Type::UUID),
+                    (&n.n1, Type::UUID),
+                    (&n.w.t1_support, Type::UUID),
+                    (&when, Type::TEXT),
+                    (&precision, Type::TEXT),
+                ],
+            )
+            .await,
+            "an End of validity gives an instant and a precision of year, month, day or instant",
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_caller_cannot_end_or_retract_in_another_tenant_or_scope_or_a_version_that_is_not_current()
  {
     let n = nodes().await;
@@ -5308,6 +5567,249 @@ async fn a_caller_cannot_claim_another_tenants_or_scopes_stage_records() {
 }
 
 #[tokio::test]
+async fn a_claim_gives_a_lease_of_zero_or_longer() {
+    let w = staged_world().await;
+    let mut client = w.db.login().await;
+    for lease in ["null", "interval '-1 second'"] {
+        let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+        let refused = tx
+            .query_typed(
+                &format!("select episode_id from gnomon.claim_stage($1, null, {lease})"),
+                &[(&w.t1, Type::UUID)],
+            )
+            .await;
+        assert_invalid_write(refused, "a lease is zero or longer");
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_finish_gives_one_of_the_three_outcomes_and_an_error_only_for_a_failure() {
+    let w = staged_world().await;
+    let mut client = w.db.login().await;
+    let outcome = "a claimed stage finishes as succeeded, retry or failed";
+    let error = "a stage that fails records an error code, and one that succeeds records no error";
+    let retry = "a retry, and only a retry, is due after an interval of zero or longer";
+    for (status, code, after, message) in [
+        ("null", "null", "null", outcome),
+        ("'pending'", "null", "null", outcome),
+        ("'succeeded'", "'model_error'", "null", error),
+        ("'retry'", "'rate_limited'", "null", retry),
+        ("'retry'", "'rate_limited'", "interval '-1 second'", retry),
+        ("'succeeded'", "null", "interval '1 hour'", retry),
+    ] {
+        let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+        let refused = tx
+            .query_typed(
+                &format!(
+                    "select gnomon.finish_stage($1, $2, 'graph', 1, {status}, {code}, null, {after})"
+                ),
+                &[(&w.t1, Type::UUID), (&w.t1_support, Type::UUID)],
+            )
+            .await;
+        assert_invalid_write(refused, message);
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_maintain_call_names_the_callers_own_tenant_and_intervals_it_can_keep() {
+    let w = staged_world().await;
+    let mut client = w.db.login().await;
+    let failed =
+        "a run that failed records an error code and a retry delay, and one that succeeded neither";
+    for (sql, tenant, refusal) in [
+        (
+            "select gnomon.schedule_maintain($1, interval '1 hour')",
+            w.t2,
+            Some((
+                SqlState::INSUFFICIENT_PRIVILEGE,
+                "a schedule may be set only in the caller's own Tenant",
+            )),
+        ),
+        (
+            "select * from gnomon.claim_maintain($1, interval '1 hour')",
+            w.t2,
+            Some((
+                SqlState::INSUFFICIENT_PRIVILEGE,
+                "a claim may claim only in the caller's own Tenant",
+            )),
+        ),
+        (
+            "select gnomon.schedule_maintain($1, null)",
+            w.t1,
+            Some((
+                SqlState::from_code(gnomon::INVALID_WRITE),
+                "a schedule is longer than zero",
+            )),
+        ),
+        (
+            "select gnomon.schedule_maintain($1, interval '0')",
+            w.t1,
+            Some((
+                SqlState::from_code(gnomon::INVALID_WRITE),
+                "a schedule is longer than zero",
+            )),
+        ),
+        (
+            "select * from gnomon.claim_maintain($1, null)",
+            w.t1,
+            Some((
+                SqlState::from_code(gnomon::INVALID_WRITE),
+                "a lease is zero or longer",
+            )),
+        ),
+        (
+            "select * from gnomon.claim_maintain($1, interval '0')",
+            w.t1,
+            None,
+        ),
+        (
+            "select gnomon.finish_maintain($1, 'support', 1, null, interval '1 hour', null)",
+            w.t1,
+            Some((SqlState::from_code(gnomon::INVALID_WRITE), failed)),
+        ),
+        (
+            "select gnomon.finish_maintain($1, 'support', 1, null, null, interval '0')",
+            w.t1,
+            Some((SqlState::from_code(gnomon::INVALID_WRITE), failed)),
+        ),
+    ] {
+        let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+        let result = tx.query_typed(sql, &[(&tenant, Type::UUID)]).await;
+        match (result, refusal) {
+            (Ok(_), None) => {}
+            (Err(e), Some((code, message))) => {
+                assert_eq!(e.code(), Some(&code), "{sql}: {e:?}");
+                assert_eq!(e.as_db_error().unwrap().message(), message, "{sql}");
+            }
+            (other, refusal) => panic!("{sql}: expected {refusal:?}, got {other:?}"),
+        }
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_maintain_finish_ends_only_the_claim_it_names_at_the_attempt_it_names() {
+    let w = staged_world().await;
+    let mut client = w.db.login().await;
+    let both = claims(w.t1, &["support", "billing"]);
+    let tx = as_caller(&mut client, WORKER, &both).await;
+    tx.query_typed(
+        "select gnomon.schedule_maintain($1, interval '1 hour')",
+        &[(&w.t1, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let claim = "select scope, attempts from gnomon.claim_maintain($1, interval '1 hour')";
+    let claim_lapsing = "select scope, attempts from gnomon.claim_maintain($1, interval '0')";
+    let succeed = "select gnomon.finish_maintain($1, $2, $3, null, null, interval '1 hour')";
+    let fail = "select gnomon.finish_maintain($1, $2, $3, 'store_error', interval '0', null)";
+    let lost = |result: Result<_, tokio_postgres::Error>| {
+        let e = result.expect_err("the claim is no longer held");
+        assert_eq!(
+            e.code().map(|c| c.code()),
+            Some(gnomon::STAGE_CLAIM_LOST),
+            "{e:?}"
+        );
+    };
+    let c = &mut client;
+    let t = w.t1;
+
+    // Both Scopes are due at the same instant, so the claims go in Scope order.
+    let billing_1 = Some(("billing".to_string(), 1));
+    assert_eq!(
+        maintain_call(c, &both, t, claim, None).await.unwrap(),
+        billing_1
+    );
+    // A held claim is not counted as due.
+    let tx = as_caller(c, WORKER, &both).await;
+    let due: i64 = tx
+        .query_typed(
+            "select maintains from gnomon.count_due($1)",
+            &[(&t, Type::UUID)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(due, 1);
+    tx.rollback().await.unwrap();
+    let support_1 = Some(("support".to_string(), 1));
+    assert_eq!(
+        maintain_call(c, &both, t, claim, None).await.unwrap(),
+        support_1
+    );
+    // A finish of one Scope leaves the other's claim at the same attempt held.
+    maintain_call(c, &both, t, fail, Some(("billing", 1)))
+        .await
+        .unwrap();
+    maintain_call(c, &both, t, succeed, Some(("support", 1)))
+        .await
+        .unwrap();
+    // A failed run is no longer claimed, though its attempt count stays.
+    lost(maintain_call(c, &both, t, fail, Some(("billing", 1))).await);
+    // A claim whose lease ran out is taken again, and its finish is refused.
+    let billing_2 = Some(("billing".to_string(), 2));
+    assert_eq!(
+        maintain_call(c, &both, t, claim_lapsing, None)
+            .await
+            .unwrap(),
+        billing_2
+    );
+    let billing_3 = Some(("billing".to_string(), 3));
+    assert_eq!(
+        maintain_call(c, &both, t, claim, None).await.unwrap(),
+        billing_3
+    );
+    lost(maintain_call(c, &both, t, succeed, Some(("billing", 2))).await);
+    maintain_call(c, &both, t, succeed, Some(("billing", 3)))
+        .await
+        .unwrap();
+}
+
+/// Runs a `maintain` call as the worker in a transaction of its own, which
+/// commits when the call succeeds: a claim with the Tenant alone, a finish
+/// with a Scope and an attempt too. It returns the (Scope, attempt) a claim
+/// gives.
+async fn maintain_call(
+    client: &mut Client,
+    claims: &str,
+    tenant: Uuid,
+    sql: &str,
+    run: Option<(&str, i32)>,
+) -> Result<Option<(String, i32)>, tokio_postgres::Error> {
+    let tx = as_caller(client, WORKER, claims).await;
+    let result = match run {
+        None => tx.query_typed(sql, &[(&tenant, Type::UUID)]).await,
+        Some((scope, attempt)) => {
+            tx.query_typed(
+                sql,
+                &[
+                    (&tenant, Type::UUID),
+                    (&scope, Type::TEXT),
+                    (&attempt, Type::INT4),
+                ],
+            )
+            .await
+        }
+    };
+    match result {
+        Ok(rows) => {
+            tx.commit().await.unwrap();
+            Ok(rows
+                .first()
+                .filter(|r| r.columns().len() == 2)
+                .map(|r| (r.get(0), r.get(1))))
+        }
+        Err(e) => {
+            tx.rollback().await.unwrap();
+            Err(e)
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_caller_cannot_delete_a_stage_record_or_change_what_it_names() {
     let w = staged_world().await;
     let before = stage_rows(&w.db).await;
@@ -6503,6 +7005,155 @@ async fn a_caller_sees_and_writes_no_summary_or_community_of_another_tenant_or_s
             Ok(v) => panic!("a Summary was written in {what}: {v:?}"),
         }
     }
+}
+
+#[tokio::test]
+async fn as_the_writer_role_a_summary_row_is_of_a_visible_node_and_its_citations_are_written_with_it()
+ {
+    // The guard triggers refuse what no write function inserts: each row in
+    // a transaction of its own, rolled back.
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let t1 = w.t1;
+    let summary = "insert into gnomon.summary (tenant_id, scope, node_id, content, as_of_valid)
+                   values ($1, $2, $3, 'forged', '2024-06-01') returning id";
+    let community = "insert into gnomon.community (tenant_id, scope, content, as_of_valid)
+                     values ($1, $2, 'forged', '2024-06-01') returning id";
+    let cite = |table: &str, column: &str| {
+        format!(
+            "insert into gnomon.{table}
+               (tenant_id, scope, {column}, episode_id, episode_reference_time, episode_recorded_at)
+             select $1, $2, $3, e.id, e.reference_time, e.recorded_at
+             from gnomon.episode e where e.tenant_id = $1 and e.id = $4"
+        )
+    };
+    let mut client = w.db.admin().await;
+
+    // A Summary of a Node the caller cannot see.
+    let tx = as_writer(&mut client, &claims(t1, &["support"])).await;
+    assert_invalid_write(
+        tx.query_typed(
+            summary,
+            &[
+                (&t1, Type::UUID),
+                (&"support", Type::TEXT),
+                (&d.g.billing_node, Type::UUID),
+            ],
+        )
+        .await,
+        &format!("Node {} is not visible to the caller", d.g.billing_node),
+    );
+    tx.rollback().await.unwrap();
+
+    // A second current Summary of a Node in one Scope.
+    let tx = as_writer(&mut client, &claims(t1, &["support"])).await;
+    assert_invalid_write(
+        tx.query_typed(
+            summary,
+            &[
+                (&t1, Type::UUID),
+                (&"support", Type::TEXT),
+                (&d.g.n.n1, Type::UUID),
+            ],
+        )
+        .await,
+        &format!(
+            "Node {} has a Summary in Scope support whose Recorded time a new one would overlap; \
+             close it first",
+            d.g.n.n1
+        ),
+    );
+    tx.rollback().await.unwrap();
+
+    // A Citation added to a Summary an earlier transaction wrote.
+    let tx = as_writer(&mut client, &claims(t1, &["support"])).await;
+    assert_invalid_write(
+        tx.query_typed(
+            &cite("summary_citation", "summary_id"),
+            &[
+                (&t1, Type::UUID),
+                (&"support", Type::TEXT),
+                (&d.support_summary, Type::UUID),
+                (&w.t1_support, Type::UUID),
+            ],
+        )
+        .await,
+        &format!(
+            "a Summary's Citations and Nodes are written with it, and {} was written earlier",
+            d.support_summary
+        ),
+    );
+    tx.rollback().await.unwrap();
+
+    // A Citation of another Scope than its Summary's or Community's, though
+    // this transaction wrote it: the guard finds no row of the Citation's
+    // Scope written here.
+    for (parent, table, column) in [
+        (summary, "summary_citation", "summary_id"),
+        (community, "community_citation", "community_id"),
+    ] {
+        let tx = as_writer(&mut client, &claims(t1, &["support", "billing"])).await;
+        let mut params: Vec<(&(dyn tokio_postgres::types::ToSql + Sync), Type)> =
+            vec![(&t1, Type::UUID), (&"support", Type::TEXT)];
+        if parent == summary {
+            params.push((&d.g.billing_node, Type::UUID));
+        }
+        let id: Uuid = tx.query_typed(parent, &params).await.unwrap()[0].get(0);
+        let refused = tx
+            .query_typed(
+                &cite(table, column),
+                &[
+                    (&t1, Type::UUID),
+                    (&"billing", Type::TEXT),
+                    (&id, Type::UUID),
+                    (&w.t1_billing, Type::UUID),
+                ],
+            )
+            .await;
+        match refused {
+            Err(e) => assert_eq!(
+                e.code().map(|c| c.code()),
+                Some(gnomon::INVALID_WRITE),
+                "{table}: {e:?}"
+            ),
+            Ok(v) => panic!("{table}: a Citation of another Scope was written: {v:?}"),
+        }
+        tx.rollback().await.unwrap();
+    }
+
+    // The write function refuses Citation arrays of unequal length, though
+    // the places are left out.
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &claims(t1, &["support"])).await;
+    assert_invalid_write(
+        tx.query_typed(
+            "select gnomon.write_summary($1, 'support', $2, 'forged', '2024-06-01',
+                                         array[$3], array['plan', 'name'], null)",
+            &[
+                (&t1, Type::UUID),
+                (&d.g.n.n1, Type::UUID),
+                (&w.t1_support, Type::UUID),
+            ],
+        )
+        .await,
+        "each Citation names its Episode, and its property and place or none",
+    );
+    tx.rollback().await.unwrap();
+
+    // A null among the Communities a write replaces is passed over.
+    let tx = as_caller(&mut client, WORKER, &claims(t1, &["support"])).await;
+    tx.query_typed(
+        "select gnomon.write_community($1, 'support', array[null]::uuid[], null, array[$2],
+                                       'forged', '2024-06-01', array[$3], null, null)",
+        &[
+            (&t1, Type::UUID),
+            (&d.g.n.n1, Type::UUID),
+            (&w.t1_support, Type::UUID),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]

@@ -294,6 +294,15 @@ async fn a_null_value_ends_a_property_over_its_valid_time() {
     )
     .await;
     assert_eq!(w.now(node, day(20)).await, Some(name("Ada")));
+    // The Version cites the Episode behind the value it holds, and not the
+    // one whose null ended the other property.
+    let after = w.read(node, AsOf::current(day(20))).await.unwrap();
+    let citations = w.caller().list_citations(w.tenant, after.id).await.unwrap();
+    let cited: Vec<_> = citations
+        .iter()
+        .map(|c| (c.property.as_str(), c.episode))
+        .collect();
+    assert_eq!(cited, vec![("name", base)]);
 
     // Ending the last property leaves no Version at all.
     w.write(
@@ -933,11 +942,17 @@ async fn a_second_write_in_one_transaction_replaces_the_first_version_in_place()
             &[
                 (node, Patch::new(b, ValidTime::UNKNOWN, name("B"))),
                 (node, Patch::new(c, ValidTime::UNKNOWN, name("C"))),
+                (node, Patch::new(c, ValidTime::UNKNOWN, name("C"))),
             ],
         )
         .await
         .unwrap();
     let t = outcomes[1].recorded_at;
+    assert_eq!(
+        outcomes[2].status,
+        WriteStatus::Unchanged,
+        "a third write that restates C changes nothing, though the first closed A's Version"
+    );
 
     let history = w.history(node).await;
     assert_eq!(

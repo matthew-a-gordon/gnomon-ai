@@ -105,9 +105,11 @@ async fn a_stages_output_and_its_stage_records_commit_together_in_one_transactio
         StageWrite::finish(
             &claim,
             StageOutcome::Succeeded,
+            // A model's usage adds up, and a cost it has once stays known.
             vec![
-                usage("claude-sonnet-5-5", 2, 1200, 300, Some(0.0135)),
+                usage("claude-sonnet-5-5", 1, 1000, 250, Some(0.0135)),
                 usage("claude-haiku-5-5", 1, 400, 20, None),
+                usage("claude-sonnet-5-5", 1, 200, 50, None),
             ],
         ),
         StageWrite::pending(e, "sentences"),
@@ -600,10 +602,13 @@ async fn a_claim_takes_a_pending_or_retry_due_record_or_one_whose_lease_expired_
     // A lease of zero expires at once, by the database's clock.
     w.claim(Some(lapsed), Duration::ZERO).await.unwrap();
 
-    let mut claimed = Vec::new();
+    // The count counts what a claim would take.
+    assert_eq!(w.caller().count_due(w.tenant).await.unwrap().stages, 3);
+    let mut records = Vec::new();
     while let Some(c) = w.claim(None, HOUR).await {
-        claimed.push((c.episode, c.attempts));
+        records.push(c);
     }
+    let mut claimed: Vec<_> = records.iter().map(|c| (c.episode, c.attempts)).collect();
     claimed.sort_by_key(|(e, _)| e.0);
     let mut expected = vec![(pending, 1), (due, 2), (lapsed, 2)];
     expected.sort_by_key(|(e, _)| e.0);
@@ -635,6 +640,36 @@ async fn a_claim_takes_a_pending_or_retry_due_record_or_one_whose_lease_expired_
         )
     );
     assert_eq!(w.stages(done).await[0].last_error, None);
+
+    // A finish ends its own stage, not another stage of its Episode at the
+    // same attempt, and a second finish of the same claim is refused.
+    let graph = records.iter().find(|c| c.episode == pending).unwrap();
+    w.pending(pending, "sentences").await;
+    let sentences = w.claim(Some(pending), HOUR).await.unwrap();
+    assert_eq!(
+        (sentences.stage.as_str(), sentences.attempts),
+        ("sentences", 1)
+    );
+    let succeed = || [StageWrite::finish(graph, StageOutcome::Succeeded, vec![])];
+    w.caller().write_stages(w.tenant, &succeed()).await.unwrap();
+    let mut statuses: Vec<_> = w
+        .stages(pending)
+        .await
+        .into_iter()
+        .map(|r| (r.stage, r.status))
+        .collect();
+    statuses.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        statuses,
+        [
+            ("graph".to_string(), StageStatus::Succeeded),
+            ("sentences".to_string(), StageStatus::Running)
+        ]
+    );
+    assert!(matches!(
+        w.caller().write_stages(w.tenant, &succeed()).await,
+        Err(Error::StageClaimLost(_))
+    ));
 }
 
 #[tokio::test]

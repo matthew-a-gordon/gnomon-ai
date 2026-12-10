@@ -1907,3 +1907,61 @@ async fn a_start_a_retracted_episode_stated_does_not_make_a_new_end_empty() {
     );
     assert_eq!(w.read(node, AsOf::current(at(2023, 6, 1, 0))).await, None);
 }
+
+#[tokio::test]
+async fn a_version_split_again_keeps_the_end_precision_it_has_now_not_one_it_had_before() {
+    // An End of validity cut the Version at an instant and a later value
+    // from a month cuts it there too. Once the End's Episode is retracted
+    // the Version ends at the month alone, and a value written inside it
+    // keeps that precision, whatever an earlier Version recorded.
+    let w = World::new().await;
+    let (node, _) = w.node("Acme", ValidTime::since(at(2020, 1, 1, 0))).await;
+    let ender = w.episode(at(2024, 8, 1, 0)).await;
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            node,
+            &EndOfValidity {
+                episode: ender,
+                at: Bound::At(at(2024, 3, 1, 0)),
+            },
+        )
+        .await
+        .unwrap();
+    let write = async |episode, valid_time, name: &str| {
+        w.caller()
+            .write_node(
+                w.tenant,
+                node,
+                &Patch::new(episode, valid_time, values(json!({ "name": name }))),
+            )
+            .await
+            .unwrap()
+    };
+    let renamer = w.episode(at(2024, 7, 1, 0)).await;
+    write(
+        renamer,
+        ValidTime::since_bound(period(Precision::Month, at(2024, 3, 9, 0))),
+        "Acme Corp",
+    )
+    .await;
+    let end_of = async || {
+        w.read(node, AsOf::current(at(2023, 6, 1, 0)))
+            .await
+            .unwrap()
+            .valid_time
+            .to
+    };
+    assert_eq!(end_of().await, Bound::At(at(2024, 3, 1, 0)));
+    w.caller().retract_episode(w.tenant, ender).await.unwrap();
+    assert_eq!(end_of().await, period(Precision::Month, at(2024, 3, 1, 0)));
+
+    let inside = w.episode(at(2024, 7, 2, 0)).await;
+    write(
+        inside,
+        ValidTime::between(at(2023, 1, 1, 0), at(2023, 2, 1, 0)),
+        "Acme Inc",
+    )
+    .await;
+    assert_eq!(end_of().await, period(Precision::Month, at(2024, 3, 1, 0)));
+}

@@ -164,9 +164,10 @@ async fn read_only() -> ReadOnly {
     }
 }
 
-/// A user who may read `SCOPE` and `READ_ONLY` and write `SCOPE` alone.
-fn restricted(w: &World) -> gnomon::Caller<'_> {
-    w.store.as_user(values(json!({
+/// The claims of a user who may read `SCOPE` and `READ_ONLY` and write
+/// `SCOPE` alone.
+fn restricted_claims(w: &World) -> String {
+    json!({
         "sub": "restricted-user",
         "role": "authenticated",
         "app_metadata": {
@@ -174,7 +175,14 @@ fn restricted(w: &World) -> gnomon::Caller<'_> {
             "scopes": [SCOPE, READ_ONLY],
             "writable_scopes": [SCOPE],
         }
-    })))
+    })
+    .to_string()
+}
+
+/// A user who may read `SCOPE` and `READ_ONLY` and write `SCOPE` alone.
+fn restricted(w: &World) -> gnomon::Caller<'_> {
+    w.store
+        .as_user(values(serde_json::from_str(&restricted_claims(w)).unwrap()))
 }
 
 /// Every row of every gnomon table that has a Scope, in `READ_ONLY`, past
@@ -493,6 +501,85 @@ async fn every_write_function_refuses_a_scope_the_caller_may_only_read() {
             .await
             .unwrap()
             .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_claim_takes_a_due_record_of_a_writable_scope_beside_one_of_a_read_only_scope() {
+    // The read-only Scope's record is due first, and a claim passes over it
+    // to the writable Scope's record, whether or not it names the Episode.
+    let r = read_only().await;
+    let w = &r.w;
+    let t = w.tenant;
+    w.worker_in(SCOPE)
+        .write_stages(t, &[StageWrite::pending(r.writable_episode, "graph")])
+        .await
+        .unwrap();
+    w.worker_in(READ_ONLY)
+        .schedule_maintain(t, std::time::Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let caller = restricted(w);
+    let lease = std::time::Duration::from_secs(0);
+
+    // The count counts what a claim would take: the writable Scope's record,
+    // and neither the read-only Scope's record nor its maintain request.
+    let due = caller.count_due(t).await.unwrap();
+    assert_eq!((due.stages, due.maintains), (1, 0));
+
+    let claimed = caller.claim_stage(t, None, lease).await.unwrap();
+    assert_eq!(claimed.map(|c| c.episode), Some(r.writable_episode));
+    // The lease has run out, so the record is due again.
+    let claimed = caller
+        .claim_stage(t, Some(r.writable_episode), lease)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.episode, r.writable_episode);
+
+    // The caller finishes it, with its usage, though it sees an Episode of
+    // the read-only Scope.
+    caller
+        .write_stages(
+            t,
+            &[StageWrite::finish(
+                &claimed,
+                StageOutcome::Succeeded,
+                vec![StageUsage {
+                    model: "a-model".into(),
+                    calls: 1,
+                    input_tokens: 10,
+                    output_tokens: 1,
+                    cost_usd: None,
+                }],
+            )],
+        )
+        .await
+        .unwrap();
+
+    // Usage added straight to the read-only Scope's record is refused for
+    // that Scope, before the row reaches the table's policy.
+    let mut client = w.db.login().await;
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute("set local role authenticated")
+        .await
+        .unwrap();
+    tx.query_typed(
+        "select set_config('request.jwt.claims', $1, true)",
+        &[(&restricted_claims(w), Type::TEXT)],
+    )
+    .await
+    .unwrap();
+    let refused = tx
+        .query_typed(
+            "select gnomon.add_stage_usage($1, $2, 'graph', 'a-model', 1, 10, 1, null)",
+            &[(&t.0, Type::UUID), (&r.episode.0, Type::UUID)],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.as_db_error().unwrap().message(),
+        format!("Scope {READ_ONLY} is read-only for the caller")
     );
 }
 

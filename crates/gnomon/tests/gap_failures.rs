@@ -6,7 +6,8 @@
 mod support;
 
 use gnomon::{
-    CommunityId, DerivedCitation, Gap, GapKey, NewCommunity, NodeId, Scope, ValidTime, VersionId,
+    CommunityId, DerivedCitation, Gap, GapKey, NewCommunity, NewSummary, NodeId, Scope, ValidTime,
+    VersionId,
 };
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
@@ -244,6 +245,51 @@ async fn repairing_a_gap_keeps_the_record_of_the_same_text_in_another_scope() {
         .unwrap();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0].key, jo);
+}
+
+#[tokio::test]
+async fn a_summary_in_another_scope_keeps_the_record_of_its_nodes_gap_and_one_in_its_own_ends_it() {
+    // The Node is in support, and an Edge of billing joins it, so billing
+    // may write a Summary of it too. Its gap and record are support's.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let b = w.episode_in("billing", at(2024, 1, 2), "billing's").await;
+    let a = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let acme = w
+        .node_in("billing", "company", b, json!({ "name": "Acme" }))
+        .await;
+    w.edge_in("billing", a, acme, b, json!({ "share": 5 }))
+        .await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let key = GapKey::Summary(a);
+    both.record_gap_failure(w.tenant, &Scope::new(SCOPE), &key, REFUSED)
+        .await
+        .unwrap();
+    let summary = |scope: &str, cites| NewSummary {
+        scope: Scope::new(scope),
+        node: a,
+        content: format!("{scope}'s account"),
+        as_of_valid: at(2024, 6, 1),
+        citations: vec![DerivedCitation::of(cites)],
+    };
+    let records = || async {
+        failures(&w)
+            .await
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect::<Vec<_>>()
+    };
+
+    both.write_summary(w.tenant, &summary("billing", b))
+        .await
+        .unwrap();
+    assert_eq!(records().await, [key]);
+    both.write_summary(w.tenant, &summary(SCOPE, f))
+        .await
+        .unwrap();
+    assert_eq!(records().await, []);
 }
 
 #[tokio::test]

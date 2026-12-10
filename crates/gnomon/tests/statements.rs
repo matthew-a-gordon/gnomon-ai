@@ -756,8 +756,14 @@ async fn a_statement_with_nothing_to_act_on_is_refused() {
         );
     }
 
-    // An End of validity at an instant no current Version spans, or at its start.
-    for when in [at(2024, 7, 1), at(2024, 1, 1)] {
+    // An End of validity at an instant no current Version spans, at its
+    // start or its end, or one only a closed Version spans.
+    for (node, when) in [
+        (node, at(2024, 7, 1)),
+        (node, at(2024, 1, 1)),
+        (node, at(2024, 6, 1)),
+        (ended, at(2024, 8, 1)),
+    ] {
         let e = w
             .caller()
             .end_node_validity(
@@ -770,8 +776,61 @@ async fn a_statement_with_nothing_to_act_on_is_refused() {
             )
             .await
             .unwrap_err();
-        assert!(matches!(e, Error::InvalidWrite(_)), "{when}: {e}");
+        assert!(
+            matches!(&e, Error::InvalidWrite(m) if m.contains("has no current Version that holds across")),
+            "{when}: {e}"
+        );
     }
+
+    // An End of validity that cites an Episode of another Scope, by a caller
+    // who sees both.
+    let both = w
+        .store
+        .as_user(support::user(w.tenant, &["billing", SCOPE]));
+    let billing = both
+        .record_episode(&NewEpisode {
+            tenant: Some(w.tenant),
+            scope: Scope::new("billing"),
+            content: "an Episode of billing".into(),
+            reference_time: at(2024, 7, 1),
+            authority: None,
+        })
+        .await
+        .unwrap();
+    let e = both
+        .end_node_validity(
+            w.tenant,
+            node,
+            &EndOfValidity {
+                episode: billing,
+                at: Bound::At(at(2024, 3, 1)),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, Error::InvalidWrite(m) if m.contains("is not visible in the Node's Scope")),
+        "{e}"
+    );
+
+    // A Retraction of another Node's current Version.
+    let theirs = w.read(other, at(2024, 3, 1)).await.unwrap();
+    let e = w
+        .caller()
+        .retract_node_version(
+            w.tenant,
+            node,
+            &Retraction {
+                episode: ep,
+                version: theirs.id,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, Error::InvalidWrite(m) if m.contains("not a current Version")),
+        "{e}"
+    );
 
     // A Retraction of a Version that is no longer current.
     w.retract(node, ep, version.id).await;
@@ -788,4 +847,50 @@ async fn a_statement_with_nothing_to_act_on_is_refused() {
         .await
         .unwrap_err();
     assert!(matches!(e, Error::InvalidWrite(m) if m.contains("not a current Version")));
+}
+
+#[tokio::test]
+async fn a_retraction_of_an_edge_version_states_that_none_of_its_values_held() {
+    // A Retraction states each of the Version's values as null over its
+    // Valid time, as well as that the Edge did not hold. A later write that
+    // says the Edge holds there brings back none of the retracted values.
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let edge = w.edge(first, ValidTime::since(at(2024, 1, 1))).await;
+    let version = w
+        .caller()
+        .read_edge(w.tenant, edge, AsOf::current(at(2024, 2, 1)))
+        .await
+        .unwrap()
+        .unwrap();
+    let retracting = w.episode(at(2024, 2, 1), None).await;
+    w.caller()
+        .retract_edge_version(
+            w.tenant,
+            edge,
+            &Retraction {
+                episode: retracting,
+                version: version.id,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!w.edge_holds(edge, at(2024, 2, 1)).await);
+
+    let later = w.episode(at(2024, 3, 1), None).await;
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(later, ValidTime::since(at(2024, 1, 1)), Map::new()),
+        )
+        .await
+        .unwrap();
+    let now = w
+        .caller()
+        .read_edge(w.tenant, edge, AsOf::current(at(2024, 2, 1)))
+        .await
+        .unwrap()
+        .expect("the later write says the Edge holds");
+    assert_eq!(now.values.get("share"), None, "{:?}", now.values);
 }
