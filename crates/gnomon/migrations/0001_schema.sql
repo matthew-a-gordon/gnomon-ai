@@ -615,8 +615,6 @@ create table gnomon.node (
   unique (tenant_id, scope, id)
 );
 
-create index node_tenant_scope on gnomon.node (tenant_id, scope, kind);
-
 -- An Edge: a stable identity of an Edge Kind, in one Scope, from a source
 -- Node to a target Node.
 create table gnomon.edge (

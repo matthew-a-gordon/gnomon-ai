@@ -23,6 +23,7 @@ pub mod bounds;
 pub mod branches;
 pub mod bystanders;
 pub mod erasure;
+pub mod graph_plans;
 pub mod install;
 pub mod isolation;
 pub mod perf;
