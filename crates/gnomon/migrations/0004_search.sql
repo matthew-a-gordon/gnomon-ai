@@ -2281,23 +2281,41 @@ create function gnomon.neighbourhood_edges(
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
-    with joining as materialized (
+    -- Each Node's Edges are found by its key in `edge_source` and in
+    -- `edge_target`, in a lateral subquery with `offset 0`: plain joins let
+    -- the planner, on tables with no statistics, read every Edge of the Scope
+    -- at each depth (#262). Each Edge's Version is found by its
+    -- `versioned_id`, which is the Edge's ID: no Node shares an ID with an
+    -- Edge, since every ID comes from `gnomon.uuid_v7()`. `version_no_overlap`
+    -- leads with that key, while by `edge_id` the planner read every Version
+    -- of the Tenant for each Edge (#262). `limit 1` keeps the lookup a
+    -- subquery of its own, as `offset 0` would.
+    with nodes as materialized (
+      select distinct u as id from pg_catalog.unnest(p_nodes) u
+    ),
+    joining as materialized (
       select n.id as from_node, x.id, x.scope, x.target_id as neighbour
-      from (select distinct u as id from pg_catalog.unnest(p_nodes) u) n
-      join gnomon.edge x on x.tenant_id = p_tenant_id and x.source_id = n.id
-      where x.target_id <> n.id
+      from nodes n
+      cross join lateral (
+        select x.id, x.scope, x.target_id from gnomon.edge x
+        where x.tenant_id = p_tenant_id and x.source_id = n.id and x.target_id <> n.id
+        offset 0
+      ) x
       union all
       select n.id, x.id, x.scope, x.source_id
-      from (select distinct u as id from pg_catalog.unnest(p_nodes) u) n
-      join gnomon.edge x on x.tenant_id = p_tenant_id and x.target_id = n.id
-      where x.source_id <> n.id
+      from nodes n
+      cross join lateral (
+        select x.id, x.scope, x.source_id from gnomon.edge x
+        where x.tenant_id = p_tenant_id and x.target_id = n.id and x.source_id <> n.id
+        offset 0
+      ) x
     ),
     held as materialized (
       select j.from_node, j.id, j.scope, v.id as version_id, j.neighbour
       from joining j
       cross join lateral (
         select y.id from gnomon.version y
-        where y.tenant_id = p_tenant_id and y.scope = j.scope and y.edge_id = j.id
+        where y.tenant_id = p_tenant_id and y.scope = j.scope and y.versioned_id = j.id
           and y.valid_from <= p_valid_at and p_valid_at < y.valid_to
           and case
                 when p_known_at is null then y.recorded_to = 'infinity'
