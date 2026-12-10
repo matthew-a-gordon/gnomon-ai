@@ -1236,3 +1236,67 @@ async fn a_held_statement_committed_after_a_transaction_started_does_not_count_i
         assert_eq!(basic.valid_time.from, Bound::At(at(2024, 3, 1)), "{on:?}");
     }
 }
+
+#[tokio::test]
+async fn a_held_statement_committed_after_a_transaction_started_leaves_whole_the_version_its_patch_recomputes()
+ {
+    // Each side: the held bound, the patch that touches the Version on that
+    // side, an instant the bound would leave the plan out of, and one the
+    // patch covers.
+    let march = (at(2024, 3, 1), at(2024, 4, 1), at(2024, 5, 1));
+    let february = (at(2024, 2, 1), at(2023, 12, 1), at(2024, 1, 1));
+    for (side, (bound, from, to), inside, patched) in [
+        (BoundSide::End, march, at(2024, 3, 15), at(2024, 4, 15)),
+        (
+            BoundSide::Start,
+            february,
+            at(2024, 1, 15),
+            at(2023, 12, 15),
+        ),
+    ] {
+        for on in [On::Node, On::Edge] {
+            let w = World::meeting().await;
+            // The plan from Authority 1 and the seats from Authority 3 both
+            // hold over the first quarter, so one Version holds both.
+            let low = w.episode(at(2024, 1, 1), Some(1)).await;
+            let high = w.episode(at(2024, 2, 1), Some(3)).await;
+            let quarter = ValidTime::between(at(2024, 1, 1), at(2024, 4, 1));
+            let s = w.subject(on, low, quarter, json!({ "plan": "gold" })).await;
+            w.write_to(s, high, quarter, json!({ "seats": 5 })).await;
+            let version = w.read_at(s, at(2024, 2, 15)).await.unwrap();
+            let patching = w.episode(at(2024, 7, 1), Some(0)).await;
+            let patch = Patch::new(
+                patching,
+                ValidTime::between(from, to),
+                values(json!({ "plan": "basic" })),
+            );
+
+            // A starts, then another call states the bound of both from
+            // Authority 2 and commits. Ranked merge holds that group whole,
+            // so it opens no Version and A is not refused. A's patch touches
+            // the Version, so A's merge recomputes it at A's start, before
+            // the statement, which would move the plan's bound alone if it
+            // counted (#259).
+            let mut a = w.caller().transaction(w.tenant).await.unwrap();
+            let middle = w.episode(at(2024, 6, 1), Some(2)).await;
+            let held = w.state_on(s, version.id, middle, side, bound).await;
+            assert!(held.opened.is_empty(), "{side:?} {on:?}");
+            match s {
+                Subject::Node(n) => a.write_node(n, &patch).await,
+                Subject::Edge(e) => a.write_edge(e, &patch).await,
+            }
+            .unwrap_or_else(|e| panic!("{side:?} {on:?}: the patch was refused: {e}"));
+            a.commit().await.unwrap();
+
+            let after = w.read_at(s, inside).await.unwrap();
+            assert_eq!(
+                after.id, version.id,
+                "{side:?} {on:?}: the Version did not split"
+            );
+            assert_eq!(after.values["plan"], "gold", "{side:?} {on:?}");
+            assert_eq!(after.values["seats"], 5, "{side:?} {on:?}");
+            let beside = w.read_at(s, patched).await.unwrap();
+            assert_eq!(beside.values["plan"], "basic", "{side:?} {on:?}");
+        }
+    }
+}

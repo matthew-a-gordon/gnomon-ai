@@ -37,7 +37,10 @@
   Erasing or retracting the higher Episode lets the held statement take effect, whether it moves the
   bound earlier or later (#222), and an Episode with Authority at least each Contribution's moves
   both bounds. Retracting a higher-Authority Episode brings back, on a Node, a lower-Authority value
-  it outranked, as erasing it does (#222).
+  it outranked, as erasing it does (#222). A held bound statement that another transaction commits
+  after a transaction started, on either side, does not count in that transaction's patch of the
+  Node or Edge: the held statement opens no Version, so the patch is not refused, and its merge
+  leaves the Version whole (#259).
 - `crates/gnomon/tests/edges.rs` is seam 1 for Edges: an Edge with no property values holding over
   its Valid time and citing its Episode, its values going through Contributions and Versions as a
   Node's do, endpoint Kinds the Edge Kind refuses, endpoints in any Scope the caller can see and
@@ -76,7 +79,16 @@
   and taking effect when the higher-Authority Episode's rows are deleted. These tests predate
   Erasure: the ones that show a held statement taking effect delete an Episode's `contribution`,
   `statement` and `bound_statement` rows as the operator and let the Node's next write recompute its
-  current Versions. `erase_episode.rs` shows the same through Erasure itself.
+  current Versions. `erase_episode.rs` shows the same through Erasure itself. Last, a write in a
+  transaction that started before another transaction wrote the same Node or Edge is refused with
+  `Error::Conflict` and SQLSTATE 40001, whatever committed in between: a bound statement on a Node
+  or an Edge, Retract Episode of the Episode that made one or of a Node's only Episode, an End of
+  validity or a Retraction (#259). Retract Episode of an Episode whose only statement on the Node is
+  a bound statement records no Contribution, and is refused both where it opens a Version and
+  closes none and where it closes one and opens none. The transaction run again succeeds with the
+  merged result. A transaction that started after the other committed, or that wrote the Node
+  itself several times, is not refused, and one open while an Erasure commits merges what the
+  Erasure left.
 - `crates/gnomon/tests/retract_episode.rs` is seam 1 for Retract Episode (ADR-0003, ADR-0007): an
   Episode Retraction closes every current Version, of a Node or an Edge, that cites the Episode,
   whatever other Episodes it also cites (a Valid time split so that one half is shared, a Version
