@@ -44,6 +44,8 @@ gnomon has not made a release yet. Until 1.0, only the latest release receives s
 | Latest release | Yes |
 | Earlier releases | No |
 
+A database built from migration files that no `v*` tag has released gets no fixes, because those files may still change and no later file is written for them. Rebuild it from the files of 0.1 or later (README, Upgrading).
+
 ## How fixes are released
 
 A fix ships as a new release of every artifact at once: the wheels, the npm packages, the server binary and the image share one version (`docs/releasing.md`). The maintainer publishes a GitHub security advisory with the release. It names the affected versions and artifacts, and requests a CVE where one applies.

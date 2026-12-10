@@ -42,6 +42,13 @@ version with a pre-release part (`0.2.0-rc.1`) goes to npm under the `next` dist
 The workflow refuses a tag that does not name the version in `Cargo.toml`. It stores no registry
 token: PyPI and npm accept the job's OIDC token.
 
+Tagging freezes the migration files. Every file under `crates/gnomon/migrations` at a `v*` tag,
+pre-release tags such as `v0.2.0-rc.1` included, must stay byte-identical in every later commit
+(ADR-0006). The `lint` job runs `scripts/check-migration-freeze.sh`, which fails, naming the file and
+the tag, when a commit edits, deletes or renumbers one. A change to the schema after a tag is a new,
+higher-numbered file. Before the first tag the check passes, and a database built from the untagged
+files must be rebuilt at 0.1.
+
 ## Smoke tests
 
 `packages.yml` installs each built artifact on its target and calls `run_queue` against a migrated
