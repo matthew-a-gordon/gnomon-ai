@@ -1972,15 +1972,9 @@ reason = "Equivalent: lock_for_write has refused a Tenant other than the caller'
 # `tenant_id = (select gnomon.tenant_id())` for every caller and definer role,
 # Erasure's included (0001). Kind registration and the merge-rule setter
 # refuse a Tenant other than the claims' Tenant before they read anything,
-# and tests kill the mutants of those checks, so each Tenant predicate below
-# repeats what row-level security already holds.
-[[accepted]]
-function = "gnomon.compile_kind_schema"
-operator = ">"
-original = "i > 0"
-replacement = "i >= 0"
-reason = "Equivalent: i is 0 only for a minLength of 0, where the mutant adds the check `like_regex \"^.{0}\"`, which every string matches, so the rule accepts and refuses the same values."
-
+# and tests kill the mutants of those checks. So each predicate below, which
+# compares a Tenant with the function's argument or between two of these
+# tables, holds already for every row the policies show.
 [[accepted]]
 function = "gnomon.register_kind"
 operator = "drop term"

@@ -1354,7 +1354,7 @@ async fn a_caller_calling_register_kind_directly_cannot_give_a_node_kind_endpoin
 }
 
 #[tokio::test]
-async fn a_caller_calling_register_kind_directly_names_a_kind_of_node_or_of_edge() {
+async fn a_caller_calling_register_kind_directly_cannot_name_a_kind_of_neither_node_nor_edge() {
     // The Store's `KindOf` names only these two, so only a direct call can
     // name another.
     let w = world().await;
@@ -3208,7 +3208,7 @@ async fn no_caller_may_set_a_merge_rule_until_the_deployment_grants_it_and_then_
 }
 
 #[tokio::test]
-async fn a_caller_calling_set_merge_rule_directly_names_recency_or_ranked() {
+async fn a_caller_calling_set_merge_rule_directly_cannot_name_a_rule_but_recency_or_ranked() {
     // The Store's `MergeRule` names only these two, so only a direct call can
     // name another, and it is refused as an invalid Kind.
     let n = nodes().await;
