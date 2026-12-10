@@ -33,7 +33,8 @@ a lane writes it into its copy and:
      otherwise unconfirmed;
   4. reports it killed, survived, timeout, unconfirmed, unviable or accepted,
      with its time, and appends it to target/sql-mutants/results.jsonl.
-A run whose only failures are nextest's time limit is a timeout, not a kill.
+A run whose only failures are nextest's time limit is a timeout, not a kill,
+and a run that names no failed test is unconfirmed.
 A test command that fails other than by failed tests stops the run. It first
 runs the same steps on the unmutated files, once for each set of test files,
 and stops if they fail. --resume skips each mutant the results file holds a
@@ -394,25 +395,54 @@ class LaneError(Exception):
 TESTS_FAILED = 100
 
 # The status nextest prints for each test as it ends, such as
-# `FAIL [   0.123s] (  3/127) gnomon::install the_test`, after `TRY 2 ` when
-# retried. The counter may be `(───────)`.
-STATUS = re.compile(r"^\s*(?:TRY \d+ )?([A-Z][A-Z-]*)\s+\[\s*[\d.]+s\]\s+\([^)]*\)\s+(\S+)\s+(\S+)\s*$")
+# `FAIL [   0.123s] (  3/127) gnomon::install the_test`, or `TRY 2 TMT [ 180.004s]
+# ...` when retried. The status may hold spaces (`FAIL + LEAK`, `ABORT SIG 9`)
+# and the counter may be `(───────)`. A line whose time starts `[>`, such as
+# `TRY 1 TRMNTG [>180.000s]`, is progress, not a test's end, and is no match.
+STATUS = re.compile(r"^\s*(?:TRY \d+ )?([A-Z][A-Z0-9 +/-]*?)\s+\[\s*[\d.]+s\]\s+\([^)]*\)\s+(\S+)\s+(\S+)\s*$")
 
-# The statuses of a test that failed on its own. TERM is a test that
-# --max-fail ended because another failed; PASS after a failed try is a test
+# The statuses of a test that failed on its own, as nextest prints them
+# without a retry and, shorter, after `TRY N`. A test that --max-fail ended
+# because another failed shows `TERM`; `PASS` after a failed try is a test
 # that failed once and then passed, which is no failure.
-FAILED = re.compile(r"FAIL|TIMEOUT|ABORT|LEAK-FAIL|SIG[A-Z]+")
+FAILED = re.compile(r"FAIL|FAIL \+ LEAK|FL\+LK|LEAK-FAIL|LKFAIL|XFAIL|ABORT|ABORT SIG \d+|SIG \d+|SIG(?!TERM)[A-Z]+|SEGV|ABRT|BUS|ILL|FPE|KILL")
+
+# The statuses of a test past nextest's time limit, without a retry and after
+# `TRY N`.
+TIMED_OUT = {"TIMEOUT", "TMT"}
 
 
 def failures(output):
-    """The tests that a nextest run's output shows failing on their own, as
-    {(binary, test): status}, each by the last status nextest gave it."""
+    """The tests that a nextest run's output shows failing on their own or
+    past its time limit, as {(binary, test): status}, each by the last status
+    nextest gave it."""
     last = {}
     for line in output.splitlines():
         match = STATUS.match(line)
         if match:
             last[(match.group(2), match.group(3))] = match.group(1)
-    return {test: status for test, status in last.items() if FAILED.fullmatch(status)}
+    return {test: status for test, status in last.items() if status in TIMED_OUT or FAILED.fullmatch(status)}
+
+
+def join_tests(tests):
+    """Tests, as (binary, test), written `binary test`, separated by `, `: the
+    form of SQL_MUTANTS_ONLY and of a kill's `by`."""
+    return ", ".join(" ".join(t) for t in tests)
+
+
+def split_tests(text):
+    """The tests `join_tests` wrote."""
+    return [tuple(t.split(" ", 1)) for t in text.split(", ")]
+
+
+class Outcome:
+    KILLED = "killed"
+    SURVIVED = "survived"
+    TIMEOUT = "timeout"
+    UNCONFIRMED = "unconfirmed"
+    UNVIABLE = "unviable"
+    ACCEPTED = "accepted"
+    ALL = (KILLED, SURVIVED, TIMEOUT, UNCONFIRMED, UNVIABLE, ACCEPTED)
 
 
 class Processes:
@@ -423,6 +453,12 @@ class Processes:
         self.running = set()
         self.stopping = threading.Event()
 
+    def check_stopping(self):
+        """Raises LaneError once the run is stopping: a command's result
+        after then says nothing about the mutant."""
+        if self.stopping.is_set():
+            raise LaneError("stopped")
+
     def shell(self, command, root, env, log, timeout=None):
         """Runs a shell command in its own process group, appending its
         output to `log`; its exit code, or None on timeout."""
@@ -430,8 +466,7 @@ class Processes:
             out.write(f"$ {command}\n")
             out.flush()
             with self.lock:
-                if self.stopping.is_set():
-                    raise LaneError("stopped")
+                self.check_stopping()
                 process = subprocess.Popen(
                     command, shell=True, cwd=root, env=env, stdout=out, stderr=out, start_new_session=True
                 )
@@ -579,7 +614,7 @@ KILLERS = 5
 
 # The outcomes `--survivors` runs again: each needs a look, and a new test
 # may have killed it.
-RUN_AGAIN = {"survived", "timeout", "unconfirmed"}
+RUN_AGAIN = {Outcome.SURVIVED, Outcome.TIMEOUT, Outcome.UNCONFIRMED}
 
 
 class Results:
@@ -642,17 +677,16 @@ def run_mode(root, args):
         raise SystemExit(f"sql-mutants: another run is using {work.relative_to(root)}; wait for it to end") from None
     # Without the variable, a prefix of the checkout's own, so that a sweep
     # in another checkout never removes this one's containers.
-    own = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:6]
+    checkout_hash = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:6]
     prefix = args.prefix or (
         f"{os.environ['GNOMON_TEST_CONTAINER_PREFIX']}-sql-mutants"
         if os.environ.get("GNOMON_TEST_CONTAINER_PREFIX")
-        else f"gnomon-sql-mutants-{own}"
+        else f"gnomon-sql-mutants-{checkout_hash}"
     )
     uses_docker = args.apply_command is None or args.test_command is None
     migration_dir = root / args.migrations
-    originals = {p: p.read_text() for p in sorted(migration_dir.glob("*.sql"))}
+    originals = {p.resolve(): p.read_text() for p in sorted(migration_dir.glob("*.sql"))}
     found = [replace(m, path=Path(m.path).resolve()) for m in found]
-    originals = {p.resolve(): t for p, t in originals.items()}
     results = Results(work / "results.jsonl")
     migrations_print = fingerprint(sorted((p.name, t) for p, t in originals.items()))
 
@@ -678,7 +712,7 @@ def run_mode(root, args):
     processes = Processes()
     # Held to print, count and record an outcome, which the lanes do at once.
     print_lock = threading.Lock()
-    counts = {"killed": 0, "survived": 0, "timeout": 0, "unconfirmed": 0, "unviable": 0, "accepted": 0}
+    counts = dict.fromkeys(Outcome.ALL, 0)
     notes = []
 
     def say(line):
@@ -687,7 +721,7 @@ def run_mode(root, args):
 
     def report(m, outcome, times, by):
         with print_lock:
-            if outcome == "killed" and m.accepted:
+            if outcome == Outcome.KILLED and m.accepted:
                 notes.append(f"accepted but killed, so its entry can go: {' '.join(m.row(root))}")
             counts[outcome] += 1
             results.add({
@@ -707,7 +741,7 @@ def run_mode(root, args):
             f"accepted {counts['accepted']}, timeout {counts['timeout']}, unconfirmed {counts['unconfirmed']}; "
             f"score {score}; logs in {logs.relative_to(root)}, results in {results.path.relative_to(root)}"
         )
-        return 1 if counts["survived"] or counts["timeout"] or counts["unconfirmed"] else 0
+        return 1 if any(counts[o] for o in RUN_AGAIN) else 0
 
     def env_for(lane, function):
         return {
@@ -756,8 +790,7 @@ def run_mode(root, args):
             applied = lane.scratch.apply(log)
         else:
             applied = processes.shell(args.apply_command, root, env_for(lane, function), log) == 0
-        if processes.stopping.is_set():
-            raise LaneError("stopped")
+        processes.check_stopping()
         return applied
 
     def run_tests(lane, function, log, timeout=None, only=None):
@@ -767,12 +800,9 @@ def run_mode(root, args):
         before = log.stat().st_size if log.exists() else 0
         env = env_for(lane, function)
         if only is not None:
-            env["SQL_MUTANTS_ONLY"] = ", ".join(" ".join(t) for t in only)
+            env["SQL_MUTANTS_ONLY"] = join_tests(only)
         code = processes.shell(test_command(function, only), root, env, log, timeout=timeout)
-        if processes.stopping.is_set():
-            # The run is stopping and ended the command: its code says
-            # nothing about the mutant.
-            raise LaneError("stopped")
+        processes.check_stopping()
         with open(log) as f:
             f.seek(before)
             return code, f.read()
@@ -786,8 +816,8 @@ def run_mode(root, args):
         killers[function] = (list(tests) + known)[:KILLERS]
 
     for record in results.latest.values():
-        if record["outcome"] == "killed" and record.get("by") and record["migrations"] == migrations_print:
-            killed_by(record["function"], [tuple(t.split(" ", 1)) for t in record["by"].split(", ")])
+        if record["outcome"] == Outcome.KILLED and record.get("by") and record["migrations"] == migrations_print:
+            killed_by(record["function"], split_tests(record["by"]))
     errors = []
     lanes = []
     previous = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGHUP)}
@@ -831,9 +861,9 @@ def run_mode(root, args):
         if m.id in earlier:
             record = earlier[m.id]
             outcome = record["outcome"]
-            if outcome in ("survived", "accepted"):
+            if outcome in (Outcome.SURVIVED, Outcome.ACCEPTED):
                 # An entry added or removed since: the mutant ran the same.
-                outcome = "accepted" if m.accepted else "survived"
+                outcome = Outcome.ACCEPTED if m.accepted else Outcome.SURVIVED
             counts[outcome] += 1
             by = [f"by {record['by']}"] if record.get("by") else []
             say("\t".join([outcome] + m.row(root) + [m.id, "earlier run"] + by))
@@ -872,6 +902,43 @@ def run_mode(root, args):
 
         in_lanes(sets.items(), baseline)
 
+        def confirm(lane, m, function, log, timeout, code, output, ran_alone):
+            """The outcome of a mutant whose tests exited `code` with `output`,
+            and the tests that killed it. A kill counts only when the tests
+            that failed fail again run alone on the mutant, so the load of the
+            other tests did not fail them, unless `ran_alone` says they did
+            already, and pass on the unmutated files, run again at once in the
+            same lane."""
+            if code is None:
+                return Outcome.TIMEOUT, None
+            if code == 0:
+                return (Outcome.ACCEPTED if m.accepted else Outcome.SURVIVED), None
+            if code != TESTS_FAILED:
+                raise LaneError(f"the tests of mutant {m.id} exited {code}, which is no test failure; see {log}")
+            for alone in ([] if ran_alone else [True]) + [False]:
+                failed = failures(output)
+                if not failed:
+                    # nextest names no test that failed: nothing says the
+                    # mutant failed one.
+                    return Outcome.UNCONFIRMED, None
+                own = [t for t, status in failed.items() if status not in TIMED_OUT]
+                if not own:
+                    # nextest's own time limit, which load alone can pass:
+                    # looked at, never counted a kill.
+                    return Outcome.TIMEOUT, None
+                if not alone:
+                    lane.restore(m)
+                code, output = run_tests(lane, function, log, timeout=timeout, only=dict.fromkeys(own))
+                if code not in (0, None, TESTS_FAILED):
+                    raise LaneError(f"the confirming tests of mutant {m.id} exited {code}, which is no test failure; see {log}")
+                if alone and code is None:
+                    return Outcome.TIMEOUT, None
+                if alone and code == 0:
+                    # They pass alone on the mutant: the others' load failed them.
+                    return Outcome.UNCONFIRMED, None
+            # On the unmutated files.
+            return (Outcome.KILLED, own) if code == 0 else (Outcome.UNCONFIRMED, None)
+
         def mutant(lane, m):
             function = m.function
             log = logs / f"{m.id}.log"
@@ -885,7 +952,7 @@ def run_mode(root, args):
                 applied = apply(lane, function, log)
                 times.append(f"apply {time.monotonic() - t0:.1f}s")
                 if not applied:
-                    outcome = "unviable"
+                    outcome = Outcome.UNVIABLE
                 else:
                     t0 = time.monotonic()
                     timeout = timeouts[tuple(tests_of[function])]
@@ -895,51 +962,18 @@ def run_mode(root, args):
                     first = killers.get(function)
                     if first:
                         code, output = run_tests(lane, function, log, timeout=timeout, only=dict.fromkeys(first))
-                    # Whether the tests that failed ran without the others.
-                    alone = code != 0
+                    killers_failed = code != 0
                     if code == 0:
                         code, output = run_tests(lane, function, log, timeout=timeout)
                     times.append(f"tests {time.monotonic() - t0:.1f}s")
-                    if code is None:
-                        outcome = "timeout"
-                    elif code == TESTS_FAILED:
-                        failed = failures(output)
-                        if failed and set(failed.values()) == {"TIMEOUT"}:
-                            # nextest's own time limit, which load alone can
-                            # pass: looked at, never counted a kill.
-                            outcome = "timeout"
-                        else:
-                            # A kill counts only when the tests that failed
-                            # fail again run alone on the mutant, so the load
-                            # of the other tests did not fail them, and pass
-                            # on the unmutated files, run again at once in
-                            # the same lane. Failed tests nextest's output
-                            # does not name leave the whole set to run.
-                            t0 = time.monotonic()
-                            again = TESTS_FAILED
-                            if not alone:
-                                again, output = run_tests(lane, function, log, timeout=timeout, only=failed)
-                                if again == TESTS_FAILED:
-                                    failed = failures(output) or failed
-                            if again == TESTS_FAILED:
-                                lane.restore(m)
-                                again, _ = run_tests(lane, function, log, timeout=timeout, only=failed)
-                            elif again == 0:
-                                again = TESTS_FAILED  # unconfirmed, below
-                            times.append(f"confirm {time.monotonic() - t0:.1f}s")
-                            if again == 0:
-                                outcome = "killed"
-                                by = ", ".join(" ".join(t) for t in failed)
-                                with print_lock:
-                                    killed_by(function, failed)
-                            elif again in (None, TESTS_FAILED):
-                                outcome = "unconfirmed"
-                            else:
-                                raise LaneError(f"the confirming tests of mutant {m.id} exited {again}, which is no test failure; see {log}")
-                    elif code != 0:
-                        raise LaneError(f"the tests of mutant {m.id} exited {code}, which is no test failure; see {log}")
-                    else:
-                        outcome = "accepted" if m.accepted else "survived"
+                    t0 = time.monotonic()
+                    outcome, killers_of_this = confirm(lane, m, function, log, timeout, code, output, killers_failed)
+                    if code == TESTS_FAILED:
+                        times.append(f"confirm {time.monotonic() - t0:.1f}s")
+                    if outcome == Outcome.KILLED:
+                        by = join_tests(killers_of_this)
+                        with print_lock:
+                            killed_by(function, killers_of_this)
             finally:
                 lane.restore(m)
                 if uses_docker:
@@ -977,7 +1011,11 @@ def main():
         p.add_argument("--function", action="append", help="a function, such as gnomon.search_vector; repeat for more")
         p.add_argument("--file", help="one migration file, such as crates/gnomon/migrations/0004_search.sql")
     run = sub.choices["run"]
-    run.add_argument("--prefix", help="the container prefix; default $GNOMON_TEST_CONTAINER_PREFIX-sql-mutants")
+    run.add_argument(
+        "--prefix",
+        help="the container prefix; default $GNOMON_TEST_CONTAINER_PREFIX-sql-mutants, or "
+        "gnomon-sql-mutants-<six hex digits from the checkout's path> when that is unset",
+    )
     run.add_argument("--timeout", type=float, help="seconds; default three times the unmutated tests, at least 60")
     run.add_argument("--apply-command", help="replaces applying the files to the scratch database")
     run.add_argument("--resume", action="store_true", help="skip the mutants the results file has a current result for")
