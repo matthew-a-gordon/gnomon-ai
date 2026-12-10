@@ -2498,3 +2498,259 @@ operator = "drop term"
 original = "s.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+# Erase Episode itself (#219). Each entry below survived the tests through the
+# Store's calls; the lock order, the refusals of later and same-transaction
+# writes, the recorded rule and each T0 are killed by tests in
+# crates/gnomon/tests/erase_episode.rs.
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "v.tenant_id = e.tenant_id"
+replacement = "v.tenant_id <> e.tenant_id"
+reason = "Equivalent: the version check then passes for every Edge. A Version cites the Episodes whose Contributions it holds, and the Erasure deletes or replays every Version of the Edge recorded from the erased Episode's first write, so an Edge left with a Version has a Contribution and the contribution check before it keeps it."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "<"
+original = "v.recorded_from < it.t0"
+replacement = "v.recorded_from <= it.t0"
+reason = "Equivalent: a current Version recorded at or after T0 is deleted before the update that reads v_open, so the update finds nothing more."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "v.tenant_id = c.tenant_id"
+replacement = "v.tenant_id <> c.tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so this join finds no Version and the select no Citation. A Version cites an Episode only for a Contribution of it to the same Node or Edge that states the Version's value, recorded no later than the Citation, which the contribution select beside it finds."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "r.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.recorded_from >= p.t0"
+replacement = "true"
+reason = "Equivalent: the replay reads the rule of each step at or after T0 only, so the rules of earlier steps this adds are never read."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "b.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "s.tenant_id = e.tenant_id"
+replacement = "s.tenant_id <> e.tenant_id"
+reason = "Equivalent: the statement check then passes for every Edge. An Edge with a statement has a Contribution of the statement's Episode, written with it and deleted only with it, so the contribution check before it keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "s.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "b.tenant_id = e.tenant_id"
+replacement = "b.tenant_id <> e.tenant_id"
+reason = "Equivalent: the bound check then passes for every Edge. A bound statement names a Contribution to the same Edge, and an Erasure deletes the bound statements about each Contribution it deletes, so the contribution check before it keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "c.tenant_id = p_tenant_id"
+replacement = "c.tenant_id <> p_tenant_id"
+reason = "Equivalent where it survives, in the two selects of Citations: row-level security shows only the caller's Tenant, so the select finds no Citation. A Version cites an Episode only for a Contribution of it to the same Node or Edge that states the Version's value, recorded no later than the Citation, which the contribution select beside it finds."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "g.scope = any(gnomon.allowed_scopes())"
+replacement = "true"
+reason = "Equivalent: every row that names the Episode, and so every Edge it touched, is in the Episode's Scope, since their foreign keys include the Scope, and Erase Episode refuses an Episode whose Scope the caller does not see, so the filter keeps every erased Edge."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "c.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "not exists (select from gnomon.bound_statement b where b.tenant_id = e.tenant_id and b.edge_id = e.id)"
+replacement = "true"
+reason = "Equivalent: the bound check then passes for every Edge. A bound statement names a Contribution to the same Edge, and an Erasure deletes the bound statements about each Contribution it deletes, so the contribution check before it keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "and"
+original = "not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id) and not exists (select from gnomon.bound_statement b where b.tenant_id = e.tenant_id and b.edge_id = e.id)"
+replacement = "not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id) or not exists (select from gnomon.bound_statement b where b.tenant_id = e.tenant_id and b.edge_id = e.id)"
+reason = "Equivalent: the half this splits off takes any Edge with no Version and none of the rows it checks after the split. Every write to an Edge states that it holds over its Valid time, so such an Edge has no Contribution either, and outside an Erasure every Edge has one, so the only such Edges are those the Erasure left with nothing, which the first half takes as before."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.edge_id = e.id)"
+replacement = "true"
+reason = "Equivalent: the contribution check then passes for every Edge. Every write to an Edge states that it holds over its Valid time, so an Edge with a Contribution has a Version, before the Erasure and after its replay, and the version check keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = ">="
+original = "c.recorded_at >= it.t0"
+replacement = "c.recorded_at > it.t0"
+reason = "Equivalent: a Citation recorded at T0 on a Version recorded before it is one the step at T0 added. The replay of that step adds it again if the step keeps the Version, and deletes it if the step now closes the Version, since merge_versions removes the Citations a step added to a Version it closes."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.recorded_to = 'infinity'"
+replacement = "true"
+reason = "Equivalent: each Version this adds to v_open is closed and indexed already: one closed before T0 kept its search text, and one closed at or after T0 was reopened by the reset, whose update indexed it. Indexing an indexed Version again writes nothing (see the comment on the update that reads v_open)."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "s.tenant_id = p_tenant_id"
+replacement = "s.tenant_id <> p_tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so this select finds no statement. Every statement of the Episode was written with a Contribution of the Episode to the same Node or Edge at the same Recorded time, which the contribution select beside it finds, so the Nodes and Edges and each T0 stay the same."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id)"
+replacement = "true"
+reason = "Equivalent: the statement check then passes for every Edge. An Edge with a statement has a Contribution of the statement's Episode, written with it and deleted only with it, so the contribution check before it keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "not exists (select from gnomon.version v where v.tenant_id = e.tenant_id and v.edge_id = e.id)"
+replacement = "true"
+reason = "Equivalent: the version check then passes for every Edge. A Version cites the Episodes whose Contributions it holds, and the Erasure deletes or replays every Version of the Edge recorded from the erased Episode's first write, so an Edge left with a Version has a Contribution and the contribution check before it keeps it."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "and"
+original = "not exists (select from gnomon.bound_statement b where b.tenant_id = e.tenant_id and b.edge_id = e.id) and not exists (select from gnomon.version v where v.tenant_id = e.tenant_id and v.edge_id = e.id)"
+replacement = "not exists (select from gnomon.bound_statement b where b.tenant_id = e.tenant_id and b.edge_id = e.id) or not exists (select from gnomon.version v where v.tenant_id = e.tenant_id and v.edge_id = e.id)"
+reason = "Equivalent: the half this splits off takes any Edge with no Version and none of the rows it checks after the split. Every write to an Edge states that it holds over its Valid time, so such an Edge has no Contribution either, and outside an Erasure every Edge has one, so the only such Edges are those the Erasure left with nothing, which the first half takes as before."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "c.tenant_id = e.tenant_id"
+replacement = "c.tenant_id <> e.tenant_id"
+reason = "Equivalent: the contribution check then passes for every Edge. Every write to an Edge states that it holds over its Valid time, so an Edge with a Contribution has a Version, before the Erasure and after its replay, and the version check keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.recorded_from < it.t0"
+replacement = "true"
+reason = "Equivalent: a current Version recorded at or after T0 is deleted before the update that reads v_open, so the update finds nothing more."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.recorded_to <> 'infinity'"
+replacement = "true"
+reason = "Equivalent: the reset then also updates each current Version recorded before T0 without changing it, which indexes it again from its own text. Those are the Versions v_open holds, which the update after the replay indexes anyway, and indexing an indexed Version again writes nothing."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = ">="
+original = "v.recorded_to >= it.t0"
+replacement = "v.recorded_to > it.t0"
+reason = "Equivalent: a Version closed at T0 holds no Citation recorded at or after T0, since the step that closes a Version deletes the Citations it added to it (merge_versions) and no later step cites a closed Version."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "e.id = any(v_touched)"
+replacement = "true"
+reason = "Equivalent: outside an Erasure every Edge has a Contribution, and this Erasure deletes only the Episode's rows, which are all on Edges in v_touched, so an Edge outside it keeps a Contribution and a Version and is not deleted."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "and"
+original = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.edge_id = e.id) and not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id)"
+replacement = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.edge_id = e.id) or not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id)"
+reason = "Equivalent: the half this splits off takes any Edge with no Version and none of the rows it checks after the split. Every write to an Edge states that it holds over its Valid time, so such an Edge has no Contribution either, and outside an Erasure every Edge has one, so the only such Edges are those the Erasure left with nothing, which the first half takes as before."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = ">="
+original = "v.recorded_from >= it.t0"
+replacement = "v.recorded_from > it.t0"
+reason = "Equivalent: a Version recorded at T0 is open at or after T0 and each of its Citations is recorded at or after T0, so the test after `or` deletes its Citations."
