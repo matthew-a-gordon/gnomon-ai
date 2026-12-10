@@ -2053,6 +2053,7 @@
       "crates/gnomon-server/tests/mcp.rs",
       "crates/gnomon-server/tests/operations.rs",
       "crates/gnomon/tests/conformance.rs",
+      "crates/gnomon/tests/install.rs",
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/stages.rs",
