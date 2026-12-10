@@ -53,9 +53,10 @@
   (#221) reads its Node and its Node's Edges by one index scan of each key and no other Node or Edge
   of the Scope, then each Edge's Version, its Sentence, the neighbour and the neighbour's Version by
   key, so its cost follows the Node's Edges, not the Scope's Nodes and Edges. The batch As-of read of
-  3 Nodes and an unknown ID (#224) reads one index entry of `node` for each Node found and one of
-  `version` for each Version. A read of one Edge, and of one Edge Version, reads the Edge, its
-  Version and its two endpoints by key: two index entries of `node`.
+  3 Nodes, an unknown ID and a Node of a Scope the caller cannot see (#224) reads one index entry of
+  `node` for each Node the caller sees and one of `version` for each Version. A read of one Edge,
+  and of one Edge Version, reads the Edge, its Version, its Sentence and its two endpoints by key:
+  two index entries of `node`.
 - `crates/gnomon/tests/reserved_edge_kinds.rs` is seam 1 for the reserved Edge Kinds `same_as` and
   `different_from` (ADR-0012). A fresh deployment, which has granted no one Kind registration, reads
   both as Edge Kinds below `edge`. Each joins `node` to `node` and is symmetric. They read the same

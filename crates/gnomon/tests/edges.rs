@@ -1145,50 +1145,46 @@ async fn a_traversal_reads_its_nodes_edges_and_their_rows_by_key() {
     ];
     for (origin, of) in [(accounts[0], "account"), (companies[0], "company")] {
         for (table, expected) in plan {
-            let reads = support::texts::reads_of_call(
+            support::graph_plans::assert_reads(
                 &w,
                 table,
                 "select count(*) from gnomon.traverse($1, $2, now(), null, 'both', null)",
                 &[(&w.tenant.0, Type::UUID), (&origin.0, Type::UUID)],
+                4,
+                expected,
+                &format!(
+                    "a traversal from the {of}, which reads its 4 Edges and their rows by key,"
+                ),
             )
             .await;
-            for (setting, r, found) in reads {
-                assert_eq!(found, 4, "with {setting:?}, from the {of}");
-                assert_eq!(
-                    (
-                        r.sequential_scans,
-                        r.index_scans,
-                        r.index_entries,
-                        r.rows_fetched
-                    ),
-                    expected,
-                    "with {setting:?}, a traversal from the {of} read {table} by {r:?}, where \
-                     reading the {of}'s 4 Edges, and each one's rows, by key is the plan; the \
-                     Scope holds 60 Nodes and 120 Edges"
-                );
-            }
         }
     }
 }
 
 #[tokio::test]
 async fn reading_many_nodes_reads_each_one_by_key() {
-    // A read of 3 Nodes, one of them asked for twice, and an ID no Node has,
-    // among the Scope's 60 Nodes, probes `node` by key once for each ID asked
-    // for and reads one index entry for each Node found, then each one's
-    // Version by key: no other row, at the default settings and with nested
-    // loops off. With plain joins it read all 60 Nodes (#224).
+    // A read of 3 Nodes, one of them asked for twice, an ID no Node has and
+    // a Node of a Scope the caller cannot see, among the Scope's 60 Nodes,
+    // probes `node` by key once for each ID asked for and reads one index
+    // entry for each Node the caller sees, then each one's Version by key: no
+    // other row, at the default settings and with nested loops off. With
+    // plain joins it read all 60 Nodes (#224).
     use tokio_postgres::types::Type;
     let (w, scope) = support::graph_plans::PlanScope::load().await;
+    let billing = w.episode_in("billing", day(1), "a billing Episode").await;
+    let hidden = w
+        .node_in("billing", "company", billing, json!({ "name": "Initech" }))
+        .await;
     let ids: Vec<uuid::Uuid> = vec![
         scope.accounts[3].0,
         scope.companies[7].0,
         scope.accounts[3].0,
         uuid::Uuid::new_v4(),
+        hidden.0,
         scope.companies[20].0,
     ];
     for (table, expected) in [
-        ("gnomon.node", (0, 4, 3, 3)),
+        ("gnomon.node", (0, 5, 3, 3)),
         ("gnomon.version", (0, 3, 3, 3)),
     ] {
         support::graph_plans::assert_reads(
@@ -1198,7 +1194,7 @@ async fn reading_many_nodes_reads_each_one_by_key() {
             &[(&w.tenant.0, Type::UUID), (&ids, Type::UUID_ARRAY)],
             3,
             expected,
-            "a read of 3 Nodes and an unknown ID",
+            "a read of 3 Nodes, an unknown ID and a Node the caller cannot see",
         )
         .await;
     }
@@ -1207,8 +1203,8 @@ async fn reading_many_nodes_reads_each_one_by_key() {
 #[tokio::test]
 async fn reading_an_edge_reads_its_endpoints_by_key() {
     // A read of one Edge among the Scope's 120 finds it by key, then its
-    // source and its target, to check the caller sees both, and its Version:
-    // one probe of each by key and no other row, at the default settings and
+    // source and its target, to check the caller sees both, its Version and
+    // its Sentence (it has none): one probe of each by key and no other row, at the default settings and
     // with nested loops off. With plain joins it read 41 Nodes (#224).
     // `read_edge_version` reads the same rows from the Version.
     use tokio_postgres::types::Type;
@@ -1232,6 +1228,7 @@ async fn reading_an_edge_reads_its_endpoints_by_key() {
             ("gnomon.node", (0, 2, 2, 2)),
             ("gnomon.edge", (0, 1, 1, 1)),
             ("gnomon.version", (0, 1, 1, 1)),
+            ("gnomon.sentence", (0, 1, 0, 0)),
         ] {
             support::graph_plans::assert_reads(
                 &w,

@@ -25,9 +25,10 @@
   vectors of its Community and of its Summary in a Scope the caller cannot see, and the counts still
   match the token rows. At the largest `Timestamp` Search finds the open Version, the Summary and the
   Community (#135). The smallest `Timestamp` is out of the range of `timestamptz`, so Postgres
-  refuses it with 22008. Three plan tests (#224) read `node` only by key, in the Scope of 60 Nodes and 120 Edges
-  the graph plan tests share, with nested loops on and off: the search texts of 3 Node Versions and
-  an Edge Version read one index entry of `node` for each Node and one of `edge` for the Edge; the
-  neighbourhood of an account to depth 2 probes `node` 31 times, for the seed, each Edge's neighbour
-  and each Node reached, with one entry each; and the connectedness of 3 Nodes probes both endpoints
-  of each of their 12 Edges, 24 entries.
+  refuses it with 22008. Three plan tests (#224) read `node` only by key, in the Scope of 60 Nodes
+  and 120 Edges the graph plan tests share, with nested loops on and off: the search texts of 3 Node
+  Versions and an Edge Version read one index entry of `node` for each Node and one of `edge` for
+  the Edge, and probe `sentence` once for each Version; the neighbourhood of an account to depth 2
+  probes `node` 31 times, for the seed, each Edge's neighbour and each Node reached, with one entry
+  each; and the connectedness of 3 Nodes probes both endpoints of each of their 12 Edges, 24
+  entries.

@@ -996,15 +996,20 @@ async fn search_texts_read_each_version_s_node_or_edge_by_key() {
         ])
         .await;
     versions.push(w.versions_of(&[scope.edges[37].0]).await[0]);
-    for table in ["gnomon.node", "gnomon.edge"] {
-        let probes = if table == "gnomon.node" { 3 } else { 1 };
+    // A probe of `sentence` for each Version; only the Edge Version could
+    // have one, and it has none.
+    for (table, expected) in [
+        ("gnomon.node", (0, 3, 3, 3)),
+        ("gnomon.edge", (0, 1, 1, 1)),
+        ("gnomon.sentence", (0, 4, 0, 0)),
+    ] {
         assert_reads(
             &w,
             table,
             "select count(*) from gnomon.search_texts($1, 'version', $2)",
             &[(&w.tenant.0, Type::UUID), (&versions, Type::UUID_ARRAY)],
             4,
-            (0, probes, probes, probes),
+            expected,
             "the search texts of 3 Node Versions and an Edge Version",
         )
         .await;
@@ -1020,7 +1025,9 @@ async fn the_neighbourhood_branch_reads_each_node_it_reaches_by_key() {
     // reaches, to read its Version: 31 probes of one index entry each, and no
     // other Node, at the default settings and with nested loops off. With
     // plain joins and checks it read 190 (#224). It returns the 16 Edge
-    // Versions and the 10 Node Versions.
+    // Versions and the 10 Node Versions. `version` is not counted: the
+    // branch's reads of the Edges' Versions still read more than their keys,
+    // which #224 leaves alone.
     use support::graph_plans::{PlanScope, assert_reads};
     use tokio_postgres::types::Type;
     let (w, scope) = PlanScope::load().await;
