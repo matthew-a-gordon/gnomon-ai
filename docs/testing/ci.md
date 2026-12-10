@@ -10,13 +10,17 @@ weekly. ADR-0020 records why.
 | `test-supabase` | The same on `supabase/postgres` 17.x (`GNOMON_TEST_IMAGE=supabase`) |
 | `test-python` | `scripts/test-python.sh` on `pgvector/pgvector:pg17`: the conformance cases and the pytest suite through the built wheel, on Python 3.12 |
 | `test-node` | `scripts/test-node.sh` on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 20.17.0 |
-| `lint` | `cargo fmt --all --check`, the release notes script's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, `scripts/notices/generate.sh --check`, which fails when `THIRD-PARTY-NOTICES` no longer matches `Cargo.lock`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
+| `lint` | the migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, the release notes script's tests, the migration freeze check's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, `scripts/notices/generate.sh --check`, which fails when `THIRD-PARTY-NOTICES` no longer matches `Cargo.lock`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
 | `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`; advisory, see below |
 
 The names `test-pg17`, `test-supabase` and `lint` are the required status checks of the ruleset on
 `main`. A change to one of them changes the ruleset too. `advisories`, `test-python`, `test-node` and
 `mutants` are not required; the owner adds the binding jobs to the ruleset.
+
+The `lint` job checks out the whole history and its tags (`fetch-depth: 0`, `fetch-tags: true`). A
+shallow clone sees no `v*` tag, and the freeze check would pass. `crates/gnomon/tests/release.rs`
+fails when the job loses either setting or the check.
 
 ## The mutants job
 

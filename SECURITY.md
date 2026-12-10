@@ -44,8 +44,10 @@ gnomon has not made a release yet. Until 1.0, only the latest release receives s
 | Latest release | Yes |
 | Earlier releases | No |
 
+A database built from migration files that no `v*` tag has released gets no fixes, because those files may still change and no later file is written for them. Rebuild it from the files of 0.1 or later (README, Upgrading).
+
 ## How fixes are released
 
 A fix ships as a new release of every artifact at once: the wheels, the npm packages, the server binary and the image share one version (`docs/releasing.md`). The maintainer publishes a GitHub security advisory with the release. It names the affected versions and artifacts, and requests a CVE where one applies.
 
-A fix to the schema ships as a new migration file. A released migration file never changes (ADR-0006), so you apply the new file through your own migration chain as you applied the others, and the release notes name it.
+A fix to the schema ships as a new migration file. A released migration file never changes (ADR-0006), so you apply the new file through your own migration chain as you applied the others, and the release notes name it. Until 1.0 each release accepts one schema version, so stop every binary of the older release before you apply it, then start the fixed release (README, Upgrading).
