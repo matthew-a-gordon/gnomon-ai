@@ -181,36 +181,27 @@
 -- it, by the foreign key. No role but `gnomon_eraser`, for Erasure, holds
 -- an UPDATE or DELETE right on either table (ADR-0009).
 --
--- Retract Episode. It records a Retraction for every current Version that cites
--- the Episode, and keeps history readable (ADR-0003). It is not Erasure:
--- it deletes no Contribution, no Citation, no statement and no Episode, so an
--- As-of read at a known-at instant before it returns what it returned then,
--- and Erasure is still the only route that deletes.
+-- Retract Episode. It records an Episode Retraction, the finding that nothing
+-- the Episode stated ever held, and keeps history readable (ADR-0003). It is
+-- not Erasure: it deletes no Contribution, no Citation, no statement and no
+-- Episode, so an As-of read at a known-at instant before it returns what it
+-- returned then, and Erasure is still the only route that deletes.
 --
--- A Retraction is a statement (`gnomon.statement`, kind 'retraction'), held
--- like a Contribution, so Retract Episode adds no way to end a Version. It is written by the retracted Episode, at its Authority and
--- Reference time, and for an Edge it is a null for the built-in `holds`. The
--- merge does not rank the Retractions Retract Episode makes against other
--- Contributions: each withdraws its own Episode's Contributions where it
--- covers them, so the Versions there come out as an Erasure of the Episode
--- would leave them, and a value the Episode outranked comes back (#222). A
--- Version that another Episode also cites keeps that Episode's values: it
--- is retracted and replaced by one without the Episode's, or stays current
--- if they changed nothing (#251).
---
--- The Episode's own statements are held too (a Correction, an End of
--- validity or a Retraction of the Episode that lost, or that took effect).
--- Retract Episode retracts the Episode, so none of them counts any more, and
--- none takes effect if a higher-Authority Episode is erased later.
--- `gnomon.episode_retraction` records that the Episode is retracted, and
--- the merge leaves out the
--- Contributions of an Episode's statements and its bound statements once the
--- row exists, apart from the Retractions Retract Episode itself made
--- (`statement.retracts_episode`). The statements stay in their tables, so
--- history stays readable; only the merge stops reading them, and
--- `gnomon.state_bound_of` and `gnomon.contribution_bound` with it. Contributions of
--- values, not of statements, still count: they are what the Versions cite, and
--- the Retractions above are what withdraw them.
+-- `gnomon.episode_retraction` records it. From the row's Recorded time on,
+-- the merge counts none of the Episode's Contributions, whether they are of
+-- values or of its statements, and whether or not they were winning when it
+-- was recorded, and none of its bound statements (#258). So the Versions
+-- come out as an Erasure of the Episode would leave them, a value the
+-- Episode outranked comes back (#222), and a value of the Episode that
+-- something else outranked then stays withdrawn once that goes. A Version
+-- that another Episode also cites keeps that Episode's values: it is
+-- replaced by one without the Episode's, or stays current if they changed
+-- nothing (#251). Retract Episode writes no statement: it records the row
+-- and recomputes every Node and Edge the Episode touched. The rows stay in
+-- their tables, so history stays readable; only the merge stops reading
+-- them, and `gnomon.state_bound_of`, `gnomon.contribution_bound` and
+-- `gnomon.held_bound_groups` with it. A retracted Episode takes no new
+-- Contribution, statement or Citation (ADR-0028).
 --
 -- Erasure of a retracted Episode deletes its `episode_retraction` row with
 -- the rest: the row cascades from the Episode. `retract_episode` runs as
@@ -1029,8 +1020,9 @@ create function gnomon.contribution_kind(p_tenant_id uuid, p_node_id uuid, p_edg
 -- effect on any of them, so a Version and its neighbour move together or not
 -- at all (ADR-0008).
 --
--- A Contribution of an Episode retracted by `p_at` holds no group, apart
--- from the Retractions Retract Episode made, which the merge still counts.
+-- A Contribution of an Episode retracted by `p_at` holds no group: the
+-- merge no longer counts it (#258), so a group that names one is judged as
+-- after an Erasure of the Episode (#256).
 -- Erasure deletes the bound statements about an erased Episode's
 -- Contributions, so the group loses that row and is judged again at the
 -- replay. Like the merge, this reads only the rows recorded by `p_at`.
@@ -1058,7 +1050,7 @@ create function gnomon.held_bound_groups(
       offset 0
     ) sa
     cross join lateral (
-      select c.tenant_id, c.episode_id, c.statement_id from gnomon.contribution c
+      select c.tenant_id, c.episode_id from gnomon.contribution c
       where c.tenant_id = b.tenant_id and c.id = b.contribution_id
       offset 0
     ) c
@@ -1070,12 +1062,9 @@ create function gnomon.held_bound_groups(
     where b.tenant_id = p_tenant_id and b.scope = p_scope and b.versioned_id = p_id
       and b.recorded_at <= p_at
       and ca.authority > sa.authority
-      and (not exists (select from gnomon.episode_retraction r
-                       where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
-                         and r.recorded_at <= p_at)
-           or exists (select from gnomon.statement st
-                      where st.tenant_id = c.tenant_id and st.id = c.statement_id
-                        and st.retracts_episode))
+      and not exists (select from gnomon.episode_retraction r
+                      where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
+                        and r.recorded_at <= p_at)
   $$;
 
 -- The bound a Contribution has now, for the Contribution of a Node or of
@@ -1310,9 +1299,8 @@ create function gnomon.state_bound_of(
     -- the merge takes for it, else its own. Like the merge, this leaves out
     -- the bound statements of an Episode retracted by then, so a bound a
     -- retracted Episode stated does not hide the bound the Version has. It
-    -- also leaves out the Contributions of that Episode's statements, so
-    -- none of them is stated again. The Retractions that Retract Episode
-    -- made still count, as they do in the merge (#165). Under ranked merge
+    -- also leaves out every Contribution of that Episode, which the merge no
+    -- longer counts (#258), so none of them is stated again. Under ranked merge
     -- it leaves out the groups `gnomon.held_bound_groups` holds, as the
     -- merge does (#182). The order of the bound statements is the merge's:
     -- keep it in step with `gnomon.merge_versions` and
@@ -1349,11 +1337,9 @@ create function gnomon.state_bound_of(
       ) x on true
       where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
         and c.recorded_at <= t
-        and not exists (select from gnomon.statement st
-                        join gnomon.episode_retraction r
-                          on r.tenant_id = st.tenant_id and r.episode_id = st.episode_id
-                        where st.tenant_id = c.tenant_id and st.id = c.statement_id
-                          and not st.retracts_episode and r.recorded_at <= t)
+        and not exists (select from gnomon.episode_retraction r
+                        where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
+                          and r.recorded_at <= t)
     ), stated as (
       select b.id, b.side from bounds b
       where b.bound_at = v_earlier_at
@@ -2058,91 +2044,28 @@ create function gnomon.episode_retraction_check_insert() returns trigger
 create trigger episode_retraction_check_insert before insert on gnomon.episode_retraction
   for each row execute function gnomon.episode_retraction_check_insert();
 
--- At commit, a retracted Episode has no current Version that only it cites,
--- and a statement that retracts an Episode belongs to an Episode retracted in
--- the same transaction. A row inserted directly, without Retract Episode's
--- Retractions, fails here.
-create function gnomon.episode_retraction_check_complete() returns trigger
-  language plpgsql security invoker set search_path = pg_catalog, pg_temp
-  as $$
-  begin
-    if tg_table_name = 'episode_retraction' then
-      if exists (
-        select from gnomon.version x
-        where x.tenant_id = new.tenant_id and x.recorded_to = 'infinity'
-          and exists (select from gnomon.citation c
-                      where c.tenant_id = x.tenant_id and c.version_id = x.id
-                        and c.episode_id = new.episode_id)
-          and not exists (select from gnomon.citation c
-                          where c.tenant_id = x.tenant_id and c.version_id = x.id
-                            and c.episode_id <> new.episode_id)
-      ) then
-        raise exception using errcode = 'GNW01',
-          message = format('Episode %s still has a current Version that only it cites; '
-            'retract it with gnomon.retract_episode', new.episode_id);
-      end if;
-    elsif new.retracts_episode and not exists (
-      select from gnomon.episode_retraction r
-      where r.tenant_id = new.tenant_id and r.episode_id = new.episode_id
-        and r.recorded_at = new.recorded_at
-    ) then
-      raise exception using errcode = 'GNW01',
-        message = 'only Retract Episode makes a Retraction that retracts its Episode';
-    end if;
-    return null;
-  end
-  $$;
-
-create constraint trigger episode_retraction_complete
-  after insert on gnomon.episode_retraction
-  deferrable initially deferred
-  for each row execute function gnomon.episode_retraction_check_complete();
-
-create constraint trigger statement_retracts_episode
-  after insert on gnomon.statement
-  deferrable initially deferred
-  for each row when (new.retracts_episode)
-  execute function gnomon.episode_retraction_check_complete();
-
--- At commit, a write that cites an Episode retracted by another transaction
--- leaves no current Version that only that Episode cites (ADR-0028). It
--- fires for every Contribution, Citation and statement a transaction
--- inserts, by the Episode the row names. Run at commit and at READ
--- COMMITTED (ADR-0026), its query reads the `episode_retraction` row of a
--- Retract Episode that committed while the write ran, such as one that ran
--- during the Pipeline's graph stage. It takes no lock. An Episode retracted
--- in this same transaction is left to `episode_retraction_check_complete`,
--- which checks it once. Erasure's replay is let past, as it is past the
--- other checks of a write (ADR-0009). Its question, whether a current
--- Version has the Episode as its only Citation, is the one that function
--- asks: keep the two in step. Each is inline because it runs at commit as
--- whoever commits, and callers execute only the Store's functions.
+-- A retracted Episode takes no new rows (ADR-0028, #258). At commit, a
+-- transaction is refused if it inserted a Contribution, statement or
+-- Citation, of a Version, a Summary or a Community, that names an Episode
+-- retracted by then: by another transaction that committed while it ran,
+-- such as a Retract Episode during the Pipeline's graph stage, or by this
+-- transaction itself, before or after the row. Run at commit and at READ
+-- COMMITTED (ADR-0026), its look-up reads the `episode_retraction` row of
+-- either. It takes no lock, and asks no more than that look-up by primary
+-- key. Erasure's replay is let past, as it is past the other checks of a
+-- write (ADR-0009). It is inline because it runs at commit as whoever
+-- commits, and callers execute only the Store's functions.
 create function gnomon.write_of_retracted_episode_check() returns trigger
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
   as $$
   begin
-    -- The look-up by primary key first, so a write that cites no retracted
-    -- Episode asks nothing more.
-    if not exists (
+    if exists (
       select from gnomon.episode_retraction r
       where r.tenant_id = new.tenant_id and r.episode_id = new.episode_id
-        and r.xmin <> pg_catalog.xid(pg_catalog.pg_current_xact_id())
-    ) then
-      return null;
-    end if;
-    if exists (
-      select from gnomon.version x
-      where x.tenant_id = new.tenant_id and x.recorded_to = 'infinity'
-        and exists (select from gnomon.citation c
-                    where c.tenant_id = x.tenant_id and c.version_id = x.id
-                      and c.episode_id = new.episode_id)
-        and not exists (select from gnomon.citation c
-                        where c.tenant_id = x.tenant_id and c.version_id = x.id
-                          and c.episode_id <> new.episode_id)
     ) then
       raise exception using errcode = 'GNW01',
-        message = format('Episode %s is retracted, and the write would leave a current Version '
-          'that only it cites', new.episode_id);
+        message = format('Episode %s is retracted, and a retracted Episode takes no new '
+          'Contribution, statement or Citation', new.episode_id);
     end if;
     return null;
   end
@@ -2151,7 +2074,7 @@ create function gnomon.write_of_retracted_episode_check() returns trigger
 create constraint trigger statement_of_retracted_episode
   after insert on gnomon.statement
   deferrable initially deferred
-  for each row when (not new.retracts_episode and not gnomon.running_as_eraser())
+  for each row when (not gnomon.running_as_eraser())
   execute function gnomon.write_of_retracted_episode_check();
 
 create constraint trigger contribution_of_retracted_episode
@@ -2166,9 +2089,20 @@ create constraint trigger citation_of_retracted_episode
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.write_of_retracted_episode_check();
 
--- An End of validity or a Retraction, with the flag that marks a Retraction
--- made by Retract Episode. `write_ending` is this function with no flag.
-create function gnomon.write_ending_as(
+create constraint trigger summary_citation_of_retracted_episode
+  after insert on gnomon.summary_citation
+  deferrable initially deferred
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_retracted_episode_check();
+
+create constraint trigger community_citation_of_retracted_episode
+  after insert on gnomon.community_citation
+  deferrable initially deferred
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_retracted_episode_check();
+
+-- An End of validity or a Retraction.
+create function gnomon.write_ending(
   p_tenant_id uuid,
   p_id uuid,
   p_is_edge boolean,
@@ -2176,8 +2110,7 @@ create function gnomon.write_ending_as(
   p_kind text,
   p_version_id uuid,
   p_at timestamptz,
-  p_precision text,
-  p_retracts_episode boolean
+  p_precision text
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -2248,12 +2181,11 @@ create function gnomon.write_ending_as(
     insert into gnomon.statement (
       tenant_id, scope, node_id, edge_id, episode_id, kind, version_id,
       valid_from, valid_from_precision, valid_to, valid_to_precision,
-      episode_reference_time, episode_recorded_at, retracts_episode
+      episode_reference_time, episode_recorded_at
     ) values (
       p_tenant_id, v_scope, case when not p_is_edge then p_id end,
       case when p_is_edge then p_id end, p_episode_id, p_kind, v.id,
-      sf, sfp, v.valid_to, v.valid_to_precision, v_reference_time, v_recorded_at,
-      coalesce(p_retracts_episode, false)
+      sf, sfp, v.valid_to, v.valid_to_precision, v_reference_time, v_recorded_at
     ) returning id into v_statement;
 
     -- In property order, as a write's Contributions are.
@@ -2281,23 +2213,6 @@ create function gnomon.write_ending_as(
     versions := step.opened;
     return next;
   end
-  $$;
-
-create function gnomon.write_ending(
-  p_tenant_id uuid,
-  p_id uuid,
-  p_is_edge boolean,
-  p_episode_id uuid,
-  p_kind text,
-  p_version_id uuid,
-  p_at timestamptz,
-  p_precision text
-) returns table (status text, recorded_at timestamptz, versions uuid[])
-  language sql volatile security invoker set search_path = pg_catalog, pg_temp
-  as $$
-    select w.status, w.recorded_at, w.versions
-    from gnomon.write_ending_as(
-      p_tenant_id, p_id, p_is_edge, p_episode_id, p_kind, p_version_id, p_at, p_precision, false) w
   $$;
 
 create function gnomon.retract_version(
@@ -2331,12 +2246,12 @@ create function gnomon.end_validity(
       p_tenant_id, p_id, p_is_edge, p_episode_id, 'end_of_validity', null, p_at, p_precision) w
   $$;
 
--- Retract Episode: records a Retraction for each current Version that cites
--- the Episode, and stops the Episode's own statements counting. Under
--- ranked merge its Contributions stop holding groups of bound statements
--- (`gnomon.held_bound_groups`), so it recomputes the Nodes and Edges where
--- they held one. It returns the Versions it retracted. A second call for
--- the same Episode retracts nothing.
+-- Retract Episode: records the Episode Retraction, from which on none of
+-- the Episode's Contributions or bound statements count, and recomputes the
+-- whole Valid time of every Node and Edge the Episode touched (#258). It
+-- writes no statement. It returns the Versions current at the call that
+-- cited the Episode and that the call closed. A second call for the same
+-- Episode retracts nothing.
 --
 -- It takes the lock of every Node and Edge it touches up front, in a fixed
 -- order, so two Retract Episodes cannot deadlock and a write waits for it
@@ -2348,8 +2263,6 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
   declare
     v_scope text;
     t record;
-    v record;
-    v_done uuid[] := '{}';
     v_cited uuid[];
   begin
     perform gnomon.require_read_committed();
@@ -2373,14 +2286,13 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
       return;
     end if;
 
-    -- Every Node and Edge the Episode touched, locked in id order.
+    -- Every Node and Edge the Episode touched, locked in id order. A
+    -- statement's Contributions are the Episode's too, so they name every
+    -- Node and Edge its statements do.
     perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, x.id))
       from (
         select c.versioned_id as id from gnomon.contribution c
           where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id
-        union
-        select s.versioned_id from gnomon.statement s
-          where s.tenant_id = p_tenant_id and s.episode_id = p_episode_id
         union
         select b.versioned_id from gnomon.bound_statement b
           where b.tenant_id = p_tenant_id and b.episode_id = p_episode_id
@@ -2396,82 +2308,40 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
                     where c.tenant_id = x.tenant_id and c.version_id = x.id
                       and c.episode_id = p_episode_id);
 
-    -- The Retractions: one for each current Version that cites this Episode,
-    -- chosen again after each, because its recompute can join the Version
-    -- it retracted to a neighbour the Episode also supplied, which closes
-    -- that neighbour and opens one that still cites the Episode. A Version
-    -- that a Retraction of this call already covers is skipped: another
-    -- Episode states every value the Episode did there, so the Retraction
-    -- left it current, citing the Episode still. Each Retraction withdraws
-    -- the Episode over the whole of a Version's Valid time, and a Version
-    -- cites the Episode only where it is not withdrawn, so this ends.
-    loop
-      select x.id, x.versioned_id, x.edge_id is not null as is_edge into v
-        from gnomon.version x
-        where x.tenant_id = p_tenant_id and x.scope = v_scope and x.recorded_to = 'infinity'
-          and exists (select from gnomon.citation c
-                      where c.tenant_id = x.tenant_id and c.version_id = x.id
-                        and c.episode_id = p_episode_id)
-          and not exists (
-            select from gnomon.statement st
-            where st.tenant_id = x.tenant_id and st.scope = x.scope
-              and st.versioned_id = x.versioned_id and st.episode_id = p_episode_id
-              and st.retracts_episode and st.recorded_at = transaction_timestamp()
-              and st.valid_from <= x.valid_from and st.valid_to >= x.valid_to)
-        order by x.versioned_id, x.valid_from, x.id
-        limit 1;
-      exit when not found;
-      perform gnomon.write_ending_as(
-        p_tenant_id, v.versioned_id, v.is_edge, p_episode_id, 'retraction', v.id, null, null,
-        true);
-    end loop;
-
-    -- The report: each Version that cited the Episode and that the
-    -- Retractions closed, by retracting it or by joining it to a neighbour.
-    -- One a Retraction left current is not reported.
-    select coalesce(array_agg(x.id order by x.id), '{}') into v_done
-      from gnomon.version x
-      where x.tenant_id = p_tenant_id and x.id = any (v_cited) and x.recorded_to <> 'infinity';
-
-    -- From here the Episode's other statements stop counting.
+    -- From here none of the Episode's Contributions or bound statements
+    -- count.
     insert into gnomon.episode_retraction (tenant_id, episode_id)
       values (p_tenant_id, p_episode_id);
 
-    -- Recompute what those statements shaped, held or in effect, and what
-    -- the groups of bound statements the Episode's Contributions held would
-    -- shape.
+    -- Recompute every Node and Edge the Episode touched, over the whole
+    -- Valid time. A bound statement can move the bound of the Contribution
+    -- it names anywhere, so a Contribution of the Episode can hold a group
+    -- of bound statements (#182), or reach, past its own Valid time, where
+    -- its Episode's bound statement moved it.
     for t in
-      select x.id, x.is_edge, min(x.vf) as vf, max(x.vt) as vt
+      select x.id, bool_or(x.is_edge) as is_edge
       from (
-        select s.versioned_id as id, s.edge_id is not null as is_edge,
-               s.valid_from as vf, s.valid_to as vt
-          from gnomon.statement s
-          where s.tenant_id = p_tenant_id and s.episode_id = p_episode_id
-            and not s.retracts_episode
-        union all
-        -- A bound statement can move a bound of the Contribution it names
-        -- anywhere, so the whole history is recomputed.
-        select b.versioned_id, b.edge_id is not null, '-infinity'::timestamptz, 'infinity'::timestamptz
-          from gnomon.bound_statement b
-          where b.tenant_id = p_tenant_id and b.episode_id = p_episode_id
-        union all
-        -- Under ranked merge a Contribution of the Episode no longer holds
-        -- a group of bound statements about it (#182), so a group it held
-        -- can now take effect, anywhere.
-        select c.versioned_id, c.edge_id is not null, '-infinity'::timestamptz, 'infinity'::timestamptz
+        select c.versioned_id as id, c.edge_id is not null as is_edge
           from gnomon.contribution c
           where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id
-            and exists (select from gnomon.bound_statement b
-                        where b.tenant_id = c.tenant_id and b.contribution_id = c.id
-                          and b.episode_id <> p_episode_id)
+        union all
+        select b.versioned_id, b.edge_id is not null
+          from gnomon.bound_statement b
+          where b.tenant_id = p_tenant_id and b.episode_id = p_episode_id
       ) x
-      group by x.id, x.is_edge
+      group by x.id
       order by x.id
     loop
-      perform gnomon.recompute_versions(p_tenant_id, t.id, t.is_edge, t.vf, t.vt);
+      perform gnomon.recompute_versions(
+        p_tenant_id, t.id, t.is_edge, '-infinity', 'infinity');
     end loop;
 
-    versions := v_done;
+    -- The report: each Version that cited the Episode and that the
+    -- recompute closed. One whose values and Valid time another Episode
+    -- gives it stays current and is not reported.
+    select coalesce(array_agg(x.id order by x.id), '{}') into versions
+      from gnomon.version x
+      where x.tenant_id = p_tenant_id and x.id = any (v_cited) and x.recorded_to <> 'infinity';
     return next;
   end
   $$;
@@ -2574,14 +2444,9 @@ create function gnomon.merge_versions(
     v_kept gnomon.merge_candidate[];
     v_reopen uuid[];
     stale uuid[];
-    -- The statements and bound statements of this Node or Edge that belong to
-    -- an Episode retracted by `p_at`, which the merge leaves out.
-    ignored_statements bigint[];
+    -- The bound statements of this Node or Edge that belong to an Episode
+    -- retracted by `p_at`, which the merge leaves out.
     ignored_bounds bigint[];
-    -- The Retractions Retract Episode made of this Node's or Edge's Versions
-    -- (`statement.retracts_episode`), which withdraw their Episode's own
-    -- Contributions instead of competing with the rest (#222).
-    withdrawing_statements bigint[];
     -- Under ranked merge, the groups of bound statements it holds whole
     -- (`gnomon.held_bound_groups`, #182).
     held_groups uuid[] := '{}';
@@ -2608,7 +2473,25 @@ create function gnomon.merge_versions(
       -- A transaction that started before another wrote this Node or Edge,
       -- but took the lock after that one committed, would record a Version
       -- earlier than one already recorded. It fails with a serialization
-      -- failure, and the caller retries the transaction.
+      -- failure, and the caller retries the transaction. Another
+      -- transaction's write shows as a Contribution recorded after `t`, or
+      -- as a Version that another transaction opened or closed at or after
+      -- `t`. The Versions cover every write that recomputes without
+      -- recording a Contribution, such as a bound statement or Retract
+      -- Episode (#258, #259), and a write that started at the same instant
+      -- as this one. Such a recompute can open a Version and close none, or
+      -- close one and open none: withdrawing a bound can give a
+      -- Contribution back a Valid time where nothing held, or take one
+      -- away. So both tests are needed. An open Version has no
+      -- `closed_in`, so the second test passes it by. An Episode Retraction
+      -- recorded after `t`, of an Episode with a Contribution here, refuses
+      -- the write too, though it may have changed no Version: this merge
+      -- would still count that Contribution (#258). An
+      -- Erasure's replay writes and closes Versions only at instants
+      -- already recorded, marked by no transaction ('0'), so it refuses a
+      -- write only where a later transaction's write is replayed, which
+      -- refuses it anyway. Otherwise the write takes the lock after the
+      -- Erasure commits and merges what the Erasure left.
       if exists (
         select from gnomon.contribution c
         where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
@@ -2616,24 +2499,20 @@ create function gnomon.merge_versions(
       ) or exists (
         select from gnomon.version x
         where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
-          and x.recorded_from = t and x.written_in <> me
+          and ((x.recorded_from >= t and x.written_in <> me)
+               or (x.recorded_to >= t and x.closed_in <> me))
+      ) or exists (
+        select from gnomon.contribution c
+        join gnomon.episode_retraction r
+          on r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
+        where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
+          and r.recorded_at > t
       ) then
         raise exception using errcode = 'serialization_failure',
           message = format('a later transaction wrote %s %s first; retry the write',
                            case when p_is_edge then 'Edge' else 'Node' end, p_id);
       end if;
     end if;
-    select coalesce(array_agg(st.id), '{}') into ignored_statements
-      from gnomon.statement st
-      where st.tenant_id = p_tenant_id and st.scope = v_scope and st.versioned_id = p_id
-        and not st.retracts_episode and st.recorded_at <= t
-        and exists (select from gnomon.episode_retraction r
-                    where r.tenant_id = st.tenant_id and r.episode_id = st.episode_id
-                      and r.recorded_at <= t);
-    select coalesce(array_agg(st.id), '{}') into withdrawing_statements
-      from gnomon.statement st
-      where st.tenant_id = p_tenant_id and st.scope = v_scope and st.versioned_id = p_id
-        and st.retracts_episode and st.recorded_at <= t;
     select coalesce(array_agg(b.id), '{}') into ignored_bounds
       from gnomon.bound_statement b
       where b.tenant_id = p_tenant_id and b.scope = v_scope and b.versioned_id = p_id
@@ -2669,10 +2548,9 @@ create function gnomon.merge_versions(
     -- Contribution only when its group is not held
     -- (`gnomon.held_bound_groups`) and its Episode's Authority is at least
     -- the Contribution's. The second test decides only for a Contribution
-    -- of a retracted Episode, which holds no group: a statement counts for
-    -- it as it did before groups, so the group neither extends a retracted
-    -- value past its Retraction nor lets it out of a bound that already
-    -- held it (#182). The order of the bound statements is shared with
+    -- of a retracted Episode, which holds no group (#182). The merge leaves
+    -- every such Contribution out (#258), so here it never decides; it
+    -- stays so that the three test a bound alike. The order of the bound statements is shared with
     -- `gnomon.contribution_bound` and `gnomon.state_bound_of`: keep the
     -- three in step.
     with contributions as materialized (
@@ -2682,8 +2560,7 @@ create function gnomon.merge_versions(
              case when e.vt <= w1 then e.vtp end as vtp,
              case when v_ranked then coalesce(ce.authority, 0) else 0 end as auth,
              c.episode_reference_time as ref, c.episode_recorded_at as episode_rec,
-             c.recorded_at as rec,
-             coalesce(c.statement_id = any (withdrawing_statements), false) as withdraws
+             c.recorded_at as rec
       from gnomon.contribution c
       join gnomon.episode ce on ce.tenant_id = c.tenant_id and ce.id = c.episode_id
       cross join lateral (
@@ -2726,9 +2603,12 @@ create function gnomon.merge_versions(
       where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
         and c.recorded_at <= t
         and e.vf < w1 and e.vt > w0
-        -- The statements of a retracted Episode no longer count, except the
-        -- Retractions Retract Episode made.
-        and (c.statement_id is null or c.statement_id <> all (ignored_statements))
+        -- No Contribution of an Episode retracted by `p_at` counts, of a
+        -- value or of a statement, whether or not it was winning when the
+        -- Episode was retracted (#258).
+        and not exists (select from gnomon.episode_retraction r
+                        where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
+                          and r.recorded_at <= t)
     ), instants as materialized (
       -- The bounds of the Contributions and of the window, sorted, each with
       -- the precision a Version takes that starts or ends there (ADR-0008,
@@ -2781,20 +2661,6 @@ create function gnomon.merge_versions(
       cross join instants i
       cross join lateral generate_series(
         pg_catalog.width_bucket(c.vf, i.at), pg_catalog.width_bucket(c.vt, i.at) - 1) g(ord)
-    ), standing as materialized (
-      -- A Retraction Retract Episode made says that what its Episode stated
-      -- there never held, as if the Episode were erased: in each segment it
-      -- covers it withdraws its own Episode's Contributions of the property,
-      -- itself among them, and outranks nothing else. So a value it beat
-      -- comes back, as after an Erasure of the Episode, whatever its
-      -- Authority (#222). Any other Retraction is a statement of the Episode
-      -- that makes it and competes as a null.
-      select k.* from (
-        select c.*, bool_or(c.withdraws) over (partition by c.ord, c.property, c.episode_id)
-                      as withdrawn
-        from cover c
-      ) k
-      where not k.withdrawn
     ), ranked as materialized (
       -- In each segment, the Contributions of each property in merge order:
       -- the first wins, and the Version cites every one that states its
@@ -2802,7 +2668,7 @@ create function gnomon.merge_versions(
       select k.ord, k.property, k.value, k.episode_id, k.place, k.ref, k.episode_rec, k.rec,
              row_number() over w = 1 as wins,
              first_value(k.value) over w as winning
-      from standing k
+      from cover k
       window w as (partition by k.ord, k.property
                    order by k.auth desc, k.ref desc, k.rec desc, k.id desc)
     ), segment_values as materialized (

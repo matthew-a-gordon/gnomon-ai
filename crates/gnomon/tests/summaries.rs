@@ -546,6 +546,52 @@ async fn retract_episode_leaves_every_summary_and_community_as_it_was() {
 }
 
 #[tokio::test]
+async fn a_summary_or_community_that_cites_a_retracted_episode_is_refused_at_commit() {
+    // A retracted Episode takes no new Citation, of a Summary or a Community
+    // either (#258, ADR-0028), even beside an Episode that stands.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let a = w
+        .node(
+            "account",
+            f,
+            gnomon::ValidTime::UNKNOWN,
+            json!({ "plan": "pro" }),
+        )
+        .await;
+    w.caller().retract_episode(w.tenant, e).await.unwrap();
+
+    assert_invalid_write(
+        w.seeing(ALL_SCOPES)
+            .write_summary(w.tenant, &summary(SCOPE, a, "cites e", &[f, e]))
+            .await,
+        "is retracted",
+        "a Summary",
+    );
+    assert_invalid_write(
+        w.seeing(ALL_SCOPES)
+            .write_community(w.tenant, &community(SCOPE, &[a], "cites e", &[f, e], &[]))
+            .await,
+        "is retracted",
+        "a Community",
+    );
+
+    assert!(current_summaries(&w, a).await.is_empty());
+    assert!(current_communities(&w, a).await.is_empty());
+    for table in ["summary_citation", "community_citation"] {
+        assert_eq!(
+            rows_naming(&w, table, "episode_id", e.0).await,
+            0,
+            "{table}"
+        );
+    }
+    // Without the retracted Episode, both commit.
+    write_summary(&w, &summary(SCOPE, a, "cites f", &[f])).await;
+    write_community(&w, &community(SCOPE, &[a], "cites f", &[f], &[])).await;
+}
+
+#[tokio::test]
 async fn erase_episode_removes_every_summary_and_community_closed_or_open_that_cites_it_and_no_other()
  {
     let w = World::new().await;
