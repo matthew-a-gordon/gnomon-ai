@@ -90,6 +90,24 @@ A database built from files that no `v*` tag has released cannot be upgraded: un
 
 A file never changes once a `v*` tag has released it, pre-release tags such as `v0.1.0-rc.1` included. CI fails when a commit edits, deletes or renumbers a file that any `v*` tag it descends from holds (`scripts/check-migration-freeze.sh`). A later release adds files with higher numbers. Copy only the new ones: with psql, apply them in order; with Alembic, add a revision that runs them after your head; with the Supabase CLI, give them timestamps after your latest migration. The Store refuses to run against a schema whose `gnomon.schema_version` is not the one it expects.
 
+Each 0.x release accepts one schema version, so an upgrade is a stop-the-world deploy (ADR-0029). Do these steps in order:
+
+1. Stop every binary of the older release: servers, workers and applications that use the bindings. Once the new files are applied, an older binary's Store refuses the database.
+2. Apply the new files.
+3. Start the new release.
+
+Rolling deploys are not supported yet (#270).
+
+For contributors: a later file that replaces, recreates or adds a definer function creates it under the role that owns it, between `call gnomon.open_change()` and `call gnomon.close_change()`:
+
+1. `call gnomon.open_change();`
+2. For each definer function: `set local role <owner>;`, the `create or replace function`, then `reset role;`.
+3. Explicit `grant execute` statements. A dropped and recreated function has lost its grants, and nothing restores them.
+4. `call gnomon.close_change();`
+5. The file's own `gnomon.schema_version` insert.
+
+`close_change()` rolls the file back when a definer function in `gnomon` is owned by none of `gnomon_writer`, `gnomon_definer` and `gnomon_eraser`, when PUBLIC may execute a function in `gnomon`, or when one of those roles owns anything else in the database. Revoke PUBLIC's EXECUTE on each new invoker function explicitly. Step 3 needs the migrating role to inherit the owner role's rights. The SET grant that `open_change()` makes carries INHERIT by default, so it does. A migrating role that already holds SET on an owner role without INHERIT must run its grants for that role's functions under `set local role <owner>` too. The comment near the top of `crates/gnomon/migrations/0006_grants.sql` documents the layout, and `crates/gnomon/tests/support/upgrade/0007_later_file.sql` is an example.
+
 ### What the database needs
 
 - The floor is PostgreSQL 17, pgvector 0.7.0 or later, and btree_gist (ADR-0023). The first file creates each extension when it is missing, in the `extensions` schema when that schema exists and in the migrating role's default schema otherwise. btree_gist is a trusted extension, so a role with CREATE on the database may create it. On Azure Flexible Server, add `vector` and `btree_gist` to `azure.extensions` first.

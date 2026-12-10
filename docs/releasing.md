@@ -49,6 +49,11 @@ the tag, when a commit edits, deletes or renumbers one. A change to the schema a
 higher-numbered file. Before the first tag the check passes, and a database built from the untagged
 files must be rebuilt at 0.1.
 
+A 0.x release is a stop-the-world deploy. It accepts one schema version, so once an operator applies
+its files, every older binary's Store refuses the database. The operator stops every older binary,
+applies the new files, then starts the new release (README, Upgrading; ADR-0029). The release notes
+name the new files. Rolling deploys are #270.
+
 ## Smoke tests
 
 `packages.yml` installs each built artifact on its target and calls `run_queue` against a migrated
