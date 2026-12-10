@@ -25,7 +25,15 @@ An application reaches gnomon through the Rust crate, the Python package `gnomon
 
 gnomon never changes your schema itself. Its schema is six plain SQL files in `crates/gnomon/migrations`, `0001_schema.sql` to `0006_grants.sql`. Copy them into your own migration chain, and your tooling applies them like any other migration, in order, each in one transaction. Every gnomon object lives in the `gnomon` schema. Keep that schema out of PostgREST's exposed schemas, so clients reach the Store only through gnomon.
 
-The files state the embedding dimension once, in `gnomon.embedding_dimension()` in `0001_schema.sql`: `as $$ select 1536 $$`. If your embedding model has another width, edit that number before you apply the files. Change nothing else.
+The files state the embedding dimension once, in `gnomon.embedding_dimension()` in `0001_schema.sql`:
+
+```sql
+create function gnomon.embedding_dimension() returns integer
+  language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$ select 1536 $$;
+```
+
+If your embedding model has another width, edit `1536` before you apply the files. Change nothing else.
 
 ### With psql
 
