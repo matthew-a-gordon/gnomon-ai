@@ -874,22 +874,15 @@ impl World {
         patch: &Patch,
         between: impl std::future::Future<Output = ()>,
     ) -> Result<WriteOutcome, Error> {
-        let mut tx = self.caller().transaction(self.tenant).await.unwrap();
-        between.await;
-        let written = match target {
-            Target::Node(node) => tx.write_node(node, patch).await,
-            Target::Edge(edge) => tx.write_edge(edge, patch).await,
-        };
-        match written {
-            Ok(outcome) => {
-                tx.commit().await.unwrap();
-                Ok(outcome)
-            }
-            Err(e) => {
-                tx.rollback().await.unwrap();
-                Err(e)
-            }
-        }
+        self.run_after(
+            async |_| (),
+            between,
+            async |tx, ()| match target {
+                Target::Node(node) => tx.write_node(node, patch).await,
+                Target::Edge(edge) => tx.write_edge(edge, patch).await,
+            },
+        )
+        .await
     }
 
     /// States the end of the current Version of `node` that covers
@@ -1429,7 +1422,11 @@ async fn version_at(
         .id
 }
 
-fn start(episode: EpisodeId, version: gnomon::VersionId, bound: Timestamp) -> BoundStatement {
+fn start_statement(
+    episode: EpisodeId,
+    version: gnomon::VersionId,
+    bound: Timestamp,
+) -> BoundStatement {
     BoundStatement {
         episode,
         version,
@@ -1451,7 +1448,7 @@ async fn a_bound_statement_in_a_transaction_that_a_later_write_overtook_is_refus
     // write, which that write closed.
     let node = w.account(first, ValidTime::UNKNOWN, "basic").await;
     let state_start_in_2020 = async |tx: &mut gnomon::Transaction, version| {
-        tx.state_bound(node, &start(stating, version, at(2020, 1, 1)))
+        tx.state_bound(node, &start_statement(stating, version, at(2020, 1, 1)))
             .await
     };
     assert_overtaken(
@@ -1488,7 +1485,7 @@ async fn a_bound_statement_in_a_transaction_that_a_later_write_overtook_is_refus
             .unwrap()
             .unwrap();
         assert_eq!(version.valid_time.from, Bound::At(at(2024, 3, 1)));
-        tx.state_bound(node, &start(stating, version.id, at(2024, 2, 1)))
+        tx.state_bound(node, &start_statement(stating, version.id, at(2024, 2, 1)))
             .await
     };
     assert_overtaken(
@@ -1652,6 +1649,63 @@ async fn a_correction_in_a_transaction_that_a_later_retraction_overtook_is_refus
         "{refused:?}"
     );
     assert_eq!(w.plan(node, at(2024, 4, 1)).await, None);
+}
+
+#[tokio::test]
+async fn a_bound_statement_does_not_count_a_held_statement_committed_after_its_transaction_started()
+{
+    // A held bound statement opens no Version and records no Contribution,
+    // so another transaction's held statement does not refuse this one as
+    // overtaken. This one reads the bound statements recorded by its start,
+    // as its merge does, so it leaves the held statement out (#259, #266).
+    //
+    // Under ranked merge one Version of an account holds the plan from
+    // Authority 1 and the name from Authority 3 over the first quarter. Another call states its
+    // end in March from Authority 2, which the merge holds whole, while this
+    // transaction is open. This one then states the end in May from
+    // Authority 4. Both values gave the Version its end, so it states both,
+    // and the Version holds both to May. Had it counted the held statement,
+    // it would have found the plan ending in March and moved the name alone.
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await;
+    let low = w.episode(at(2024, 1, 1), Some(1)).await;
+    let high = w.episode(at(2024, 2, 1), Some(3)).await;
+    let quarter = ValidTime::between(at(2024, 1, 1), at(2024, 4, 1));
+    let node = w.account(low, quarter, "gold").await;
+    w.write(node, high, quarter, json!({ "name": "Acme" }))
+        .await;
+    let version = w.read(node, at(2024, 2, 15)).await.unwrap().id;
+    let middle = w.episode(at(2024, 6, 1), Some(2)).await;
+    let stating = w.episode(at(2024, 7, 1), Some(4)).await;
+    let end_at = |episode, bound| BoundStatement {
+        episode,
+        version,
+        side: BoundSide::End,
+        bound: Bound::At(bound),
+    };
+
+    let stated = w
+        .run_after(
+            async |_| (),
+            async {
+                let held = w
+                    .caller()
+                    .state_bound(w.tenant, node, &end_at(middle, at(2024, 3, 1)))
+                    .await
+                    .unwrap();
+                assert!(held.opened.is_empty(), "{held:?}");
+            },
+            async |tx, ()| tx.state_bound(node, &end_at(stating, at(2024, 5, 1))).await,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stated.change, BoundChange::Correction);
+
+    let after = w.read(node, at(2024, 4, 15)).await.unwrap();
+    assert_eq!(after.values.get("plan"), Some(&json!("gold")), "{after:?}");
+    assert_eq!(after.values.get("name"), Some(&json!("Acme")), "{after:?}");
+    assert_eq!(after.valid_time.to, Bound::At(at(2024, 5, 1)));
+    assert_eq!(w.read(node, at(2024, 2, 15)).await.unwrap().id, after.id);
 }
 
 #[tokio::test]
