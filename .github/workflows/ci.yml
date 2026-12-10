@@ -257,9 +257,6 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Test the migration freeze check
-        run: python3 scripts/test_migration_freeze.py
-
       # A migration file that a v* tag released never changes (ADR-0006).
       - name: Check that no released migration file has changed
         run: scripts/check-migration-freeze.sh
@@ -271,6 +268,9 @@ jobs:
 
       - name: Test the release notes script
         run: python3 scripts/test_release_notes.py
+
+      - name: Test the migration freeze check
+        run: python3 scripts/test_migration_freeze.py
 
       - name: Test the coverage map, mutation runner and SQL mutation scripts
         run: |

@@ -88,7 +88,7 @@ Copy each file into `supabase/migrations` as `<timestamp>_gnomon_<name>.sql`, wi
 
 A database built from files that no `v*` tag has released cannot be upgraded: until the first tag the files may still be rewritten, and no later file is written for them. Drop it and rebuild it at 0.1 from the released files.
 
-A file never changes once a `v*` tag has released it, pre-release tags such as `v0.1.0-rc.1` included. CI fails when a commit edits, deletes or renumbers a file that the newest `v*` tag it descends from holds (`scripts/check-migration-freeze.sh`). A later release adds files with higher numbers. Copy only the new ones: with psql, apply them in order; with Alembic, add a revision that runs them after your head; with the Supabase CLI, give them timestamps after your latest migration. The Store refuses to run against a schema whose `gnomon.schema_version` is not the one it expects.
+A file never changes once a `v*` tag has released it, pre-release tags such as `v0.1.0-rc.1` included. CI fails when a commit edits, deletes or renumbers a file that any `v*` tag it descends from holds (`scripts/check-migration-freeze.sh`). A later release adds files with higher numbers. Copy only the new ones: with psql, apply them in order; with Alembic, add a revision that runs them after your head; with the Supabase CLI, give them timestamps after your latest migration. The Store refuses to run against a schema whose `gnomon.schema_version` is not the one it expects.
 
 ### What the database needs
 
