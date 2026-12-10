@@ -680,7 +680,7 @@ async fn a_bound_statement_is_held_only_by_the_contributions_it_states_not_by_an
     let w = World::new().await;
     w.set_rule("account", MergeRule::Ranked).await.unwrap();
     let (node, version, _) = account_to_april(&w, 1).await;
-    // Another account, which an Episode above the statement's states.
+    // Another account, stated by an Episode that outranks the statement's.
     let high = w.episode(at(2024, 1, 2), Some(9)).await;
     w.create(
         "account",

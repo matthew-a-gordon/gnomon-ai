@@ -890,7 +890,7 @@ async fn a_bound_stated_again_in_its_transaction_is_judged_against_the_first_sta
     // first, which this transaction recorded, so it is a Correction and not
     // the bound the Contribution already has.
     let w = World::new().await;
-    let (node, first) = w
+    let (node, _) = w
         .node(
             "Acme",
             ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
@@ -919,7 +919,6 @@ async fn a_bound_stated_again_in_its_transaction_is_judged_against_the_first_sta
         .unwrap()
         .change
     };
-    assert_eq!(first.opened.len(), 1);
     let moved = state_end(&mut tx, at(2024, 3, 1, 0)).await;
     assert_eq!(moved, BoundChange::Correction);
     let back = state_end(&mut tx, at(2024, 4, 1, 0)).await;

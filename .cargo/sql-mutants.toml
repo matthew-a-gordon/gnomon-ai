@@ -67,9 +67,13 @@ reason = "Equivalent: a source's ID has one Scope, so its ID and Tenant find the
 # Tenant of each key: search_texts_read_each_version_s_node_or_edge_by_key
 # (crates/gnomon/tests/search.rs) still counts one probe per row on these
 # mutants. The test loader in crates/gnomon/tests/support/texts.rs indexes as
-# the superuser, which bypasses the policies, so there the Node site without
-# its term scans the Nodes for each Version, and the full-text tests that
-# load 61,000 texts pass the time limit. No Store role is a superuser.
+# the superuser, which bypasses the policies. There the Node site without its
+# term scans the Nodes for each Version, so the full-text tests that load
+# 61,000 texts run past the time limit. One of them,
+# the_cutoff_keeps_a_word_in_exactly_x_of_the_texts, took 147 s alone on that
+# mutant and 21 s without it, with the same result.
+# Those tests tell the mutant apart by time alone, and only as the
+# superuser, which no Store role is.
 [[accepted]]
 function = "gnomon.search_texts"
 operator = "drop term"
@@ -855,6 +859,13 @@ original = "y.node_id = nx.id"
 replacement = "true"
 reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), and no Node shares an ID with an Edge, since every ID comes from gnomon.uuid_v7(), so the versioned_id term beside it picks the same Versions."
 
+[[accepted]]
+function = "gnomon.search_neighbourhood"
+operator = "drop term"
+original = "y.versioned_id = nx.id"
+replacement = "true"
+reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), so the `y.node_id = nx.id` term beside it picks the same Versions, and version_as_of, keyed on (tenant_id, scope, node_id), still finds them by one probe."
+
 # gnomon.search joins each branch's ranks to the fused candidates by ID and
 # kind. Every Version, Summary and Community ID comes from gnomon.uuid_v7(),
 # so no two candidates of different kinds share an ID.
@@ -1551,7 +1562,7 @@ function = "gnomon.held_bound_groups"
 operator = "drop term"
 original = "b.recorded_at <= p_at"
 replacement = "true"
-reason = "Equivalent: one call writes every statement of a group in one transaction, so they share one recorded_at, and each caller (merge_versions, state_bound_of, contribution_bound) reads only the bound statements recorded by the instant it passes. So a group recorded after that instant, held or not, holds only statements the caller leaves out already."
+reason = "Equivalent: through the Store, one call writes every statement of a group in one transaction, so they share one recorded_at. Each caller (merge_versions, state_bound_of, contribution_bound) reads only the bound statements recorded by the instant it passes. A group recorded after that instant is one whose statements the caller leaves out already, held or not."
 
 [[accepted]]
 function = "gnomon.held_bound_groups"
@@ -1625,8 +1636,8 @@ reason = "Equivalent: row-level security shows the caller only its own Tenant's 
 # term also gives the planner the Tenant of each `(tenant_id, id)` key:
 # reading_an_edge_reads_its_endpoints_by_key and
 # reading_many_nodes_reads_each_one_by_key (crates/gnomon/tests/edges.rs)
-# still count one probe per row on these mutants. Only a superuser, which
-# bypasses the policies and which no Store role is, would read past them.
+# still count one probe per row on these mutants. Only a superuser bypasses
+# the policies, and no Store role is one.
 [[accepted]]
 function = "gnomon.read_edge"
 operator = "drop term"
