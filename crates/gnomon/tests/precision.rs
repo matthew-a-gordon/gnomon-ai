@@ -682,11 +682,15 @@ async fn a_statement_that_would_empty_the_version_is_refused_even_when_its_contr
 }
 
 #[tokio::test]
-async fn a_transaction_does_not_count_a_bound_statement_or_retraction_committed_after_it_started() {
-    // Each statement below names the Version another transaction recorded
-    // after this one started. This one reads the bounds as they stood when
-    // it started, so the statement does not fit them: it is refused as an
-    // invalid write, never by a failed constraint.
+async fn a_bound_statement_in_a_transaction_that_a_later_bound_statement_or_episode_retraction_overtook_is_refused_and_runs_again()
+ {
+    // Each statement below names the current Version after another
+    // transaction wrote the Node and committed, while this one was open.
+    // This one reads the bounds as they stood when it started, so it would
+    // judge the statement against bounds that no longer hold. It is refused
+    // as overtaken, before any Version or bound is checked, so the caller
+    // runs it again and judges it on what the other transaction left (#266,
+    // ADR-0026). Run again as a fresh call, each statement holds.
     let w = World::new().await;
     let state_in = async |tx: &mut gnomon::Transaction, node, version, to| {
         let episode = w.episode(at(2024, 6, 1, 0)).await;
@@ -707,6 +711,15 @@ async fn a_transaction_does_not_count_a_bound_statement_or_retraction_committed_
             .unwrap()
             .id
     };
+    // Runs the statement again as a fresh call, and returns the Valid time of
+    // the Version that holds at `valid_at` after it.
+    let again = async |node, side, bound, valid_at| {
+        w.state(node, current(node).await, side, bound).await;
+        w.read(node, AsOf::current(valid_at))
+            .await
+            .unwrap()
+            .valid_time
+    };
     let caller = w.caller();
 
     // A statement another transaction commits after this one started.
@@ -725,11 +738,18 @@ async fn a_transaction_does_not_count_a_bound_statement_or_retraction_committed_
     )
     .await;
     let r = state_in(&mut tx, node, current(node).await, at(2024, 2, 1, 0)).await;
-    assert!(matches!(r, Err(gnomon::Error::InvalidWrite(_))), "{r:?}");
+    assert_overtaken(r);
     drop(tx);
+    let feb = Bound::At(at(2024, 2, 1, 0));
+    assert_eq!(
+        again(node, BoundSide::End, feb, at(2024, 1, 15, 0))
+            .await
+            .to,
+        feb
+    );
 
-    // A Retraction of the Episode of a statement, committed after this
-    // transaction started.
+    // An Episode Retraction of the Episode of a statement, committed after
+    // this transaction started.
     let (node, _) = w
         .node(
             "Initech",
@@ -748,11 +768,18 @@ async fn a_transaction_does_not_count_a_bound_statement_or_retraction_committed_
     let mut tx = caller.transaction(w.tenant).await.unwrap();
     w.caller().retract_episode(w.tenant, episode).await.unwrap();
     let r = state_in(&mut tx, node, current(node).await, at(2024, 2, 1, 0)).await;
-    assert!(matches!(r, Err(gnomon::Error::InvalidWrite(_))), "{r:?}");
+    assert_overtaken(r);
     drop(tx);
+    let feb = Bound::At(at(2024, 2, 1, 0));
+    assert_eq!(
+        again(node, BoundSide::End, feb, at(2024, 1, 15, 0))
+            .await
+            .to,
+        feb
+    );
 
-    // A Retraction of the Episode of an End of validity, committed after
-    // this transaction started.
+    // An Episode Retraction of the Episode of an End of validity, committed
+    // after this transaction started.
     let (node, _) = w.node("Globex", ValidTime::since(at(2024, 1, 1, 0))).await;
     let ender = w.episode(at(2024, 8, 1, 0)).await;
     w.caller()
@@ -769,12 +796,20 @@ async fn a_transaction_does_not_count_a_bound_statement_or_retraction_committed_
     let mut tx = caller.transaction(w.tenant).await.unwrap();
     w.caller().retract_episode(w.tenant, ender).await.unwrap();
     let r = state_in(&mut tx, node, current(node).await, at(2024, 2, 1, 0)).await;
-    assert!(matches!(r, Err(gnomon::Error::InvalidWrite(_))), "{r:?}");
+    assert_overtaken(r);
     drop(tx);
+    let feb = Bound::At(at(2024, 2, 1, 0));
+    assert_eq!(
+        again(node, BoundSide::End, feb, at(2024, 1, 15, 0))
+            .await
+            .to,
+        feb
+    );
 
     // A start moved past the end a statement gave, where another
-    // transaction retracted the statement's Episode after this one started:
-    // the end still counts here, so the start would empty the Contribution.
+    // transaction retracted the statement's Episode after this one started.
+    // At the start of this transaction the end still counted, so the start
+    // would have emptied the Contribution.
     let (node, first) = w
         .node(
             "Hooli",
@@ -804,9 +839,30 @@ async fn a_transaction_does_not_count_a_bound_statement_or_retraction_committed_
             },
         )
         .await;
+    assert_overtaken(r);
+    drop(tx);
+    let march = Bound::At(at(2024, 3, 1, 0));
+    assert_eq!(
+        again(node, BoundSide::Start, march, at(2024, 3, 15, 0))
+            .await
+            .from,
+        march
+    );
+}
+
+/// The call was refused as the merge refuses a transaction that a later
+/// one overtook: a conflict the caller runs again, with SQLSTATE 40001.
+fn assert_overtaken<T: std::fmt::Debug>(r: Result<T, gnomon::Error>) {
+    let e = r.unwrap_err();
+    let gnomon::Error::Conflict(pg) = &e else {
+        panic!("not a conflict: {e:?}")
+    };
+    assert!(e.can_run_again(), "{e:?}");
+    assert_eq!(e.sqlstate().map(|c| c.code()), Some("40001"), "{e:?}");
+    let message = pg.as_db_error().map(|d| d.message()).unwrap_or_default();
     assert!(
-        matches!(&r, Err(gnomon::Error::InvalidWrite(m)) if m.ends_with("is empty")),
-        "{r:?}"
+        message.contains("a later transaction wrote") && message.contains("retry the write"),
+        "{message}"
     );
 }
 
