@@ -1,13 +1,29 @@
 # Orchestration policy
 
 Tier, database, timing, question and cleanup rules for the coordinator that fans tickets out to
-workers. Two skills hold the procedure: `implement-spec-orca` for a whole spec landing as one PR, and
+workers. Two skills hold the procedure: `implement-spec-run` for a whole spec landing as one PR, and
 `orchestrate-tickets` for an ad-hoc set of tickets that land in the fewest PRs the grouping rules
 below allow. The rules apply to both unless a section says otherwise.
 
-`orchestrate-tickets` runs on Orca or on Herdr, whichever the human names. `implement-spec-orca`
-runs on Orca only, because it needs Orca's task DAG and merger worker. Each section gives the Orca
-form and the Herdr form where they differ.
+Both skills run on Orca or on Herdr, whichever the human names. On Herdr the coordinator keeps the
+ticket graph itself and starts each ticket once its blockers have landed, since Herdr has no task
+DAG. Each section gives the Orca form and the Herdr form where they differ.
+
+## Picking the backend
+
+Use the backend the human names. When they name none, use Herdr if `HC_TERMINAL_ID` is set (the
+Herdr app) and Orca if the session was started in an Orca terminal. When both or neither apply, ask.
+Use one backend for the whole run.
+
+**Orca.** Resolve the Orca executable as the `orchestration` skill's stub directs. Run `<orca> skills
+get orchestration` for the run, wait loop, `worker_done` handling and release. Run `<orca> skills get
+orchestration --reference references/coordinator-loop.md` before building a DAG.
+
+**Herdr.** Load the `herdr-orchestrate` skill (user scope, `~/.claude/skills/herdr-orchestrate`),
+which drives the Herdr app through `hc`. Confirm `HC_TERMINAL_ID` is set and `hc ls` answers. The
+Herdr window may be on another machine, so do not require `herdr-app status`. Do not test
+`HERDR_ENV`: the app does not set it. If the check fails, stop: these commands do not work outside
+the Herdr app.
 
 ## Public text
 
@@ -148,14 +164,15 @@ Only a ticket that changes a measured path runs the full set.
 
 Both briefs go into every worker's spec, copied in whole, since the worker has no other copy. A
 worker on a ticket that changes a measured path also gets *Timing runs* copied in. Steps 1 to 3 and
-6 to 8 are common. A spec run (`implement-spec-orca`) and a standalone run
+6 to 8 are common. A spec run (`implement-spec-run`) and a standalone run
 (`orchestrate-tickets`) differ in steps 4 and 5.
 
 > 1. Read `GLOSSARY.md` and the ADRs the ticket cites, and use the glossary's terms in code, tests
 >    and comments. If your work contradicts an ADR, stop and say so in your report, citing the ADR
 >    number. Where the spec leaves a value open (an attempt limit, a timeout, a page size, a name),
 >    pick one and record it with the code that uses it.
-> 2. Run `/mattpocock-skills:implement #N` when it is typed into your terminal. It drives
+> 2. Run `/mattpocock-skills:implement #N` when it arrives: typed into your terminal on Orca, or as
+>    your first prompt on Herdr. It drives
 >    `/mattpocock-skills:tdd` at the seams the ticket names. When the tests are green, apply the
 >    ticket's named mutation to the finished code, keep the failing run, and revert the mutation.
 > 3. Run every lane the diff touches, and quote the passing output. Start the database only for a
@@ -170,7 +187,8 @@ worker on a ticket that changes a measured path also gets *Timing runs* copied i
 >    finding and every value you picked, and put the picked values in the PR body where you open the
 >    PR.
 > 7. If you are blocked, comment the blocker on the issue before you report.
-> 8. Report done with the four fields in *Postgres lanes*.
+> 8. Report done with the four fields in *Postgres lanes*: on Orca in your `worker_done` summary, on
+>    Herdr in your final message.
 >
 > Everything you write to the issue, a commit or a code comment is public. Never name the consuming
 > applications or quote their text.
@@ -211,7 +229,8 @@ workers.
 
 ## Questions from workers
 
-The coordinator answers a worker's `ask` (on Herdr, a worker in the `blocked` state) only from the
+The coordinator answers a worker's `ask` (on Herdr, a worker in the `blocked` state, or an `idle` one
+whose last message is a question) only from the
 ticket, `GLOSSARY.md`, an ADR or this file, and quotes the source. It applies the rerun rules in
 *Timing runs* without asking. A question that conflicts with an ADR, changes scope, or blocks the
 worker with no answer in those sources goes to the human. The worker records the blocker in the
@@ -225,12 +244,13 @@ continue, cut scope or park it.
 
 ## Integration branch (spec runs)
 
-`implement-spec-orca` lands every ticket on one branch, `feat/<spec-slug>`, and opens one PR from it
+`implement-spec-run` lands every ticket on one branch, `feat/<spec-slug>`, and opens one PR from it
 once the whole is green. Three rules keep that branch sound.
 
 - Workers branch off the integration tip and never push or open a PR. A single merger worker, kept
   in one worktree for the run, fast-forwards the integration branch to each verified worker branch
-  and pushes it. A branch with no open PR runs no CI.
+  and pushes it. On Herdr the merger is a Herdr worker in that worktree, asked for each merge with
+  `hc send`. A branch with no open PR runs no CI.
 - A ticket starts only after its blockers have merged, not when they report done, so its worktree
   contains their code. A dependent ticket that waits for a merge still waits for the *Postgres lanes*
   limits too.

@@ -1,6 +1,6 @@
 ---
 name: orchestrate-tickets
-description: Fan several ready tickets out to supervised workers on Orca or Herdr, serial or parallel by their blocked-by edges. Use only when the human asks to orchestrate, fan out or coordinate several ad-hoc tickets, which it combines into the fewest PRs the grouping rules allow. For a whole spec landing as one PR, use implement-spec-orca.
+description: Fan several ready tickets out to supervised workers on Orca or Herdr, serial or parallel by their blocked-by edges. Use only when the human asks to orchestrate, fan out or coordinate several ad-hoc tickets, which it combines into the fewest PRs the grouping rules allow. For a whole spec landing as one PR, use implement-spec-run.
 ---
 
 Coordinate a set of `/to-tickets` issues through supervised workers, one ticket per worker, on Orca
@@ -10,16 +10,8 @@ backend.
 
 ## 1. Pick and load the backend
 
-Use the backend the human names. When they name none, use Herdr if `HC_TERMINAL_ID` is set (the Herdr app) and Orca if
-the session was started in an Orca terminal. When both or neither apply, ask. Use one backend for
-the whole run.
-
-**Orca.** Resolve the Orca executable as the `orchestration` skill's stub directs. Run `<orca> skills
-get orchestration` for the run, wait loop, `worker_done` handling and release. Run `<orca> skills get
-orchestration --reference references/coordinator-loop.md` before building a DAG. This step is done
-when both guides have printed and the executable is fixed for the run.
-
-**Herdr.** Load the `herdr-orchestrate` skill (user scope, `~/.claude/skills/herdr-orchestrate`), which drives the Herdr app through `hc`. Confirm `HC_TERMINAL_ID` is set and `hc ls` answers. The Herdr window may be on another machine, so do not require `herdr-app status`. Do not test `HERDR_ENV`: the app does not set it. If the check fails, stop: these commands do not work outside the Herdr app. This step is done when the skill is read and the check passed.
+Pick the backend and load it as *Picking the backend* in `docs/agents/orchestration.md` says. This
+step is done when its guides have printed (Orca) or the `herdr-orchestrate` check passed (Herdr).
 
 ## 2. Build the DAG
 
@@ -27,9 +19,8 @@ Read each ticket and its native blocked-by links with the commands in
 `docs/agents/issue-tracker.md`. Read `GLOSSARY.md` and the ADRs the tickets cite. For every ticket,
 record its blocked-by edges, its database flag and its model tier and effort. Then group the tickets
 into PRs as *Grouping tickets into PRs* in `docs/agents/orchestration.md` says, and record each
-ticket's group. Chain database-touching tickets as *Postgres lanes* says: on Orca with `--deps`, on
-Herdr by starting the next one only after the previous worker settles and passes step 6. This step
-is done when every ticket has edges, a database flag, a tier and a PR group.
+ticket's group. Chain database-touching tickets as *Postgres lanes* says, and on Herdr start the next one only
+after the previous worker passes step 6. This step is done when every ticket has edges, a database flag, a tier and a PR group.
 
 ## 3. Show the plan
 
