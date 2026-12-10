@@ -9,9 +9,10 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, EdgeId, EndOfValidity, EpisodeId, Error, KindOf,
-    MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, NodeVersion, Patch, Precision,
-    Retraction, Scope, StatementKind, Store, TenantId, ValidTime, WriteOutcome, WriteStatus,
+    AsOf, Bound, BoundChange, BoundSide, BoundStatement, EdgeId, EndOfValidity, EpisodeId, Error,
+    KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, NodeVersion, Patch,
+    Precision, Retraction, Scope, StatementKind, Store, TenantId, ValidTime, WriteOutcome,
+    WriteStatus,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -930,7 +931,7 @@ fn spring_patch(episode: EpisodeId, plan: &str) -> Patch {
 
 /// The write was refused as the merge refuses a transaction that a later
 /// one overtook: a conflict the caller runs again, with SQLSTATE 40001.
-fn assert_overtaken(written: Result<WriteOutcome, Error>) {
+fn assert_overtaken<T: std::fmt::Debug>(written: Result<T, Error>) {
     let e = written.unwrap_err();
     let Error::Conflict(pg) = &e else {
         panic!("not a conflict: {e:?}")
@@ -1371,6 +1372,286 @@ async fn a_write_in_a_transaction_that_started_before_an_erasure_committed_merge
     assert_eq!(w.plan(node, at(2024, 4, 1)).await.as_deref(), Some("basic"));
     assert_eq!(w.plan(node, at(2025, 4, 1)).await.as_deref(), Some("pro"));
     assert_eq!(w.plan(node, at(2031, 6, 1)).await.as_deref(), Some("basic"));
+}
+
+// A statement that checks the Node's Versions before it reaches the merge,
+// in a transaction another write to the Node overtook, is refused as the
+// merge refuses it, before that check (#266, ADR-0026). Its check would read
+// the Node as it stood when the transaction started, and refuse as invalid
+// a statement the caller would drop for good.
+
+impl World {
+    /// Opens a transaction and runs `before` in it, lets `between` commit on
+    /// other connections, then runs `then` in the transaction with what
+    /// `before` returned. Commits the transaction if `then` succeeds and
+    /// rolls it back if not, and returns what `then` returned.
+    async fn run_after<B, T>(
+        &self,
+        before: impl AsyncFnOnce(&mut gnomon::Transaction) -> B,
+        between: impl std::future::Future<Output = ()>,
+        then: impl AsyncFnOnce(&mut gnomon::Transaction, B) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut tx = self.caller().transaction(self.tenant).await.unwrap();
+        let read = before(&mut tx).await;
+        between.await;
+        let done = then(&mut tx, read).await;
+        match &done {
+            Ok(_) => tx.commit().await.unwrap(),
+            Err(_) => tx.rollback().await.unwrap(),
+        }
+        done
+    }
+
+    /// A later Episode's patch of the plan of `node` to pro since
+    /// 2024-03-01.
+    async fn pro_since_march(&self, node: NodeId) {
+        let later = self.episode(at(2024, 3, 1), None).await;
+        self.write(
+            node,
+            later,
+            ValidTime::since(at(2024, 3, 1)),
+            json!({ "plan": "pro" }),
+        )
+        .await;
+    }
+}
+
+/// The current Version of `node` at `valid_at`, as `tx` reads it.
+async fn version_at(
+    tx: &mut gnomon::Transaction,
+    node: NodeId,
+    valid_at: Timestamp,
+) -> gnomon::VersionId {
+    tx.read_node(node, AsOf::current(valid_at))
+        .await
+        .unwrap()
+        .expect("a current Version")
+        .id
+}
+
+fn start(episode: EpisodeId, version: gnomon::VersionId, bound: Timestamp) -> BoundStatement {
+    BoundStatement {
+        episode,
+        version,
+        side: BoundSide::Start,
+        bound: Bound::At(bound),
+    }
+}
+
+#[tokio::test]
+async fn a_bound_statement_in_a_transaction_that_a_later_write_overtook_is_refused_and_runs_again()
+{
+    // The plan is basic over unknown Valid time, and another transaction
+    // patches it to pro since 2024-03-01 while this one is open.
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let stating = w.episode(at(2024, 6, 1), None).await;
+
+    // The statement names the Version the transaction read before the other
+    // write, which that write closed.
+    let node = w.account(first, ValidTime::UNKNOWN, "basic").await;
+    let state_start_in_2020 = async |tx: &mut gnomon::Transaction, version| {
+        tx.state_bound(node, &start(stating, version, at(2020, 1, 1)))
+            .await
+    };
+    assert_overtaken(
+        w.run_after(
+            async |tx| version_at(tx, node, at(2024, 1, 15)).await,
+            w.pro_since_march(node),
+            state_start_in_2020,
+        )
+        .await,
+    );
+    // Run again, the transaction reads the Version the other write left
+    // over January and states its start.
+    let stated = w
+        .run_after(
+            async |tx| version_at(tx, node, at(2024, 1, 15)).await,
+            async {},
+            state_start_in_2020,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stated.change, BoundChange::Refinement);
+    assert_eq!(w.plan(node, at(2019, 6, 1)).await, None);
+    assert_eq!(w.plan(node, at(2020, 6, 1)).await.as_deref(), Some("basic"));
+    assert_eq!(w.plan(node, at(2024, 4, 1)).await.as_deref(), Some("pro"));
+
+    // The statement names the Version the other write opened, which the
+    // transaction reads once that write committed. Only the later
+    // Contribution gave it its start.
+    let node = w.account(first, ValidTime::UNKNOWN, "basic").await;
+    let state_start_in_february = async |tx: &mut gnomon::Transaction, ()| {
+        let version = tx
+            .read_node(node, AsOf::current(at(2024, 4, 1)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(version.valid_time.from, Bound::At(at(2024, 3, 1)));
+        tx.state_bound(node, &start(stating, version.id, at(2024, 2, 1)))
+            .await
+    };
+    assert_overtaken(
+        w.run_after(
+            async |_| (),
+            w.pro_since_march(node),
+            state_start_in_february,
+        )
+        .await,
+    );
+    // Run again, the transaction counts the later Contribution and moves
+    // its start.
+    let stated = w
+        .run_after(async |_| (), async {}, state_start_in_february)
+        .await
+        .unwrap();
+    assert_eq!(stated.change, BoundChange::Correction);
+    assert_eq!(
+        w.plan(node, at(2024, 1, 15)).await.as_deref(),
+        Some("basic")
+    );
+    assert_eq!(w.plan(node, at(2024, 2, 15)).await.as_deref(), Some("pro"));
+}
+
+#[tokio::test]
+async fn a_retraction_in_a_transaction_that_a_later_write_overtook_is_refused_and_runs_again() {
+    // The Retraction names the Version the transaction read before another
+    // transaction's patch closed it.
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let retracting = w.episode(at(2024, 6, 1), None).await;
+    let node = w.account(first, ValidTime::UNKNOWN, "basic").await;
+    let retract = async |tx: &mut gnomon::Transaction, version| {
+        tx.retract_node_version(
+            node,
+            &Retraction {
+                episode: retracting,
+                version,
+            },
+        )
+        .await
+    };
+
+    assert_overtaken(
+        w.run_after(
+            async |tx| version_at(tx, node, at(2024, 1, 15)).await,
+            w.pro_since_march(node),
+            retract,
+        )
+        .await,
+    );
+
+    // Run again, the transaction retracts the Version the other write left
+    // over January, and the patch stands.
+    w.run_after(
+        async |tx| version_at(tx, node, at(2024, 1, 15)).await,
+        async {},
+        retract,
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.plan(node, at(2024, 1, 15)).await, None);
+    assert_eq!(w.plan(node, at(2024, 4, 1)).await.as_deref(), Some("pro"));
+}
+
+#[tokio::test]
+async fn an_end_of_validity_in_a_transaction_that_a_later_end_of_validity_overtook_is_refused_and_runs_again()
+ {
+    // The plan is basic over the first half of 2024, and another transaction
+    // ends it in April while this one is open. This one ends it in May.
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .account(
+            first,
+            ValidTime::between(at(2024, 1, 1), at(2024, 6, 1)),
+            "basic",
+        )
+        .await;
+    let ending = w.episode(at(2024, 6, 1), None).await;
+    let end_in_may = async |tx: &mut gnomon::Transaction, ()| {
+        tx.end_node_validity(
+            node,
+            &EndOfValidity {
+                episode: ending,
+                at: Bound::At(at(2024, 5, 1)),
+            },
+        )
+        .await
+    };
+
+    assert_overtaken(
+        w.run_after(
+            async |_| (),
+            async {
+                let other = w.episode(at(2024, 5, 1), None).await;
+                w.end(node, other, at(2024, 4, 1)).await;
+            },
+            end_in_may,
+        )
+        .await,
+    );
+
+    // Run again, the transaction sees the end in April, and the end in May
+    // is refused on its merits: nothing holds across May any more.
+    let refused = w.run_after(async |_| (), async {}, end_in_may).await;
+    assert!(
+        matches!(&refused, Err(Error::InvalidWrite(m)) if m.contains("has no current Version that holds across")),
+        "{refused:?}"
+    );
+    assert_eq!(w.plan(node, at(2024, 3, 1)).await.as_deref(), Some("basic"));
+    assert_eq!(w.plan(node, at(2024, 4, 15)).await, None);
+}
+
+#[tokio::test]
+async fn a_correction_in_a_transaction_that_a_later_retraction_overtook_is_refused_and_runs_again()
+{
+    // The plan is basic over the first half of 2024, and another transaction
+    // retracts that Version while this one is open. This one corrects the
+    // plan over March to May.
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .account(
+            first,
+            ValidTime::between(at(2024, 1, 1), at(2024, 6, 1)),
+            "basic",
+        )
+        .await;
+    let correcting = w.episode(at(2024, 6, 1), None).await;
+    let correct = async |tx: &mut gnomon::Transaction, ()| {
+        tx.correct_node(
+            node,
+            &Patch::new(
+                correcting,
+                ValidTime::between(at(2024, 3, 1), at(2024, 5, 1)),
+                values(json!({ "plan": "pro" })),
+            ),
+        )
+        .await
+    };
+
+    assert_overtaken(
+        w.run_after(
+            async |_| (),
+            async {
+                let other = w.episode(at(2024, 5, 1), None).await;
+                let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+                w.retract(node, other, version).await;
+            },
+            correct,
+        )
+        .await,
+    );
+
+    // Run again, the transaction sees the Retraction, and the Correction is
+    // refused on its merits: no current Version is left to correct.
+    let refused = w.run_after(async |_| (), async {}, correct).await;
+    assert!(
+        matches!(&refused, Err(Error::InvalidWrite(m)) if m.contains("has no current Version over")),
+        "{refused:?}"
+    );
+    assert_eq!(w.plan(node, at(2024, 4, 1)).await, None);
 }
 
 #[tokio::test]
