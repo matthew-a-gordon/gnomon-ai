@@ -196,8 +196,12 @@ async fn a_second_migrating_role_needs_admin_on_the_definer_roles_and_nothing_mo
 
     // A later file (#274). `open_change()` grants the migrator SET on each
     // owner role for the file, from its ADMIN, and `close_change()` takes
-    // the grants back. The grant carries INHERIT, the migrator's default, so
-    // the file's own grants on an owner role's function go through.
+    // those grants back. Unlike the ADMIN grants above, made with
+    // `inherit false`, each of these takes the migrator's INHERIT attribute,
+    // which a role has unless created NOINHERIT. That lets the file's own
+    // grants on an owner role's function go through. The migrator held SET
+    // on no owner role before the file, as checked above, so it must hold
+    // none after it.
     support::upgrade::apply(&mut client, support::upgrade::SEVENTH_FILE)
         .await
         .unwrap_or_else(|e| panic!("the seventh file: {}", support::chain(&e)));
