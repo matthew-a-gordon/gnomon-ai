@@ -70,9 +70,10 @@ fn the_accepted_schema_versions_end_at_the_last_migration_file() {
 // scripts/smoke/run.sh check the built npm tarballs, image and wheel.
 
 #[test]
-fn the_root_licence_is_the_apache_2_text() {
+fn the_root_licence_names_its_holder_and_is_the_apache_2_text() {
     let licence = read("LICENSE");
     for line in [
+        "Copyright 2026 Matt Gordon",
         "Apache License",
         "Version 2.0, January 2004",
         "END OF TERMS AND CONDITIONS",
