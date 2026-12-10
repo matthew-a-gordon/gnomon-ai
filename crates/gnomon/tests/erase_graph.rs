@@ -845,17 +845,8 @@ async fn an_episode_recorded_in_a_scope_while_its_erasure_waits_is_erased_on_the
         .await;
 
     // A write to Acme holds Acme's lock, so the Erasure waits there after it
-    // has locked billing's Episodes. The operator takes the lock a write
-    // would, because no caller may run the write path's helpers.
-    let mut client = w.db.admin().await;
-    let holder = client.transaction().await.unwrap();
-    holder
-        .query_typed(
-            "select pg_advisory_xact_lock(gnomon.node_lock_key($1, $2))",
-            &[(&w.tenant.0, Type::UUID), (&acme.0, Type::UUID)],
-        )
-        .await
-        .unwrap();
+    // has locked billing's Episodes.
+    let holds_acme = w.hold_lock(acme.0).await;
     let tenant = w.tenant;
     let erasure = tokio::spawn({
         let other = w.db.store().await;
@@ -866,30 +857,13 @@ async fn an_episode_recorded_in_a_scope_while_its_erasure_waits_is_erased_on_the
                 .await
         }
     });
-    let admin = w.db.admin().await;
-    let mut waiting = 0;
-    for _ in 0..200 {
-        waiting = admin
-            .query_typed(
-                "select count(*) from pg_locks where locktype = 'advisory' and not granted
-                 and database = (select oid from pg_database where datname = current_database())",
-                &[],
-            )
-            .await
-            .unwrap()[0]
-            .get::<_, i64>(0);
-        if waiting >= 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(waiting, 1, "the Erasure waits on Acme's lock");
+    w.until_one_waits_for(acme.0).await;
     // Meanwhile billing records another Episode, whose lock would come after
     // the Nodes' locks.
     let b2 = w
         .episode_in("billing", at(2024, 1, 2), "recorded meanwhile")
         .await;
-    holder.commit().await.unwrap();
+    holds_acme.batch_execute("commit").await.unwrap();
 
     let erasure = tokio::time::timeout(Duration::from_secs(30), erasure)
         .await
@@ -900,6 +874,7 @@ async fn an_episode_recorded_in_a_scope_while_its_erasure_waits_is_erased_on_the
     episodes.sort_by_key(|e| e.0);
     assert_eq!(erasure.erased_episodes, episodes, "the retry erased both");
     assert_eq!(erasure.erased_nodes, vec![acme]);
+    let admin = w.db.admin().await;
     for table in tables_with_a_scope(&admin).await {
         let n: i64 = admin
             .query_typed(
