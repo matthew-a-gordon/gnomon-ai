@@ -63,11 +63,17 @@ fn the_accepted_schema_versions_end_at_the_last_migration_file() {
     );
 }
 
-// Apache-2.0 asks that every copy carry the licence text, so each artifact
-// ships the root LICENSE (docs/releasing.md). The wheel takes it from a copy
-// beside pyproject.toml, since maturin includes only licence files in the
-// project's directory. scripts/pack-npm.sh, scripts/smoke/image.sh and
-// scripts/smoke/run.sh check the built npm tarballs, image and wheel.
+// Apache-2.0 asks that every copy carry the licence text, and the licences of
+// the crates compiled in ask for their notices, so each artifact ships the
+// root LICENSE and THIRD-PARTY-NOTICES (docs/releasing.md). The wheel takes
+// them from copies beside pyproject.toml, since maturin includes only licence
+// files in the project's directory. scripts/notices/generate.sh --check, in
+// the lint job, keeps THIRD-PARTY-NOTICES in step with Cargo.lock.
+// scripts/pack-npm.sh, scripts/smoke/image.sh and scripts/smoke/run.sh check
+// the built npm tarballs, image and wheel.
+
+/// The files every artifact ships beside the code.
+const SHIPPED: [&str; 2] = ["LICENSE", "THIRD-PARTY-NOTICES"];
 
 #[test]
 fn the_root_licence_names_its_holder_and_is_the_apache_2_text() {
@@ -83,16 +89,18 @@ fn the_root_licence_names_its_holder_and_is_the_apache_2_text() {
 }
 
 #[test]
-fn the_wheel_ships_the_root_licence() {
-    assert_eq!(
-        read("crates/gnomon-python/LICENSE"),
-        read("LICENSE"),
-        "crates/gnomon-python/LICENSE differs from the root LICENSE"
-    );
+fn the_wheel_ships_the_root_licence_and_notices() {
+    for file in SHIPPED {
+        assert_eq!(
+            read(&format!("crates/gnomon-python/{file}")),
+            read(file),
+            "crates/gnomon-python/{file} differs from the root {file}"
+        );
+    }
 }
 
 #[test]
-fn every_image_build_context_holds_the_licence() {
+fn every_image_build_context_holds_the_licence_and_notices() {
     for workflow in [
         ".github/workflows/packages.yml",
         ".github/workflows/release.yml",
@@ -100,36 +108,39 @@ fn every_image_build_context_holds_the_licence() {
         let commands = commands(&read(workflow));
         let contexts = commands.iter().filter(|c| *c == "mkdir context").count();
         assert!(contexts > 0, "{workflow} lays out no build context");
-        assert_eq!(
-            commands
-                .iter()
-                .filter(|c| *c == "cp LICENSE context/LICENSE")
-                .count(),
-            contexts,
-            "{workflow} lays out a build context without LICENSE"
-        );
+        for file in SHIPPED {
+            let copy = format!("cp {file} context/{file}");
+            assert_eq!(
+                commands.iter().filter(|c| **c == copy).count(),
+                contexts,
+                "{workflow} lays out a build context without {file}"
+            );
+        }
     }
 }
 
 #[test]
-fn the_github_release_attaches_the_licence_under_its_checksums() {
+fn the_github_release_attaches_the_licence_and_notices_under_its_checksums() {
     let commands = commands(&read(".github/workflows/release.yml"));
     let sums = commands
         .iter()
         .find(|c| c.contains("sha256sum"))
         .expect("release.yml writes SHA256SUMS");
-    assert!(
-        sums.split_whitespace().any(|w| w == "LICENSE"),
-        "SHA256SUMS leaves out LICENSE: {sums}"
-    );
     let create = commands
         .iter()
         .find(|c| c.starts_with("gh release create"))
         .expect("release.yml creates the release");
-    assert!(
-        create.split_whitespace().any(|w| w == "server/LICENSE"),
-        "the release leaves out LICENSE: {create}"
-    );
+    for file in SHIPPED {
+        assert!(
+            sums.split_whitespace().any(|w| w == file),
+            "SHA256SUMS leaves out {file}: {sums}"
+        );
+        let asset = format!("server/{file}");
+        assert!(
+            create.split_whitespace().any(|w| w == asset),
+            "the release leaves out {file}: {create}"
+        );
+    }
 }
 
 /// The shell commands of a workflow, one per entry: comment lines left out,

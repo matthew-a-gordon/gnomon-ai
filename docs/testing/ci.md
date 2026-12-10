@@ -10,7 +10,7 @@ weekly. ADR-0020 records why.
 | `test-supabase` | The same on `supabase/postgres` 17.x (`GNOMON_TEST_IMAGE=supabase`) |
 | `test-python` | `scripts/test-python.sh` on `pgvector/pgvector:pg17`: the conformance cases and the pytest suite through the built wheel, on Python 3.12 |
 | `test-node` | `scripts/test-node.sh` on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 20.17.0 |
-| `lint` | `cargo fmt --all --check`, the release notes script's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
+| `lint` | `cargo fmt --all --check`, the release notes script's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, `scripts/notices/generate.sh --check`, which fails when `THIRD-PARTY-NOTICES` no longer matches `Cargo.lock`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
 | `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`; advisory, see below |
 
@@ -68,7 +68,8 @@ CI. It is also the minimum supported Rust version: change `rust-version` in `Car
 `ci.yml` sets the versions of cargo-nextest and uv on the steps that install them. The commit of
 `scripts/install-cargo-deny.sh` pins the version of cargo-deny and checks the release archive against
 `.github/cargo-deny.sha256`, so a new version changes `VERSION` in the script, the checksum file, and
-the command above.
+the command above. `scripts/install-cargo-about.sh` and `.github/cargo-about.sha256` pin cargo-about
+the same way.
 
 Lanes 3 and 4 and the performance suite run on demand. Only the performance suite asserts a time
 budget.

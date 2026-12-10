@@ -8,7 +8,8 @@
 # <addons> holds files named gnomon.<platform>.node, such as
 # gnomon.linux-x64-gnu.node (scripts/build-linux.sh and the macOS and Windows
 # jobs of .github/workflows/packages.yml make them). The tarballs go to <out>,
-# and the script fails if any of them lacks the root LICENSE.
+# and the script fails if any of them lacks the root LICENSE or
+# THIRD-PARTY-NOTICES.
 # Needs Node, npm and the napi-rs CLI (`napi`, or set NAPI to another command
 # such as "npx --yes -p @napi-rs/cli@3.11.1 napi").
 set -euo pipefail
@@ -25,9 +26,21 @@ pkg="$work/pkg"
 mkdir -p "$pkg"
 cp "$crate/package.json" "$crate/README.md" "$crate/index.js" "$crate/index.d.ts" "$crate/api.d.ts" "$crate/native.js" "$crate/native.d.ts" \
   "$pkg/"
-cp LICENSE "$pkg/"
+cp LICENSE THIRD-PARTY-NOTICES "$pkg/"
 # One directory per target in package.json, as `napi pre-publish` lays them out.
 $napi create-npm-dirs --cwd "$pkg" --npm-dir npm >/dev/null
+# npm adds LICENSE to a package by itself but not THIRD-PARTY-NOTICES, so each
+# platform package lists it.
+node -e '
+  const fs = require("fs"), path = require("path")
+  const npmDir = process.argv[1]
+  for (const dir of fs.readdirSync(npmDir)) {
+    const file = path.join(npmDir, dir, "package.json")
+    const platform = JSON.parse(fs.readFileSync(file, "utf8"))
+    platform.files = [...(platform.files || []), "THIRD-PARTY-NOTICES"]
+    fs.writeFileSync(file, JSON.stringify(platform, null, 2))
+  }
+' "$pkg/npm"
 shopt -s nullglob
 found=0
 # The tarballs this run packs, by the name `npm pack` prints, so that one
@@ -41,7 +54,7 @@ for addon in "$addons"/gnomon.*.node; do
     exit 1
   fi
   cp "$addon" "$pkg/npm/$platform/"
-  cp LICENSE "$pkg/npm/$platform/"
+  cp LICENSE THIRD-PARTY-NOTICES "$pkg/npm/$platform/"
   packed+=("$(cd "$pkg/npm/$platform" && npm pack --silent --pack-destination "$out")")
   found=$((found + 1))
 done
@@ -66,9 +79,12 @@ node -e '
 ' "$pkg" "$pkg/npm"
 packed+=("$(cd "$pkg" && npm pack --silent --pack-destination "$out")")
 
-# Every artifact carries the root LICENSE (docs/releasing.md).
+# Every artifact carries the root LICENSE and THIRD-PARTY-NOTICES
+# (docs/releasing.md).
 for tarball in "${packed[@]}"; do
-  tar -xzOf "$out/$tarball" package/LICENSE 2>/dev/null | cmp -s - LICENSE ||
-    { echo "$tarball does not hold the root LICENSE, or cannot be read" >&2; exit 1; }
+  for file in LICENSE THIRD-PARTY-NOTICES; do
+    tar -xzOf "$out/$tarball" "package/$file" 2>/dev/null | cmp -s - "$file" ||
+      { echo "$tarball does not hold the root $file, or cannot be read" >&2; exit 1; }
+  done
 done
 ls "$out"

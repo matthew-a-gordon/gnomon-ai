@@ -4,7 +4,7 @@
 #   scripts/smoke/image.sh <image> <version> <database url>
 #
 # Checks `gnomon --version` in the image and that the image holds the root
-# LICENSE, then runs `serve` on the host's network with the image's own
+# LICENSE and THIRD-PARTY-NOTICES, then runs `serve` on the host's network with the image's own
 # listen address (0.0.0.0:8080) and waits for GET /readyz to answer 200,
 # which needs the database and its schema. Set SMOKE_IMAGE_PORT to listen
 # elsewhere when 8080 is taken on this machine.
@@ -25,14 +25,17 @@ work=$(mktemp -d)
 name="gnomon-smoke-image-$$"
 trap 'docker rm -f "$name" >/dev/null 2>&1; rm -rf "$work"' EXIT
 
-# Every artifact carries the root LICENSE (docs/releasing.md).
-licence="$(dirname "$0")/../../LICENSE"
+# Every artifact carries the root LICENSE and THIRD-PARTY-NOTICES
+# (docs/releasing.md).
+root="$(dirname "$0")/../.."
 docker create --name "$name" "$image" >/dev/null
-docker cp "$name:/usr/share/doc/gnomon/LICENSE" "$work/LICENSE" >/dev/null
+for file in LICENSE THIRD-PARTY-NOTICES; do
+  docker cp "$name:/usr/share/doc/gnomon/$file" "$work/$file" >/dev/null
+  cmp -s "$work/$file" "$root/$file" ||
+    { echo "the image does not hold the repository's $file" >&2; exit 1; }
+done
 docker rm "$name" >/dev/null
-cmp -s "$work/LICENSE" "$licence" ||
-  { echo "the image does not hold the repository's LICENSE" >&2; exit 1; }
-echo "the image holds the LICENSE"
+echo "the image holds LICENSE and THIRD-PARTY-NOTICES"
 
 model='{ adapter = "openai", base_url = "http://127.0.0.1:1/v1", model = "none" }'
 printf '[models]\nmain = %s\nsmall = %s\n' "$model" "$model" >"$work/gnomon.toml"

@@ -12,6 +12,7 @@
   "types": "index.d.ts",
   "files": [
     "README.md",
+    "THIRD-PARTY-NOTICES",
     "index.js",
     "index.d.ts",
     "api.d.ts",

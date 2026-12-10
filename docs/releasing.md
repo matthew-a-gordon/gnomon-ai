@@ -5,10 +5,14 @@ npm packages, the `gnomon` server binary and its container image. The workspace 
 `Cargo.toml`, and `crates/gnomon/tests/release.rs` fails when `crates/gnomon-node/package.json` or
 `crates/gnomon-python/pyproject.toml` disagree.
 
-Every artifact carries the root `LICENSE`. maturin includes only the licence files beside
-`pyproject.toml`, so `crates/gnomon-python/LICENSE` is a copy, and `release.rs` fails when it differs
-from the root file. `scripts/pack-npm.sh` and `scripts/smoke/image.sh` fail when an npm tarball or
-the image lacks it.
+Every artifact carries the root `LICENSE` and `THIRD-PARTY-NOTICES`. The second holds the licences
+of the Rust crates compiled into the artifacts and of the vendored Leiden code.
+`scripts/notices/generate.sh` writes it from `Cargo.lock` with cargo-about, so run it after any
+change to `Cargo.lock` and commit the result: the `lint` job runs it with `--check`. maturin includes
+only the licence files beside `pyproject.toml`, so the wheel takes copies in `crates/gnomon-python`,
+which the script writes too, and `release.rs` fails when a copy differs from the root file.
+`scripts/pack-npm.sh`, `scripts/smoke/image.sh` and `scripts/smoke/run.sh` fail when an npm tarball,
+the image or the installed wheel lacks either file.
 
 Each release states the range of `gnomon.schema_version` it runs against,
 `gnomon::migrations::ACCEPTED_SCHEMA_VERSIONS`. The Store refuses a database outside it with
@@ -27,7 +31,7 @@ tests every artifact, and publishes only when all of it passes:
 |---|---|---|
 | abi3 wheel | manylinux_2_28 and musllinux_1_2 on x86_64 and aarch64, macOS arm64, Windows x64 | PyPI, trusted publishing |
 | npm packages | `gnomon-ai` and one `gnomon-ai-<platform>` per target above | npm, trusted publishing with provenance |
-| server binary | static musl, Linux x86_64 and aarch64 | GitHub release, with `SHA256SUMS` and `LICENSE` |
+| server binary | static musl, Linux x86_64 and aarch64 | GitHub release, with `SHA256SUMS`, `LICENSE` and `THIRD-PARTY-NOTICES` |
 | container image | linux/amd64 and linux/arm64 | `ghcr.io/<owner>/gnomon:<version>` and `:latest` |
 
 The release notes come from `scripts/release-notes.py`: the accepted schema versions, and the

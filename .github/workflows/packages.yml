@@ -27,6 +27,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - LICENSE
+      - THIRD-PARTY-NOTICES
       - rust-toolchain.toml
       - crates/gnomon-node/**
       - crates/gnomon-python/**
@@ -210,6 +211,7 @@ jobs:
           cp "server/gnomon-$VERSION-x86_64-unknown-linux-musl" context/gnomon-amd64
           cp "server/gnomon-$VERSION-aarch64-unknown-linux-musl" context/gnomon-arm64
           cp LICENSE context/LICENSE
+          cp THIRD-PARTY-NOTICES context/THIRD-PARTY-NOTICES
         env:
           VERSION: ${{ needs.version.outputs.version }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

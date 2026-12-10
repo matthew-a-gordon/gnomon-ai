@@ -10,7 +10,7 @@ description = "A bi-temporal knowledge graph for agentic AI systems, stored in p
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES"]
 
 [tool.maturin]
 python-source = "python"

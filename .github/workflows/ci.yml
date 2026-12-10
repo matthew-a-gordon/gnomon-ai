@@ -276,6 +276,15 @@ jobs:
 
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+      # Every artifact ships THIRD-PARTY-NOTICES, which lists the crates that
+      # Cargo.lock compiles in. The script pins the cargo-about version and
+      # checks its checksum.
+      - name: Install cargo-about
+        run: scripts/install-cargo-about.sh
+
+      - name: Check THIRD-PARTY-NOTICES against Cargo.lock
+        run: scripts/notices/generate.sh --check
+
   advisories:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

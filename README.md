@@ -256,4 +256,4 @@ Report a vulnerability privately, as `SECURITY.md` describes. It also says which
 
 ## Licence
 
-gnomon is copyright 2026 Matt Gordon and licensed under the Apache License, Version 2.0, in `LICENSE`. Every wheel, npm package, container image and GitHub release carries a copy.
+gnomon is copyright 2026 Matt Gordon and licensed under the Apache License, Version 2.0, in `LICENSE`. The licences of the third-party code compiled into its artifacts are in `THIRD-PARTY-NOTICES`. Every wheel, npm package, container image and GitHub release carries a copy of both.

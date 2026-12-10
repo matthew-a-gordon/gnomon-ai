@@ -1,0 +1,34 @@
+# cargo-about's settings for THIRD-PARTY-NOTICES, which
+# scripts/notices/generate.sh writes. The accepted licences are deny.toml's,
+# which the lint job enforces, so a crate that cargo deny lets in is never
+# refused here.
+accepted = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "BSL-1.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "OpenSSL",
+  "CDLA-Permissive-2.0",
+]
+
+# The targets the release builds (docs/releasing.md), so a dependency that only
+# another platform uses is left out.
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "aarch64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+]
+
+# Dev-dependencies are not in any artifact.
+ignore-dev-dependencies = true
+# gnomon's own crates, which are unpublished and under LICENSE.
+private = { ignore = true }

@@ -142,6 +142,7 @@ jobs:
           cp "server/gnomon-$VERSION-x86_64-unknown-linux-musl" context/gnomon-amd64
           cp "server/gnomon-$VERSION-aarch64-unknown-linux-musl" context/gnomon-arm64
           cp LICENSE context/LICENSE
+          cp THIRD-PARTY-NOTICES context/THIRD-PARTY-NOTICES
           image="ghcr.io/${OWNER,,}/gnomon"
           tags="$image:$VERSION"
           [ "$PRERELEASE" = true ] || tags="$tags,$image:latest"
@@ -192,8 +193,8 @@ jobs:
         run: |
           chmod +x server/gnomon-*
           python3 scripts/release-notes.py "$TAG" "server/gnomon-$VERSION-x86_64-unknown-linux-musl" > notes.md
-          cp LICENSE server/LICENSE
-          (cd server && sha256sum gnomon-* LICENSE > SHA256SUMS)
+          cp LICENSE THIRD-PARTY-NOTICES server/
+          (cd server && sha256sum gnomon-* LICENSE THIRD-PARTY-NOTICES > SHA256SUMS)
           cat notes.md
         env:
           TAG: ${{ github.ref_name }}
@@ -203,7 +204,7 @@ jobs:
           flags=()
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
           gh release create "$TAG" --verify-tag --title "gnomon $VERSION" --notes-file notes.md \
-            "${flags[@]}" server/gnomon-* server/LICENSE server/SHA256SUMS
+            "${flags[@]}" server/gnomon-* server/LICENSE server/THIRD-PARTY-NOTICES server/SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
