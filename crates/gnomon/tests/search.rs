@@ -977,3 +977,94 @@ async fn a_search_at_the_smallest_timestamp_is_refused_by_postgres_before_search
         .await;
     assert_eq!(sqlstate(r), "22008");
 }
+
+#[tokio::test]
+async fn search_texts_read_each_version_s_node_or_edge_by_key() {
+    // The search texts of 3 Node Versions and an Edge Version, among the
+    // Versions of 60 Nodes and 120 Edges, read each Version's Node or Edge by
+    // one probe of its key: no other Node or Edge, at the default settings
+    // and with nested loops off. With plain joins they read 65 Nodes and 360
+    // Edges (#224).
+    use support::graph_plans::{PlanScope, assert_reads};
+    use tokio_postgres::types::Type;
+    let (w, scope) = PlanScope::load().await;
+    let mut versions = w
+        .versions_of(&[
+            scope.accounts[3].0,
+            scope.companies[7].0,
+            scope.companies[20].0,
+        ])
+        .await;
+    versions.push(w.versions_of(&[scope.edges[37].0]).await[0]);
+    for table in ["gnomon.node", "gnomon.edge"] {
+        let probes = if table == "gnomon.node" { 3 } else { 1 };
+        assert_reads(
+            &w,
+            table,
+            "select count(*) from gnomon.search_texts($1, 'version', $2)",
+            &[(&w.tenant.0, Type::UUID), (&versions, Type::UUID_ARRAY)],
+            4,
+            (0, probes, probes, probes),
+            "the search texts of 3 Node Versions and an Edge Version",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn the_neighbourhood_branch_reads_each_node_it_reaches_by_key() {
+    // From account 3 to depth 2 the branch follows its 4 Edges to companies 3
+    // to 6, then the 12 other Edges to those companies, from accounts 0 to 6.
+    // It probes `node` by key once for the seed, once for each Edge's
+    // neighbour at each depth, 4 and 16, and once for each of the 10 Nodes it
+    // reaches, to read its Version: 31 probes of one index entry each, and no
+    // other Node, at the default settings and with nested loops off. With
+    // plain joins and checks it read 190 (#224). It returns the 16 Edge
+    // Versions and the 10 Node Versions.
+    use support::graph_plans::{PlanScope, assert_reads};
+    use tokio_postgres::types::Type;
+    let (w, scope) = PlanScope::load().await;
+    let seeds = vec![scope.accounts[3].0];
+    assert_reads(
+        &w,
+        "gnomon.node",
+        "select count(*) from gnomon.search_neighbourhood($1, $2, 2, now(), null, 50)",
+        &[(&w.tenant.0, Type::UUID), (&seeds, Type::UUID_ARRAY)],
+        26,
+        (0, 31, 31, 31),
+        "the neighbourhood of account 3 to depth 2",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn connectedness_reads_each_edge_s_endpoints_by_key() {
+    // The connectedness of account 3 and companies 7 and 20 counts the 4
+    // Edges of each, 12 in all, and checks the caller sees both endpoints of
+    // each by one probe of `node` by key: 24 index entries, and no other
+    // Node, at the default settings and with nested loops off. With plain
+    // checks it read 317 (#224).
+    use support::graph_plans::{PlanScope, assert_reads};
+    use tokio_postgres::types::Type;
+    let (w, scope) = PlanScope::load().await;
+    let nodes = vec![
+        scope.accounts[3].0,
+        scope.companies[7].0,
+        scope.companies[20].0,
+    ];
+    let skips: Vec<Option<uuid::Uuid>> = vec![None; 3];
+    assert_reads(
+        &w,
+        "gnomon.node",
+        "select count(*) from gnomon.search_connectedness($1, $2, $2, $3, now(), null)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&nodes, Type::UUID_ARRAY),
+            (&skips, Type::UUID_ARRAY),
+        ],
+        3,
+        (0, 24, 24, 24),
+        "the connectedness of 3 Nodes",
+    )
+    .await;
+}
