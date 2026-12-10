@@ -141,3 +141,11 @@ _Avoid_: core, engine, database
 **Pipeline**:
 The part of gnomon that turns Episodes into Versions with model calls, writing through the Store as any other caller would.
 _Avoid_: ingestion, extractor, engine
+
+**Operation**:
+One named call of the API, such as `add_episode` or `search`, with one request type and one response type. Every Surface that exposes it serves it under the same name.
+_Avoid_: endpoint, method, tool, route
+
+**Surface**:
+One way to reach the Operations: the Rust API, HTTP, MCP, the Python binding or the Node binding. A Surface may expose only some Operations, as MCP does.
+_Avoid_: transport, interface, frontend
