@@ -1347,3 +1347,138 @@ async fn full_text_search_and_resolution_find_a_node_by_its_name_after_erasing_a
     assert_eq!(w.read(acme, at(2024, 6, 1)).await.unwrap().id, version);
     found("after erasing an Episode that left Acme's Version open").await;
 }
+
+#[tokio::test]
+async fn an_erasure_replays_a_statement_and_a_bound_of_an_episode_as_counting_until_its_retraction()
+{
+    let w = World::new().await;
+    let erased = w.episode(at(2024, 1, 1), None).await;
+    let f = w.episode(at(2024, 1, 2), None).await;
+    let e = w.episode(at(2024, 1, 3), None).await;
+    // Two accounts F states gold from January, which the erased Episode
+    // states too, so the Erasure replays their histories.
+    let since = ValidTime::since(at(2024, 1, 1));
+    let ended = w.node("account", f, since, json!({ "plan": "gold" })).await;
+    let bounded = w.node("account", f, since, json!({ "plan": "gold" })).await;
+    for node in [ended, bounded] {
+        w.write(node, erased, since, json!({ "plan": "gold" }))
+            .await;
+    }
+    // E ends the first in June and states that the second's Version ends
+    // in June, and is retracted later.
+    let end = w
+        .caller()
+        .end_node_validity(
+            w.tenant,
+            ended,
+            &EndOfValidity {
+                episode: e,
+                at: Bound::At(at(2024, 6, 1)),
+            },
+        )
+        .await
+        .unwrap()
+        .recorded_at;
+    let version = w.read(bounded, at(2024, 2, 1)).await.unwrap().id;
+    let bound = w
+        .caller()
+        .state_bound(
+            w.tenant,
+            bounded,
+            &BoundStatement {
+                episode: e,
+                version,
+                side: BoundSide::End,
+                bound: Bound::At(at(2024, 6, 1)),
+            },
+        )
+        .await
+        .unwrap()
+        .recorded_at;
+    w.caller().retract_episode(w.tenant, e).await.unwrap();
+
+    w.erase(erased).await;
+
+    // Before the Episode Retraction E's statements counted, and after it
+    // they do not.
+    for (node, known) in [(ended, end), (bounded, bound)] {
+        assert_eq!(
+            w.values_as_of(node, at(2024, 9, 1), known).await,
+            None,
+            "{node:?} ran past June before the Retraction"
+        );
+        assert_eq!(
+            w.current_values(node, at(2024, 9, 1)).await,
+            Some(json!({ "plan": "gold" })),
+            "{node:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_erasure_replay_cites_a_later_episode_from_its_own_version_not_the_one_it_closed() {
+    // The replay closes A's Version where B's value replaces it over the
+    // same Valid time, and B's Citation goes to B's Version alone.
+    let w = World::new().await;
+    let a = w.episode(at(2024, 1, 1), None).await;
+    let erased = w.episode(at(2024, 1, 2), None).await;
+    let b = w.episode(at(2024, 1, 3), None).await;
+    let node = w
+        .node("account", a, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
+        .await;
+    w.write(node, erased, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
+        .await;
+    let written = w.read(node, at(2024, 6, 1)).await.unwrap().recorded_from;
+    w.write(node, b, ValidTime::UNKNOWN, json!({ "plan": "silver" }))
+        .await;
+
+    w.erase(erased).await;
+
+    let cited = async |version| {
+        w.caller()
+            .list_citations(w.tenant, version)
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| c.episode)
+            .collect::<Vec<_>>()
+    };
+    let gold = w.read_as_of(node, at(2024, 6, 1), written).await.unwrap();
+    assert_eq!(
+        Value::Object(gold.values.clone()),
+        json!({ "plan": "gold" })
+    );
+    assert_eq!(cited(gold.id).await, vec![a]);
+    let silver = w.read(node, at(2024, 6, 1)).await.unwrap();
+    assert_eq!(cited(silver.id).await, vec![b]);
+}
+
+#[tokio::test]
+async fn an_erasure_replay_cites_a_corroborating_episode_from_the_version_it_keeps() {
+    // B states the value A's Version holds, so the replay keeps the Version
+    // at B's step and adds B's Citation to it.
+    let w = World::new().await;
+    let a = w.episode(at(2024, 1, 1), None).await;
+    let erased = w.episode(at(2024, 1, 2), None).await;
+    let b = w.episode(at(2024, 1, 3), None).await;
+    let node = w
+        .node("account", a, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
+        .await;
+    for episode in [erased, b] {
+        w.write(node, episode, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
+            .await;
+    }
+
+    w.erase(erased).await;
+
+    let version = w.read(node, at(2024, 6, 1)).await.unwrap();
+    let cited: Vec<_> = w
+        .caller()
+        .list_citations(w.tenant, version.id)
+        .await
+        .unwrap()
+        .iter()
+        .map(|c| c.episode)
+        .collect();
+    assert_eq!(cited, vec![a, b]);
+}

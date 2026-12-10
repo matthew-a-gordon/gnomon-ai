@@ -469,6 +469,55 @@ async fn each_version_records_the_rule_that_chose_it_and_a_rule_change_leaves_ex
 }
 
 #[tokio::test]
+async fn a_write_recomputes_only_the_versions_it_touches_so_the_others_keep_the_rule_that_chose_them()
+ {
+    // Under recency the lower-Authority later value wins in January and in
+    // May. After the rule change a write in March recomputes March alone,
+    // so neither neighbour turns to the higher-Authority value.
+    let w = World::new().await;
+    let higher = w.episode(at(2024, 1, 1), Some(5)).await;
+    let later = w.episode(at(2024, 1, 2), Some(0)).await;
+    let jan = ValidTime::between(at(2024, 1, 1), at(2024, 2, 1));
+    let may = ValidTime::between(at(2024, 5, 1), at(2024, 6, 1));
+    let node = w
+        .create("account", higher, jan, json!({ "plan": "gold" }))
+        .await;
+    w.write(node, higher, may, json!({ "plan": "gold" })).await;
+    for vt in [jan, may] {
+        w.write(node, later, vt, json!({ "plan": "silver" })).await;
+    }
+    // Another account's Version runs over the whole year, and widens no
+    // window of this one.
+    w.create(
+        "account",
+        higher,
+        ValidTime::between(at(2024, 1, 1), at(2025, 1, 1)),
+        json!({ "plan": "gold" }),
+    )
+    .await;
+    w.set_rule("account", MergeRule::Ranked).await.unwrap();
+
+    let march = w.episode(at(2024, 3, 1), Some(0)).await;
+    w.write(
+        node,
+        march,
+        ValidTime::between(at(2024, 3, 1), at(2024, 4, 1)),
+        json!({ "plan": "basic" }),
+    )
+    .await;
+
+    assert_eq!(
+        w.plan(node, at(2024, 3, 15)).await.as_deref(),
+        Some("basic")
+    );
+    for month in [1, 5] {
+        let version = w.read(node, at(2024, month, 15)).await.unwrap();
+        assert_eq!(version.values["plan"], "silver", "month {month}");
+        assert_eq!(version.merge_rule, MergeRule::Recency, "month {month}");
+    }
+}
+
+#[tokio::test]
 async fn a_lower_authority_end_of_validity_loses_to_the_values_a_higher_authority_supplied_and_stays_held()
  {
     let w = World::new().await;
@@ -674,6 +723,46 @@ async fn the_higher_of_two_counted_bound_statements_gives_the_bound_a_later_stat
     let outcome = state_end(&w, node, v.id, again, at(2024, 2, 1)).await;
     assert_eq!(outcome.change, BoundChange::Correction);
     assert_eq!(w.read(node, at(2024, 2, 15)).await, None);
+}
+
+#[tokio::test]
+async fn the_higher_of_two_counted_start_statements_gives_the_start() {
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await.unwrap();
+    let (node, version, _) = account_to_april(&w, 1).await;
+
+    // Both statements outrank the Contribution, so both count, and the
+    // higher one's start wins though the lower one is later.
+    let high = w.episode(at(2024, 6, 1), Some(9)).await;
+    state_start(&w, node, version, high, at(2023, 11, 1)).await;
+    let current = w.read(node, at(2024, 2, 1)).await.unwrap().id;
+    let lower = w.episode(at(2024, 6, 5), Some(5)).await;
+    state_start(&w, node, current, lower, at(2024, 2, 1)).await;
+    let v = w.read(node, at(2024, 2, 15)).await.unwrap();
+    assert_eq!(v.valid_time.from, Bound::At(at(2023, 11, 1)));
+    assert_eq!(w.plan(node, at(2023, 12, 1)).await.as_deref(), Some("gold"));
+}
+
+async fn state_start(
+    w: &World,
+    node: NodeId,
+    version: VersionId,
+    episode: EpisodeId,
+    from: Timestamp,
+) -> gnomon::BoundOutcome {
+    w.caller()
+        .state_bound(
+            w.tenant,
+            node,
+            &BoundStatement {
+                episode,
+                version,
+                side: BoundSide::Start,
+                bound: Bound::At(from),
+            },
+        )
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
