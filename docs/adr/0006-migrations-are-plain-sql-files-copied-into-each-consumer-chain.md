@@ -19,5 +19,5 @@ gnomon publishes its schema as plain SQL files in `crates/gnomon/migrations`, `N
 - The SQL is static. The functions that use pgvector name its types and operators without a schema, under a `search_path` the file sets and the functions keep (ADR-0009), so the files work whether pgvector is in `public` or in `extensions`.
 - The embedding dimension is one line, `gnomon.embedding_dimension()` in the first file, which a consumer edits before applying the files (ADR-0010).
 - The files are numbered by subject: the schema, Kinds, reads and writes, Search, Erasure, and grants. The grants come last, in one file with one revoke block, so a chain applied up to an earlier file grants callers nothing.
-- The files become unchangeable at the first tagged release. Until then they may be rewritten, because no database that must be kept has applied them.
+- The files become unchangeable at the first tagged release. Until then they may be rewritten, because no database that must be kept has applied them. ADR-0029 records how CI enforces this, how a later file changes a definer function, and why a 0.x upgrade stops every older binary.
 - The Rust crate embeds the files in `gnomon::migrations::MIGRATIONS`, with `SCHEMA_VERSION`, for its tests and for later bindings.

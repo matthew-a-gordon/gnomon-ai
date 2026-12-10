@@ -248,9 +248,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
+      # The migration freeze check below needs the v* tags and the history
+      # down to them. A shallow clone sees no tag and would pass, and any depth
+      # short of the whole history can miss the tag's commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      # A migration file that a v* tag released never changes (ADR-0006).
+      - name: Check that no released migration file has changed
+        run: scripts/check-migration-freeze.sh
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
@@ -259,6 +268,9 @@ jobs:
 
       - name: Test the release notes script
         run: python3 scripts/test_release_notes.py
+
+      - name: Test the migration freeze check
+        run: python3 scripts/test_migration_freeze.py
 
       - name: Test the coverage map, mutation runner and SQL mutation scripts
         run: |

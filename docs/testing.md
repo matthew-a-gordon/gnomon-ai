@@ -14,7 +14,7 @@ only on demand: see [The performance suite](testing/performance.md).
 | [Lane 3: the Supabase CLI stack](testing/lane-3.md) | The script, its ports and what the lane covers. |
 | [Lane 4: the poolers](testing/lane-4.md) | PgBouncer and Supavisor at their defaults, every surface behind them, and the Tenant isolation runs. |
 | [The conformance suite](testing/conformance.md) | The cases as data, the shared types and error codes, and the runner for each surface. |
-| [Applying the migration files](testing/migrations.md) | `alembic.rs`, `supabase_cli.rs` and `install.rs`. |
+| [Applying the migration files](testing/migrations.md) | `alembic.rs`, `supabase_cli.rs`, `install.rs` and `upgrade.rs`. |
 | [The Store API and its connections](testing/store.md) | `store_api.rs`, `times.rs`, `connect.rs`, `pool.rs`, `read_committed.rs` and `concurrency.rs`. |
 | [Kinds, Nodes, Edges and statements](testing/graph.md) | `kinds.rs`, `nodes.rs`, `precision.rs`, `ranked_merge.rs`, `edges.rs`, `reserved_edge_kinds.rs`, `statements.rs`, `retract_episode.rs` and `node_oracle.rs`. |
 | [Erasure](testing/erasure.md) | `erase_episode.rs`, `erase_graph.rs`, `erase_oracle.rs`, Erasure's locks and `max_locks_per_transaction`. |
