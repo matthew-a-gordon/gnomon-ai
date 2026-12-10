@@ -39,7 +39,9 @@
   that case deletes the file's ledger row 7 first (`upgrade::accept_in_this_build`). Three flawed
   variants, a definer function left with the migrating role, a function PUBLIC may execute and a
   table created under `gnomon_writer`, each fail inside `close_change()` with the database as it
-  was before the file. A change opened twice, or closed without being opened, is refused, and what
-  lies outside `gnomon`, or in another database on the cluster, stops no file.
-  `crates/gnomon/tests/support/upgrade.rs` holds the file, its flawed variants and the checks, so
-  `install.rs` can apply it as a second migrating role.
+  was before the file, with SQLSTATE `P0001`. So does a function an owner role owns in another
+  schema. A change opened twice, or closed without being opened, is refused. A definer function or a
+  function PUBLIC may execute outside `gnomon`, an object of another role, and an object an owner
+  role owns in another database on the cluster stop no file. `crates/gnomon/tests/support/upgrade.rs`
+  holds the file, its flawed variants and the checks, which assume no particular migrating role,
+  so a test of a second migrating role can use them too.

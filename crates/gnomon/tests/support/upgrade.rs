@@ -2,7 +2,8 @@
 //! seventh file, its flawed variants, and the checks of what it leaves.
 //!
 //! `tests/upgrade.rs` applies it as the migrating role that created the
-//! gnomon roles, and `tests/install.rs` as a second migrating role.
+//! gnomon roles. Nothing here assumes that role, so a test of a second
+//! migrating role can apply the file and run the same checks.
 //!
 //! The file ends with its own `gnomon.schema_version` row, 7, as the layout
 //! of a later file says. A build of the Store accepts only the version of
@@ -18,8 +19,9 @@ use super::{Server, TestDb};
 /// The seventh file, as a release would ship it.
 pub const SEVENTH_FILE: &str = include_str!("upgrade/0007_later_file.sql");
 
-/// What the seventh file's definer functions are, by signature, and who
-/// owns each.
+/// The seventh file's definer functions, by signature. It replaces
+/// `REPLACED` under `gnomon_writer`, drops `DROPPED` and creates `RECREATED`
+/// under `gnomon_writer`, and adds `ADDED` under `gnomon_definer`.
 pub const REPLACED: &str = "gnomon.record_episode(uuid, text, text, timestamptz, integer)";
 pub const RECREATED: &str = "gnomon.count_due(uuid, text)";
 pub const DROPPED: &str = "gnomon.count_due(uuid)";
@@ -41,12 +43,6 @@ pub enum Flaw {
 }
 
 impl Flaw {
-    pub const ALL: [Flaw; 3] = [
-        Flaw::WrongOwner,
-        Flaw::PublicExecute,
-        Flaw::TableOwnedByOwnerRole,
-    ];
-
     /// The statements the flawed file runs before `close_change()`.
     fn sql(self) -> &'static str {
         match self {
@@ -69,13 +65,23 @@ impl Flaw {
         }
     }
 
-    /// Words of `close_change()`'s message for this flaw, and the object it
-    /// names.
-    pub fn refusal(self) -> [&'static str; 2] {
+    /// The part of `close_change()`'s message that names this refusal.
+    pub fn refusal(self) -> &'static str {
         match self {
-            Flaw::WrongOwner => ["owned by none of", "gnomon.misowned()"],
-            Flaw::PublicExecute => ["PUBLIC", "gnomon.open_to_all()"],
-            Flaw::TableOwnedByOwnerRole => ["own", "gnomon.owned_by_writer"],
+            Flaw::WrongOwner => {
+                "is owned by none of gnomon_writer, gnomon_definer and gnomon_eraser"
+            }
+            Flaw::PublicExecute => "PUBLIC may execute a gnomon function",
+            Flaw::TableOwnedByOwnerRole => "owns something other than a gnomon function",
+        }
+    }
+
+    /// The object the refusal names.
+    pub fn object(self) -> &'static str {
+        match self {
+            Flaw::WrongOwner => "gnomon.misowned()",
+            Flaw::PublicExecute => "gnomon.open_to_all()",
+            Flaw::TableOwnedByOwnerRole => "table gnomon.owned_by_writer",
         }
     }
 }
@@ -90,7 +96,8 @@ pub fn flawed_seventh_file(flaw: Flaw) -> String {
 /// Applies `sql` as one file, in one transaction, under the server's lock:
 /// `open_change()` may let the migrating role act as the owner roles until
 /// `close_change()`, which the test of the definer roles' members must not
-/// see (`tests/sql_boundary.rs`).
+/// see (`tests/sql_boundary.rs`). The caller must not hold the lock
+/// already: a second take in one process waits for ever.
 pub async fn apply(client: &mut Client, sql: &str) -> Result<(), tokio_postgres::Error> {
     let _lock = Server::get().await.lock();
     let tx = client.transaction().await?;
@@ -109,9 +116,30 @@ pub async fn accept_in_this_build(db: &TestDb) {
         .expect("delete the seventh file's ledger row");
 }
 
-/// The owner, the grantees of EXECUTE but the owner, and whether it runs as
-/// its owner, of the function `signature`, or `None` when there is none.
-pub async fn function(client: &Client, signature: &str) -> Option<(String, Vec<String>, bool)> {
+/// What the catalog says of one function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Function {
+    pub owner: String,
+    /// The roles that may execute it, its owner left out, `public` for
+    /// PUBLIC, in order.
+    pub grantees: Vec<String>,
+    /// Whether it runs as its owner (`security definer`).
+    pub definer: bool,
+}
+
+impl Function {
+    /// A definer function owned by `owner` that `grantees` may execute.
+    pub fn definer(owner: &str, grantees: &[&str]) -> Self {
+        Function {
+            owner: owner.to_owned(),
+            grantees: grantees.iter().map(|g| (*g).to_owned()).collect(),
+            definer: true,
+        }
+    }
+}
+
+/// The function `signature`, or `None` when there is none.
+pub async fn function(client: &Client, signature: &str) -> Option<Function> {
     client
         .query_opt(
             "select p.proowner::regrole::text,
@@ -124,7 +152,18 @@ pub async fn function(client: &Client, signature: &str) -> Option<(String, Vec<S
         )
         .await
         .unwrap()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .map(|r| Function {
+            owner: r.get(0),
+            grantees: r.get(1),
+            definer: r.get(2),
+        })
+}
+
+/// The message of a database error, or the whole chain of any other error.
+pub fn message(e: &tokio_postgres::Error) -> String {
+    e.as_db_error()
+        .map(|d| d.message().to_owned())
+        .unwrap_or_else(|| super::chain(e))
 }
 
 /// Every function in `gnomon` that PUBLIC may execute.

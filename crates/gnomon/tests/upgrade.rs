@@ -18,7 +18,7 @@ mod support;
 
 use gnomon::{KindOf, NewEpisode, NewKind, Scope};
 use support::TestDb;
-use support::upgrade::{self, ADDED, DROPPED, Flaw, RECREATED, REPLACED};
+use support::upgrade::{self, ADDED, DROPPED, Flaw, Function, RECREATED, REPLACED};
 use tokio_postgres::error::SqlState;
 
 const SCOPE: &str = "upgrade";
@@ -41,11 +41,15 @@ async fn after_the_six_files_the_owner_roles_hold_no_create_and_the_migrating_ro
         Vec::<String>::new()
     );
     for procedure in ["gnomon.open_change()", "gnomon.close_change()"] {
-        let (owner, grantees, definer) = upgrade::function(&migrator, procedure)
+        let found = upgrade::function(&migrator, procedure)
             .await
             .unwrap_or_else(|| panic!("{procedure} is missing"));
-        assert_eq!(grantees, Vec::<String>::new(), "{procedure}");
-        assert!(!definer, "{procedure} runs as its owner, {owner}");
+        assert_eq!(found.grantees, Vec::<String>::new(), "{procedure}");
+        assert!(
+            !found.definer,
+            "{procedure} runs as its owner, {}",
+            found.owner
+        );
     }
 }
 
@@ -83,12 +87,12 @@ async fn a_later_file_replaces_recreates_and_adds_definer_functions_under_their_
         .await
         .unwrap_or_else(|e| panic!("the seventh file: {}", support::chain(&e)));
 
-    let callers = vec!["authenticated".to_owned(), "gnomon_worker".to_owned()];
+    let callers = ["authenticated", "gnomon_worker"];
     // Replaced: the owner and grants of 0006 stay, and the body is the new
     // one.
     assert_eq!(
         upgrade::function(&migrator, REPLACED).await,
-        Some(("gnomon_writer".to_owned(), callers.clone(), true))
+        Some(Function::definer("gnomon_writer", &callers))
     );
     let body: String = migrator
         .query_one(
@@ -103,16 +107,12 @@ async fn a_later_file_replaces_recreates_and_adds_definer_functions_under_their_
     assert_eq!(upgrade::function(&migrator, DROPPED).await, None);
     assert_eq!(
         upgrade::function(&migrator, RECREATED).await,
-        Some(("gnomon_writer".to_owned(), callers, true))
+        Some(Function::definer("gnomon_writer", &callers))
     );
     // Added under its owner.
     assert_eq!(
         upgrade::function(&migrator, ADDED).await,
-        Some((
-            "gnomon_definer".to_owned(),
-            vec!["authenticated".to_owned()],
-            true
-        ))
+        Some(Function::definer("gnomon_definer", &["authenticated"]))
     );
     assert_eq!(
         upgrade::public_functions(&migrator).await,
@@ -210,9 +210,27 @@ async fn a_caller_runs_the_added_definer_function_as_its_owner() {
     assert_eq!(kinds, 1);
 }
 
+/// Checks that `err` is a refusal `close_change()` raised, with SQLSTATE
+/// P0001 and a message holding each of `words`.
+fn assert_refused_by_close_change(err: &tokio_postgres::Error, words: &[&str]) {
+    let db_error = err
+        .as_db_error()
+        .unwrap_or_else(|| panic!("not a database error: {}", support::chain(err)));
+    assert_eq!(db_error.code(), &SqlState::RAISE_EXCEPTION, "{db_error:?}");
+    assert!(
+        db_error
+            .where_()
+            .is_some_and(|w| w.contains("gnomon.close_change()")),
+        "failed outside close_change(): {db_error:?}"
+    );
+    for words in words {
+        assert!(db_error.message().contains(words), "{}", db_error.message());
+    }
+}
+
 /// Applies the seventh file with `flaw` and checks that `close_change()`
 /// refused it and the database is as it was before.
-async fn refused(flaw: Flaw) -> tokio_postgres::Error {
+async fn refused(flaw: Flaw) {
     let db = TestDb::migrated().await;
     let mut migrator = db.migrator().await;
     let before = upgrade::state(&migrator).await;
@@ -221,24 +239,8 @@ async fn refused(flaw: Flaw) -> tokio_postgres::Error {
         .await
         .expect_err("close_change() let a flawed file through");
 
-    let db_error = err
-        .as_db_error()
-        .unwrap_or_else(|| panic!("{flaw:?}: {}", support::chain(&err)));
-    assert!(
-        db_error
-            .where_()
-            .is_some_and(|w| w.contains("gnomon.close_change()")),
-        "{flaw:?} failed outside close_change(): {db_error:?}"
-    );
-    for words in flaw.refusal() {
-        assert!(
-            db_error.message().contains(words),
-            "{flaw:?}: {}",
-            db_error.message()
-        );
-    }
+    assert_refused_by_close_change(&err, &[flaw.refusal(), flaw.object()]);
     assert_eq!(upgrade::state(&migrator).await, before, "{flaw:?}");
-    err
 }
 
 #[tokio::test]
@@ -271,21 +273,13 @@ async fn a_change_is_opened_once_and_closed_only_after_it_was_opened() {
         .await
         .expect_err("a change closed that was never opened");
 
-    let message = |e: &tokio_postgres::Error| {
-        e.as_db_error()
-            .map(|d| d.message().to_owned())
-            .unwrap_or_else(|| support::chain(e))
-    };
+    assert_eq!(twice.code(), Some(&SqlState::RAISE_EXCEPTION));
     assert!(
-        message(&twice).contains("open already"),
+        upgrade::message(&twice).contains("a change is open already"),
         "{}",
-        message(&twice)
+        upgrade::message(&twice)
     );
-    assert!(
-        message(&unopened).contains("no change is open"),
-        "{}",
-        message(&unopened)
-    );
+    assert_refused_by_close_change(&unopened, &["no change is open"]);
 }
 
 #[tokio::test]
@@ -329,4 +323,38 @@ async fn what_lies_outside_gnomon_does_not_stop_a_later_file() {
         .await
         .unwrap();
     applied.unwrap_or_else(|e| panic!("the seventh file: {}", support::chain(&e)));
+}
+
+#[tokio::test]
+async fn a_function_an_owner_role_owns_outside_gnomon_stops_a_later_file() {
+    let db = TestDb::migrated().await;
+    // A definer function owned by `gnomon_writer` would run with the
+    // writer's grants wherever it lives.
+    db.admin()
+        .await
+        .batch_execute(
+            "create schema elsewhere;
+             create function elsewhere.as_the_writer() returns integer
+               language sql stable security definer set search_path = pg_catalog, pg_temp
+               as $$ select 1 $$;
+             revoke all on function elsewhere.as_the_writer() from public;
+             alter function elsewhere.as_the_writer() owner to gnomon_writer;",
+        )
+        .await
+        .unwrap();
+    let mut migrator = db.migrator().await;
+    let before = upgrade::state(&migrator).await;
+
+    let err = upgrade::apply(&mut migrator, upgrade::SEVENTH_FILE)
+        .await
+        .expect_err("close_change() let an owner role own a function outside gnomon");
+
+    assert_refused_by_close_change(
+        &err,
+        &[
+            "owns something other than a gnomon function",
+            "function elsewhere.as_the_writer()",
+        ],
+    );
+    assert_eq!(upgrade::state(&migrator).await, before);
 }

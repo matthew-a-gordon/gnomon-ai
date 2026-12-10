@@ -57,13 +57,16 @@ create procedure gnomon.open_change()
 --
 --   - a definer function in `gnomon` is owned by none of the owner roles;
 --   - PUBLIC may execute a function in `gnomon`, a procedure included;
---   - an owner role owns anything in this database but a function.
+--   - an owner role owns anything in this database but a function in
+--     `gnomon`.
 --
 -- The last check reads `pg_shdepend`, where Postgres records the owner of
--- every object in every catalog: `pg_class`, `pg_type`, `pg_operator` and
--- the rest. It leaves out functions (`pg_proc`), which the owner roles are
--- there to own, and the owner roles' default privileges (`pg_default_acl`),
--- which Postgres records there too.
+-- every object in every catalog: `pg_class`, `pg_type`, `pg_operator`,
+-- `pg_proc` and the rest. It leaves out the functions in `gnomon`, which the
+-- owner roles are there to own, and the owner roles' default privileges
+-- (`pg_default_acl`), which Postgres records there too. A function the
+-- owner roles own in another schema counts, since a definer function there
+-- would run with their grants.
 create procedure gnomon.close_change()
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -116,11 +119,14 @@ create procedure gnomon.close_change()
               and d.refclassid = 'pg_catalog.pg_authid'::regclass
               and d.refobjid = any (v_owners::oid[])
               and d.deptype = 'o'
-              and d.classid <> 'pg_catalog.pg_proc'::regclass
+              and (d.classid <> 'pg_catalog.pg_proc'::regclass
+                   or not exists (select from pg_catalog.pg_proc p
+                                  where p.oid = d.objid
+                                    and p.pronamespace = 'gnomon'::regnamespace))
               and d.classid <> 'pg_catalog.pg_default_acl'::regclass) o;
     if v_found is not null then
       raise exception 'gnomon_writer, gnomon_definer or gnomon_eraser owns something '
-        'other than a function: %', v_found;
+        'other than a gnomon function: %', v_found;
     end if;
   end
   $$;
