@@ -14,6 +14,7 @@ gnomon is a library inside a deployment's own Postgres. Its callers are the appl
 | A write happens during an Erasure | gnomon |
 | A query shows erased content | gnomon |
 | A connection drops, or a call is slow | gnomon, with the connection pool as separate work, and the operator sets timeouts |
+| Someone floods the server's port or holds its connections open | The server bounds its own work. A TLS-terminating proxy owns TLS and per-client limits (ADR-0030) |
 | Erased bytes remain on disk, in WAL, in backups or on replicas | PostgreSQL and the operator |
 | Someone holds the database login | No extra defence, because they can choose any Tenant through the claims. gnomon still follows the PostgreSQL rules for roles and definer functions |
 | The schema owner makes a harmful change | No defence. For example, they could return a deployment to single-tenant mode |

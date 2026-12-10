@@ -17,7 +17,7 @@ Every function, invoker and definer, pins a search path that ends in `pg_temp`. 
 ## The writer
 
 - Its grants let it insert only the columns a write may choose, so an ID, a Recorded time, a transaction mark and `recorded_by` always take their defaults. It updates only the columns a write changes: a Version's, Summary's or Community's Recorded-time end, a Sentence's text, a stage record's status and usage, and the bits of a search text or a name row.
-- Its update policies let a committed Version, Summary or Community change only by closing at the start of the current transaction, and let a Version reopen only when this transaction closed it. Its delete policies need `written_in = pg_current_xact_id()`, so it deletes only the rows its own transaction wrote.
+- Its update policies let a committed Version, Summary or Community change only by closing at the start of the current transaction, and let a Version reopen only when this transaction closed it. Its delete policies need `written_in = pg_current_xact_id()`, so it deletes only the rows its own transaction wrote. Each such check also needs the row's start time to be `transaction_timestamp()`. A restore with pg_dump onto a new cluster keeps the old transaction marks, but the new cluster counts transactions from the start again, so without the time a later transaction could match an old row's mark and delete committed history.
 - Each write function checks the Scope first and refuses a read-only one with `insufficient_privilege`, because a policy alone lets an UPDATE or a DELETE change no row without an error (ADR-0005).
 
 ## The definer
@@ -43,6 +43,7 @@ Every function, invoker and definer, pins a search path that ends in `pg_temp`. 
 - Erasure owned by `gnomon_definer`, under the caller's Scope policies, with reach policies that opened Edges and Summaries of other Scopes only for the IDs the running Erasure listed in `gnomon.erasure_reach`. This was the design before #83. There were many such policies, every new derived table needed more of them, and they gave Kind registration, the merge-rule setter and the search index trigger the same reach. An endpoint left with nothing was erased only when the caller could see its Scope, so two callers could get different results from one request.
 - Every write function owned by the role that owns Erasure. The eraser's Tenant-wide policies would then apply to every write.
 - Invoker triggers for the search tables, with a guard that refuses a write below a trigger depth of 2. Every role may create a temporary table and a trigger on it, so a caller reaches that depth from a trigger of its own and writes the token rows and counts of its own Scopes.
+- `FORCE ROW LEVEL SECURITY` on every table, so that the tables' owner is held to the policies too. The owner is the migrating role, which ADR-0024 does not defend against and which could turn the setting off again. The three owner roles own no table, so policies already hold them. The Store runs every call as `authenticated` or `gnomon_worker`. So the setting would only matter where a deployment's login role owns the tables and runs SQL outside the Store, and the README says the login role should not own them.
 - No DELETE at all, with a replaced Version closed at its own Recorded-time start. That leaves an empty Recorded time, which ADR-0008 refuses, and a dead row with its Citations.
 
 ## Consequences
@@ -50,7 +51,7 @@ Every function, invoker and definer, pins a search path that ends in `pg_temp`. 
 - Each deployment grants Kind registration, the merge-rule setter and the four Erasures to the roles it chooses. The files grant them to no role, and the search index trigger to none at all.
 - A deployment's own `gnomon.tenant_id()`, `gnomon.allowed_scopes()`, `gnomon.writable_scopes()` and `gnomon.user_id()` run as the caller, as `gnomon_writer`, as `gnomon_definer` and as `gnomon_eraser`. They read only the claims or reach other data through a definer function of the deployment's, do not depend on `current_user`, and make anything they call outside gnomon usable by all of those roles (README).
 - A table added later gets the policies its roles need: the callers' read policy, the writer's policies where it writes, the definer's where the search index trigger reads or writes it, and the eraser's, so that an Erasure reaches it in every Scope.
-- `SELECT ... FOR UPDATE` needs an UPDATE right on some column, so the eraser holds UPDATE of an Episode's content, which it uses only to lock the rows of the Episodes it erases.
+- `SELECT ... FOR UPDATE` needs an UPDATE right on some column, so the eraser holds UPDATE of an Episode's content, which it uses only to lock the rows of the Episodes it erases. A trigger refuses every update of an Episode, by any role, because an Episode never changes (ADR-0007).
 
 ## Search paths end in `pg_temp` (#80)
 
