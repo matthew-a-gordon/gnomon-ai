@@ -23,7 +23,7 @@ Decisions the user has already made, which every option below is weighed against
 6. The Store returns candidates for each method (vector, full-text, graph neighbourhood) under RLS and fuses them. The Pipeline reranks with a model and assembles the context.
 7. The effective filter is Tenant plus Scope. A Scope can be much smaller than its Tenant.
 
-Prototype 1 (`prototype-vector-recall-rls`, FINDINGS.md) found that pgvector HNSW applies the RLS filter after the index scan, so recall@10 for a 100-row Tenant in a 1M-row table was 0.13 at default settings. It recommended 64-way hash partitioning on `tenant_id`, `hnsw.iterative_scan = relaxed_order` with `ef_search` 100, and an exact B-tree path for small Tenants. This note treats that as one option among several.
+Prototype 1 (`prototype/vector-recall-rls` tag, FINDINGS.md) found that pgvector HNSW applies the RLS filter after the index scan, so recall@10 for a 100-row Tenant in a 1M-row table was 0.13 at default settings. It recommended 64-way hash partitioning on `tenant_id`, `hnsw.iterative_scan = relaxed_order` with `ef_search` 100, and an exact B-tree path for small Tenants. This note treats that as one option among several.
 
 ## Short answer
 

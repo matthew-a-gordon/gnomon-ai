@@ -46,7 +46,7 @@ Only the performance suite asserts a time budget, and CI does not run it, becaus
 
 ## Considered options
 
-- `sqlx` as the test driver. Its `statement_cache_capacity(0)` still sends named statements (the `prototype/pooler-prepared-statements` branch), so the suites would not test the statement mode the Store uses.
+- `sqlx` as the test driver. Its `statement_cache_capacity(0)` still sends named statements (the `prototype/pooler-prepared-statements` tag), so the suites would not test the statement mode the Store uses.
 - One container per test process. nextest runs each test in its own process, so this would start a container for every test. Instead the first process starts the container, later processes find it by name and reuse it, and a file lock in Cargo's target directory keeps two processes from starting it, or building a template, at once.
 - Removing the container from the test process. testcontainers-rs has no reaper container, and a container held in a static is never dropped, so a test process cannot remove it reliably. A watcher inside the container stops Postgres once no client has been connected for about 30 seconds, and Docker then removes the container. This works whether the run passed, failed or was killed.
 - Applying the migrations in every test. Correct, but slower than copying a template, and it repeats the cluster-wide role setup that two chains must not race on.

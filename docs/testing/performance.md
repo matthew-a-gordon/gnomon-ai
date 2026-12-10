@@ -27,7 +27,7 @@ It asserts:
 
 - the whole fused Search, `Caller::search` by text and vector, under 100 ms at p95 up to 50,000
   visible rows and under 250 ms up to 200,000 (ADR-0010), on the data shape of prototype 5
-  (`origin/prototype/exact-search`);
+  (`prototype/exact-search` tag);
 - the same budgets for the rare and mid words of the data set with realistic word frequencies, the
   classes that met them once the full-text branch read by key (#122). When the cases were added
   (#85) no class met them: a rare word then took 150 ms at p95 at 50,000 visible rows on pgvector

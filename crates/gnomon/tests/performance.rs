@@ -1,6 +1,6 @@
 //! The performance suite (ticket #21), on demand and apart from the
 //! correctness suite. It asserts the Search budgets of ADR-0010, on the data
-//! shape of prototype 5 (`origin/prototype/exact-search`), and the patch
+//! shape of prototype 5 (`prototype/exact-search` tag), and the patch
 //! write limits of ADR-0007 (#84), on a small Store and on a large one. It
 //! also times Search and Resolution on the same shape with realistic word
 //! frequencies, and writes of long texts (#85). ADR-0020 gives it no

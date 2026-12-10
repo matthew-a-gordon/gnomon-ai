@@ -30,7 +30,7 @@ A wrong or stale map can only make a mutant survive that a test left out of the 
 
 The script finds mutation sites by parsing the SQL inside each function body, skipping comments and top-level DDL, so the sites do not depend on line numbers. It applies one mutant at a time to a migration file. It applies the mutated files to a scratch database first, which takes under a second, and a mutant that fails to apply is unviable, not killed: a syntax error fails every test and would otherwise count as a kill. It runs under its own `GNOMON_TEST_CONTAINER_PREFIX` and removes its container at the end, which also removes the template database each mutant builds (ADR-0020).
 
-A prototype on `gnomon.search_vector` measured about 35 s per mutant when only its covering test file ran: 4 s to rebuild, because the migrations are compiled into the crate, about 1 s to build the template, and 30 to 35 s of tests. The whole crate took about 180 s per mutant. The prototype is on the `prototype/sql-mutants` branch.
+A prototype on `gnomon.search_vector` measured about 35 s per mutant when only its covering test file ran: 4 s to rebuild, because the migrations are compiled into the crate, about 1 s to build the template, and 30 to 35 s of tests. The whole crate took about 180 s per mutant. The prototype is archived at the `prototype/sql-mutants` tag.
 
 Since #226 the script writes each mutant into a copy of the files, which the test harness reads through `GNOMON_TEST_MIGRATIONS_DIR` in place of the compiled SQL, so nothing is rebuilt, and it runs mutants in lanes. `docs/testing/mutation.md` gives the measured times.
 

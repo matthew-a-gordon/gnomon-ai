@@ -18,7 +18,7 @@ We chose the warm start by measurement. The rule was fixed before the run (#91):
 
 ## Measurement
 
-The prototype is on the `prototype/community-warm-start` branch (`FINDINGS.md`). It used one synthetic Scope graph of 2,000 Nodes in 44 planted communities with 10,000 Edges, and 50 batches of 5 Ends of validity and 5 new Edges, with a refresh after each batch. Both strategies ran `leiden-rs` 0.8.1 without default features, with modularity at resolution 1.0, a size cap of 100 and seed 42, and both matched as above. Each strategy gave the same partition on every refresh in two runs.
+The prototype is archived at the `prototype/community-warm-start` tag (`FINDINGS.md`). It used one synthetic Scope graph of 2,000 Nodes in 44 planted communities with 10,000 Edges, and 50 batches of 5 Ends of validity and 5 new Edges, with a refresh after each batch. Both strategies ran `leiden-rs` 0.8.1 without default features, with modularity at resolution 1.0, a size cap of 100 and seed 42, and both matched as above. Each strategy gave the same partition on every refresh in two runs.
 
 | | Warm start | Cold run |
 | --- | --- | --- |

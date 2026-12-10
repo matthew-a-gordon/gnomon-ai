@@ -1,5 +1,5 @@
 -- The performance data set, after prototype 5's generator (gen.py, common.py
--- on `origin/prototype/exact-search`), as set-based SQL. Sections are split
+-- on `prototype/exact-search` tag), as set-based SQL. Sections are split
 -- on a line of `-- @@`. `{{...}}` names are filled in by perf.rs.
 --
 -- Texts are unit vectors near the centres of two-level clusters (20 topics
