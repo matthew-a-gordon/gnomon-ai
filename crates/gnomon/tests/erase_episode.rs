@@ -10,9 +10,9 @@ mod support;
 use std::time::Duration;
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, DerivedCitation, EndOfValidity, EpisodeId, KindOf,
-    MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary, Patch, Precision,
-    Retraction, Scope, ValidTime,
+    AsOf, Bound, BoundSide, BoundStatement, DerivedCitation, EndOfValidity, EpisodeId, MergeRule,
+    NewCommunity, NewEdge, NewEpisode, NewNode, NewSummary, Patch, Precision, Retraction, Scope,
+    ValidTime,
 };
 use serde_json::{Value, json};
 use support::erasure::{
@@ -1124,9 +1124,8 @@ async fn the_replay_leaves_current_no_value_only_the_retracted_episode_states() 
 
     w.erase(e).await;
 
-    // As if E never existed, Retract Episode found b's January and May cited
-    // by R alone too, and retracted them, recorded with its Retraction of
-    // March. a keeps the plan F also states.
+    // As if E never existed, R's Episode Retraction leaves none of b's
+    // months current, nor any of d's. a keeps the plan F also states.
     assert_eq!(
         w.current_values(a, at(2024, 1, 15)).await,
         Some(json!({ "plan": "basic" }))
@@ -1135,158 +1134,20 @@ async fn the_replay_leaves_current_no_value_only_the_retracted_episode_states() 
         assert_eq!(w.read(b, day).await, None, "b on {day}");
     }
     assert_eq!(w.read(c, at(2024, 1, 15)).await, None);
-    // Retracting d's January leaves its February, which it does not touch,
-    // to be retracted in turn.
     for day in [at(2024, 1, 15), at(2024, 2, 15)] {
         assert_eq!(w.read(d, day).await, None, "d on {day}");
     }
-    assert_eq!(
-        w.caller()
-            .list_node_statements(w.tenant, d)
+    for node in [a, b, c, d] {
+        let statements = w
+            .caller()
+            .list_node_statements(w.tenant, node)
             .await
-            .unwrap()
-            .len(),
-        2
-    );
-    let statements = w.caller().list_node_statements(w.tenant, b).await.unwrap();
-    assert_eq!(statements.len(), 3, "{statements:?}");
-    assert!(
-        statements
-            .iter()
-            .all(|s| s.episode == r && s.recorded_at == retraction.recorded_at),
-        "{statements:?}"
-    );
-    assert_eq!(
-        w.caller()
-            .list_node_statements(w.tenant, c)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-#[tokio::test]
-async fn the_replay_retracts_a_version_the_retracted_episode_cites_though_it_corrected_it_at_that_step()
- {
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let r = w.episode(at(2024, 1, 2), None).await;
-    let e = w.episode(at(2024, 1, 3), None).await;
-    // R replaces F's plan, and E states the same as R.
-    let acct = w
-        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
-    w.write(acct, r, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
-        .await;
-    w.write(acct, e, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
-        .await;
-    // Another account where E never writes, to show what is left without E.
-    let control = w
-        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
-    w.write(control, r, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
-        .await;
-    // One transaction: R corrects both accounts' Aliases, and R is
-    // retracted.
-    let aliases = |episode| {
-        Patch::new(
-            episode,
-            ValidTime::UNKNOWN,
-            values(json!({ "aliases": ["x"] })),
-        )
-    };
-    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
-    tx.correct_node(acct, &aliases(r)).await.unwrap();
-    tx.correct_node(control, &aliases(r)).await.unwrap();
-    tx.retract_episode(r).await.unwrap();
-    tx.commit().await.unwrap();
-    // E still states the plan R stated.
-    assert_eq!(
-        w.current_values(acct, at(2024, 6, 1)).await,
-        Some(json!({ "plan": "pro" }))
-    );
-    let without_e = w.current_values(control, at(2024, 6, 1)).await;
-    assert_ne!(without_e, Some(json!({ "plan": "pro" })));
-
-    w.erase(e).await;
-
-    // As if E never existed, Retract Episode found the Version citing R and
-    // retracted it, as it did the other account's. R's own Correction at
-    // that step is no Retraction Retract Episode made.
-    assert_eq!(w.current_values(acct, at(2024, 6, 1)).await, without_e);
-}
-
-#[tokio::test]
-async fn the_replay_retracts_a_version_another_episodes_retraction_at_the_same_step_covers() {
-    let w = World::new().await;
-    let q = w.episode(at(2024, 1, 1), None).await;
-    let r = w.episode(at(2024, 1, 2), None).await;
-    let e = w.episode(at(2024, 1, 3), None).await;
-    let mar = ValidTime::between(at(2024, 3, 1), at(2024, 4, 1));
-    let acct = w
-        .node("account", q, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
-    // One transaction retracts Q, whose Retraction covers all Valid time,
-    // then R and E state March, and R is retracted. E's Citation keeps
-    // March current.
-    let pro = |episode| Patch::new(episode, mar, values(json!({ "plan": "pro" })));
-    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
-    tx.retract_episode(q).await.unwrap();
-    tx.write_node(acct, &pro(r)).await.unwrap();
-    tx.write_node(acct, &pro(e)).await.unwrap();
-    let retraction = tx.retract_episode(r).await.unwrap();
-    tx.commit().await.unwrap();
-    assert!(retraction.retracted.is_empty(), "{retraction:?}");
-    assert_eq!(
-        w.current_values(acct, at(2024, 3, 15)).await,
-        Some(json!({ "plan": "pro" }))
-    );
-
-    w.erase(e).await;
-
-    // As if E never existed, Retract Episode found March cited by R alone
-    // and retracted it. Q's Retraction, made at the same step, is not R's.
-    assert_eq!(w.read(acct, at(2024, 3, 15)).await, None);
-}
-
-#[tokio::test]
-async fn the_replay_of_a_node_retraction_writes_no_null_of_holds_where_the_kind_declares_it() {
-    let w = World::new().await;
-    w.caller()
-        .register_kind(&NewKind {
-            tenant: Some(w.tenant),
-            name: "gauge".into(),
-            of: KindOf::Node,
-            parent: None,
-            properties: json!({ "type": "object", "properties": {
-                "plan": { "type": "string" },
-                "holds": { "type": "string" },
-            } }),
-            search: vec![],
-        })
-        .await
-        .unwrap();
-    let g = w.episode(at(2024, 1, 1), None).await;
-    let r = w.episode(at(2024, 1, 2), None).await;
-    let e = w.episode(at(2024, 1, 3), None).await;
-    let gauge = w
-        .node("gauge", r, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
-    w.write(gauge, e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
-        .await;
-    w.caller().retract_episode(w.tenant, r).await.unwrap();
-    w.erase(e).await;
-    assert_eq!(w.read(gauge, at(2024, 6, 1)).await, None);
-
-    // The replayed Retraction nulled the plan alone, so a `holds` from an
-    // Episode with an earlier Reference time than R's still takes effect.
-    w.write(gauge, g, ValidTime::UNKNOWN, json!({ "holds": "yes" }))
-        .await;
-    assert_eq!(
-        w.current_values(gauge, at(2024, 6, 1)).await,
-        Some(json!({ "holds": "yes" }))
-    );
+            .unwrap();
+        assert!(
+            statements.is_empty(),
+            "the replay writes no statement: {statements:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -1970,10 +1970,9 @@ reason = "Equivalent: lock_for_write has refused a Tenant other than the caller'
 # The Erasure migration (0005_erasure.sql, #219). Its helpers run only as
 # gnomon_eraser, called by Erase Episode, Erase Node, Erase Edge and Erase
 # Scope, which each refuse a Tenant other than the caller's first, and the
-# eraser's row-level security repeats the Tenant of every table. The
-# replay's entries rest on three facts: every Version has a Citation, a
-# Version cites only the Episodes whose Contributions it holds, and the
-# current Versions of a Node or Edge never overlap.
+# eraser's row-level security repeats the Tenant of every table. Several
+# entries rest on two facts: every Version has a Citation, and a Version
+# cites only the Episodes whose Contributions it holds.
 [[accepted]]
 function = "gnomon.erase_version_text"
 operator = "drop term"
@@ -2084,56 +2083,56 @@ function = "gnomon.replay_versions"
 operator = "and"
 original = "b.episode_id = er.episode_id and b.scope = p_scope"
 replacement = "b.episode_id = er.episode_id or b.scope = p_scope"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "and"
 original = "b.scope = p_scope and b.versioned_id = p_id"
 replacement = "b.scope = p_scope or b.versioned_id = p_id"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "and"
 original = "b.tenant_id = er.tenant_id and b.episode_id = er.episode_id"
 replacement = "b.tenant_id = er.tenant_id or b.episode_id = er.episode_id"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "and"
 original = "c.episode_id = er.episode_id and c.scope = p_scope"
 replacement = "c.episode_id = er.episode_id or c.scope = p_scope"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "and"
 original = "c.scope = p_scope and c.versioned_id = p_id"
 replacement = "c.scope = p_scope or c.versioned_id = p_id"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "and"
 original = "c.tenant_id = er.tenant_id and c.episode_id = er.episode_id"
 replacement = "c.tenant_id = er.tenant_id or c.episode_id = er.episode_id"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "drop term"
 original = "(exists (select from gnomon.contribution c where c.tenant_id = er.tenant_id and c.episode_id = er.episode_id and c.scope = p_scope and c.versioned_id = p_id) or exists (select from gnomon.bound_statement b where b.tenant_id = er.tenant_id and b.episode_id = er.episode_id and b.scope = p_scope and b.versioned_id = p_id))"
 replacement = "true"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "drop term"
 original = "b.episode_id = er.episode_id"
 replacement = "true"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
@@ -2161,14 +2160,14 @@ function = "gnomon.replay_versions"
 operator = "drop term"
 original = "b.versioned_id = p_id"
 replacement = "true"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "drop term"
 original = "c.episode_id = er.episode_id"
 replacement = "true"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
@@ -2194,23 +2193,9 @@ reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "drop term"
-original = "c.tenant_id = x.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
 original = "c.versioned_id = p_id"
 replacement = "true"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
-original = "e.tenant_id = er.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
 
 [[accepted]]
 function = "gnomon.replay_versions"
@@ -2222,44 +2207,9 @@ reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant
 [[accepted]]
 function = "gnomon.replay_versions"
 operator = "drop term"
-original = "exists (select from gnomon.contribution c where c.tenant_id = er.tenant_id and c.episode_id = er.episode_id and c.scope = p_scope and c.versioned_id = p_id)"
-replacement = "true"
-reason = "Equivalent: each step or retracted Episode this lets in has no Contribution to this Node or Edge, so it merges no window (v_whole is computed apart and stays false) and finds no Version to retract, since a Version cites only the Episodes whose Contributions it holds."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
 original = "not v_whole"
 replacement = "true"
 reason = "Equivalent: when v_whole holds, the whole Valid time sorts first and is merged first, and merging a window again at the same step under the same rule changes nothing."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
-original = "st.scope = p_scope"
-replacement = "true"
-reason = "Equivalent: the Node or Edge ID beside it picks rows of this Scope only, because a Node or Edge is in one Scope and every key that names it includes the Scope."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
-original = "st.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
-original = "x.scope = p_scope"
-replacement = "true"
-reason = "Equivalent: the Node or Edge ID beside it picks rows of this Scope only, because a Node or Edge is in one Scope and every key that names it includes the Scope."
-
-[[accepted]]
-function = "gnomon.replay_versions"
-operator = "drop term"
-original = "x.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
 
 [[accepted]]
 function = "gnomon.erase_empty_nodes"
