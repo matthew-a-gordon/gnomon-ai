@@ -2835,3 +2835,74 @@ operator = "drop term"
 original = "n.tenant_id = e.tenant_id"
 replacement = "true"
 reason = "Equivalent: the lookup also matches the Node's ID, unique from gnomon.uuid_v7(), and the caller's policy on node repeats the Tenant term."
+
+# The #215 sweep: the functions of 0001_schema.sql and 0002_kinds.sql. The
+# Kind tables `kind`, `kind_rule` and `kind_merge` have read policies of
+# `tenant_id = (select gnomon.tenant_id())` for every caller and definer role,
+# Erasure's included (0001). Kind registration and the merge-rule setter
+# refuse a Tenant other than the claims' Tenant before they read anything,
+# and tests kill the mutants of those checks. So each predicate below, which
+# compares a Tenant with the function's argument or between two of these
+# tables, holds already for every row the policies show.
+[[accepted]]
+function = "gnomon.register_kind"
+operator = "drop term"
+original = "pk.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: register_kind has refused a Tenant other than the caller's before this, and row-level security on gnomon.kind repeats the predicate."
+
+[[accepted]]
+function = "gnomon.register_kind"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: register_kind has refused a Tenant other than the caller's before this, and row-level security on gnomon.kind repeats the predicate."
+
+[[accepted]]
+function = "gnomon.kind_endpoints"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer may execute kind_endpoints, and only register_kind calls it, after refusing a Tenant other than the caller's; row-level security on gnomon.kind repeats the predicate."
+
+[[accepted]]
+function = "gnomon.set_merge_rule"
+operator = "drop term"
+original = "k.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: set_merge_rule has refused a Tenant other than the caller's before this, and row-level security on gnomon.kind repeats the predicate."
+
+[[accepted]]
+function = "gnomon.set_merge_rule"
+operator = "drop term"
+original = "m.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: set_merge_rule has refused a Tenant other than the caller's before this, and row-level security on gnomon.kind_merge repeats the predicate at both of its reads."
+
+[[accepted]]
+function = "gnomon.kind_merge_rule"
+operator = "drop term"
+original = "m.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's Kinds and rule changes, so the Kind and the rule change this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.kind_merge_rule_at"
+operator = "drop term"
+original = "k.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only Erasure calls kind_merge_rule_at, as gnomon_eraser for the claims' own Tenant, and row-level security on gnomon.kind repeats the predicate."
+
+[[accepted]]
+function = "gnomon.kind_merge_rule_at"
+operator = "drop term"
+original = "m.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the eraser only its own Tenant's Kinds and rule changes, so the Kind and the rule change this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_kind"
+operator = "drop term"
+original = "x.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's Kinds and rules, so the Kind and the rules this predicate joins are always of the same Tenant."

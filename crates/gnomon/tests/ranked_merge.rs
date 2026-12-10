@@ -1432,6 +1432,96 @@ async fn erasing_the_higher_episode_lets_a_held_bound_where_contributions_meet_t
     }
 }
 
+/// An `account` with gold from an Episode of Authority 9 in January, then
+/// silver from an Episode of Authority 0 in February, which recency lets win
+/// and which the caller then erases. `account` keeps recency while
+/// `contract`, another Kind of the Tenant, ranks. Returns the Node, the
+/// February Episode, the silver Version and a March Episode of Authority 0.
+async fn gold_then_erased_silver(w: &World) -> (NodeId, EpisodeId, VersionId, EpisodeId) {
+    let strong = w.episode(at(2024, 1, 1), Some(9)).await;
+    let node = w
+        .create(
+            "account",
+            strong,
+            ValidTime::UNKNOWN,
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    let erased = w.episode(at(2024, 2, 1), Some(0)).await;
+    w.write(
+        node,
+        erased,
+        ValidTime::UNKNOWN,
+        json!({ "plan": "silver" }),
+    )
+    .await;
+    let silver = w.read(node, at(2024, 6, 1)).await.unwrap();
+    assert_eq!(silver.values, values(json!({ "plan": "silver" })));
+    let march = w.episode(at(2024, 3, 1), Some(0)).await;
+    (node, erased, silver.id, march)
+}
+
+#[tokio::test]
+async fn an_erasure_replays_a_write_that_opened_no_version_under_the_rule_its_kind_had_then() {
+    // A step whose write opened no Version recorded no rule, so the replay
+    // takes the rule `account` had at that step (0005's header): not
+    // another Kind's, and not one set after it.
+    let w = World::meeting().await;
+    let (node, erased, silver, march) = gold_then_erased_silver(&w).await;
+    w.write(node, march, ValidTime::UNKNOWN, json!({ "plan": "silver" }))
+        .await;
+    assert_eq!(
+        w.read(node, at(2024, 6, 1)).await.unwrap().id,
+        silver,
+        "the same value opened no Version"
+    );
+    w.set_rule("account", MergeRule::Ranked).await.unwrap();
+
+    w.caller().erase_episode(w.tenant, erased).await.unwrap();
+
+    // By recency March's silver beats January's gold. By Authority gold
+    // would win.
+    assert_eq!(
+        w.plan(node, at(2024, 6, 1)).await.as_deref(),
+        Some("silver")
+    );
+}
+
+#[tokio::test]
+async fn an_erasure_replays_a_write_that_opened_no_version_under_a_rule_set_in_its_transaction() {
+    // The March write opens no Version under recency, and the same
+    // transaction then turns ranked merge on, so the rule `account` had at
+    // that Recorded time is ranked.
+    let w = World::meeting().await;
+    let (node, erased, silver, march) = gold_then_erased_silver(&w).await;
+    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+    let outcome = tx
+        .write_node(
+            node,
+            &Patch::new(
+                march,
+                ValidTime::UNKNOWN,
+                values(json!({ "plan": "silver" })),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(
+        outcome.opened.is_empty(),
+        "the same value opened no Version"
+    );
+    tx.set_merge_rule("account", MergeRule::Ranked)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(w.read(node, at(2024, 6, 1)).await.unwrap().id, silver);
+
+    w.caller().erase_episode(w.tenant, erased).await.unwrap();
+
+    // By Authority January's gold beats March's silver.
+    assert_eq!(w.plan(node, at(2024, 6, 1)).await.as_deref(), Some("gold"));
+}
+
 #[tokio::test]
 async fn an_erasure_replays_a_held_bound_as_held_until_the_retraction_that_let_it_take_effect() {
     for on in [On::Node, On::Edge] {
