@@ -2608,7 +2608,24 @@ create function gnomon.merge_versions(
       -- A transaction that started before another wrote this Node or Edge,
       -- but took the lock after that one committed, would record a Version
       -- earlier than one already recorded. It fails with a serialization
-      -- failure, and the caller retries the transaction.
+      -- failure, and the caller retries the transaction. Another
+      -- transaction's write shows as a Contribution recorded after `t`, or
+      -- as a Version that another transaction opened or closed at or after
+      -- `t`. The Versions cover every write that recomputes without
+      -- recording a Contribution, such as a bound statement or Retract
+      -- Episode of an Episode that made one (#259), and a write that
+      -- started at the same instant as this one. Such a recompute can open a
+      -- Version and close none, or close one and open none: Retract Episode
+      -- of an Episode whose only statement here is a bound statement records
+      -- no Retraction, and withdrawing the bound can give a Contribution
+      -- back a Valid time where nothing held, or take one away. So both
+      -- tests are needed. An open Version has no `closed_in`, so the second
+      -- test passes it by. An
+      -- Erasure's replay writes and closes Versions only at instants
+      -- already recorded, marked by no transaction ('0'), so it refuses a
+      -- write only where a later transaction's write is replayed, which
+      -- refuses it anyway. Otherwise the write takes the lock after the
+      -- Erasure commits and merges what the Erasure left.
       if exists (
         select from gnomon.contribution c
         where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
@@ -2616,7 +2633,8 @@ create function gnomon.merge_versions(
       ) or exists (
         select from gnomon.version x
         where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
-          and x.recorded_from = t and x.written_in <> me
+          and ((x.recorded_from >= t and x.written_in <> me)
+               or (x.recorded_to >= t and x.closed_in <> me))
       ) then
         raise exception using errcode = 'serialization_failure',
           message = format('a later transaction wrote %s %s first; retry the write',
