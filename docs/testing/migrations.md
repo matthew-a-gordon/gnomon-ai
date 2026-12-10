@@ -20,3 +20,6 @@
   `gnomon_eraser`. Then the migrating role keeps no SET on any of them and the Store accepts the
   schema. It changes cluster-wide roles, so the step that lets the migrating role act as the three
   roles holds the server's lock, as does the test that no role may act as any of them.
+  Three more tests, which need no server, show that the harness reads the files from the directory
+  `GNOMON_TEST_MIGRATIONS_DIR` names, as the SQL mutation script's lanes use it, sets the dimension
+  in them as in the compiled files, and names a file the directory lacks.

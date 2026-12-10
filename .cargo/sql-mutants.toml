@@ -57,3 +57,3550 @@ operator = "drop term"
 original = "x.scope = r.tscope"
 replacement = "true"
 reason = "Equivalent: a source's ID has one Scope, so its ID and Tenant find the same row of search_text without the Scope, and the policy's Scopes still bound the lookup."
+
+# A Sentence's foreign key is (tenant_id, scope, version_id) to the Version's
+# (tenant_id, scope, id), and a Version's ID is unique in its Tenant, so the
+# Sentence of a Version always has the Version's Scope.
+[[accepted]]
+function = "gnomon.search_texts"
+operator = "drop term"
+original = "x.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: a Sentence's foreign key carries its Version's Scope, so the Version's Tenant and ID find the same Sentence without the Scope term."
+
+# The words of a Node Version are the marked properties it has. Dropping
+# `v.props ? m.mark` adds a JSON null for each mark it lacks, and
+# jsonb_to_tsvector with ["string", "numeric"] skips a null, with the same
+# lexemes and positions (checked on pgvector/pgvector:pg17). Only the lexemes
+# and the count of positions are stored.
+[[accepted]]
+function = "gnomon.search_texts"
+operator = "drop term"
+original = "v.props ? m.mark"
+replacement = "true"
+reason = "Equivalent: a missing mark adds a JSON null, which jsonb_to_tsvector skips, so the words and their count are the same."
+
+# Every Edge Kind inherits the `sentence` mark from the root Edge Kind, a Node
+# Kind cannot declare a property named `sentence` (it is reserved), and only
+# an Edge Version has a Sentence. So `v.edge_id is not null` and
+# `'sentence' = any(k.marks)` are true together or false together, and for a
+# Node Version the Sentence is null and adds no words either way.
+[[accepted]]
+function = "gnomon.search_texts"
+operator = "and"
+original = "v.edge_id is not null and 'sentence' = any(k.marks)"
+replacement = "v.edge_id is not null or 'sentence' = any(k.marks)"
+reason = "Equivalent: every Edge Kind marks sentence and no Node Kind can, and a Node Version has no Sentence, so the two terms never differ in effect."
+
+# `p_source` says which of the three branches `p_ids` name. A Version, a
+# Summary and a Community each take their ID from the `gnomon.uuid_v7()`
+# default, never from a caller, so an ID of one is never the ID of another,
+# and a branch whose source test is dropped finds no row.
+[[accepted]]
+function = "gnomon.search_texts"
+operator = "drop term"
+original = "p_source = 'version'"
+replacement = "true"
+reason = "Equivalent: Versions, Summaries and Communities take their IDs from gnomon.uuid_v7() and never from a caller, so the Version branch finds no Version for another source's IDs."
+
+[[accepted]]
+function = "gnomon.search_texts"
+operator = "drop term"
+original = "p_source = 'summary'"
+replacement = "true"
+reason = "Equivalent: Versions, Summaries and Communities take their IDs from gnomon.uuid_v7() and never from a caller, so the Summary branch finds no Summary for another source's IDs."
+
+[[accepted]]
+function = "gnomon.search_texts"
+operator = "drop term"
+original = "p_source = 'community'"
+replacement = "true"
+reason = "Equivalent: Versions, Summaries and Communities take their IDs from gnomon.uuid_v7() and never from a caller, so the Community branch finds no Community for another source's IDs."
+
+# gnomon.index_search_text, gnomon.embedding_in_use and
+# gnomon.delete_unused_embeddings (0004_search.sql) run only as
+# `gnomon_definer` and `gnomon_eraser`: no caller role may execute them. The
+# search index trigger and Erasure pass them the caller's own Tenant, and both
+# roles' policies on search_text, node_name and embedding hold every row to
+# that Tenant. So each lookup's Tenant term is repeated.
+[[accepted]]
+function = "gnomon.index_search_text"
+operator = "drop term"
+original = "t.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer runs it, for the caller's own Tenant, and its policy on search_text repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.embedding_in_use"
+operator = "drop term"
+original = "t.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer and gnomon_eraser run it, for the caller's own Tenant, and their policies on search_text repeat the Tenant term."
+
+[[accepted]]
+function = "gnomon.embedding_in_use"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer and gnomon_eraser run it, for the caller's own Tenant, and their policies on node_name repeat the Tenant term."
+
+[[accepted]]
+function = "gnomon.delete_unused_embeddings"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer and gnomon_eraser run it, for the caller's own Tenant, and their policies on embedding repeat the Tenant term."
+
+# gnomon.delete_search_texts (0004_search.sql) runs only as `gnomon_definer`
+# and `gnomon_eraser`, for the caller's own Tenant, and both roles' policies
+# hold search_token and search_text to that Tenant. Its first statement
+# deletes the token rows in one go for speed; the foreign key from
+# search_token to search_text is ON DELETE CASCADE, so a search text's token
+# rows go with it when the first statement deletes none, and the count
+# trigger on search_token fires for the cascaded deletes too.
+[[accepted]]
+function = "gnomon.delete_search_texts"
+operator = "drop term"
+original = "k.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer and gnomon_eraser run it, for the caller's own Tenant, and their policies on search_token repeat the Tenant term."
+
+[[accepted]]
+function = "gnomon.delete_search_texts"
+operator = "="
+original = "k.tenant_id = p_tenant_id"
+replacement = "k.tenant_id <> p_tenant_id"
+reason = "Equivalent in effect: the policies leave no token row of another Tenant to delete, and the token rows of the deleted search texts go by the foreign key's cascade, firing the same count trigger; only the plan differs."
+
+[[accepted]]
+function = "gnomon.delete_search_texts"
+operator = "drop term"
+original = "t.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer and gnomon_eraser run it, for the caller's own Tenant, and their policies on search_text repeat the Tenant term."
+
+[[accepted]]
+function = "gnomon.delete_search_texts"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer and gnomon_eraser run it, for the caller's own Tenant, and their policies on node_name repeat the Tenant term."
+
+# A deleted row with no full vector returns a null hash when the term is
+# dropped. gnomon.delete_unused_embeddings then finds no use of a null hash
+# and deletes no full vector, since `text_hash = null` matches none.
+[[accepted]]
+function = "gnomon.delete_search_texts"
+operator = "drop term"
+original = "x.embedded_hash is not null"
+replacement = "true"
+reason = "Equivalent: a null hash passed on matches no full vector, so gnomon.delete_unused_embeddings deletes nothing more and refuses nothing."
+
+# gnomon.maintain_search_index (0004_search.sql) runs as `gnomon_definer`.
+# At commit it refuses a row whose Tenant is not the caller's before it
+# deletes an unused full vector, and the definer's policy on embedding holds
+# the delete to that Tenant again.
+[[accepted]]
+function = "gnomon.maintain_search_index"
+operator = "drop term"
+original = "e.tenant_id = d.tenant_id"
+replacement = "true"
+reason = "Equivalent: the trigger has refused any row of another Tenant just before, and the definer's policy on embedding repeats the Tenant term."
+
+# At commit the trigger reads the transaction's count changes. The definer's
+# policy on search_count_delta shows only rows of the caller's Tenant written
+# in its own transaction, and another transaction's changes are uncommitted
+# and deleted at its commit, so they are never visible. The trigger's own
+# Tenant and transaction terms only repeat the policy. When the claims name
+# another Tenant at commit than when the rows were written, the policy hides
+# the same rows either way, and one firing or another applies them all. The
+# same holds for the delete of those changes once they are applied.
+[[accepted]]
+function = "gnomon.maintain_search_index"
+operator = "drop term"
+original = "x.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the definer's policy on search_count_delta shows only the caller's Tenant's rows of its own transaction, so the Tenant term is repeated."
+
+[[accepted]]
+function = "gnomon.maintain_search_index"
+operator = "drop term"
+original = "x.written_in = new.written_in"
+replacement = "true"
+reason = "Equivalent: the definer's policy on search_count_delta shows only rows written in its own transaction, and another transaction's are uncommitted, so the term is repeated."
+
+[[accepted]]
+function = "gnomon.maintain_search_index"
+operator = "and"
+original = "x.tenant_id = new.tenant_id and x.written_in = new.written_in"
+replacement = "x.tenant_id = new.tenant_id or x.written_in = new.written_in"
+reason = "Equivalent: the definer's policy on search_count_delta already requires the caller's Tenant and its own transaction, so either term alone selects the same rows, and every firing of one commit applies them together."
+
+# The definer's policy on search_token_frequency holds every row it may lock,
+# change or delete to the caller's Tenant, so the Tenant term of the lock,
+# the update and the delete of a word's count is repeated.
+[[accepted]]
+function = "gnomon.maintain_search_index"
+operator = "drop term"
+original = "f.tenant_id = d.tenant_id"
+replacement = "true"
+reason = "Equivalent: the definer's policy on search_token_frequency holds every row to the caller's Tenant, so the Tenant term is repeated."
+
+[[accepted]]
+function = "gnomon.maintain_search_index"
+operator = "drop term"
+original = "l.tenant_id = d.tenant_id"
+replacement = "true"
+reason = "Equivalent: the definer's policy on search_scope_length holds every row to the caller's Tenant, so the Tenant term of its lock, update and delete is repeated."
+
+# A Scope's change that removes texts locks the totals row before the update,
+# so the update waits for a transaction adding a text rather than skip it. A
+# change that removes no text and changes the words (`d.versions = 0`) meets a
+# row with at least one text, and `l.versions + 0 > 0` holds, so the update
+# takes the same lock itself and changes the same row. The entry also matches
+# the same text in the check of a word's count, whose mutant
+# `a_commit_whose_changes_to_a_word_and_a_scope_net_to_zero_locks_neither_row`
+# (crates/gnomon/tests/full_text_search.rs) kills, so a run notes that one as
+# accepted but killed. The entry stays for the totals row.
+[[accepted]]
+function = "gnomon.maintain_search_index"
+operator = "<"
+original = "d.versions < 0"
+replacement = "d.versions <= 0"
+reason = "Equivalent at the totals row: with no text removed the row exists and the update locks it itself, so locking it first changes nothing."
+
+# The totals row is inserted only when the update found none. A Scope's
+# change that adds no text and changes its words (`d.versions = 0`) changed a
+# text the Scope held already, whose commit wrote the totals row, and the
+# update with `l.versions + 0 > 0` always finds that row. So with
+# `d.versions = 0` the insert branch is never reached. (The same text in the
+# check of a word's count, `d.token is not null and d.versions > 0`, is killed
+# and noted as accepted but killed.)
+[[accepted]]
+function = "gnomon.maintain_search_index"
+operator = ">"
+original = "d.versions > 0"
+replacement = "d.versions >= 0"
+reason = "Equivalent at the totals row: a change with no text added or removed meets the row its texts' commit wrote, so the update finds it and the insert branch never runs."
+
+# gnomon.search_full_text (0004_search.sql) names its Tenant in each read of
+# the BM25 counts: the Scope totals, the word counts and the transaction's
+# own changes to both. Each caller role's policy on those tables holds them
+# to the caller's Tenant and allowed Scopes, so each term is repeated for a
+# caller naming its own Tenant. For a direct call naming another Tenant, the
+# lookups of token rows and search texts by `p_tenant_id` still find nothing
+# (`every_read_returns_nothing_to_a_direct_call_naming_another_tenant`,
+# crates/gnomon/tests/sql_boundary.rs, passes on each of these mutants), as
+# #200 decided for gnomon.search_vector.
+[[accepted]]
+function = "gnomon.search_full_text"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_scope_length repeats the Tenant term, and the token and search text lookups keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_full_text"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_token_frequency repeats the Tenant term, and the token and search text lookups keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_full_text"
+operator = "drop term"
+original = "d.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_count_delta repeats the Tenant term, and the token and search text lookups keep a direct call naming another Tenant empty (#200)."
+
+# Max-score in gnomon.search_full_text. Each word's part of a score is
+# idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * dl / mean)), which is strictly
+# below its bound, idf * 2.2, since tf / (tf + 1.2 * ...) < 1. So:
+# - when the threshold equals the bound of the words not scored yet, a text
+#   that holds only those words scores strictly below it, as when it is
+#   above, and `>=` prunes nothing the result needs;
+# - a text whose score so far plus the bound of the words to come equals the
+#   threshold, with words to come, has a whole score strictly below the
+#   threshold, so dropping it with `>` changes nothing;
+# - after the last word the bound is zero, and `>` drops a text whose whole
+#   score ties the threshold. A text with the same score so far as one of
+#   the best is placed after it by ID, so it falls after the limit; only a
+#   text with a different mix of words that ties to the last bit could
+#   differ.
+[[accepted]]
+function = "gnomon.search_full_text"
+operator = ">"
+original = "v_threshold > v_bound"
+replacement = "v_threshold >= v_bound"
+reason = "Equivalent: a text holding only the words not scored yet scores strictly below their bound, so at a threshold equal to it no such text can reach the threshold either."
+
+[[accepted]]
+function = "gnomon.search_full_text"
+operator = ">="
+original = "c.partial + v_bound >= v_threshold"
+replacement = "c.partial + v_bound > v_threshold"
+reason = "Equivalent: with words still to score, each part is strictly below its bound, so a text at exactly the threshold here has a whole score below it."
+
+[[accepted]]
+function = "gnomon.search_full_text"
+operator = ">="
+original = "c.score + v_bound >= v_threshold"
+replacement = "c.score + v_bound > v_threshold"
+reason = "Equivalent: before the last word a text at the threshold ends below it, and after it a text with the same score so far sorts after the best by ID. Only two different sums of BM25 parts landing on the same double could tell them apart, which no set of texts can be built to produce on purpose."
+
+# The parts of the other words are read from the token row of each text by
+# its key, (tenant_id, scope, token, text_id). The text's ID is its source's,
+# unique in the Tenant, and its token rows have its Scope (their foreign key
+# to search_text carries it), so the ID and token find the same row with the
+# Scope term or without it, and the caller's policy repeats the Tenant.
+[[accepted]]
+function = "gnomon.search_full_text"
+operator = "drop term"
+original = "x.scope = v.vscope"
+replacement = "true"
+reason = "Equivalent: a text's token rows carry its Scope through their foreign key, and its ID is unique, so the ID and token find the same row without the Scope term."
+
+[[accepted]]
+function = "gnomon.search_full_text"
+operator = "drop term"
+original = "x.scope = c.scope"
+replacement = "true"
+reason = "Equivalent: a text's token rows carry its Scope through their foreign key, and its ID is unique, so the ID and token find the same row without the Scope term."
+
+# The lookups by key in gnomon.search_full_text of token rows, search texts,
+# Versions and Summaries each name the Tenant. The caller's policy on each
+# table repeats the term, and for a direct call naming another Tenant every
+# one of them finds nothing (#200;
+# `every_read_returns_nothing_to_a_direct_call_naming_another_tenant`
+# passes on these mutants). One entry covers every site of each text.
+[[accepted]]
+function = "gnomon.search_full_text"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on each table read by key repeats the Tenant term, and a direct call naming another Tenant still finds nothing (#200)."
+
+[[accepted]]
+function = "gnomon.search_full_text"
+operator = "drop term"
+original = "p.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_token repeats the Tenant term, and the search text lookup keeps a direct call naming another Tenant empty (#200)."
+
+# gnomon.store_embedding runs as gnomon_writer, whose policies on search_text
+# and node_name hold rows to the caller's Tenant, and it checks the Tenant
+# and Scope with gnomon.check_write_scope first. Each entry covers the
+# refusal check and the update of the bits alike.
+[[accepted]]
+function = "gnomon.store_embedding"
+operator = "drop term"
+original = "t.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: gnomon_writer's policy on search_text repeats the Tenant term, and gnomon.check_write_scope refuses another Tenant first."
+
+[[accepted]]
+function = "gnomon.store_embedding"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: gnomon_writer's policy on node_name repeats the Tenant term, and gnomon.check_write_scope refuses another Tenant first."
+
+# `embedded_hash` is generated as the text hash when the row has bits, so a
+# search text with the hash and bits is one with that `embedded_hash`, which
+# the next check finds. In the update, a row that has bits already gets the
+# same bits again from the same stored full vector.
+[[accepted]]
+function = "gnomon.store_embedding"
+operator = "drop term"
+original = "t.q is null"
+replacement = "true"
+reason = "Equivalent: a search text with the hash and bits has that embedded_hash, which the next check finds, and the update gives such a row the bits it has."
+
+# gnomon.derive_bits runs as whoever writes the row, and each role's policy
+# on embedding holds rows to the caller's Tenant. Every write checks that the
+# row's Tenant is the caller's.
+[[accepted]]
+function = "gnomon.derive_bits"
+operator = "drop term"
+original = "e.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the writing role's policy on embedding repeats the Tenant term, and every write's row has the caller's Tenant."
+
+[[accepted]]
+function = "gnomon.store_embedding"
+operator = "drop term"
+original = "n.q is null"
+replacement = "true"
+reason = "Equivalent: a name row with the hash and bits has that embedded_hash, which the next check finds, and the update gives such a row the bits it has."
+
+# The writer's delete policy on gap_failure holds rows to the caller's
+# Tenant and its writable Scopes.
+[[accepted]]
+function = "gnomon.store_embedding"
+operator = "drop term"
+original = "f.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: gnomon_writer's delete policy on gap_failure repeats the Tenant term."
+
+# gnomon.node_names runs as whoever writes the Version, under that role's
+# policy on version, which holds rows to the caller's Tenant.
+[[accepted]]
+function = "gnomon.node_names"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writing role's policy on version repeats the Tenant term, and every write names the caller's Tenant."
+
+# A Node's built-in rules refuse a `name` that is not a string
+# (gnomon.node_builtin_rules, 0002_kinds.sql), and with no name `->>` gives
+# null, which the white-space check drops.
+[[accepted]]
+function = "gnomon.node_names"
+operator = "drop term"
+original = "pg_catalog.jsonb_typeof(v.props -> 'name') = 'string'"
+replacement = "true"
+reason = "Equivalent: a Node's built-in rules refuse a name that is not a string, and a Version with no name gives null, which the white-space check drops."
+
+# No Kind may declare `name` or `aliases` (reserved for every Node), and an
+# Edge Version is refused a property its Kind does not declare, so an Edge
+# Version gives no name row.
+[[accepted]]
+function = "gnomon.node_names"
+operator = "drop term"
+original = "v.node_id is not null"
+replacement = "true"
+reason = "Equivalent: name and aliases are reserved to Nodes and an Edge Version is refused an undeclared property, so an Edge Version has no name to give."
+
+# gnomon.resolve_full_text names the Tenant in its reads of the BM25 counts,
+# as gnomon.search_full_text does (see there): the caller's policies repeat
+# the term, and a direct call naming another Tenant finds no token rows.
+[[accepted]]
+function = "gnomon.resolve_full_text"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_scope_length repeats the Tenant term, and the token row lookup keeps a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.resolve_full_text"
+operator = "drop term"
+original = "d.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_count_delta repeats the Tenant term, and the token row lookup keeps a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.resolve_full_text"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_token_frequency repeats the Tenant term, and the token row lookup keeps a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.resolve_full_text"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policies on search_token and node_name repeat the Tenant term, and a direct call naming another Tenant still finds nothing (#200)."
+
+# In gnomon.resolve_full_text a word of the mention with no text counted is
+# left out. A name's words are all in its Version's text (every Node Kind
+# marks `name` and `aliases` first), so every word that can score a name has
+# a count of 1 or more, and a word counted 0 finds no token rows and no name.
+# Unlike gnomon.search_full_text there is no cutoff whose plan it could move.
+[[accepted]]
+function = "gnomon.resolve_full_text"
+operator = "drop term"
+original = "f.versions > 0"
+replacement = "true"
+reason = "Equivalent: a word counted 0 holds no visible token row and is in no name, so it adds no hit and no part of a score."
+
+[[accepted]]
+function = "gnomon.resolve_full_text"
+operator = ">"
+original = "f.versions > 0"
+replacement = "f.versions >= 0"
+reason = "Equivalent: a word counted 0 holds no visible token row and is in no name, so it adds no hit and no part of a score."
+
+# The name rows of a hit are read by its Version's ID, unique in the Tenant,
+# and a name row has its Version's Scope.
+[[accepted]]
+function = "gnomon.resolve_full_text"
+operator = "drop term"
+original = "x.scope = h.scope"
+replacement = "true"
+reason = "Equivalent: the name rows are read by the Version's ID, which is unique, and each has its Version's Scope."
+
+# gnomon.resolve_vector runs as the caller, whose policies on node_name and
+# embedding hold rows to its Tenant; for a direct call naming another Tenant
+# the candidate scan finds no row (#200).
+[[accepted]]
+function = "gnomon.resolve_vector"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on node_name repeats the Tenant term, and the later Tenant checks keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.resolve_vector"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on embedding repeats the Tenant term, and the candidates are the caller's Tenant's already."
+
+[[accepted]]
+function = "gnomon.resolve_vector"
+operator = "drop term"
+original = "y.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on node_name repeats the Tenant term, and the candidates are the caller's Tenant's already."
+
+# The name row of a candidate is read by its Version's ID, unique in the
+# Tenant, and its text hash; a name row has its Version's Scope.
+[[accepted]]
+function = "gnomon.resolve_vector"
+operator = "drop term"
+original = "y.scope = r.nscope"
+replacement = "true"
+reason = "Equivalent: the name row is read by the Version's ID, which is unique, and its hash, and it has its Version's Scope."
+
+# gnomon.search_mentions runs as the caller, whose policies hold every table
+# it reads to the caller's Tenant. Each entry covers the Node branch and the
+# Edge branch alike.
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on version repeats the Tenant term, and the Episode join names the Tenant again (#200)."
+
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "x.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on citation repeats the Tenant term, and a Citation is read by its Version's ID."
+
+# A Version's foreign key carries its Node's or Edge's Scope, and a
+# Citation's carries its Version's. Search passes each thing's own Scope.
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "v.scope = t.scope"
+replacement = "true"
+reason = "Equivalent: every Version of a Node or an Edge has its Scope through the foreign key, and Search passes that Scope."
+
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "x.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: a Citation is read by its Version's ID, unique in the Tenant, and its foreign key carries the Version's Scope."
+
+# A Version's Citations are recorded at its own recorded-from instant or
+# later (gnomon.merge_versions writes them in the step that opens it), so a Citation
+# recorded by the known-at is of a Version recorded by then, and the check
+# of the Citation's own `recorded_at` below covers this term.
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "(p_known_at is null or v.recorded_from <= p_known_at)"
+replacement = "true"
+reason = "Equivalent: a Citation is never recorded before its Version, so the later check that the Citation was recorded by the known-at covers it."
+
+# Node, Edge, Summary and Community IDs all come from gnomon.uuid_v7(), so
+# no ID of another kind of thing is a Node's or an Edge's.
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "t.kind = 'node'"
+replacement = "true"
+reason = "Equivalent: an Edge, Summary or Community ID is never a Node's, since every ID comes from gnomon.uuid_v7()."
+
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "t.kind = 'edge'"
+replacement = "true"
+reason = "Equivalent: a Node, Summary or Community ID is never an Edge's, since every ID comes from gnomon.uuid_v7()."
+
+# A Summary's or Community's Citations, in gnomon.search_mentions: the
+# caller's policies hold them to its Tenant, each is read by the Summary's
+# or Community's ID, unique in the Tenant, and its foreign key carries that
+# source's Scope, which Search passes. Every ID comes from gnomon.uuid_v7(),
+# so no thing of another kind has a Summary's or a Community's ID.
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policies on summary_citation and community_citation repeat the Tenant term, and the Episode join names the Tenant again (#200)."
+
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "x.scope = t.scope"
+replacement = "true"
+reason = "Equivalent: a Citation is read by its Summary's or Community's ID, which is unique, and its foreign key carries that Scope, which Search passes."
+
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "t.kind = 'summary'"
+replacement = "true"
+reason = "Equivalent: a Node, Edge or Community ID is never a Summary's, since every ID comes from gnomon.uuid_v7()."
+
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "t.kind = 'community'"
+replacement = "true"
+reason = "Equivalent: a Node, Edge or Summary ID is never a Community's, since every ID comes from gnomon.uuid_v7()."
+
+# gnomon.maintain_search_index groups the changed rows of one statement by
+# Tenant. Every row a statement writes has the caller's Tenant (each write
+# checks it, and each role's policy holds rows to it), so the loop runs once
+# and `changed` holds that Tenant's rows alone. The caller's policy on
+# search_text repeats the term in the check that follows.
+[[accepted]]
+function = "gnomon.maintain_search_index"
+operator = "drop term"
+original = "c.tenant_id = t"
+replacement = "true"
+reason = "Equivalent: every row one statement writes has the caller's Tenant, so the changed rows are all of the one Tenant the loop visits."
+
+[[accepted]]
+function = "gnomon.maintain_search_index"
+operator = "drop term"
+original = "y.tenant_id = t"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_text repeats the Tenant term, and the search text is read by its source's ID."
+
+# The Episode join in gnomon.search_mentions checks that a cited Episode was
+# recorded by the known-at. The caller's policy on episode repeats the
+# Tenant. Joining any Episode of the Tenant in place of the cited one counts
+# the same distinct Episodes: a cited Episode is recorded no later than its
+# Citation, whose own `recorded_at` is checked, and no later than the
+# Summary or Community citing it, which Search found at the known-at.
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on episode repeats the Tenant term, and the Episode is read by its ID."
+
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "and"
+original = "e.tenant_id = p_tenant_id and e.id = c.episode_id"
+replacement = "e.tenant_id = p_tenant_id or e.id = c.episode_id"
+reason = "Equivalent: a cited Episode is recorded no later than its Citation or the Summary or Community found, so any Episode joined passes the known-at check exactly when the cited one does."
+
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "e.id = c.episode_id"
+replacement = "true"
+reason = "Equivalent: a cited Episode is recorded no later than its Citation or the Summary or Community found, so any Episode joined passes the known-at check exactly when the cited one does."
+
+# gnomon.search_mentions reads Retractions under the caller's policy on
+# episode_retraction, which holds them to the caller's Tenant.
+[[accepted]]
+function = "gnomon.search_mentions"
+operator = "drop term"
+original = "r.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on episode_retraction repeats the Tenant term, and a Retraction is read by its Episode's ID."
+
+# gnomon.search_connectedness. Search pairs each candidate with the Nodes it
+# is about: a Node Version's or a Summary's Node, both ends of an Edge, and
+# a Community's members, none of them null. The caller's policies on edge
+# and version hold rows to its Tenant. An Edge's Versions are read by its
+# ID, unique in the Tenant, and their foreign key carries its Scope.
+[[accepted]]
+function = "gnomon.search_connectedness"
+operator = "drop term"
+original = "a.node is not null"
+replacement = "true"
+reason = "Equivalent: Search pairs every candidate with Nodes that are never null, and a null Node would join no Edge."
+
+[[accepted]]
+function = "gnomon.search_connectedness"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on edge repeats the Tenant term, and the Edges are found by a Node of the Tenant."
+
+[[accepted]]
+function = "gnomon.search_connectedness"
+operator = "drop term"
+original = "y.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on version repeats the Tenant term, and the Versions are read by the Edge's ID."
+
+[[accepted]]
+function = "gnomon.search_connectedness"
+operator = "drop term"
+original = "y.scope = e.scope"
+replacement = "true"
+reason = "Equivalent: an Edge's Versions are read by its ID, which is unique, and their foreign key carries its Scope."
+
+# The checks in gnomon.search_connectedness that the caller sees both Nodes
+# of an Edge read each Node by its ID under the caller's policy on node,
+# which holds rows to the caller's Tenant and allowed Scopes.
+[[accepted]]
+function = "gnomon.search_connectedness"
+operator = "drop term"
+original = "a.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on node repeats the Tenant term, and the Node is read by its ID."
+
+[[accepted]]
+function = "gnomon.search_connectedness"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on node repeats the Tenant term, and the Node is read by its ID."
+
+# gnomon.neighbourhood_edges reads edges, their Versions and the Nodes at
+# their other ends under the caller's policies, which hold rows to its
+# Tenant. An Edge's Versions are read by its ID, unique in the Tenant, and
+# their foreign key carries its Scope.
+[[accepted]]
+function = "gnomon.neighbourhood_edges"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on edge repeats the Tenant term, and the Edges are found by a seed Node of the Tenant."
+
+[[accepted]]
+function = "gnomon.neighbourhood_edges"
+operator = "drop term"
+original = "y.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on version repeats the Tenant term, and the Versions are read by the Edge's ID."
+
+[[accepted]]
+function = "gnomon.neighbourhood_edges"
+operator = "drop term"
+original = "y.scope = j.scope"
+replacement = "true"
+reason = "Equivalent: an Edge's Versions are read by its ID, which is unique, and their foreign key carries its Scope."
+
+[[accepted]]
+function = "gnomon.neighbourhood_edges"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on node repeats the Tenant term, and the Node is read by its ID."
+
+# gnomon.search_neighbourhood. Depth 2 goes on from the Nodes depth 1
+# reached that are not seeds. From a seed it would call
+# gnomon.neighbourhood_edges again for a Node depth 1 expanded already, which
+# keeps the same Edges for it, and every one of them is left out as followed
+# at depth 1. The seeds, the reached Nodes and their Versions are read under
+# the caller's policies, which hold rows to its Tenant, and a Node's
+# Versions are read by its ID, unique in the Tenant, with its Scope through
+# their foreign key.
+[[accepted]]
+function = "gnomon.search_neighbourhood"
+operator = "drop term"
+original = "not exists (select from seeds s where s.id = f.neighbour_id)"
+replacement = "true"
+reason = "Equivalent: depth 2 from a seed finds the same Edges depth 1 kept for it, and leaves out every Edge depth 1 followed."
+
+[[accepted]]
+function = "gnomon.search_neighbourhood"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on node repeats the Tenant term, and each seed and each Node reached is read by its ID. For a direct call naming another Tenant, gnomon.neighbourhood_edges names that Tenant at each Edge and Version it reads, so the call finds nothing (#200)."
+
+[[accepted]]
+function = "gnomon.search_neighbourhood"
+operator = "drop term"
+original = "y.tenant_id = nx.tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on version repeats the Tenant term, and the Versions are read by the ID of a Node read with p_tenant_id."
+
+[[accepted]]
+function = "gnomon.search_neighbourhood"
+operator = "drop term"
+original = "y.scope = nx.scope"
+replacement = "true"
+reason = "Equivalent: a Node's Versions are read by its ID, which is unique, and their foreign key carries its Scope."
+
+[[accepted]]
+function = "gnomon.search_neighbourhood"
+operator = "drop term"
+original = "y.node_id = nx.id"
+replacement = "true"
+reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), and no Node shares an ID with an Edge, since every ID comes from gnomon.uuid_v7(), so the versioned_id term beside it picks the same Versions."
+
+[[accepted]]
+function = "gnomon.search_neighbourhood"
+operator = "drop term"
+original = "y.versioned_id = nx.id"
+replacement = "true"
+reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), so the `y.node_id = nx.id` term beside it picks the same Versions, and version_as_of, keyed on (tenant_id, scope, node_id), still finds them by one probe."
+
+# gnomon.search joins each branch's ranks to the fused candidates by ID and
+# kind. Every Version, Summary and Community ID comes from gnomon.uuid_v7(),
+# so no two candidates of different kinds share an ID.
+[[accepted]]
+function = "gnomon.search"
+operator = "drop term"
+original = "v.kind = f.kind"
+replacement = "true"
+reason = "Equivalent: Version, Summary and Community IDs all come from gnomon.uuid_v7(), so the ID alone names one candidate."
+
+[[accepted]]
+function = "gnomon.search"
+operator = "drop term"
+original = "t.kind = f.kind"
+replacement = "true"
+reason = "Equivalent: Version, Summary and Community IDs all come from gnomon.uuid_v7(), so the ID alone names one candidate."
+
+[[accepted]]
+function = "gnomon.search"
+operator = "drop term"
+original = "b.kind = f.kind"
+replacement = "true"
+reason = "Equivalent: Version, Summary and Community IDs all come from gnomon.uuid_v7(), so the ID alone names one candidate."
+
+# The Nodes each candidate of gnomon.search is about. A row with no Node
+# reaches gnomon.search_connectedness, which drops a null Node. An Edge and
+# the members of a Community are read under the caller's policies, which
+# hold rows to its Tenant, by the Edge's or Community's ID, unique in the
+# Tenant, with its Scope through their foreign keys. Only a Community's ID
+# is any member row's.
+[[accepted]]
+function = "gnomon.search"
+operator = "drop term"
+original = "f.node_id is not null"
+replacement = "true"
+reason = "Equivalent: a candidate with no Node adds a null Node, which gnomon.search_connectedness drops."
+
+[[accepted]]
+function = "gnomon.search"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on edge repeats the Tenant term, and the Edge is read by its ID."
+
+[[accepted]]
+function = "gnomon.search"
+operator = "drop term"
+original = "e.scope = f.scope"
+replacement = "true"
+reason = "Equivalent: the Edge is read by its ID, which is unique, and its Version's Scope is its own through the foreign key."
+
+[[accepted]]
+function = "gnomon.search"
+operator = "drop term"
+original = "m.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on community_member repeats the Tenant term, and the members are read by the Community's ID."
+
+[[accepted]]
+function = "gnomon.search"
+operator = "drop term"
+original = "m.scope = f.scope"
+replacement = "true"
+reason = "Equivalent: the members are read by the Community's ID, which is unique, and their foreign key carries its Scope."
+
+[[accepted]]
+function = "gnomon.search"
+operator = "drop term"
+original = "f.kind = 'community'"
+replacement = "true"
+reason = "Equivalent: a member row's Community ID is never a Version's or a Summary's, since every ID comes from gnomon.uuid_v7()."
+
+# gnomon.store_sentence runs as gnomon_writer under its policies, which hold
+# every row to the caller's Tenant (#200).
+[[accepted]]
+function = "gnomon.store_sentence"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's policy on version repeats the Tenant term (#200)."
+
+# The second read of the Version runs only once the first found it as an
+# Edge Version by its ID, so the row it reads by that ID is an Edge's.
+[[accepted]]
+function = "gnomon.store_sentence"
+operator = "drop term"
+original = "v.edge_id is not null"
+replacement = "true"
+reason = "Equivalent: a Node Version's ID leaves no Edge to lock, and the second read refuses it; the second read's row is the Edge Version the first found."
+
+# A gap failure's Version is held by its foreign key to its Scope, and every
+# Version ID comes from gnomon.uuid_v7(), so no other Scope has a failure
+# recorded for this Version.
+[[accepted]]
+function = "gnomon.store_sentence"
+operator = "drop term"
+original = "f.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: Version IDs come from gnomon.uuid_v7() and a gap failure's foreign key carries its Version's Scope."
+
+# The gap failures gnomon.store_sentence deletes, by its Version's ID. The
+# writer's delete policy repeats the Tenant term, and every Version ID comes
+# from gnomon.uuid_v7(), so the ID alone names the one record.
+[[accepted]]
+function = "gnomon.store_sentence"
+operator = "drop term"
+original = "f.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's delete policy on gap_failure repeats the Tenant term (#200)."
+
+# gnomon.list_gaps runs as the caller, under its policies, which hold rows to
+# its Tenant. A Sentence and a gap failure name their Version by its ID,
+# unique from gnomon.uuid_v7(), and their foreign keys carry its Scope.
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on version repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "t.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_text repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "s.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: the Sentence is read by its Version's ID, unique from gnomon.uuid_v7(), and the caller's policy repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "s.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: the Sentence is read by its Version's ID, unique from gnomon.uuid_v7(), and its foreign key carries the Version's Scope."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "f.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: the gap failure is read by its Version's ID, unique from gnomon.uuid_v7(), and the caller's policy repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "f.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: the gap failure is read by its Version's ID, unique from gnomon.uuid_v7(), and its foreign key carries the Version's Scope."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policies on node_name and node repeat the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "f.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on gap_failure repeats the Tenant term (#200)."
+
+# A Node of gnomon.list_gaps needs a Summary while it has a current Version.
+# Its Versions and gap failures are read by its ID, unique from
+# gnomon.uuid_v7(), and their foreign keys carry its Scope. Its Summaries
+# are read by its ID, and the caller's policies repeat the Tenant term.
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "v.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: the Version is read by its Node's ID, unique from gnomon.uuid_v7(), and the caller's policy repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "v.scope = n.scope"
+replacement = "true"
+reason = "Equivalent: the Version is read by its Node's ID, unique from gnomon.uuid_v7(), and its foreign key carries the Node's Scope."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "s.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: the Summary is read by its Node's ID, unique from gnomon.uuid_v7(), and the caller's policy repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "f.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: the gap failure is read by its Node's ID, unique from gnomon.uuid_v7(), and the caller's policy repeats the Tenant term."
+
+# A gap failure of a Node in gnomon.list_gaps is read by the Node's ID,
+# unique from gnomon.uuid_v7(), and its foreign key holds it to the Node's
+# Scope. The same text at the embedding site is killed.
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "f.scope = p_scope"
+replacement = "true"
+reason = "Equivalent at the Node site: the gap failure's foreign key holds it to its Node's Scope, and the Node is read by its unique ID."
+
+# A Community gap of gnomon.list_gaps. The caller's policies hold rows to
+# its Tenant. A current Community has at least one member, in a Community
+# that is current, itself, so the member test leaves it out already. Its gap
+# failure is read by its ID, unique from gnomon.uuid_v7(), and the
+# failure's foreign key carries its Scope.
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on community repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "c.recorded_to <> 'infinity'"
+replacement = "true"
+reason = "Equivalent: a current Community has a member, and an Erasure that removes one removes the Community, so its own membership leaves it out."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "f.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the gap failure is read by its Community's ID, unique from gnomon.uuid_v7(), and the caller's policy repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "f.scope = c.scope"
+replacement = "true"
+reason = "Equivalent: the gap failure is read by its Community's ID, unique from gnomon.uuid_v7(), and its foreign key carries the Community's Scope."
+
+# The replacement and membership tests of a Community gap in
+# gnomon.list_gaps. The caller's policies hold rows to its Tenant. A member
+# row is read by its Node's ID, and a Community by its own, each unique from
+# gnomon.uuid_v7(). A Community's members are all of its Scope, which
+# gnomon.write_community checks, so a Node's member rows share its Scope.
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "r.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on community repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "rm.tenant_id = cm.tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on community_member repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "rm.scope = cm.scope"
+replacement = "true"
+reason = "Equivalent: a Community's members are of its Scope, so every member row of one Node has that Node's Scope."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "r.tenant_id = rm.tenant_id"
+replacement = "true"
+reason = "Equivalent: the Community is read by its ID, unique from gnomon.uuid_v7(), and the caller's policy repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "r.scope = rm.scope"
+replacement = "true"
+reason = "Equivalent: the Community is read by its ID, unique from gnomon.uuid_v7(), and the member row's foreign key carries its Scope."
+
+# The member rows of a Community gap in gnomon.list_gaps are read by its ID,
+# unique from gnomon.uuid_v7(), under the caller's Tenant policy, and their
+# foreign key carries its Scope.
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "cm.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the member rows are read by their Community's ID, unique from gnomon.uuid_v7(), and the caller's policy repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "cm.scope = c.scope"
+replacement = "true"
+reason = "Equivalent: the member rows are read by their Community's ID, unique from gnomon.uuid_v7(), and their foreign key carries its Scope."
+
+# The text of a missing embedding in gnomon.list_gaps is read from any row
+# with its hash. The caller's policies hold rows to its Tenant, and a hash
+# names one text, so a row of another Scope gives the same text.
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policies on node_name and search_text repeat the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "x.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: a text hash names one text, so a row of another Scope the caller sees gives the same text to embed."
+
+# gnomon.list_episode_gaps reads one Episode's cited Versions in one Scope,
+# under the caller's policies, which hold rows to its Tenant. A citation,
+# Sentence, search text, name and gap failure each carry their source's
+# Scope through a foreign key, and the text to embed is a function of its
+# hash.
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on citation repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "c.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: a citation's foreign keys give it its Episode's and its Version's Scope, and every later read keeps to p_scope."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on version repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "v.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the cited Versions are all of p_scope, since the citations are read in it and carry their Version's Scope."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "s.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: the Sentence is read by its Version's ID, unique from gnomon.uuid_v7(), and the caller's policy repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "s.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: the Sentence is read by its Version's ID, unique from gnomon.uuid_v7(), and its foreign key carries the Version's Scope."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "f.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: the gap failure is read by its Version's ID, unique from gnomon.uuid_v7(), and the caller's policy repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "f.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: the gap failure is read by its Version's ID, unique from gnomon.uuid_v7(), and its foreign key carries the Version's Scope."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "t.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_text repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "t.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the search text is read by a cited Version's ID, and its foreign key carries that Version's Scope, p_scope."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on node_name repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "n.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the name is read by a cited Version's ID, and its foreign key carries that Version's Scope, p_scope."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "f.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on gap_failure repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policies on node_name and search_text repeat the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "x.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: a text hash names one text, so a row of another Scope the caller sees gives the same text to embed."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "x.q is null"
+replacement = "true"
+reason = "Equivalent: a text hash names one text, so a row that has bits gives the same text to embed."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "n.name is null"
+replacement = "true"
+reason = "Equivalent: the text is the name when there is one, so a search text read beside it is never used."
+
+# The failure records' own calls run under the caller's or the writer's
+# policies, which hold every row to the caller's Tenant.
+
+[[accepted]]
+function = "gnomon.record_gap_failure"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's policy on version repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.record_gap_failure"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's policies on node and node_name repeat the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.record_gap_failure"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's policy on community repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.record_gap_failure"
+operator = "drop term"
+original = "t.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's policy on search_text repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.read_gap_failures"
+operator = "drop term"
+original = "f.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on gap_failure repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.reset_gap_failures"
+operator = "drop term"
+original = "f.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's delete policy on gap_failure repeats the Tenant term (#200)."
+
+# gnomon.forget_gap_failure runs as gnomon_eraser, whose policies hold every
+# row to the caller's Tenant. Its first test only asks whether a record
+# exists; the delete that follows names the row's Tenant, Scope and hash.
+
+[[accepted]]
+function = "gnomon.forget_gap_failure"
+operator = "drop term"
+original = "f.tenant_id = old.tenant_id"
+replacement = "true"
+reason = "Equivalent: at the test for a record, the delete that follows names the Tenant again; at the delete, gnomon_eraser's policy on gap_failure holds rows to the caller's Tenant, whose row the trigger saw go (#200)."
+
+[[accepted]]
+function = "gnomon.forget_gap_failure"
+operator = "and"
+original = "f.tenant_id = old.tenant_id and f.scope = old.scope"
+replacement = "f.tenant_id = old.tenant_id or f.scope = old.scope"
+reason = "Equivalent at the test for a record: the delete that follows keeps to the row's Scope and hash, so a record of another Scope deletes nothing."
+
+[[accepted]]
+function = "gnomon.forget_gap_failure"
+operator = "drop term"
+original = "f.scope = old.scope"
+replacement = "true"
+reason = "Equivalent at the test for a record: the delete that follows keeps to the row's Scope and hash, so a record of another Scope deletes nothing."
+
+[[accepted]]
+function = "gnomon.forget_gap_failure"
+operator = "and"
+original = "f.scope = old.scope and f.text_hash = old.text_hash"
+replacement = "f.scope = old.scope or f.text_hash = old.text_hash"
+reason = "Equivalent at the test for a record: the delete that follows keeps to the row's Scope and hash, so another record deletes nothing."
+
+[[accepted]]
+function = "gnomon.forget_gap_failure"
+operator = "drop term"
+original = "f.text_hash = old.text_hash"
+replacement = "true"
+reason = "Equivalent at the test for a record: the delete that follows keeps to the row's hash, so another text's record deletes nothing."
+
+[[accepted]]
+function = "gnomon.forget_gap_failure"
+operator = "drop term"
+original = "t.tenant_id = old.tenant_id"
+replacement = "true"
+reason = "Equivalent: gnomon_eraser's policy on search_text holds rows to the caller's Tenant (#200)."
+
+[[accepted]]
+function = "gnomon.forget_gap_failure"
+operator = "drop term"
+original = "n.tenant_id = old.tenant_id"
+replacement = "true"
+reason = "Equivalent: gnomon_eraser's policy on node_name holds rows to the caller's Tenant (#200)."
+
+# The sweep of the first 38 functions of 0003_reads_and_writes.sql (#216).
+# Row-level security limits every table to the caller's Tenant, and
+# gnomon.call_tenant refuses a call naming another, so a dropped Tenant
+# predicate is equivalent wherever the policy or an earlier check repeats it.
+# Every key and foreign key pairs the ID with the Scope, so a Scope predicate
+# beside an ID that picks the row is equivalent too. The insert checks
+# that only the writer role meets are killed by its direct inserts in
+# sql_boundary.rs, not accepted.
+
+[[accepted]]
+function = "gnomon.bound_statement_check_insert"
+operator = "drop term"
+original = "c.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.citation_check_insert"
+operator = "drop term"
+original = "v.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the insert policy holds a Citation to the caller's Tenant, row-level security on version repeats the Tenant predicate, and the foreign key to the Version includes the Scope."
+
+[[accepted]]
+function = "gnomon.citation_check_insert"
+operator = "drop term"
+original = "v.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds a Citation to the caller's Tenant, row-level security on version repeats the Tenant predicate, and the foreign key to the Version includes the Scope."
+
+[[accepted]]
+function = "gnomon.classify_bound"
+operator = ">"
+original = "p_new_precision > p_old_precision"
+replacement = "p_new_precision >= p_old_precision"
+reason = "Equivalent: with equal precisions, the only period start in [old, end of old's period) is old itself, which the first branch already classes as unchanged."
+
+[[accepted]]
+function = "gnomon.contribution_bound"
+operator = "drop term"
+original = "ce.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.contribution_bound"
+operator = "drop term"
+original = "er.tenant_id = x.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.contribution_bound"
+operator = "drop term"
+original = "se.tenant_id = x.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.contribution_bound"
+operator = "drop term"
+original = "x.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "e.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "e.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "n.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "n.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "x.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.contribution_check_insert"
+operator = "drop term"
+original = "x.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.create_edge"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert before this lookup is refused for a Tenant other than the caller's, and row-level security on edge repeats the predicate."
+
+[[accepted]]
+function = "gnomon.edge_check_insert"
+operator = "drop term"
+original = "k.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.edge_check_insert"
+operator = "drop term"
+original = "n.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "b.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the Store's write functions pass the Tenant lock_for_write checked, Erasure passes the Tenant it erases in, and row-level security repeats the predicate for both roles."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "b.versioned_id = p_id"
+replacement = "true"
+reason = "Equivalent: one call writes every statement of a group, all about one Node or Edge, so groups of other Nodes' or Edges' statements never match a statement its callers test."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "b.recorded_at <= p_at"
+replacement = "true"
+reason = "Equivalent: through the Store, one call writes every statement of a group in one transaction, so they share one recorded_at. Each caller (merge_versions, state_bound_of, contribution_bound) reads only the bound statements recorded by the instant it passes. A group recorded after that instant is one whose statements the caller leaves out already, held or not."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "c.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "ce.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "r.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "se.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.lock_for_write"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the function refuses a Tenant other than the caller's before this lookup, and row-level security on edge repeats the predicate."
+
+[[accepted]]
+function = "gnomon.lock_for_write"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the function refuses a Tenant other than the caller's before this lookup, and row-level security on node repeats the predicate."
+
+[[accepted]]
+function = "gnomon.node_check_kind"
+operator = "drop term"
+original = "k.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.read_episode"
+operator = "drop term"
+original = "r.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_node"
+operator = "drop term"
+original = "n.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+# gnomon.read_edge, gnomon.read_edge_version and gnomon.read_nodes
+# (0003_reads_and_writes.sql) find the Edge or Node by its key first, with
+# `x.tenant_id = p_tenant_id`, then each row that hangs off it in a lateral
+# subquery by its key (#224). Every role the Store calls them as reads under
+# a policy that holds each table to its own Tenant, `tenant_id = (select
+# gnomon.tenant_id())`, so the later Tenant terms are repeated. The policy's
+# term also gives the planner the Tenant of each `(tenant_id, id)` key:
+# reading_an_edge_reads_its_endpoints_by_key and
+# reading_many_nodes_reads_each_one_by_key (crates/gnomon/tests/edges.rs)
+# still count one probe per row on these mutants. Only a superuser bypasses
+# the policies, and no Store role is one.
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "x.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security holds every table to the caller's Tenant for every role the Store uses, so the two rows this predicate joins are always of the same Tenant, and the policy's Tenant term still lets the planner probe the key."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "x.scope = e.scope"
+replacement = "true"
+reason = "Equivalent: the Versions are read by the Edge's ID, unique in the Tenant, and their foreign key carries the Edge's Scope."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "x.edge_id = e.id"
+replacement = "true"
+reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), and no Node shares an ID with an Edge, since every ID comes from gnomon.uuid_v7(), so the versioned_id term beside it picks the same Versions."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "x.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security holds every table to the caller's Tenant for every role the Store uses, so the two rows this predicate joins are always of the same Tenant, and the policy's Tenant term still lets the planner probe the key."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "x.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: a Sentence's foreign key carries its Version's Scope, so the Version's Tenant and ID find the same Sentence without the Scope term."
+
+[[accepted]]
+function = "gnomon.read_edge_version"
+operator = "drop term"
+original = "x.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security holds every table to the caller's Tenant for every role the Store uses, so the two rows this predicate joins are always of the same Tenant, and the policy's Tenant term still lets the planner probe the key."
+
+[[accepted]]
+function = "gnomon.read_edge_version"
+operator = "drop term"
+original = "x.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: the Edge is read by its ID and the Sentence by its Version's ID, each unique in the Tenant, and each foreign key carries the Version's Scope."
+
+[[accepted]]
+function = "gnomon.read_nodes"
+operator = "drop term"
+original = "x.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security holds every table to the caller's Tenant for every role the Store uses, so the two rows this predicate joins are always of the same Tenant, and the policy's Tenant term still lets the planner probe the key."
+
+[[accepted]]
+function = "gnomon.read_nodes"
+operator = "drop term"
+original = "x.scope = n.scope"
+replacement = "true"
+reason = "Equivalent: the Versions are read by the Node's ID, unique in the Tenant, and their foreign key carries the Node's Scope."
+
+[[accepted]]
+function = "gnomon.read_nodes"
+operator = "drop term"
+original = "x.node_id = n.id"
+replacement = "true"
+reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), and no Node shares an ID with an Edge, since every ID comes from gnomon.uuid_v7(), so the versioned_id term beside it picks the same Versions."
+
+[[accepted]]
+function = "gnomon.sentence_check_insert"
+operator = "drop term"
+original = "v.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the insert policy holds a Sentence to the caller's Tenant, row-level security on version repeats the Tenant predicate, and the foreign key to the Version includes the Scope."
+
+[[accepted]]
+function = "gnomon.sentence_check_insert"
+operator = "drop term"
+original = "v.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds a Sentence to the caller's Tenant, row-level security on version repeats the Tenant predicate, and the foreign key to the Version includes the Scope."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "="
+original = "b.side = 'from'"
+replacement = "b.side <> 'from'"
+reason = "Equivalent: it takes the stated Contributions' earliest end for their earliest start. A statement that moves a start states Contributions that start at the Version's start, so both give the same window. One that moves an end changes nothing before the Version's start, which the window still covers, and merge_versions widens the window to the Version that touches it."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "and"
+original = "b.side = 'from' and b.id in (select id from stated)"
+replacement = "b.side = 'from' or b.id in (select id from stated)"
+reason = "Equivalent: it only widens the recompute window, and merge_versions keeps every open Version a candidate already holds, so the wider window opens and closes the same Versions."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "and"
+original = "b.side = 'to' and b.id in (select id from stated)"
+replacement = "b.side = 'to' or b.id in (select id from stated)"
+reason = "Equivalent: it only widens the recompute window, and merge_versions keeps every open Version a candidate already holds, so the wider window opens and closes the same Versions."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "b.id in (select id from stated)"
+replacement = "true"
+reason = "Equivalent: it only widens the recompute window, and merge_versions keeps every open Version a candidate already holds, so the wider window opens and closes the same Versions."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "b.side = 'from'"
+replacement = "true"
+reason = "Equivalent: each Contribution's start is at or before its end, so the least of both bounds of the stated Contributions is the least of their starts."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "b.side = 'to'"
+replacement = "true"
+reason = "Equivalent: each Contribution's end is at or after its start, so the greatest of both bounds of the stated Contributions is the greatest of their ends."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "b.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "c.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "ce.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "r.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "r.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "se.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "x.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.edge_id = s.id"
+replacement = "true"
+reason = "Equivalent: the Version is found by its versioned_id, which is the Edge's ID, so the Edge ID beside it is the same predicate."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.node_id = nb.id"
+replacement = "true"
+reason = "Equivalent: the Version is found by its versioned_id, which is the Node's ID, so the Node ID beside it is the same predicate."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.scope = nb.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.scope = s.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.tenant_id = nb.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.tenant_id = o.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.tenant_id = s.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.traverse"
+operator = "drop term"
+original = "x.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.version_check_insert"
+operator = "drop term"
+original = "e.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.version_check_insert"
+operator = "drop term"
+original = "e.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.version_check_insert"
+operator = "drop term"
+original = "n.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.version_check_insert"
+operator = "drop term"
+original = "n.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.version_check_insert"
+operator = "drop term"
+original = "x.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_patch_as"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_patch_as"
+operator = "drop term"
+original = "x.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.write_patch_as"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+# The Erasure migration (0005_erasure.sql, #219). Its helpers run only as
+# gnomon_eraser, called by Erase Episode, Erase Node, Erase Edge and Erase
+# Scope, which each refuse a Tenant other than the caller's first, and the
+# eraser's row-level security repeats the Tenant of every table. Several
+# entries rest on two facts: every Version has a Citation, and a Version
+# cites only the Episodes whose Contributions it holds.
+[[accepted]]
+function = "gnomon.erase_version_text"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "="
+original = "r.tenant_id = p_tenant_id"
+replacement = "r.tenant_id <> p_tenant_id"
+reason = "Equivalent at the delete from gnomon.episode_retraction, the occurrence that survives (the one at the delete from gnomon.stage_record is killed): row-level security shows only the caller's Tenant, so the delete finds no row, but the delete from gnomon.episode at the end of erase_episode_rows removes the Episode's retraction mark too, because its foreign key to the Episode cascades."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "and"
+original = "c.tenant_id = s.tenant_id and c.version_id = s.version_id"
+replacement = "c.tenant_id = s.tenant_id or c.version_id = s.version_id"
+reason = "Equivalent at the exists in the first delete, the occurrence that survives (the others are killed): every Version has a Citation (merge_versions checks it), so the not-exists after it, which allows no Citation but the erased Episode's, already implies one of its."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "and"
+original = "c.version_id = s.version_id and c.episode_id = p_episode_id"
+replacement = "c.version_id = s.version_id or c.episode_id = p_episode_id"
+reason = "Equivalent at the exists in the first delete, the occurrence that survives (the others are killed): every Version has a Citation (merge_versions checks it), so the not-exists after it, which allows no Citation but the erased Episode's, already implies one of its."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "c.episode_id = p_episode_id"
+replacement = "true"
+reason = "Equivalent at the exists in the first delete, the occurrence that survives (the others are killed): every Version has a Citation (merge_versions checks it), so the not-exists after it, which allows no Citation but the erased Episode's, already implies one of its."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "c.tenant_id = s.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "c.version_id = s.version_id"
+replacement = "true"
+reason = "Equivalent at the exists in the first delete, the occurrence that survives (the others are killed): every Version has a Citation (merge_versions checks it), so the not-exists after it, which allows no Citation but the erased Episode's, already implies one of its."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "exists (select from gnomon.citation c where c.tenant_id = s.tenant_id and c.version_id = s.version_id and c.episode_id = p_episode_id)"
+replacement = "true"
+reason = "Equivalent at the exists in the first delete, the occurrence that survives (the others are killed): every Version has a Citation (merge_versions checks it), so the not-exists after it, which allows no Citation but the erased Episode's, already implies one of its."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "r.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "s.episode_id <> p_episode_id"
+replacement = "true"
+reason = "Equivalent: the Episode's own statements are all deleted by the delete from gnomon.statement after the Contributions' delete, so deleting its Retractions in the first delete as well changes nothing."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "u.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "and"
+original = "b.episode_id = er.episode_id and b.scope = p_scope"
+replacement = "b.episode_id = er.episode_id or b.scope = p_scope"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "and"
+original = "b.scope = p_scope and b.versioned_id = p_id"
+replacement = "b.scope = p_scope or b.versioned_id = p_id"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "and"
+original = "b.tenant_id = er.tenant_id and b.episode_id = er.episode_id"
+replacement = "b.tenant_id = er.tenant_id or b.episode_id = er.episode_id"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "and"
+original = "c.episode_id = er.episode_id and c.scope = p_scope"
+replacement = "c.episode_id = er.episode_id or c.scope = p_scope"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "and"
+original = "c.scope = p_scope and c.versioned_id = p_id"
+replacement = "c.scope = p_scope or c.versioned_id = p_id"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "and"
+original = "c.tenant_id = er.tenant_id and c.episode_id = er.episode_id"
+replacement = "c.tenant_id = er.tenant_id or c.episode_id = er.episode_id"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "(exists (select from gnomon.contribution c where c.tenant_id = er.tenant_id and c.episode_id = er.episode_id and c.scope = p_scope and c.versioned_id = p_id) or exists (select from gnomon.bound_statement b where b.tenant_id = er.tenant_id and b.episode_id = er.episode_id and b.scope = p_scope and b.versioned_id = p_id))"
+replacement = "true"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "b.episode_id = er.episode_id"
+replacement = "true"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "b.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks rows of this Scope only, because a Node or Edge is in one Scope and every key that names it includes the Scope."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "b.tenant_id = er.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "b.versioned_id = p_id"
+replacement = "true"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "c.episode_id = er.episode_id"
+replacement = "true"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "c.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks rows of this Scope only, because a Node or Edge is in one Scope and every key that names it includes the Scope."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "c.tenant_id = er.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "c.versioned_id = p_id"
+replacement = "true"
+reason = "Equivalent: each step or retracted Episode the widened condition lets in has no Contribution to this Node or Edge, so it merges no window: v_whole is computed apart and stays false, and no Contribution of the Node or Edge was recorded at that step."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "er.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.replay_versions"
+operator = "drop term"
+original = "not v_whole"
+replacement = "true"
+reason = "Equivalent: when v_whole holds, the whole Valid time sorts first and is merged first, and merging a window again at the same step under the same rule changes nothing."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "="
+original = "b.tenant_id = n.tenant_id"
+replacement = "b.tenant_id <> n.tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so the check passes for every Node. A bound statement names a Contribution to the same Node, and an Erasure deletes the bound statements about each Contribution it deletes, so a Node with a bound statement has a Contribution and the Contribution check before it keeps the same Nodes."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "="
+original = "s.tenant_id = n.tenant_id"
+replacement = "s.tenant_id <> n.tenant_id"
+reason = "Equivalent at the statement check, the occurrence that survives (the one at the summary check is killed): row-level security shows only the caller's Tenant, so the check passes for every Node. A statement takes effect through Contributions of its Episode to the same Node, which only an Erasure of that Episode deletes, with the statement, so a Node with a statement has a Contribution and the Contribution check before it keeps the same Nodes."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "="
+original = "v.tenant_id = n.tenant_id"
+replacement = "v.tenant_id <> n.tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so the check passes for every Node. A Version cites the Episodes whose Contributions it holds, and an Erasure deletes or replays every Version recorded from the erased Episode's first write, so a Node left with a Version has a Contribution and the Contribution check before it keeps the same Nodes."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "drop term"
+original = "b.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "drop term"
+original = "c.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "drop term"
+original = "e.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "drop term"
+original = "m.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "drop term"
+original = "not exists (select from gnomon.bound_statement b where b.tenant_id = n.tenant_id and b.node_id = n.id)"
+replacement = "true"
+reason = "Equivalent: a bound statement names a Contribution to the same Node, and an Erasure deletes the bound statements about each Contribution it deletes, so a Node with a bound statement has a Contribution and the Contribution check before it keeps it."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "drop term"
+original = "not exists (select from gnomon.statement s where s.tenant_id = n.tenant_id and s.node_id = n.id)"
+replacement = "true"
+reason = "Equivalent: a statement takes effect through Contributions of its Episode to the same Node, which only an Erasure of that Episode deletes, with the statement, so a Node with a statement has a Contribution and the Contribution check before it keeps it."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "drop term"
+original = "not exists (select from gnomon.version v where v.tenant_id = n.tenant_id and v.node_id = n.id)"
+replacement = "true"
+reason = "Equivalent: a Version cites the Episodes whose Contributions it holds, and an Erasure deletes or replays every Version recorded from the erased Episode's first write, so a Node left with a Version has a Contribution and the Contribution check before it keeps it."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "drop term"
+original = "s.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_empty_nodes"
+operator = "drop term"
+original = "v.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_edge"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: erasure_check_tenant has refused a Tenant other than the caller's just before, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "and"
+original = "e.tenant_id = p_tenant_id and e.id = any(v_edges)"
+replacement = "e.tenant_id = p_tenant_id or e.id = any(v_edges)"
+reason = "Equivalent at the two selects of v_candidates, the occurrences that survive (those in the lock selects, the select of v_seen_edges and the delete are killed): each endpoint the widened condition adds joins an Edge the Erasure keeps, so erase_empty_nodes finds it joined and keeps it."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "drop term"
+original = "e.id = any(v_edges)"
+replacement = "true"
+reason = "Equivalent at the two selects of v_candidates, the occurrences that survive (those in the lock selects, the select of v_seen_edges and the delete are killed): each endpoint the widened condition adds joins an Edge the Erasure keeps, so erase_empty_nodes finds it joined and keeps it."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "drop term"
+original = "p_scope is not null"
+replacement = "true"
+reason = "Equivalent: with no Scope to erase, the Scope comparison beside it is null, so the select finds no row either way."
+
+[[accepted]]
+function = "gnomon.erase_graph"
+operator = "drop term"
+original = "x.id <> all (v_nodes)"
+replacement = "true"
+reason = "Equivalent: the erased Nodes are deleted before erase_empty_nodes runs, so a candidate among them is no longer there to erase or name."
+
+[[accepted]]
+function = "gnomon.erase_node"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: erasure_check_tenant has refused a Tenant other than the caller's just before, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "m.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "="
+original = "c.tenant_id = p_tenant_id"
+replacement = "c.tenant_id <> p_tenant_id"
+reason = "Equivalent at the select of Citations, the occurrence that survives (those in the selects of Contributions and summary Citations are killed): row-level security shows only the caller's Tenant, so this select finds no Citation, and every Episode a Version cites has a Contribution the Version holds, which the first select finds."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "="
+original = "s.tenant_id = p_tenant_id"
+replacement = "s.tenant_id <> p_tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so this select finds no statement, and the Episode of every statement has Contributions to the same Node or Edge, which the first select finds."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "="
+original = "v.tenant_id = c.tenant_id"
+replacement = "v.tenant_id <> c.tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so this select finds no Citation, and every Episode a Version cites has a Contribution the Version holds, which the first select finds."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, and the query names the Tenant at every other table it reads, so a call naming another Tenant finds nothing either way."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, and the query names the Tenant at every other table it reads, so a call naming another Tenant finds nothing either way."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, and the query names the Tenant at every other table it reads, so a call naming another Tenant finds nothing either way."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "s.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, and the query names the Tenant at every other table it reads, so a call naming another Tenant finds nothing either way."
+
+[[accepted]]
+function = "gnomon.list_node_episodes"
+operator = "drop term"
+original = "v.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.request_maintain_after_erasure"
+operator = "drop term"
+original = "e.tenant_id = old.tenant_id"
+replacement = "true"
+reason = "Equivalent: only an Erasure deletes these rows, the trigger runs as gnomon_eraser, whose row-level security shows only the caller's Tenant, and the deleted row is of that Tenant, so the predicate is repeated."
+
+[[accepted]]
+function = "gnomon.request_maintain_after_erasure"
+operator = "drop term"
+original = "m.tenant_id = old.tenant_id"
+replacement = "true"
+reason = "Equivalent: only an Erasure deletes these rows, the trigger runs as gnomon_eraser, whose row-level security shows only the caller's Tenant, and the deleted row is of that Tenant, so the predicate is repeated."
+
+[[accepted]]
+function = "gnomon.request_maintain_after_erasure"
+operator = "drop term"
+original = "n.tenant_id = old.tenant_id"
+replacement = "true"
+reason = "Equivalent: only an Erasure deletes these rows, the trigger runs as gnomon_eraser, whose row-level security shows only the caller's Tenant, and the deleted row is of that Tenant, so the predicate is repeated."
+
+[[accepted]]
+function = "gnomon.erase_summaries_and_communities"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_summaries_and_communities"
+operator = "drop term"
+original = "m.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_summaries_and_communities"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+# Erase Episode itself (#219). Each entry below survived the tests through the
+# Store's calls; the lock order, the refusals of later and same-transaction
+# writes, the recorded rule and each T0 are killed by tests in
+# crates/gnomon/tests/erase_episode.rs.
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "v.tenant_id = e.tenant_id"
+replacement = "v.tenant_id <> e.tenant_id"
+reason = "Equivalent: the version check then passes for every Edge. A Version cites the Episodes whose Contributions it holds, and the Erasure deletes or replays every Version of the Edge recorded from the erased Episode's first write, so an Edge left with a Version has a Contribution and the contribution check before it keeps it."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "<"
+original = "v.recorded_from < it.t0"
+replacement = "v.recorded_from <= it.t0"
+reason = "Equivalent: a current Version recorded at or after T0 is deleted before the update that reads v_open, so the update finds nothing more."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "v.tenant_id = c.tenant_id"
+replacement = "v.tenant_id <> c.tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so this join finds no Version and the select no Citation. A Version cites an Episode only for a Contribution of it to the same Node or Edge that states the Version's value, recorded no later than the Citation, which the contribution select beside it finds."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "r.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.recorded_from >= p.t0"
+replacement = "true"
+reason = "Equivalent: the replay reads the rule of each step at or after T0 only, so the rules of earlier steps this adds are never read."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "b.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "s.tenant_id = e.tenant_id"
+replacement = "s.tenant_id <> e.tenant_id"
+reason = "Equivalent: the statement check then passes for every Edge. An Edge with a statement has a Contribution of the statement's Episode, written with it and deleted only with it, so the contribution check before it keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "s.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "b.tenant_id = e.tenant_id"
+replacement = "b.tenant_id <> e.tenant_id"
+reason = "Equivalent: the bound check then passes for every Edge. A bound statement names a Contribution to the same Edge, and an Erasure deletes the bound statements about each Contribution it deletes, so the contribution check before it keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "c.tenant_id = p_tenant_id"
+replacement = "c.tenant_id <> p_tenant_id"
+reason = "Equivalent at the two selects of Citations, in the lock loop's v_touched and in each T0, the occurrences that survive (the others are killed by tests): row-level security shows only the caller's Tenant, so the select finds no Citation. A Version cites an Episode only for a Contribution of it to the same Node or Edge that states the Version's value, recorded no later than the Citation, which the contribution select beside it finds."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "g.scope = any(gnomon.allowed_scopes())"
+replacement = "true"
+reason = "Equivalent: every row that names the Episode, and so every Edge it touched, is in the Episode's Scope, since their foreign keys include the Scope, and Erase Episode refuses an Episode whose Scope the caller does not see, so the filter keeps every erased Edge."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "c.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "not exists (select from gnomon.bound_statement b where b.tenant_id = e.tenant_id and b.edge_id = e.id)"
+replacement = "true"
+reason = "Equivalent: the bound check then passes for every Edge. A bound statement names a Contribution to the same Edge, and an Erasure deletes the bound statements about each Contribution it deletes, so the contribution check before it keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.edge_id = e.id)"
+replacement = "true"
+reason = "Equivalent: the contribution check then passes for every Edge. Every write to an Edge states that it holds over its Valid time, so an Edge with a Contribution has a Version, before the Erasure and after its replay, and the version check keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = ">="
+original = "c.recorded_at >= it.t0"
+replacement = "c.recorded_at > it.t0"
+reason = "Equivalent: a Citation recorded at T0 on a Version recorded before it is one the step at T0 added. The replay of that step adds it again if the step keeps the Version, and deletes it if the step now closes the Version, since merge_versions removes the Citations a step added to a Version it closes."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.recorded_to = 'infinity'"
+replacement = "true"
+reason = "Equivalent: each Version this adds to v_open is closed and indexed already: one closed before T0 kept its search text, and one closed at or after T0 was reopened by the reset, whose update indexed it. Indexing an indexed Version again writes nothing (see the comment on the update that reads v_open)."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "s.tenant_id = p_tenant_id"
+replacement = "s.tenant_id <> p_tenant_id"
+reason = "Equivalent at both occurrences, the statement selects in the lock loop's v_touched and in each T0: row-level security shows only the caller's Tenant, so the select finds no statement. Every statement of the Episode was written with a Contribution of the Episode to the same Node or Edge at the same Recorded time, which the contribution select beside it finds, so the Nodes and Edges and each T0 stay the same."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id)"
+replacement = "true"
+reason = "Equivalent: the statement check then passes for every Edge. An Edge with a statement has a Contribution of the statement's Episode, written with it and deleted only with it, so the contribution check before it keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "not exists (select from gnomon.version v where v.tenant_id = e.tenant_id and v.edge_id = e.id)"
+replacement = "true"
+reason = "Equivalent: the version check then passes for every Edge. A Version cites the Episodes whose Contributions it holds, and the Erasure deletes or replays every Version of the Edge recorded from the erased Episode's first write, so an Edge left with a Version has a Contribution and the contribution check before it keeps it."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "="
+original = "c.tenant_id = e.tenant_id"
+replacement = "c.tenant_id <> e.tenant_id"
+reason = "Equivalent: the contribution check then passes for every Edge. Every write to an Edge states that it holds over its Valid time, so an Edge with a Contribution has a Version, before the Erasure and after its replay, and the version check keeps the same Edges."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.recorded_from < it.t0"
+replacement = "true"
+reason = "Equivalent: a current Version recorded at or after T0 is deleted before the update that reads v_open, so the update finds nothing more."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "v.recorded_to <> 'infinity'"
+replacement = "true"
+reason = "Equivalent: the reset then also updates each current Version recorded before T0 without changing it, which indexes it again from its own text. Those are the Versions v_open holds, which the update after the replay indexes anyway, and indexing an indexed Version again writes nothing."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = ">="
+original = "v.recorded_to >= it.t0"
+replacement = "v.recorded_to > it.t0"
+reason = "Equivalent at the Citation delete, the occurrence that survives (those in the selection of v_text and the reset are killed): a Version closed at T0 holds no Citation recorded at or after T0, since the step that closes a Version deletes the Citations it added to it (merge_versions) and no later step cites a closed Version."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "drop term"
+original = "e.id = any(v_touched)"
+replacement = "true"
+reason = "Equivalent at the Edge delete, the occurrence that survives (the two in the lock loop are killed): outside an Erasure every Edge has a Contribution, and this Erasure deletes only the Episode's rows, which are all on Edges in v_touched, so an Edge outside it keeps a Contribution and a Version and is not deleted."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = "and"
+original = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.edge_id = e.id) and not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id)"
+replacement = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.edge_id = e.id) or not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id)"
+reason = "Equivalent: with `or`, the checks after it take on their own any Edge in v_touched with no Version and none of the rows they check. Every write to an Edge states that it holds over its Valid time, so such an Edge has no Contribution either, and outside an Erasure every Edge has one, so the only such Edges are those the Erasure left with nothing, which the first half takes as before."
+
+[[accepted]]
+function = "gnomon.erase_episode"
+operator = ">="
+original = "v.recorded_from >= it.t0"
+replacement = "v.recorded_from > it.t0"
+reason = "Equivalent at the Citation delete, the occurrence that survives (the one in the Version delete is killed): a Version recorded at T0 is open at or after T0 and each of its Citations is recorded at or after T0, so the test after `or` deletes its Citations."
+
+[[accepted]]
+function = "gnomon.episode_retraction_check_insert"
+operator = "drop term"
+original = "e.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: only Retract Episode inserts the row, after it refuses a Tenant other than the caller's, and row-level security on episode repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.write_of_retracted_episode_check"
+operator = "drop term"
+original = "r.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds every row the trigger fires for to the caller's Tenant, and row-level security on episode_retraction repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.write_ending"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on episode repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_ending"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on version repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_ending"
+operator = "drop term"
+original = "x.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks Versions of its Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.retract_episode"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Retract Episode refuses a Tenant other than the caller's first, and row-level security on episode repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.retract_episode"
+operator = "drop term"
+original = "r.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Retract Episode refuses a Tenant other than the caller's first, and row-level security on episode_retraction repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.retract_episode"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Retract Episode refuses a Tenant other than the caller's first, and row-level security on contribution repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.retract_episode"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Retract Episode refuses a Tenant other than the caller's first, and row-level security on bound_statement repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.retract_episode"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: Retract Episode refuses a Tenant other than the caller's first, and row-level security on version repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.retract_episode"
+operator = "drop term"
+original = "x.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the Versions the Episode cites are in its Scope, because a Citation's foreign keys to its Version and its Episode share one Scope column."
+
+[[accepted]]
+function = "gnomon.retract_episode"
+operator = "drop term"
+original = "c.tenant_id = x.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on citation repeats the Tenant term, and a Citation is read by its Version's ID."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on contribution and citation."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on version."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "c.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it, or the Version ID of a Citation, picks rows of the merge's Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "x.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks Versions of the merge's Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.edge_await_endpoints"
+operator = "drop term"
+original = "e.id is not null"
+replacement = "true"
+reason = "Equivalent: an Edge's source_id and target_id are not null, so the unnest gives no null to skip."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on bound_statement."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "r.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on episode_retraction."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "b.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks bound statements of the merge's Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "b.versioned_id = p_id"
+replacement = "true"
+reason = "Equivalent: the list of left-out bound statements filters only those about this Node's or Edge's Contributions, so the IDs of other bound statements match none."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "b.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: the list of left-out bound statements filters only bound statements recorded by the step, so a later one's ID matches none."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on version."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "v.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks Versions of the merge's Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "ce.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: Episode IDs are unique across Tenants, and the policies of gnomon_writer and gnomon_eraser repeat the Tenant term on episode."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "se.tenant_id = s.tenant_id"
+replacement = "true"
+reason = "Equivalent: Episode IDs are unique across Tenants, and the policies of gnomon_writer and gnomon_eraser repeat the Tenant term on episode."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "s.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the Contribution ID beside it picks bound statements of the Contribution's Tenant only, and the policies repeat the Tenant term on bound_statement."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "e.vf < w1"
+replacement = "true"
+reason = "Equivalent: a Contribution that starts at or after the window's end is cut to an empty range that covers no segment, and where it starts at the end its precision there is the one the open Version that ends there already took from it."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "<"
+original = "e.vf < w1"
+replacement = "e.vf <= w1"
+reason = "Equivalent: a Contribution that starts at the window's end is cut to an empty range that covers no segment, and its precision there is the one the open Version that ends there already took from it."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "e.vt > w0"
+replacement = "true"
+reason = "Equivalent: a Contribution that ends at or before the window's start is cut to an empty range that covers no segment, and where it ends at the start its precision there is the one the open Version that starts there already took from it."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = ">"
+original = "e.vt > w0"
+replacement = "e.vt >= w0"
+reason = "Equivalent: a Contribution that ends at the window's start is cut to an empty range that covers no segment, and its precision there is the one the open Version that starts there already took from it."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "x.valid_from <= w1"
+replacement = "true"
+reason = "Equivalent: an open Version that starts after the window's end has no bound at an instant of the window, so the precisions it adds are left out with its instants."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "<="
+original = "x.valid_from <= w1"
+replacement = "x.valid_from < w1"
+reason = "Equivalent: an open Version that starts at the window's end gives a start precision there, which only a Version starting at the window's end would take, and the merge makes none past the window."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "x.valid_to >= w0"
+replacement = "true"
+reason = "Equivalent: an open Version that ends before the window's start has no bound at an instant of the window, so the precisions it adds are left out with its instants."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = ">="
+original = "x.valid_to >= w0"
+replacement = "x.valid_to > w0"
+reason = "Equivalent: an open Version that ends at the window's start gives an end precision there, which only a Version ending at the window's start would take, and the merge makes none before the window."
+
+# Step 4. The same term in the stale list is killed, so a run notes it as
+# accepted but killed.
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "g.open_id is not null"
+replacement = "true"
+reason = "Equivalent in the kept list: the candidates it adds are those that open a Version, whose Citations the step already inserts in full, and the insert does nothing on a conflict."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "g.closed_id is not null"
+replacement = "true"
+reason = "Equivalent: the nulls it adds to the Versions to reopen match no Version ID."
+
+# The same term in the list of Versions to reopen is killed, so a run notes it
+# as accepted but killed.
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "g.wanted"
+replacement = "true"
+reason = "Equivalent in the candidate lists: where it guards the fresh ones, a group with no open and no closed Version holds a candidate, so it is wanted; where it guards the opening or the kept ones, it adds only null candidates of a Version no candidate holds, which match no Version when the Citations are inserted."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "and"
+original = "g.wanted and g.open_id is null"
+replacement = "g.wanted or g.open_id is null"
+reason = "Equivalent: it adds to the opening candidates the kept ones and null candidates of a closed Version. A kept Version already cites every Contribution recorded before the step that states its values, because a bound statement cannot carry a Contribution past the next Version, so the insert of the rest does nothing on a conflict, and a null candidate matches no Version."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "g.open_id is null"
+replacement = "true"
+reason = "Equivalent: it adds the kept candidates to the opening ones. A kept Version already cites every Contribution recorded before the step that states its values, because a bound statement cannot carry a Contribution past the next Version, so the insert of the rest does nothing on a conflict."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "and"
+original = "g.wanted and g.open_id is not null"
+replacement = "g.wanted or g.open_id is not null"
+reason = "Equivalent: it adds to the kept candidates the null candidates of stale Versions, which match no Version when the Citations are inserted."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "k.is_candidate"
+replacement = "true"
+reason = "Equivalent: the grouping aggregates its rows in the order the union lists them, candidates first, so the first element is still the candidate."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "v.valid_from = cand.valid_from"
+replacement = "true"
+reason = "Equivalent: open Versions of one Node or Edge do not overlap in Valid time, so the end alone picks the one open Version a candidate holds."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "v.valid_to = cand.valid_to"
+replacement = "true"
+reason = "Equivalent: open Versions of one Node or Edge do not overlap in Valid time, so the start alone picks the one open Version a candidate holds."
+
+# Step 7, the check that every opened Version cites an Episode. The same text
+# in the serialization check and in the Contributions the merge reads is
+# killed, so a run notes those as accepted but killed.
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "and"
+original = "c.tenant_id = p_tenant_id and c.scope = v_scope"
+replacement = "c.tenant_id = p_tenant_id or c.scope = v_scope"
+reason = "Equivalent: the check never fails. Every Version the step opens holds a value, and the Contributions that state it are its Citations, so it cites an Episode whatever the check finds."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "and"
+original = "c.scope = v_scope and c.version_id = v.id"
+replacement = "c.scope = v_scope or c.version_id = v.id"
+reason = "Equivalent: the check never fails. Every Version the step opens holds a value, and the Contributions that state it are its Citations, so it cites an Episode whatever the check finds."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "c.version_id = v.id"
+replacement = "true"
+reason = "Equivalent: the check never fails. Every Version the step opens holds a value, and the Contributions that state it are its Citations, so it cites an Episode whatever the check finds."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = ">="
+original = "x.recorded_from >= t"
+replacement = "x.recorded_from > t"
+reason = "Differs only for a Version another transaction opened at the exact microsecond this transaction started, an exact clock instant (ADR-0027)."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "r.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon.uuid_v7(), and an Episode Retraction's foreign key carries its Episode's Tenant."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = ">="
+original = "x.recorded_to >= t"
+replacement = "x.recorded_to > t"
+reason = "Differs only for a Version another transaction closed at the exact microsecond this transaction started, an exact clock instant (ADR-0027)."
+
+[[accepted]]
+function = "gnomon.claim_stage"
+operator = "drop term"
+original = "d.scope = any(gnomon.writable_scopes())"
+replacement = "true"
+reason = "Equivalent: the claim locks the record it picks with for update, so the writer's update policy on stage_record, which holds rows to the writable Scopes, already filters the records it can pick."
+
+[[accepted]]
+function = "gnomon.claim_stage"
+operator = "<="
+original = "d.retry_at <= pg_catalog.now()"
+replacement = "d.retry_at < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a retry due at the very microsecond the claim's transaction started."
+
+[[accepted]]
+function = "gnomon.claim_stage"
+operator = "<="
+original = "d.lease_until <= pg_catalog.now()"
+replacement = "d.lease_until < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a lease that runs out at the very microsecond the claim's transaction started."
+
+[[accepted]]
+function = "gnomon.schedule_maintain"
+operator = "drop term"
+original = "m.due_at > coalesce(m.last_run_at, pg_catalog.now()) + p_every"
+replacement = "true"
+reason = "Equivalent: the update sets due_at to the lesser of due_at and the new time, so a row the condition skips gets the due_at it had, and no trigger watches maintain_request."
+
+[[accepted]]
+function = "gnomon.schedule_maintain"
+operator = ">"
+original = "m.due_at > coalesce(m.last_run_at, pg_catalog.now()) + p_every"
+replacement = "m.due_at >= coalesce(m.last_run_at, pg_catalog.now()) + p_every"
+reason = "Equivalent: at equality the update sets due_at to the value it had."
+
+[[accepted]]
+function = "gnomon.claim_maintain"
+operator = "drop term"
+original = "d.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the function refuses a Tenant other than the caller's first, and the writer's policy on maintain_request repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.claim_maintain"
+operator = "drop term"
+original = "d.scope = any(gnomon.writable_scopes())"
+replacement = "true"
+reason = "Equivalent: the claim locks the request it picks with for update, so the writer's update policy on maintain_request, which holds rows to the writable Scopes, already filters the requests it can pick."
+
+[[accepted]]
+function = "gnomon.claim_maintain"
+operator = "<="
+original = "d.due_at <= pg_catalog.now()"
+replacement = "d.due_at < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a request due at the very microsecond the claim's transaction started."
+
+[[accepted]]
+function = "gnomon.claim_maintain"
+operator = "<="
+original = "d.lease_until <= pg_catalog.now()"
+replacement = "d.lease_until < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a lease that runs out at the very microsecond the claim's transaction started."
+
+[[accepted]]
+function = "gnomon.finish_maintain"
+operator = "drop term"
+original = "r.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: gnomon.check_write_scope refuses a Tenant other than the caller's first, and the writer's update policy on maintain_request repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.count_due"
+operator = "<="
+original = "d.retry_at <= pg_catalog.now()"
+replacement = "d.retry_at < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a retry due at the very microsecond the count's transaction started."
+
+[[accepted]]
+function = "gnomon.count_due"
+operator = "<="
+original = "d.lease_until <= pg_catalog.now()"
+replacement = "d.lease_until < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a lease that runs out at the very microsecond the count's transaction started."
+
+[[accepted]]
+function = "gnomon.count_due"
+operator = "<="
+original = "m.due_at <= pg_catalog.now()"
+replacement = "m.due_at < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a request due at the very microsecond the count's transaction started."
+
+[[accepted]]
+function = "gnomon.count_due"
+operator = "<="
+original = "m.lease_until <= pg_catalog.now()"
+replacement = "m.lease_until < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a lease that runs out at the very microsecond the count's transaction started."
+
+[[accepted]]
+function = "gnomon.summary_check_insert"
+operator = "drop term"
+original = "n.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the trigger runs as the inserting role, whose policy on node repeats the Tenant term, and the Node is named by its ID, unique from gnomon.uuid_v7()."
+
+[[accepted]]
+function = "gnomon.summary_check_insert"
+operator = "drop term"
+original = "s.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the trigger runs as the inserting role, whose policy on summary repeats the Tenant term, and the writer's insert policy holds the new row to the caller's own Tenant."
+
+[[accepted]]
+function = "gnomon.summary_check_insert"
+operator = "drop term"
+original = "s.id <> new.id"
+replacement = "true"
+reason = "Equivalent: in a trigger before insert the new row is not yet in the table, and its ID comes from gnomon.uuid_v7(), since the writer's insert grant leaves the column out, so no other row has it."
+
+[[accepted]]
+function = "gnomon.derived_check_insert"
+operator = "drop term"
+original = "s.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the trigger runs as the inserting role, whose policy on summary repeats the Tenant term, and the Summary is named by its ID, unique from gnomon.uuid_v7()."
+
+[[accepted]]
+function = "gnomon.derived_check_insert"
+operator = "drop term"
+original = "c.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the trigger runs as the inserting role, whose policy on community repeats the Tenant term, and the Community is named by its ID, unique from gnomon.uuid_v7()."
+
+[[accepted]]
+function = "gnomon.community_member_exclusive"
+operator = "drop term"
+original = "c.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the Community is named by its ID, unique from gnomon.uuid_v7(), and the member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.community_member_exclusive"
+operator = "drop term"
+original = "c.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the Community is named by its ID, unique from gnomon.uuid_v7(), and the member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.community_member_exclusive"
+operator = "drop term"
+original = "c.recorded_to = 'infinity'"
+replacement = "true"
+reason = "Equivalent: the Community a new member row names is current when its transaction commits. The write that inserts the row creates the Community, and a later write or end in the same transaction deletes it with its members rather than closing it, so the Community is then not found at all."
+
+[[accepted]]
+function = "gnomon.community_member_exclusive"
+operator = "drop term"
+original = "k.tenant_id = m.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and the member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.community_member_exclusive"
+operator = "drop term"
+original = "k.scope = m.scope"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and the member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.community_member_exclusive"
+operator = "drop term"
+original = "m.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the rows also match the Node's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Node's Tenant."
+
+[[accepted]]
+function = "gnomon.community_member_exclusive"
+operator = "drop term"
+original = "m.scope = new.scope"
+replacement = "true"
+reason = "Equivalent: the rows also match the Node's ID, and a member row's foreign key to node carries the Node's own Scope, so every member row of one Node has the same Scope."
+
+[[accepted]]
+function = "gnomon.derived_citations"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the function runs as the write function that calls it, as gnomon_writer, whose policy on episode repeats the Tenant term, and the Episode is named by its ID, unique from gnomon.uuid_v7()."
+
+[[accepted]]
+function = "gnomon.write_summary"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the function runs as gnomon_writer, whose policies on summary repeat the Tenant term, after gnomon.check_write_scope refused any Tenant but the caller's own; each statement also names the Node or the Summary by its ID, unique from gnomon.uuid_v7()."
+
+[[accepted]]
+function = "gnomon.write_summary"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's delete policy on summary_citation repeats the Tenant term, and the rows are named by their Summary's ID, unique from gnomon.uuid_v7()."
+
+[[accepted]]
+function = "gnomon.write_summary"
+operator = "drop term"
+original = "c.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the rows are named by their Summary's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Summary's Scope."
+
+[[accepted]]
+function = "gnomon.write_summary"
+operator = ">="
+original = "v_old.recorded_from >= t"
+replacement = "v_old.recorded_from > t"
+reason = "Differs only at an exact clock instant (ADR-0027): another transaction that wrote the current Summary with the very transaction timestamp of this one."
+
+[[accepted]]
+function = "gnomon.write_summary"
+operator = "drop term"
+original = "f.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's delete policy on gap_failure repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.write_community"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the function runs as gnomon_writer, whose policies on community and its member and Citation tables repeat the Tenant term, after gnomon.check_write_scope refused any Tenant but the caller's own; each statement also names the Community by its ID, unique from gnomon.uuid_v7()."
+
+# The Scope term of the join that finds the Communities to replace is killed
+# (summaries.rs, a_community_replaces_only_a_current_community_of_its_own_scope);
+# this entry is for the delete of a replaced Community's Citations.
+[[accepted]]
+function = "gnomon.write_community"
+operator = "drop term"
+original = "c.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the Citations deleted are named by their Community's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Community's Scope."
+
+[[accepted]]
+function = "gnomon.write_community"
+operator = "drop term"
+original = "m.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's delete policy on community_member repeats the Tenant term, and the rows are named by their Community's ID, unique from gnomon.uuid_v7()."
+
+[[accepted]]
+function = "gnomon.write_community"
+operator = "drop term"
+original = "m.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the rows are named by their Community's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Community's Scope."
+
+[[accepted]]
+function = "gnomon.write_community"
+operator = ">="
+original = "v_old.recorded_from >= t"
+replacement = "v_old.recorded_from > t"
+reason = "Differs only at an exact clock instant (ADR-0027): another transaction that wrote the replaced Community with the very transaction timestamp of this one."
+
+[[accepted]]
+function = "gnomon.write_community"
+operator = "drop term"
+original = "c.recorded_to = 'infinity'"
+replacement = "true"
+reason = "Equivalent: the writer's update policy on community holds an update to rows whose recorded_to is infinity, and PostgreSQL checks it again on the row a concurrent replacement left, so the update still finds no row and the write retries (summaries.rs, a_community_another_transaction_replaced_or_ended_meanwhile_is_refused)."
+
+[[accepted]]
+function = "gnomon.end_community"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the function runs as gnomon_writer, whose policies on community and its member and Citation tables repeat the Tenant term, after gnomon.check_write_scope refused any Tenant but the caller's own; each statement also names the Community by its ID, unique from gnomon.uuid_v7()."
+
+# The Scope term of the read of the Community to end is killed (summaries.rs,
+# ending_or_replacing_a_community_takes_that_community_alone); this entry is
+# for the delete of a Community's Citations that the same transaction wrote.
+[[accepted]]
+function = "gnomon.end_community"
+operator = "drop term"
+original = "c.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the Citations deleted are named by their Community's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Community's Scope."
+
+[[accepted]]
+function = "gnomon.end_community"
+operator = "drop term"
+original = "m.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the writer's policies on community_member repeat the Tenant term, and the rows are named by their Community's ID, unique from gnomon.uuid_v7()."
+
+[[accepted]]
+function = "gnomon.end_community"
+operator = "drop term"
+original = "m.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the rows are named by their Community's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Community's Scope."
+
+[[accepted]]
+function = "gnomon.end_community"
+operator = ">="
+original = "v_old.recorded_from >= t"
+replacement = "v_old.recorded_from > t"
+reason = "Differs only at an exact clock instant (ADR-0027): another transaction that wrote the Community with the very transaction timestamp of this one."
+
+[[accepted]]
+function = "gnomon.end_community"
+operator = "drop term"
+original = "c.recorded_to = 'infinity'"
+replacement = "true"
+reason = "Equivalent: the writer's update policy on community holds an update to rows whose recorded_to is infinity, and PostgreSQL checks it again on the row a concurrent end left, so the update still finds no row and the call retries (summaries.rs, a_community_another_transaction_replaced_or_ended_meanwhile_is_refused)."
+
+[[accepted]]
+function = "gnomon.read_summaries"
+operator = "drop term"
+original = "x.tenant_id = s.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Summary's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Summary's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_summaries"
+operator = "drop term"
+original = "x.scope = s.scope"
+replacement = "true"
+reason = "Equivalent: the join also matches the Summary's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Summary's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_communities"
+operator = "drop term"
+original = "m.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_communities"
+operator = "drop term"
+original = "m.scope = k.scope"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_communities"
+operator = "drop term"
+original = "x.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_communities"
+operator = "drop term"
+original = "x.scope = k.scope"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_communities"
+operator = "drop term"
+original = "k.tenant_id = h.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_communities"
+operator = "drop term"
+original = "k.scope = h.scope"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_scope_communities"
+operator = "drop term"
+original = "m.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_scope_communities"
+operator = "drop term"
+original = "m.scope = k.scope"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_scope_communities"
+operator = "drop term"
+original = "x.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_scope_communities"
+operator = "drop term"
+original = "x.scope = k.scope"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_community"
+operator = "drop term"
+original = "m.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_community"
+operator = "drop term"
+original = "m.scope = k.scope"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a member row's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_community"
+operator = "drop term"
+original = "x.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_community"
+operator = "drop term"
+original = "x.scope = k.scope"
+replacement = "true"
+reason = "Equivalent: the join also matches the Community's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Community's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_scope_summaries"
+operator = "drop term"
+original = "x.tenant_id = s.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Summary's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Summary's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_scope_summaries"
+operator = "drop term"
+original = "x.scope = s.scope"
+replacement = "true"
+reason = "Equivalent: the join also matches the Summary's ID, unique from gnomon.uuid_v7(), and a Citation's foreign key carries its Summary's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_scope_edges"
+operator = "drop term"
+original = "x.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: the lookup also matches the Edge's ID, unique from gnomon.uuid_v7(), and every Version of an Edge has the Edge's Tenant and Scope through its foreign key."
+
+[[accepted]]
+function = "gnomon.read_scope_edges"
+operator = "drop term"
+original = "x.scope = e.scope"
+replacement = "true"
+reason = "Equivalent: the lookup also matches the Edge's ID, unique from gnomon.uuid_v7(), and every Version of an Edge has the Edge's Tenant and Scope through its foreign key."
+
+[[accepted]]
+function = "gnomon.read_scope_edges"
+operator = "drop term"
+original = "s.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: the lookup also matches the Version's ID, unique from gnomon.uuid_v7(), and a Sentence's foreign key carries its Version's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_scope_edges"
+operator = "drop term"
+original = "s.scope = e.scope"
+replacement = "true"
+reason = "Equivalent: the lookup also matches the Version's ID, unique from gnomon.uuid_v7(), and a Sentence's foreign key carries its Version's Tenant and Scope."
+
+[[accepted]]
+function = "gnomon.read_scope_edges"
+operator = "drop term"
+original = "n.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: the lookup also matches the Node's ID, unique from gnomon.uuid_v7(), and the caller's policy on node repeats the Tenant term."
+
+# The #215 sweep: the functions of 0001_schema.sql and 0002_kinds.sql. The
+# Kind tables `kind`, `kind_rule` and `kind_merge` have read policies of
+# `tenant_id = (select gnomon.tenant_id())` for every caller and definer role,
+# Erasure's included (0001). Kind registration and the merge-rule setter
+# refuse a Tenant other than the claims' Tenant before they read anything,
+# and tests kill the mutants of those checks. So each predicate below, which
+# compares a Tenant with the function's argument or between two of these
+# tables, holds already for every row the policies show.
+[[accepted]]
+function = "gnomon.register_kind"
+operator = "drop term"
+original = "pk.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: register_kind has refused a Tenant other than the caller's before this, and row-level security on gnomon.kind repeats the predicate."
+
+[[accepted]]
+function = "gnomon.register_kind"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: register_kind has refused a Tenant other than the caller's before this, and row-level security on gnomon.kind repeats the predicate."
+
+[[accepted]]
+function = "gnomon.kind_endpoints"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer may execute kind_endpoints, and only register_kind calls it, after refusing a Tenant other than the caller's; row-level security on gnomon.kind repeats the predicate."
+
+[[accepted]]
+function = "gnomon.set_merge_rule"
+operator = "drop term"
+original = "k.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: set_merge_rule has refused a Tenant other than the caller's before this, and row-level security on gnomon.kind repeats the predicate."
+
+[[accepted]]
+function = "gnomon.set_merge_rule"
+operator = "drop term"
+original = "m.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: set_merge_rule has refused a Tenant other than the caller's before this, and row-level security on gnomon.kind_merge repeats the predicate at both of its reads."
+
+[[accepted]]
+function = "gnomon.kind_merge_rule"
+operator = "drop term"
+original = "m.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's Kinds and rule changes, so the Kind and the rule change this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.kind_merge_rule_at"
+operator = "drop term"
+original = "k.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only Erasure calls kind_merge_rule_at, as gnomon_eraser for the claims' own Tenant, and row-level security on gnomon.kind repeats the predicate."
+
+[[accepted]]
+function = "gnomon.kind_merge_rule_at"
+operator = "drop term"
+original = "m.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the eraser only its own Tenant's Kinds and rule changes, so the Kind and the rule change this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.read_kind"
+operator = "drop term"
+original = "x.tenant_id = k.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's Kinds and rules, so the Kind and the rules this predicate joins are always of the same Tenant."

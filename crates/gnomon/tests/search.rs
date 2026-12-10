@@ -167,6 +167,32 @@ async fn one_search_returns_versions_summaries_and_communities_fused_with_each_b
 }
 
 #[tokio::test]
+async fn a_query_of_two_words_finds_a_version_a_summary_and_a_community_each_with_its_source() {
+    // A query of more than one word is scored word by word and its results
+    // checked at the As-of instants after, and each still names its source.
+    let w = World::new().await;
+    let (acme, e) = named(&w, "Acme widgets").await;
+    let acme_version = version_of(&w, acme).await;
+    let s = summary(&w, acme, "Acme sells widgets to schools.", &[e]).await;
+    let c = community(&w, &[acme], "Makers of widgets around Acme.", &[e]).await;
+    named(&w, "Bolt widgets").await;
+
+    let results = search(&w, &SearchRequest::text("acme widgets", current()), 10).await;
+
+    for hit in [
+        node_hit(acme_version.id, acme),
+        SearchHit::Summary {
+            summary: s,
+            node: acme,
+        },
+        SearchHit::Community(c),
+    ] {
+        let r = find(&results, &hit).unwrap_or_else(|| panic!("{hit:?} not in {results:#?}"));
+        assert!(r.full_text.is_some(), "{r:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_summary_or_community_is_found_only_when_its_recorded_time_holds_known_at_and_valid_at_is_on_or_after_as_of_valid()
  {
     let w = World::new().await;
@@ -404,6 +430,290 @@ fn hits(results: &[SearchResult]) -> Vec<SearchHit> {
 }
 
 #[tokio::test]
+async fn the_neighbourhood_follows_the_edges_that_hold_then_to_another_node_the_caller_sees() {
+    // Bolt owns Acme, and owned Cog over 2020 alone, written later. Two
+    // more Edges of the caller's Scope go nowhere it may follow: one to a
+    // company of billing, and one from Bolt to itself.
+    let w = World::new().await;
+    let (bolt, e) = named(&w, "Bolt").await;
+    let acme = company(&w, "Acme").await;
+    let cog = company(&w, "Cog").await;
+    let to_acme = owns(&w, bolt, acme).await;
+    let before_cog = w
+        .write(bolt, e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    let cog_episode = w.episode(at(2024, 2, 1), None).await;
+    let to_cog = w
+        .edge(
+            bolt,
+            cog,
+            cog_episode,
+            ValidTime::between(at(2020, 1, 1), at(2021, 1, 1)),
+            json!({ "share": 1 }),
+        )
+        .await;
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    let hidden = w
+        .node_in("billing", "company", billing, json!({ "name": "Hidden" }))
+        .await;
+    w.edge_in(SCOPE, bolt, hidden, e, json!({ "share": 2 }))
+        .await;
+    w.caller()
+        .create_edge(
+            &gnomon::NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: gnomon::ROOT_EDGE_KIND.into(),
+                source: bolt,
+                target: bolt,
+            },
+            &gnomon::Patch::new(e, ValidTime::UNKNOWN, support::erasure::values(json!({}))),
+        )
+        .await
+        .unwrap();
+    let seeds = [bolt];
+    let followed = async |as_of| {
+        edges_of(&search(&w, &SearchRequest::text("", as_of).seeds(&seeds), 50).await)
+    };
+    let mut both = vec![to_acme, to_cog];
+    both.sort_by_key(|e| e.0);
+
+    // From the Edge's valid-from, and not at its valid-to or before.
+    assert_eq!(followed(AsOf::current(at(2020, 6, 1))).await, both);
+    assert_eq!(followed(AsOf::current(at(2020, 1, 1))).await, both);
+    assert_eq!(followed(AsOf::current(at(2021, 1, 1))).await, vec![to_acme]);
+    assert_eq!(followed(AsOf::current(at(2019, 6, 1))).await, vec![to_acme]);
+    // From the instant it was recorded, and not from the instant its only
+    // Episode's Retraction closed it.
+    assert_eq!(
+        followed(AsOf::at(at(2020, 6, 1), before_cog)).await,
+        vec![to_acme]
+    );
+    let cog_recorded = w
+        .caller()
+        .read_edge(w.tenant, to_cog, AsOf::current(at(2020, 6, 1)))
+        .await
+        .unwrap()
+        .expect("the Edge holds in 2020")
+        .recorded_from;
+    assert_eq!(followed(AsOf::at(at(2020, 6, 1), cog_recorded)).await, both);
+    let retracted = w
+        .caller()
+        .retract_episode(w.tenant, cog_episode)
+        .await
+        .unwrap();
+    assert_eq!(
+        followed(AsOf::at(at(2020, 6, 1), retracted.recorded_at)).await,
+        vec![to_acme]
+    );
+}
+
+#[tokio::test]
+async fn the_neighbourhood_ranks_by_depth_then_by_edges_reaching_and_counts_an_edge_once() {
+    // The hub owns A and B, and Far owns A too, so from the hub at depth 2
+    // A is reached by two Edges and every other result by one. Depth 2
+    // goes on from A and B, and does not follow again the Edges depth 1
+    // followed to them. Ties go to the lower ID, so to the one written
+    // first.
+    let w = World::new().await;
+    let a = company(&w, "A").await;
+    let b = company(&w, "B").await;
+    let (hub, _) = named(&w, "Hub").await;
+    let to_a = owns(&w, hub, a).await;
+    let to_b = owns(&w, hub, b).await;
+    let (far, _) = named(&w, "Far").await;
+    let far_a = owns(&w, far, a).await;
+    let edge_hit = async |edge| SearchHit::Version {
+        version: w.current_edge_version(edge, now()).await,
+        of: Versioned::Edge(edge),
+    };
+    let expected = vec![
+        node_hit(version_of(&w, a).await.id, a),
+        node_hit(version_of(&w, b).await.id, b),
+        edge_hit(to_a).await,
+        edge_hit(to_b).await,
+        node_hit(version_of(&w, far).await.id, far),
+        edge_hit(far_a).await,
+    ];
+
+    let seeds = [hub];
+    let mut results = search(
+        &w,
+        &SearchRequest::text("", current()).seeds(&seeds).depth(2),
+        20,
+    )
+    .await;
+
+    results.sort_by_key(|r| r.neighbourhood.expect("the neighbourhood found it").rank);
+    assert_eq!(hits(&results), expected);
+}
+
+#[tokio::test]
+async fn the_neighbourhood_returns_a_node_it_reaches_only_while_the_node_holds() {
+    // Bolt owns Dyn, which holds over 2020 alone, so the Edge is followed
+    // at any instant and Dyn is a result only while it holds.
+    let w = World::new().await;
+    let (bolt, _) = named(&w, "Bolt").await;
+    let dyn_episode = w.episode(at(2024, 1, 1), None).await;
+    let dyn_node = w
+        .node(
+            "company",
+            dyn_episode,
+            ValidTime::between(at(2020, 1, 1), at(2021, 1, 1)),
+            json!({ "name": "Dyn" }),
+        )
+        .await;
+    let to_dyn = owns(&w, bolt, dyn_node).await;
+    let seeds = [bolt];
+    let reached = async |as_of| {
+        let results = search(&w, &SearchRequest::text("", as_of).seeds(&seeds), 20).await;
+        assert_eq!(edges_of(&results), vec![to_dyn], "{results:#?}");
+        results.iter().any(
+            |r| matches!(r.hit, SearchHit::Version { of: Versioned::Node(n), .. } if n == dyn_node),
+        )
+    };
+
+    assert!(reached(AsOf::current(at(2020, 6, 1))).await);
+    assert!(reached(AsOf::current(at(2020, 1, 1))).await);
+    assert!(!reached(AsOf::current(at(2021, 1, 1))).await);
+    assert!(!reached(AsOf::current(at(2019, 6, 1))).await);
+    // A rename closes its Version and opens one, which it reaches from the
+    // instant it was recorded.
+    let renamed_at = w
+        .write(
+            dyn_node,
+            dyn_episode,
+            ValidTime::between(at(2020, 1, 1), at(2021, 1, 1)),
+            json!({ "name": "Dyn Two" }),
+        )
+        .await;
+    assert!(reached(AsOf::at(at(2020, 6, 1), renamed_at)).await);
+    // Nor from the instant the Retraction of its only Episode closed it.
+    let retracted = w
+        .caller()
+        .retract_episode(w.tenant, dyn_episode)
+        .await
+        .unwrap();
+    assert!(
+        reached(AsOf::at(
+            at(2020, 6, 1),
+            retracted.recorded_at - jiff::SignedDuration::from_micros(1)
+        ))
+        .await
+    );
+    assert!(!reached(AsOf::at(at(2020, 6, 1), retracted.recorded_at)).await);
+}
+
+#[tokio::test]
+async fn a_result_the_neighbourhood_reaches_has_no_neighbourhood_rank_when_it_is_weighted_0() {
+    // Acme is found by full text and reached from Ada, which owns it.
+    let w = World::new().await;
+    let (ada, _) = named(&w, "Ada").await;
+    let acme = company(&w, "Acme").await;
+    owns(&w, ada, acme).await;
+    let hit = node_hit(version_of(&w, acme).await.id, acme);
+    let seeds = [ada];
+    let acme_with = async |weights| {
+        let results = search(
+            &w,
+            &SearchRequest::text("acme", current())
+                .seeds(&seeds)
+                .weights(weights),
+            10,
+        )
+        .await;
+        find(&results, &hit)
+            .cloned()
+            .unwrap_or_else(|| panic!("Acme is not in {results:#?}"))
+    };
+
+    let reached = acme_with(SearchWeights::default()).await;
+    assert!(reached.neighbourhood.is_some(), "{reached:?}");
+    let unweighted = acme_with(SearchWeights {
+        neighbourhood: 0.0,
+        ..SearchWeights::default()
+    })
+    .await;
+    assert!(unweighted.neighbourhood.is_none(), "{unweighted:?}");
+}
+
+#[tokio::test]
+async fn with_no_seeds_named_only_a_node_version_hit_is_a_seed() {
+    // Xeno owns Acme, and Xeno's Summary is all either branch finds, so no
+    // Node Version is a hit and the neighbourhood has no seed.
+    let w = World::new().await;
+    let (xeno, e) = named(&w, "Xeno").await;
+    let acme = company(&w, "Acme").await;
+    owns(&w, xeno, acme).await;
+    let content = "Sells widgets to schools.";
+    let s = summary(&w, xeno, content, &[e]).await;
+    let v = Rng::new(9).unit();
+    embed_text(&w, SCOPE, content, &v).await.unwrap();
+
+    for (branch, request) in [
+        ("full text", SearchRequest::text("widgets", current())),
+        (
+            "vector",
+            SearchRequest::text("", current()).with_embedding(&v),
+        ),
+    ] {
+        let results = search(&w, &request, 20).await;
+        assert_eq!(
+            hits(&results),
+            vec![SearchHit::Summary {
+                summary: s,
+                node: xeno
+            }],
+            "by {branch}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn with_no_seeds_named_an_edge_hit_takes_none_of_the_ten_places() {
+    // Ten accounts named Widget each own a company. An Edge whose Sentence
+    // says "widget" twice ranks above them all in each branch. It is no
+    // seed, so the neighbourhood expands from all ten accounts.
+    let w = World::new().await;
+    let mut rng = Rng::new(10);
+    let q = rng.unit();
+    let mut owned = vec![];
+    for i in 0..10 {
+        let name = format!("Widget {i}");
+        let (n, _) = named(&w, &name).await;
+        embed_text(&w, SCOPE, &name, &rng.near(&q, 0.5))
+            .await
+            .unwrap();
+        let c = company(&w, &format!("Company {i}")).await;
+        owned.push(owns(&w, n, c).await);
+    }
+    let (other, _) = named(&w, "Other").await;
+    let far = company(&w, "Far").await;
+    let said = owns(&w, other, far).await;
+    let sentence = "widget widget";
+    w.store_sentence(w.current_edge_version(said, now()).await, sentence)
+        .await;
+    embed_text(&w, SCOPE, sentence, &q).await.unwrap();
+
+    for (branch, request) in [
+        ("full text", SearchRequest::text("widget", current())),
+        (
+            "vector",
+            SearchRequest::text("", current()).with_embedding(&q),
+        ),
+    ] {
+        let results = search(&w, &request, 100).await;
+        let edges = edges_of(&results);
+        for e in &owned {
+            assert!(
+                edges.contains(e),
+                "by {branch}, {e:?} is not in {results:#?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn with_no_seeds_the_neighbourhood_expands_from_the_top_node_hits_of_the_other_branches() {
     let w = World::new().await;
     let (hub, _) = named(&w, "Hub").await;
@@ -490,6 +800,57 @@ async fn graph_signals_never_add_a_candidate_the_branches_did_not_find() {
     assert_eq!(p.mentions.rank, Some(1));
     assert_eq!(p.connectedness.count, 5);
     assert_eq!(p.connectedness.rank, Some(1));
+}
+
+#[tokio::test]
+async fn a_branch_weighted_0_adds_no_result_and_ranks_none() {
+    // A is found by full text alone, B by vector alone, and C by both.
+    let w = World::new().await;
+    let mut rng = Rng::new(8);
+    let v = rng.unit();
+    let (a, _) = named(&w, "Sprocket").await;
+    let (b, _) = named(&w, "Other").await;
+    let (c, _) = named(&w, "Sprocket gear").await;
+    embed_text(&w, SCOPE, "Other", &v).await.unwrap();
+    embed_text(&w, SCOPE, "Sprocket gear", &rng.near(&v, 0.1))
+        .await
+        .unwrap();
+    let hit = async |n| node_hit(version_of(&w, n).await.id, n);
+    let (ha, hb, hc) = (hit(a).await, hit(b).await, hit(c).await);
+    let sorted = |mut hits: Vec<SearchHit>| {
+        hits.sort_by_key(|h| match h {
+            SearchHit::Version { version, .. } => version.0,
+            _ => unreachable!("only Node Versions are found"),
+        });
+        hits
+    };
+    let found = async |weights| {
+        let results = search(
+            &w,
+            &SearchRequest::text("sprocket", current())
+                .with_embedding(&v)
+                .weights(weights),
+            10,
+        )
+        .await;
+        let c = find(&results, &hc).cloned().expect("C is found");
+        (sorted(hits(&results)), c)
+    };
+
+    let (got, c) = found(SearchWeights {
+        vector: 0.0,
+        ..SearchWeights::default()
+    })
+    .await;
+    assert_eq!(got, sorted(vec![ha, hc]));
+    assert!(c.vector.is_none() && c.full_text.is_some(), "{c:?}");
+    let (got, c) = found(SearchWeights {
+        full_text: 0.0,
+        ..SearchWeights::default()
+    })
+    .await;
+    assert_eq!(got, sorted(vec![hb, hc]));
+    assert!(c.full_text.is_none() && c.vector.is_some(), "{c:?}");
 }
 
 #[tokio::test]
@@ -762,8 +1123,14 @@ async fn a_retracted_episode_is_a_mention_only_at_a_known_at_before_its_retracti
             json!({ "name": "Cog a", "plan": "pro" }),
         )
         .await;
+    let mut retracted_at = before_retraction;
     for e in [e1, e2] {
-        w.caller().retract_episode(w.tenant, e).await.unwrap();
+        retracted_at = w
+            .caller()
+            .retract_episode(w.tenant, e)
+            .await
+            .unwrap()
+            .recorded_at;
     }
 
     let mentions = |as_of: AsOf| {
@@ -782,14 +1149,17 @@ async fn a_retracted_episode_is_a_mention_only_at_a_known_at_before_its_retracti
             rank: Some(1)
         }
     );
-    // Now e1 and e2 are retracted, and only e3 mentions it.
-    assert_eq!(
-        mentions(current()).await,
-        gnomon::SignalRank {
-            count: 1,
-            rank: Some(1)
-        }
-    );
+    // Now e1 and e2 are retracted, and only e3 mentions it, from the
+    // instant the last Retraction was recorded.
+    for as_of in [current(), AsOf::at(now(), retracted_at)] {
+        assert_eq!(
+            mentions(as_of).await,
+            gnomon::SignalRank {
+                count: 1,
+                rank: Some(1)
+            }
+        );
+    }
 }
 
 #[tokio::test]
@@ -918,6 +1288,347 @@ async fn mentions_count_the_citations_of_the_versions_valid_at_the_valid_at_inst
     };
     assert_eq!(mentions(at(2020, 6, 1)).await, 2);
     assert_eq!(mentions(now()).await, 1);
+    // A Version holds from its valid-from, not at its valid-to, and not
+    // before its valid-from.
+    assert_eq!(mentions(at(2020, 1, 1)).await, 2);
+    assert_eq!(mentions(at(2021, 1, 1)).await, 1);
+    assert_eq!(mentions(at(2019, 6, 1)).await, 1);
+}
+
+#[tokio::test]
+async fn an_edges_connectedness_counts_the_other_edges_of_its_nodes() {
+    // Ada owns Acme and Bolt, so the Edge to Acme is joined to one other.
+    let w = World::new().await;
+    let (ada, _) = named(&w, "Ada").await;
+    let acme = company(&w, "Acme").await;
+    let bolt = company(&w, "Bolt").await;
+    let to_acme = owns(&w, ada, acme).await;
+    owns(&w, ada, bolt).await;
+    // And an Edge that touches neither of its Nodes.
+    let (dan, _) = named(&w, "Dan").await;
+    let cog = company(&w, "Cog").await;
+    owns(&w, dan, cog).await;
+    w.store_sentence(
+        w.current_edge_version(to_acme, now()).await,
+        "Ada owns part of Acme",
+    )
+    .await;
+
+    let results = search(&w, &SearchRequest::text("part", current()), 10).await;
+
+    let edge = results
+        .iter()
+        .find(
+            |r| matches!(r.hit, SearchHit::Version { of: Versioned::Edge(e), .. } if e == to_acme),
+        )
+        .unwrap_or_else(|| panic!("the Edge is not in {results:#?}"));
+    assert_eq!(edge.connectedness.count, 1, "{edge:?}");
+}
+
+#[tokio::test]
+async fn connectedness_counts_the_edges_that_hold_at_the_as_of_instants() {
+    // Bolt owns Acme, and owned Cog over 2020 alone, written later.
+    let w = World::new().await;
+    let (bolt, _) = named(&w, "Bolt").await;
+    let acme = company(&w, "Acme").await;
+    let cog = company(&w, "Cog").await;
+    owns(&w, bolt, acme).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let before_cog = w
+        .write(bolt, e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    let cog_episode = w.episode(at(2024, 2, 1), None).await;
+    let to_cog = w
+        .edge(
+            bolt,
+            cog,
+            cog_episode,
+            ValidTime::between(at(2020, 1, 1), at(2021, 1, 1)),
+            json!({ "share": 1 }),
+        )
+        .await;
+    let connectedness = async |as_of| {
+        let results = search(&w, &SearchRequest::text("bolt", as_of), 10).await;
+        let found: Vec<_> = results
+            .iter()
+            .filter(
+                |r| matches!(r.hit, SearchHit::Version { of: Versioned::Node(n), .. } if n == bolt),
+            )
+            .collect();
+        assert_eq!(found.len(), 1, "{results:#?}");
+        found[0].connectedness.count
+    };
+
+    assert_eq!(connectedness(AsOf::current(at(2020, 6, 1))).await, 2);
+    assert_eq!(connectedness(AsOf::current(at(2020, 1, 1))).await, 2);
+    assert_eq!(connectedness(AsOf::current(at(2021, 1, 1))).await, 1);
+    assert_eq!(connectedness(AsOf::current(at(2019, 6, 1))).await, 1);
+    assert_eq!(connectedness(current()).await, 1);
+    assert_eq!(connectedness(AsOf::at(at(2020, 6, 1), before_cog)).await, 1);
+    // From the instant the Edge to Cog was recorded, and not from the
+    // instant its only Episode's Retraction closed it.
+    let cog_recorded = w
+        .caller()
+        .read_edge(w.tenant, to_cog, AsOf::current(at(2020, 6, 1)))
+        .await
+        .unwrap()
+        .expect("the Edge holds in 2020")
+        .recorded_from;
+    assert_eq!(
+        connectedness(AsOf::at(at(2020, 6, 1), cog_recorded)).await,
+        2
+    );
+    let retracted = w
+        .caller()
+        .retract_episode(w.tenant, cog_episode)
+        .await
+        .unwrap();
+    assert_eq!(retracted.retracted.len(), 1, "{retracted:?}");
+    assert_eq!(
+        connectedness(AsOf::at(at(2020, 6, 1), retracted.recorded_at)).await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn connectedness_counts_only_the_edges_whose_nodes_the_caller_sees() {
+    // Bolt owns Acme. Edges of the caller's Scope also join Bolt to a
+    // company of billing and an account of billing to Acme, so each has one
+    // Edge whose other end the caller cannot see.
+    let w = World::new().await;
+    let (bolt, e) = named(&w, "Bolt").await;
+    let acme = company(&w, "Acme").await;
+    owns(&w, bolt, acme).await;
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    let hidden_company = w
+        .node_in("billing", "company", billing, json!({ "name": "Hidden" }))
+        .await;
+    let hidden_account = w
+        .node_in("billing", "account", billing, json!({ "name": "Hidden" }))
+        .await;
+    w.edge_in(SCOPE, bolt, hidden_company, e, json!({ "share": 1 }))
+        .await;
+    w.edge_in(SCOPE, hidden_account, acme, e, json!({ "share": 2 }))
+        .await;
+
+    let results = search(&w, &SearchRequest::text("bolt acme", current()), 10).await;
+
+    for node in [bolt, acme] {
+        let found = find(&results, &node_hit(version_of(&w, node).await.id, node))
+            .unwrap_or_else(|| panic!("{node:?} is not in {results:#?}"));
+        assert_eq!(found.connectedness.count, 1, "{found:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_communitys_connectedness_counts_the_edges_of_the_nodes_it_holds() {
+    // The Community found holds Acme, which one Edge joins. Another
+    // Community holds Cog and Eve, which two more Edges join.
+    let w = World::new().await;
+    let (ada, e) = named(&w, "Ada").await;
+    let (bob, _) = named(&w, "Bob").await;
+    let (dan, _) = named(&w, "Dan").await;
+    let acme = company(&w, "Acme").await;
+    let cog = company(&w, "Cog").await;
+    let eve = company(&w, "Eve").await;
+    for (from, to) in [(ada, acme), (bob, cog), (dan, eve)] {
+        owns(&w, from, to).await;
+    }
+    let found = community(&w, &[acme], "Makers of widgets near Acme.", &[e]).await;
+    community(&w, &[cog, eve], "Traders of gizmos.", &[e]).await;
+
+    let results = search(&w, &SearchRequest::text("widgets", current()), 10).await;
+
+    assert_eq!(hits(&results), vec![SearchHit::Community(found)]);
+    assert_eq!(results[0].connectedness.count, 1);
+}
+
+#[tokio::test]
+async fn a_result_no_episode_mentions_has_no_mentions_rank() {
+    // Two Summaries, each citing an Episode, and the second's Episode
+    // retracted, so no Episode mentions it.
+    let w = World::new().await;
+    let (acme, e) = named(&w, "Acme").await;
+    let (bolt, _) = named(&w, "Bolt").await;
+    let retracted = w.episode(at(2024, 2, 1), None).await;
+    let cited = summary(&w, acme, "Acme sells widgets.", &[e]).await;
+    let uncited = summary(&w, bolt, "Bolt sells widgets.", &[retracted]).await;
+    w.caller()
+        .retract_episode(w.tenant, retracted)
+        .await
+        .unwrap();
+
+    let results = search(&w, &SearchRequest::text("widgets", current()), 10).await;
+
+    let mentions = |summary, node| {
+        find(&results, &SearchHit::Summary { summary, node })
+            .unwrap_or_else(|| panic!("{summary:?} is not in {results:#?}"))
+            .mentions
+    };
+    assert_eq!(
+        mentions(cited, acme),
+        gnomon::SignalRank {
+            count: 1,
+            rank: Some(1)
+        }
+    );
+    assert_eq!(
+        mentions(uncited, bolt),
+        gnomon::SignalRank {
+            count: 0,
+            rank: None
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_citation_is_a_mention_from_the_instant_it_was_recorded() {
+    // A second Episode, recorded first, then restates the name, which adds
+    // its Citation to the Version the first wrote.
+    let w = World::new().await;
+    let (a, _) = named(&w, "Bolt").await;
+    let e2 = w.episode(at(2024, 2, 1), None).await;
+    let restated_at = w
+        .write(a, e2, ValidTime::UNKNOWN, json!({ "name": "Bolt" }))
+        .await;
+    let mentions = async |as_of| {
+        let results = search(&w, &SearchRequest::text("bolt", as_of), 10).await;
+        assert_eq!(results.len(), 1, "{results:#?}");
+        results[0].mentions.count
+    };
+
+    let before = restated_at - jiff::SignedDuration::from_micros(1);
+    assert_eq!(mentions(AsOf::at(now(), before)).await, 1);
+    assert_eq!(mentions(AsOf::at(now(), restated_at)).await, 2);
+}
+
+#[tokio::test]
+async fn an_episode_is_a_mention_at_the_instant_it_was_recorded() {
+    // The Episode and the Node it states are recorded in one transaction,
+    // so at one instant.
+    let w = World::new().await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let e = tx
+        .record_episode(&gnomon::NewEpisode {
+            tenant: Some(w.tenant),
+            scope: Scope::new(SCOPE),
+            content: "an Episode".into(),
+            reference_time: at(2024, 1, 1),
+            authority: None,
+        })
+        .await
+        .unwrap();
+    let (a, _) = tx
+        .create_node(
+            &gnomon::NewNode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "account".into(),
+            },
+            &gnomon::Patch::new(
+                e,
+                ValidTime::UNKNOWN,
+                support::erasure::values(json!({ "name": "Bolt" })),
+            ),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let recorded = version_of(&w, a).await.recorded_from;
+
+    let results = search(
+        &w,
+        &SearchRequest::text("bolt", AsOf::at(now(), recorded)),
+        10,
+    )
+    .await;
+
+    assert_eq!(results.len(), 1, "{results:#?}");
+    assert_eq!(results[0].mentions.count, 1);
+}
+
+#[tokio::test]
+async fn a_summarys_or_communitys_mentions_count_its_own_citations() {
+    // Two Summaries and two Communities, each pair citing different
+    // Episodes: two for the first of each, one for the second.
+    let w = World::new().await;
+    let (acme, e1) = named(&w, "Acme").await;
+    let (bolt, e3) = named(&w, "Bolt").await;
+    let e2 = w.episode(at(2024, 2, 1), None).await;
+    let s1 = summary(&w, acme, "Acme sells widgets.", &[e1, e2]).await;
+    let s2 = summary(&w, bolt, "Bolt sells widgets.", &[e3]).await;
+    let c1 = community(&w, &[acme], "Makers of widgets near Acme.", &[e1, e2]).await;
+    let c2 = community(&w, &[bolt], "Makers of widgets near Bolt.", &[e3]).await;
+
+    let results = search(&w, &SearchRequest::text("widgets", current()), 10).await;
+
+    let mentions = |hit: SearchHit| {
+        find(&results, &hit)
+            .unwrap_or_else(|| panic!("{hit:?} not in {results:#?}"))
+            .mentions
+            .count
+    };
+    let s = |summary, node| SearchHit::Summary { summary, node };
+    assert_eq!(mentions(s(s1, acme)), 2);
+    assert_eq!(mentions(s(s2, bolt)), 1);
+    assert_eq!(mentions(SearchHit::Community(c1)), 2);
+    assert_eq!(mentions(SearchHit::Community(c2)), 1);
+}
+
+#[tokio::test]
+async fn an_edges_mentions_count_the_citations_of_its_versions_valid_and_recorded_then() {
+    let w = World::new().await;
+    let (ada, _) = named(&w, "Ada").await;
+    let acme = company(&w, "Acme").await;
+    let e1 = w.episode(at(2024, 1, 1), None).await;
+    let owns = w
+        .edge(ada, acme, e1, ValidTime::UNKNOWN, json!({ "share": 1 }))
+        .await;
+    let read = async |valid_at| {
+        w.caller()
+            .read_edge(w.tenant, owns, AsOf::current(valid_at))
+            .await
+            .unwrap()
+            .expect("the Edge holds")
+    };
+    let sentence = "Ada owns part of Acme";
+    let first = read(now()).await;
+    w.store_sentence(first.id, sentence).await;
+    // A second Episode states a share for 2020 alone, so only the Version of
+    // 2020 cites it.
+    let e2 = w.episode(at(2024, 2, 1), None).await;
+    w.write_edge(
+        owns,
+        e2,
+        ValidTime::between(at(2020, 1, 1), at(2021, 1, 1)),
+        json!({ "share": 2 }),
+    )
+    .await;
+    for valid_at in [at(2019, 6, 1), at(2020, 6, 1), now()] {
+        w.store_sentence(read(valid_at).await.id, sentence).await;
+    }
+    let mentions = async |as_of| {
+        let results = search(&w, &SearchRequest::text("owns", as_of), 10).await;
+        let found: Vec<_> = results
+            .iter()
+            .filter(
+                |r| matches!(r.hit, SearchHit::Version { of: Versioned::Edge(e), .. } if e == owns),
+            )
+            .collect();
+        assert_eq!(found.len(), 1, "{results:#?}");
+        found[0].mentions.count
+    };
+
+    // The Version of 2020 carries the first Episode's Citations too.
+    assert_eq!(mentions(AsOf::current(at(2020, 6, 1))).await, 2);
+    // A Version holds from its valid-from, not at its valid-to, and not
+    // before its valid-from.
+    assert_eq!(mentions(AsOf::current(at(2020, 1, 1))).await, 2);
+    assert_eq!(mentions(AsOf::current(at(2021, 1, 1))).await, 1);
+    assert_eq!(mentions(AsOf::current(at(2019, 6, 1))).await, 1);
+    // A Version counts at a known-at from its recorded-from on.
+    assert_eq!(mentions(AsOf::at(now(), first.recorded_from)).await, 1);
 }
 
 #[tokio::test]
@@ -985,7 +1696,60 @@ async fn search_texts_read_each_version_s_node_or_edge_by_key() {
     // one probe of its key: no other Node or Edge, at the default settings
     // and with nested loops off. With plain joins they read 65 Nodes and 360
     // Edges (#224).
-    use support::graph_plans::{PlanScope, assert_reads};
+    search_texts_read_by_key(support::graph_plans::RunAs::Worker).await;
+}
+
+#[tokio::test]
+async fn search_texts_read_each_version_s_node_or_edge_by_key_outside_row_level_security() {
+    // The operator's own writes run the search index trigger outside
+    // row-level security, as the texts fixture's load of 61,000 texts does.
+    // There no policy repeats the Tenant, and only the function's own Tenant
+    // terms let it probe each key; without one it reads every Node or Edge
+    // for each Version.
+    search_texts_read_by_key(support::graph_plans::RunAs::Operator).await;
+}
+
+#[tokio::test]
+async fn search_texts_read_each_edge_version_s_sentence_by_key() {
+    // Beside the 60 Nodes and 120 Edges, 1,000 Edges with a Sentence each,
+    // and Edge 37 has one too. The search texts of 3 Node Versions and Edge
+    // 37's Version probe `sentence` once for each Version and find Edge 37's
+    // alone, for a caller and for the operator, whose writes run the search
+    // index trigger outside row-level security. With no policy and no Tenant
+    // term the lookup reads every Sentence.
+    use support::graph_plans::{PlanScope, RunAs, assert_reads_as};
+    use tokio_postgres::types::Type;
+    let (w, scope) = PlanScope::load().await;
+    support::texts::load_edges_with_sentences(&w.db, w.tenant, support::erasure::SCOPE, 1_000)
+        .await;
+    let edge = w.versions_of(&[scope.edges[37].0]).await[0];
+    w.store_sentence_in(support::erasure::SCOPE, edge, "edge 37")
+        .await;
+    let mut versions = w
+        .versions_of(&[
+            scope.accounts[3].0,
+            scope.companies[7].0,
+            scope.companies[20].0,
+        ])
+        .await;
+    versions.push(edge);
+    for who in [RunAs::Worker, RunAs::Operator] {
+        assert_reads_as(
+            &w,
+            who,
+            "gnomon.sentence",
+            "select count(*) from gnomon.search_texts($1, 'version', $2)",
+            &[(&w.tenant.0, Type::UUID), (&versions, Type::UUID_ARRAY)],
+            4,
+            (0, 4, 1, 1),
+            &format!("the search texts of 3 Node Versions and an Edge Version, as {who:?}"),
+        )
+        .await;
+    }
+}
+
+async fn search_texts_read_by_key(who: support::graph_plans::RunAs) {
+    use support::graph_plans::{PlanScope, assert_reads_as};
     use tokio_postgres::types::Type;
     let (w, scope) = PlanScope::load().await;
     let mut versions = w
@@ -1003,14 +1767,15 @@ async fn search_texts_read_each_version_s_node_or_edge_by_key() {
         ("gnomon.edge", (0, 1, 1, 1)),
         ("gnomon.sentence", (0, 4, 0, 0)),
     ] {
-        assert_reads(
+        assert_reads_as(
             &w,
+            who,
             table,
             "select count(*) from gnomon.search_texts($1, 'version', $2)",
             &[(&w.tenant.0, Type::UUID), (&versions, Type::UUID_ARRAY)],
             4,
             expected,
-            "the search texts of 3 Node Versions and an Edge Version",
+            &format!("the search texts of 3 Node Versions and an Edge Version, as {who:?}"),
         )
         .await;
     }

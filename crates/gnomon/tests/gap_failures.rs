@@ -5,7 +5,10 @@
 
 mod support;
 
-use gnomon::{Gap, GapKey, NodeId, Scope, ValidTime, VersionId};
+use gnomon::{
+    CommunityId, DerivedCitation, Gap, GapKey, NewCommunity, NewSummary, NodeId, Scope, ValidTime,
+    VersionId,
+};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
 use support::vectors::{Rng, text_hash};
@@ -199,11 +202,386 @@ async fn repairing_a_gap_ends_its_record() {
 
     w.store_sentence(f.version, "Jo owns 5 percent of Acme")
         .await;
+    // Only the repaired gap's record ends.
+    let left: Vec<GapKey> = failures(&w).await.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(left, vec![GapKey::Embedding(jo.clone())]);
     support::vectors::embed_text(&w, SCOPE, "Jo", &Rng::new(1).unit())
         .await
         .unwrap();
 
     assert!(failures(&w).await.is_empty());
+}
+
+#[tokio::test]
+async fn repairing_a_gap_keeps_the_record_of_the_same_text_in_another_scope() {
+    // This caller writes both Scopes, so only the call's own Scope keeps
+    // the other Scope's record.
+    let w = World::new().await;
+    let _ = fixture(&w).await;
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    w.node_in("billing", "account", billing, json!({ "name": "Jo" }))
+        .await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let jo = GapKey::Embedding(text_hash(&w, "Jo").await);
+    for scope in [SCOPE, "billing"] {
+        both.record_gap_failure(w.tenant, &Scope::new(scope), &jo, REFUSED)
+            .await
+            .unwrap();
+    }
+
+    both.store_embedding(
+        w.tenant,
+        &Scope::new(SCOPE),
+        &text_hash(&w, "Jo").await,
+        &Rng::new(1).unit(),
+    )
+    .await
+    .unwrap();
+
+    assert!(failures(&w).await.is_empty());
+    let kept = both
+        .read_gap_failures(w.tenant, &Scope::new("billing"))
+        .await
+        .unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].key, jo);
+}
+
+#[tokio::test]
+async fn a_summary_in_another_scope_keeps_the_record_of_its_nodes_gap_and_one_in_its_own_ends_it() {
+    // The Node is in support, and an Edge of billing joins it, so billing
+    // may write a Summary of it too. Its gap and record are support's.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let b = w.episode_in("billing", at(2024, 1, 2), "billing's").await;
+    let a = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let acme = w
+        .node_in("billing", "company", b, json!({ "name": "Acme" }))
+        .await;
+    w.edge_in("billing", a, acme, b, json!({ "share": 5 }))
+        .await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let key = GapKey::Summary(a);
+    both.record_gap_failure(w.tenant, &Scope::new(SCOPE), &key, REFUSED)
+        .await
+        .unwrap();
+    let summary = |scope: &str, cites| NewSummary {
+        scope: Scope::new(scope),
+        node: a,
+        content: format!("{scope}'s account"),
+        as_of_valid: at(2024, 6, 1),
+        citations: vec![DerivedCitation::of(cites)],
+    };
+    let records = || async {
+        failures(&w)
+            .await
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect::<Vec<_>>()
+    };
+
+    both.write_summary(w.tenant, &summary("billing", b))
+        .await
+        .unwrap();
+    assert_eq!(records().await, [key]);
+    both.write_summary(w.tenant, &summary(SCOPE, f))
+        .await
+        .unwrap();
+    assert_eq!(records().await, []);
+}
+
+#[tokio::test]
+async fn a_record_of_a_text_in_another_scope_leaves_the_same_text_listed() {
+    // Both Scopes need an embedding of "Jo", and billing has a record of a
+    // failure to embed it. This caller sees both.
+    let w = World::new().await;
+    let _ = fixture(&w).await;
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    w.node_in("billing", "account", billing, json!({ "name": "Jo" }))
+        .await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let jo = text_hash(&w, "Jo").await;
+    both.record_gap_failure(
+        w.tenant,
+        &Scope::new("billing"),
+        &GapKey::Embedding(jo.clone()),
+        REFUSED,
+    )
+    .await
+    .unwrap();
+
+    let listed = both
+        .list_gaps(w.tenant, &Scope::new(SCOPE), None, 1000)
+        .await
+        .unwrap()
+        .gaps;
+    assert!(
+        listed
+            .iter()
+            .any(|g| matches!(g, Gap::Embedding { text_hash, .. } if *text_hash == jo)),
+        "{listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_community_gap_is_skipped_for_its_own_record_alone() {
+    // Two generations of a Community, the second drawn on an Episode an
+    // Erasure removes, so the first, closed, lost its replacement.
+    let w = World::new().await;
+    let f = fixture(&w).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let caller = w.caller();
+    let first = community_of(&caller, &w, SCOPE, vec![], vec![f.node], f.edge_episode).await;
+    community_of(&caller, &w, SCOPE, vec![first], vec![f.node], e).await;
+    w.erase(e).await;
+    let gap = Gap::Community { community: first };
+    assert!(listed(&w).await.contains(&gap));
+
+    // Another gap's record leaves it listed, and its own skips it.
+    record(&w, &GapKey::Sentence(f.version)).await;
+    assert!(listed(&w).await.contains(&gap));
+    record(&w, &GapKey::Community(first)).await;
+    assert!(!listed(&w).await.contains(&gap));
+}
+
+#[tokio::test]
+async fn an_episodes_gaps_skip_a_gap_for_its_own_record_alone() {
+    // The Edge Episode's gaps are its Edge's Sentence and Acme's name. Jo
+    // owns Bolt too, by the Node Episode, and billing has an Acme.
+    let w = World::new().await;
+    let f = fixture(&w).await;
+    let node_episode = w.episode(at(2024, 1, 3), None).await;
+    let jo = f.node;
+    let bolt = w
+        .node(
+            "company",
+            node_episode,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Bolt" }),
+        )
+        .await;
+    let other = w
+        .edge(
+            jo,
+            bolt,
+            node_episode,
+            ValidTime::UNKNOWN,
+            json!({ "share": 1 }),
+        )
+        .await;
+    let other = w.current_edge_version(other, at(2025, 1, 1)).await;
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    w.node_in("billing", "company", billing, json!({ "name": "Acme" }))
+        .await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let acme = text_hash(&w, "Acme").await;
+    let sentence = |g: &Gap| matches!(g, Gap::Sentence { version, .. } if *version == f.version);
+    let named = |g: &Gap| matches!(g, Gap::Embedding { text_hash, .. } if *text_hash == acme);
+    let listed = async || {
+        both.list_episode_gaps(w.tenant, &Scope::new(SCOPE), f.edge_episode, 100)
+            .await
+            .unwrap()
+    };
+    let before = listed().await;
+    assert!(
+        before.iter().any(sentence) && before.iter().any(named),
+        "{before:?}"
+    );
+
+    // Records of other gaps, and of Acme's name in billing, skip neither.
+    record(&w, &GapKey::Sentence(other)).await;
+    record(&w, &GapKey::Embedding(text_hash(&w, "Jo").await)).await;
+    both.record_gap_failure(
+        w.tenant,
+        &Scope::new("billing"),
+        &GapKey::Embedding(acme.clone()),
+        REFUSED,
+    )
+    .await
+    .unwrap();
+    let after = listed().await;
+    assert!(
+        after.iter().any(sentence) && after.iter().any(named),
+        "{after:?}"
+    );
+
+    // Their own records skip both.
+    record(&w, &GapKey::Sentence(f.version)).await;
+    record(&w, &GapKey::Embedding(acme.clone())).await;
+    let skipped = listed().await;
+    assert!(
+        !skipped.iter().any(sentence) && !skipped.iter().any(named),
+        "{skipped:?}"
+    );
+}
+
+/// A Community of `members` in `scope`, replacing `replaces`, drawn on
+/// `episode`.
+async fn community_of(
+    caller: &gnomon::Caller<'_>,
+    w: &World,
+    scope: &str,
+    replaces: Vec<CommunityId>,
+    members: Vec<NodeId>,
+    episode: gnomon::EpisodeId,
+) -> CommunityId {
+    caller
+        .write_community(
+            w.tenant,
+            &NewCommunity {
+                scope: Scope::new(scope),
+                replaces,
+                inherits: None,
+                members,
+                content: "A group.".into(),
+                as_of_valid: at(2024, 6, 1),
+                citations: vec![DerivedCitation::of(episode)],
+            },
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn resetting_a_gap_ends_its_own_record_alone() {
+    // Two records of each kind but a Community's, and one of billing's.
+    let w = World::new().await;
+    let f = fixture(&w).await;
+    let bolt = w
+        .node(
+            "company",
+            f.edge_episode,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Bolt" }),
+        )
+        .await;
+    let other = w
+        .edge(
+            f.node,
+            bolt,
+            f.edge_episode,
+            ValidTime::UNKNOWN,
+            json!({ "share": 1 }),
+        )
+        .await;
+    let other = w.current_edge_version(other, at(2025, 1, 1)).await;
+    let c = community_of(&w.caller(), &w, SCOPE, vec![], vec![f.node], f.edge_episode).await;
+    let keys = vec![
+        GapKey::Sentence(f.version),
+        GapKey::Sentence(other),
+        GapKey::Summary(f.node),
+        GapKey::Summary(bolt),
+        GapKey::Community(c),
+        GapKey::Embedding(text_hash(&w, "Jo").await),
+        GapKey::Embedding(text_hash(&w, "Bolt").await),
+    ];
+    for key in &keys {
+        record(&w, key).await;
+    }
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    w.node_in("billing", "account", billing, json!({ "name": "Cy" }))
+        .await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    both.record_gap_failure(
+        w.tenant,
+        &Scope::new("billing"),
+        &GapKey::Embedding(text_hash(&w, "Cy").await),
+        REFUSED,
+    )
+    .await
+    .unwrap();
+    let keys_of = |failures: Vec<gnomon::GapFailure>| -> std::collections::HashSet<GapKey> {
+        failures.into_iter().map(|f| f.key).collect()
+    };
+    let read = async |scope: &str| {
+        keys_of(
+            both.read_gap_failures(w.tenant, &Scope::new(scope))
+                .await
+                .unwrap(),
+        )
+    };
+    assert_eq!(read(SCOPE).await, keys.iter().cloned().collect());
+
+    let mut left: std::collections::HashSet<GapKey> = keys.iter().cloned().collect();
+    for key in &keys {
+        let n = w
+            .caller()
+            .reset_gap_failures(w.tenant, &Scope::new(SCOPE), Some(key))
+            .await
+            .unwrap();
+        left.remove(key);
+        assert_eq!(n, 1, "{key:?}");
+        assert_eq!(read(SCOPE).await, left, "after {key:?}");
+    }
+
+    // A reset of all of support's records leaves billing's.
+    record(&w, &keys[0]).await;
+    let n = both
+        .reset_gap_failures(w.tenant, &Scope::new(SCOPE), None)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(read("billing").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_record_names_a_gap_of_its_own_scope_and_kind() {
+    // Billing has an Edge, a Community and a text of its own. This caller
+    // writes in both Scopes.
+    let w = World::new().await;
+    let f = fixture(&w).await;
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    let cy = w
+        .node_in("billing", "account", billing, json!({ "name": "Cy" }))
+        .await;
+    let globex = w
+        .node_in("billing", "company", billing, json!({ "name": "Globex" }))
+        .await;
+    let edge = w
+        .edge_in("billing", cy, globex, billing, json!({ "share": 3 }))
+        .await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let billing_version = both
+        .read_edge(w.tenant, edge, gnomon::AsOf::current(at(2025, 1, 1)))
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let billing_community = community_of(&both, &w, "billing", vec![], vec![cy], billing).await;
+    community_of(&w.caller(), &w, SCOPE, vec![], vec![f.node], f.edge_episode).await;
+    let jo_version = w.read(f.node, at(2025, 1, 1)).await.unwrap().id;
+    for key in [
+        GapKey::Sentence(billing_version),
+        GapKey::Sentence(jo_version),
+        GapKey::Summary(cy),
+        GapKey::Community(billing_community),
+        GapKey::Community(CommunityId(uuid::Uuid::new_v4())),
+        GapKey::Embedding(text_hash(&w, "Cy").await),
+    ] {
+        let e = both
+            .record_gap_failure(w.tenant, &Scope::new(SCOPE), &key, REFUSED)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e, gnomon::Error::InvalidWrite(_)),
+            "{key:?}: {e:?}"
+        );
+    }
+    assert!(failures(&w).await.is_empty());
+
+    // An Alias is a text of its Scope, though no Version's text holds it.
+    w.node(
+        "account",
+        f.edge_episode,
+        ValidTime::UNKNOWN,
+        json!({ "name": "Dee", "aliases": ["Dee Alias"] }),
+    )
+    .await;
+    let alias = GapKey::Embedding(text_hash(&w, "Dee Alias").await);
+    record(&w, &alias).await;
+    assert_eq!(failures(&w).await.len(), 1);
 }
 
 #[tokio::test]
@@ -341,6 +719,89 @@ async fn a_text_two_rows_share_keeps_its_record_until_the_last_leaves() {
 
     w.erase(second).await;
     assert!(failures(&w).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_text_two_sentences_share_keeps_its_record_until_both_are_replaced() {
+    // Two Edges say the same, and no name has their text.
+    let w = World::new().await;
+    let f = fixture(&w).await;
+    let bolt = w
+        .node(
+            "company",
+            f.edge_episode,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Bolt" }),
+        )
+        .await;
+    let other = w
+        .edge(
+            f.node,
+            bolt,
+            f.edge_episode,
+            ValidTime::UNKNOWN,
+            json!({ "share": 1 }),
+        )
+        .await;
+    let other = w.current_edge_version(other, at(2025, 1, 1)).await;
+    let said = "Jo holds a share";
+    w.store_sentence(f.version, said).await;
+    w.store_sentence(other, said).await;
+    record(&w, &GapKey::Embedding(text_hash(&w, said).await)).await;
+
+    w.store_sentence(f.version, "Jo owns 5 percent of Acme")
+        .await;
+    assert_eq!(failures(&w).await.len(), 1, "the other Edge still says it");
+
+    // Another text with a vector keeps no record of this one.
+    support::vectors::embed_text(&w, SCOPE, "Jo", &Rng::new(2).unit())
+        .await
+        .unwrap();
+    w.store_sentence(other, "Jo owns 1 percent of Bolt").await;
+    assert!(failures(&w).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_record_goes_with_the_last_row_of_its_own_scope_that_has_its_text() {
+    // Billing names a Node with the Edge's Sentence, and a Node of support
+    // has a second Sentence as an Alias.
+    let w = World::new().await;
+    let f = fixture(&w).await;
+    let said = "Jo holds a share";
+    let aliased = "Jo has a stake";
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    w.node_in("billing", "company", billing, json!({ "name": said }))
+        .await;
+    w.node(
+        "company",
+        f.edge_episode,
+        ValidTime::UNKNOWN,
+        json!({ "name": "Dee", "aliases": [aliased] }),
+    )
+    .await;
+
+    w.store_sentence(f.version, said).await;
+    let key = GapKey::Embedding(text_hash(&w, said).await);
+    record(&w, &key).await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    both.record_gap_failure(w.tenant, &Scope::new("billing"), &key, REFUSED)
+        .await
+        .unwrap();
+    w.store_sentence(f.version, aliased).await;
+    assert!(
+        failures(&w).await.is_empty(),
+        "billing's name keeps no record"
+    );
+    let billing_records = both
+        .read_gap_failures(w.tenant, &Scope::new("billing"))
+        .await
+        .unwrap();
+    assert_eq!(billing_records.len(), 1, "billing's own record stays");
+
+    record(&w, &GapKey::Embedding(text_hash(&w, aliased).await)).await;
+    w.store_sentence(f.version, "Jo owns 5 percent of Acme")
+        .await;
+    assert_eq!(failures(&w).await.len(), 1, "the Alias still has the text");
 }
 
 #[tokio::test]

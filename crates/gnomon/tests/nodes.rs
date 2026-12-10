@@ -294,6 +294,15 @@ async fn a_null_value_ends_a_property_over_its_valid_time() {
     )
     .await;
     assert_eq!(w.now(node, day(20)).await, Some(name("Ada")));
+    // The Version cites the Episode behind the value it holds, and not the
+    // one whose null ended the other property.
+    let after = w.read(node, AsOf::current(day(20))).await.unwrap();
+    let citations = w.caller().list_citations(w.tenant, after.id).await.unwrap();
+    let cited: Vec<_> = citations
+        .iter()
+        .map(|c| (c.property.as_str(), c.episode))
+        .collect();
+    assert_eq!(cited, vec![("name", base)]);
 
     // Ending the last property leaves no Version at all.
     w.write(
@@ -488,6 +497,81 @@ fn invalid(result: Result<impl std::fmt::Debug, gnomon::Error>) -> String {
 }
 
 #[tokio::test]
+async fn a_node_is_of_the_root_kind_or_a_node_kind_the_tenant_registered() {
+    let w = World::registering().await;
+    w.register_node_kind("person", json!({})).await;
+    w.caller()
+        .register_kind(&gnomon::NewKind {
+            tenant: Some(w.tenant),
+            name: "knows".to_owned(),
+            of: gnomon::KindOf::Edge {
+                source: vec!["person".into()],
+                target: vec!["person".into()],
+            },
+            parent: None,
+            properties: json!({}),
+            search: vec![],
+        })
+        .await
+        .unwrap();
+    let ep = w.episode(day(1)).await;
+    let create = async |kind: &str| {
+        w.caller()
+            .create_node(
+                &w.new_node(kind),
+                &Patch::new(ep, ValidTime::UNKNOWN, name("Ada")),
+            )
+            .await
+    };
+
+    // A Kind the Tenant never registered, and an Edge Kind it did, while the
+    // Tenant has a Node Kind.
+    for kind in ["robot", "knows"] {
+        assert_eq!(
+            invalid(create(kind).await),
+            format!("\"{kind}\" is not a Node Kind of the Tenant")
+        );
+    }
+    create("person").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_version_must_hold_the_required_properties_of_its_own_kind_alone() {
+    let w = World::registering().await;
+    // Registered first, and first by name, so a check that read any Kind of
+    // the Tenant would read this one.
+    w.register_node_kind(
+        "account",
+        json!({ "properties": { "plan": { "type": "string" } }, "required": ["plan"] }),
+    )
+    .await;
+    w.register_node_kind("person", json!({})).await;
+    let ep = w.episode(day(1)).await;
+
+    let (person, _) = w
+        .caller()
+        .create_node(
+            &w.new_node("person"),
+            &Patch::new(ep, ValidTime::UNKNOWN, name("Ada")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(w.now(person, day(1)).await, Some(name("Ada")));
+    assert_eq!(
+        invalid(
+            w.caller()
+                .create_node(
+                    &w.new_node("account"),
+                    &Patch::new(ep, ValidTime::UNKNOWN, name("Acme")),
+                )
+                .await
+        ),
+        "the write leaves required property \"plan\" of Kind \"account\" without a value over \
+         [-infinity, infinity)"
+    );
+}
+
+#[tokio::test]
 async fn writes_are_checked_against_the_kinds_compiled_rules() {
     let w = World::registering().await;
     w.register_node_kind(
@@ -660,6 +744,21 @@ async fn a_write_must_cite_an_episode_the_caller_can_see_in_the_nodes_scope() {
             format!("Episode {missing} is not visible in the Node's Scope")
         );
     }
+    // A user who may see both Scopes is refused the same way: the Episode
+    // must be in the Node's own Scope.
+    let r = w
+        .store
+        .as_user(support::user(w.tenant, &[SCOPE, "billing"]))
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(other_scope, ValidTime::UNKNOWN, name("B")),
+        )
+        .await;
+    assert_eq!(
+        invalid(r),
+        format!("Episode {other_scope} is not visible in the Node's Scope")
+    );
     let r = w
         .caller()
         .write_node(
@@ -843,11 +942,17 @@ async fn a_second_write_in_one_transaction_replaces_the_first_version_in_place()
             &[
                 (node, Patch::new(b, ValidTime::UNKNOWN, name("B"))),
                 (node, Patch::new(c, ValidTime::UNKNOWN, name("C"))),
+                (node, Patch::new(c, ValidTime::UNKNOWN, name("C"))),
             ],
         )
         .await
         .unwrap();
     let t = outcomes[1].recorded_at;
+    assert_eq!(
+        outcomes[2].status,
+        WriteStatus::Unchanged,
+        "a third write that restates C changes nothing, though the first closed A's Version"
+    );
 
     let history = w.history(node).await;
     assert_eq!(

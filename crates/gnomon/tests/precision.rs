@@ -444,6 +444,74 @@ async fn an_end_that_was_unknown_can_be_refined_too() {
 }
 
 #[tokio::test]
+async fn a_finer_bound_at_the_start_of_the_earlier_period_refines_it_and_one_at_its_end_corrects_it()
+ {
+    let w = World::new().await;
+    // Several Nodes and Edges in the Tenant, so each statement must find its
+    // own Node's or Edge's Kind among them.
+    let mut ends = Vec::new();
+    for name in ["Acme", "Initech"] {
+        let (node, _) = w.node(name, ValidTime::since(at(2020, 1, 1, 0))).await;
+        w.end(node, period(Precision::Year, at(2024, 6, 1, 0)))
+            .await;
+        let ended = w
+            .read(node, AsOf::current(at(2023, 6, 1, 0)))
+            .await
+            .unwrap();
+        ends.push((node, ended.id));
+    }
+    w.edge(ValidTime::since(at(2020, 1, 1, 0))).await;
+    let (edge, _) = w.edge(ValidTime::since(at(2020, 1, 1, 0))).await;
+    w.end_edge(edge, period(Precision::Year, at(2024, 6, 1, 0)))
+        .await;
+
+    // Each end reads as the year 2024. A month at the year's first instant
+    // narrows it.
+    let (node, version) = ends[0];
+    let outcome = w
+        .state(
+            node,
+            version,
+            BoundSide::End,
+            period(Precision::Month, at(2024, 1, 1, 0)),
+        )
+        .await;
+    assert_eq!(outcome.change, BoundChange::Refinement);
+    let ended = w
+        .read_edge(edge, AsOf::current(at(2023, 6, 1, 0)))
+        .await
+        .unwrap();
+    let episode = w.episode(at(2024, 9, 1, 0)).await;
+    let outcome = w
+        .caller()
+        .state_edge_bound(
+            w.tenant,
+            edge,
+            &BoundStatement {
+                episode,
+                version: ended.id,
+                side: BoundSide::End,
+                bound: period(Precision::Month, at(2024, 1, 1, 0)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.change, BoundChange::Refinement);
+
+    // A month at the instant the year ends is outside it.
+    let (node, version) = ends[1];
+    let outcome = w
+        .state(
+            node,
+            version,
+            BoundSide::End,
+            period(Precision::Month, at(2025, 1, 1, 0)),
+        )
+        .await;
+    assert_eq!(outcome.change, BoundChange::Correction);
+}
+
+#[tokio::test]
 async fn a_bound_outside_the_earlier_period_is_recorded_as_a_correction_not_a_refinement() {
     let w = World::new().await;
     let (node, first) = w
@@ -557,6 +625,591 @@ async fn a_later_write_to_the_node_keeps_a_refined_bound() {
         period(Precision::Month, at(2024, 3, 1, 0))
     );
     assert_eq!(w.read(node, AsOf::current(at(2024, 2, 1, 0))).await, None);
+}
+
+#[tokio::test]
+async fn a_statement_that_would_empty_the_version_is_refused_even_when_its_contribution_runs_past_it()
+ {
+    let w = World::new().await;
+    let (a, b, d) = (at(2024, 1, 1, 0), at(2024, 2, 1, 0), at(2024, 4, 1, 0));
+    let rename = async |node, vt| {
+        let later = w.episode(at(2024, 2, 1, 0)).await;
+        w.caller()
+            .write_node(
+                w.tenant,
+                node,
+                &Patch::new(later, vt, values(json!({ "name": "renamed" }))),
+            )
+            .await
+            .unwrap();
+    };
+    let refused = async |node, version, side| {
+        let episode = w.episode(at(2024, 6, 1, 0)).await;
+        let e = w
+            .caller()
+            .state_bound(
+                w.tenant,
+                node,
+                &BoundStatement {
+                    episode,
+                    version,
+                    side,
+                    bound: Bound::At(b),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, gnomon::Error::InvalidWrite(m) if m.ends_with("is empty")),
+            "{side:?}: {e}"
+        );
+    };
+
+    // Each case's Version is [a, b) or [b, d), cut from a Contribution over
+    // [a, d) by a later one, so moving its start or end to b would leave the
+    // Contribution a Valid time but the Version none.
+    let (node, _) = w.node("first", ValidTime::between(a, d)).await;
+    rename(node, ValidTime::between(b, d)).await;
+    let cut = w.read(node, AsOf::current(a)).await.unwrap();
+    assert_eq!(cut.valid_time.to, Bound::At(b));
+    refused(node, cut.id, BoundSide::Start).await;
+
+    let (node, _) = w.node("first", ValidTime::between(a, d)).await;
+    rename(node, ValidTime::between(a, b)).await;
+    let cut = w.read(node, AsOf::current(b)).await.unwrap();
+    assert_eq!(cut.valid_time.from, Bound::At(b));
+    refused(node, cut.id, BoundSide::End).await;
+}
+
+#[tokio::test]
+async fn a_transaction_does_not_count_a_bound_statement_or_retraction_committed_after_it_started() {
+    // Each statement below names the Version another transaction recorded
+    // after this one started. This one reads the bounds as they stood when
+    // it started, so the statement does not fit them: it is refused as an
+    // invalid write, never by a failed constraint.
+    let w = World::new().await;
+    let state_in = async |tx: &mut gnomon::Transaction, node, version, to| {
+        let episode = w.episode(at(2024, 6, 1, 0)).await;
+        tx.state_bound(
+            node,
+            &BoundStatement {
+                episode,
+                version,
+                side: BoundSide::End,
+                bound: Bound::At(to),
+            },
+        )
+        .await
+    };
+    let current = async |node| {
+        w.read(node, AsOf::current(at(2024, 1, 15, 0)))
+            .await
+            .unwrap()
+            .id
+    };
+    let caller = w.caller();
+
+    // A statement another transaction commits after this one started.
+    let (node, _) = w
+        .node(
+            "Acme",
+            ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
+        )
+        .await;
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    w.state(
+        node,
+        current(node).await,
+        BoundSide::End,
+        Bound::At(at(2024, 3, 1, 0)),
+    )
+    .await;
+    let r = state_in(&mut tx, node, current(node).await, at(2024, 2, 1, 0)).await;
+    assert!(matches!(r, Err(gnomon::Error::InvalidWrite(_))), "{r:?}");
+    drop(tx);
+
+    // A Retraction of the Episode of a statement, committed after this
+    // transaction started.
+    let (node, _) = w
+        .node(
+            "Initech",
+            ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
+        )
+        .await;
+    let episode = w.episode(at(2024, 6, 1, 0)).await;
+    w.state_citing(
+        episode,
+        node,
+        current(node).await,
+        BoundSide::End,
+        Bound::At(at(2024, 3, 1, 0)),
+    )
+    .await;
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    w.caller().retract_episode(w.tenant, episode).await.unwrap();
+    let r = state_in(&mut tx, node, current(node).await, at(2024, 2, 1, 0)).await;
+    assert!(matches!(r, Err(gnomon::Error::InvalidWrite(_))), "{r:?}");
+    drop(tx);
+
+    // A Retraction of the Episode of an End of validity, committed after
+    // this transaction started.
+    let (node, _) = w.node("Globex", ValidTime::since(at(2024, 1, 1, 0))).await;
+    let ender = w.episode(at(2024, 8, 1, 0)).await;
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            node,
+            &EndOfValidity {
+                episode: ender,
+                at: Bound::At(at(2024, 4, 1, 0)),
+            },
+        )
+        .await
+        .unwrap();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    w.caller().retract_episode(w.tenant, ender).await.unwrap();
+    let r = state_in(&mut tx, node, current(node).await, at(2024, 2, 1, 0)).await;
+    assert!(matches!(r, Err(gnomon::Error::InvalidWrite(_))), "{r:?}");
+    drop(tx);
+
+    // A start moved past the end a statement gave, where another
+    // transaction retracted the statement's Episode after this one started:
+    // the end still counts here, so the start would empty the Contribution.
+    let (node, first) = w
+        .node(
+            "Hooli",
+            ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
+        )
+        .await;
+    let episode = w.episode(at(2024, 6, 1, 0)).await;
+    w.state_citing(
+        episode,
+        node,
+        first.opened[0],
+        BoundSide::End,
+        Bound::At(at(2024, 2, 1, 0)),
+    )
+    .await;
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    w.caller().retract_episode(w.tenant, episode).await.unwrap();
+    let statement = w.episode(at(2024, 6, 1, 0)).await;
+    let r = tx
+        .state_bound(
+            node,
+            &BoundStatement {
+                episode: statement,
+                version: current(node).await,
+                side: BoundSide::Start,
+                bound: Bound::At(at(2024, 3, 1, 0)),
+            },
+        )
+        .await;
+    assert!(
+        matches!(&r, Err(gnomon::Error::InvalidWrite(m)) if m.ends_with("is empty")),
+        "{r:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_retract_episode_counts_for_later_statements_in_its_transaction_and_after() {
+    let w = World::new().await;
+    let caller = w.caller();
+    let state_in = async |tx: &mut gnomon::Transaction, node, to| {
+        let version = tx
+            .read_node(node, AsOf::current(at(2024, 1, 15, 0)))
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let episode = w.episode(at(2024, 6, 1, 0)).await;
+        tx.state_bound(
+            node,
+            &BoundStatement {
+                episode,
+                version,
+                side: BoundSide::End,
+                bound: Bound::At(to),
+            },
+        )
+        .await
+        .unwrap()
+    };
+
+    // The retracted Episode's bound statement no longer gives the end, so
+    // stating the end it named is a change.
+    let (node, first) = w
+        .node(
+            "Acme",
+            ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
+        )
+        .await;
+    let episode = w.episode(at(2024, 6, 1, 0)).await;
+    w.state_citing(
+        episode,
+        node,
+        first.opened[0],
+        BoundSide::End,
+        Bound::At(at(2024, 3, 1, 0)),
+    )
+    .await;
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.retract_episode(episode).await.unwrap();
+    let outcome = state_in(&mut tx, node, at(2024, 3, 1, 0)).await;
+    assert_eq!(outcome.change, BoundChange::Correction);
+    tx.commit().await.unwrap();
+    assert_eq!(w.read(node, AsOf::current(at(2024, 3, 15, 0))).await, None);
+
+    // Nor does the retracted Episode's End of validity.
+    let (node, _) = w.node("Initech", ValidTime::since(at(2024, 1, 1, 0))).await;
+    let ender = w.episode(at(2024, 8, 1, 0)).await;
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            node,
+            &EndOfValidity {
+                episode: ender,
+                at: Bound::At(at(2024, 4, 1, 0)),
+            },
+        )
+        .await
+        .unwrap();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.retract_episode(ender).await.unwrap();
+    // The end is unknown again, so stating one is a Refinement, and one
+    // before the End of validity's April start is no concern of it.
+    let outcome = state_in(&mut tx, node, at(2024, 3, 1, 0)).await;
+    assert_eq!(outcome.change, BoundChange::Refinement);
+    tx.commit().await.unwrap();
+    assert_eq!(w.read(node, AsOf::current(at(2024, 3, 15, 0))).await, None);
+}
+
+#[tokio::test]
+async fn a_bound_stated_again_in_its_transaction_is_judged_against_the_first_statement() {
+    // A transaction moves a Version's end, then states the end back where
+    // the Contribution gave it. The second statement is judged against the
+    // first, which this transaction recorded, so it is a Correction and not
+    // the bound the Contribution already has.
+    let w = World::new().await;
+    let (node, _) = w
+        .node(
+            "Acme",
+            ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
+        )
+        .await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let state_end = async |tx: &mut gnomon::Transaction, to| {
+        let version = tx
+            .read_node(node, AsOf::current(at(2024, 1, 15, 0)))
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let episode = w.episode(at(2024, 6, 1, 0)).await;
+        tx.state_bound(
+            node,
+            &BoundStatement {
+                episode,
+                version,
+                side: BoundSide::End,
+                bound: Bound::At(to),
+            },
+        )
+        .await
+        .unwrap()
+        .change
+    };
+    let moved = state_end(&mut tx, at(2024, 3, 1, 0)).await;
+    assert_eq!(moved, BoundChange::Correction);
+    let back = state_end(&mut tx, at(2024, 4, 1, 0)).await;
+    assert_eq!(back, BoundChange::Correction);
+    tx.commit().await.unwrap();
+    let current = w
+        .read(node, AsOf::current(at(2024, 3, 15, 0)))
+        .await
+        .unwrap();
+    assert_eq!(current.valid_time.to, Bound::At(at(2024, 4, 1, 0)));
+}
+
+#[tokio::test]
+async fn an_end_refined_to_the_precision_its_neighbours_start_already_has_moves_only_the_end() {
+    let w = World::new().await;
+    // "A" ends in 2024, a year, where "B" starts in January 2024, a month.
+    let (node, _) = w
+        .node(
+            "A",
+            ValidTime {
+                from: Bound::At(at(2020, 1, 1, 0)),
+                to: period(Precision::Year, at(2024, 6, 1, 0)),
+            },
+        )
+        .await;
+    let later = w.episode(at(2024, 2, 1, 0)).await;
+    w.caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(
+                later,
+                ValidTime::since_bound(period(Precision::Month, at(2024, 1, 1, 0))),
+                values(json!({ "name": "B" })),
+            ),
+        )
+        .await
+        .unwrap();
+    let a = w
+        .read(node, AsOf::current(at(2023, 1, 1, 0)))
+        .await
+        .unwrap();
+    let b = w
+        .read(node, AsOf::current(at(2024, 3, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(a.valid_time.to, period(Precision::Year, at(2024, 1, 1, 0)));
+    assert_eq!(
+        b.valid_time.from,
+        period(Precision::Month, at(2024, 1, 1, 0))
+    );
+
+    // Stating A's end as January 2024 narrows it to the month B's start
+    // already has, so it states A's end alone.
+    let outcome = w
+        .state(
+            node,
+            a.id,
+            BoundSide::End,
+            period(Precision::Month, at(2024, 1, 1, 0)),
+        )
+        .await;
+    assert_eq!(outcome.change, BoundChange::Refinement);
+    let a = w
+        .read(node, AsOf::current(at(2023, 1, 1, 0)))
+        .await
+        .unwrap();
+    assert_eq!(a.valid_time.to, period(Precision::Month, at(2024, 1, 1, 0)));
+}
+
+#[tokio::test]
+async fn a_statement_about_another_nodes_version_or_citing_another_scopes_episode_is_refused() {
+    let w = World::new().await;
+    let (node, _) = w.node("Acme", ValidTime::since(at(2024, 1, 1, 0))).await;
+    let (_, other) = w.node("Initech", ValidTime::since(at(2024, 1, 1, 0))).await;
+    let episode = w.episode(at(2024, 6, 1, 0)).await;
+    let e = w
+        .caller()
+        .state_bound(
+            w.tenant,
+            node,
+            &BoundStatement {
+                episode,
+                version: other.opened[0],
+                side: BoundSide::Start,
+                bound: Bound::At(at(2024, 2, 1, 0)),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, gnomon::Error::InvalidWrite(m) if m.contains("is not a current Version of Node")),
+        "{e}"
+    );
+
+    // An Episode the caller can see, but in another Scope than the Node's.
+    let user = w
+        .store
+        .as_user(support::user(w.tenant, &[SCOPE, "billing"]));
+    let billing = user
+        .record_episode(&NewEpisode {
+            tenant: Some(w.tenant),
+            scope: Scope::new("billing"),
+            content: "an Episode in billing".into(),
+            reference_time: at(2024, 6, 1, 0),
+            authority: None,
+        })
+        .await
+        .unwrap();
+    let version = w
+        .read(node, AsOf::current(at(2024, 6, 1, 0)))
+        .await
+        .unwrap()
+        .id;
+    let e = user
+        .state_bound(
+            w.tenant,
+            node,
+            &BoundStatement {
+                episode: billing,
+                version,
+                side: BoundSide::Start,
+                bound: Bound::At(at(2024, 2, 1, 0)),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, gnomon::Error::InvalidWrite(m) if m.contains("is not visible in the Node's Scope")),
+        "{e}"
+    );
+}
+
+#[tokio::test]
+async fn a_statement_that_would_empty_one_of_two_contributions_behind_a_version_is_refused() {
+    let w = World::new().await;
+    let (jan, mar, may) = (at(2024, 1, 1, 0), at(2024, 3, 1, 0), at(2024, 5, 1, 0));
+    for side in [BoundSide::Start, BoundSide::End] {
+        // Two Episodes state the same name over [January, March) and
+        // [March, May), so one Version holds it over [January, May).
+        let (node, _) = w.node("Acme", ValidTime::between(jan, mar)).await;
+        let next = w.episode(at(2024, 2, 1, 0)).await;
+        w.caller()
+            .write_node(
+                w.tenant,
+                node,
+                &Patch::new(
+                    next,
+                    ValidTime::between(mar, may),
+                    values(json!({ "name": "Acme" })),
+                ),
+            )
+            .await
+            .unwrap();
+        let v = w.read(node, AsOf::current(jan)).await.unwrap();
+        assert_eq!(v.valid_time, ValidTime::between(jan, may));
+
+        // Moving the start or the end to March leaves the Version a Valid
+        // time, but not the Contribution whose bound it moves.
+        let episode = w.episode(at(2024, 6, 1, 0)).await;
+        let e = w
+            .caller()
+            .state_bound(
+                w.tenant,
+                node,
+                &BoundStatement {
+                    episode,
+                    version: v.id,
+                    side,
+                    bound: Bound::At(mar),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, gnomon::Error::InvalidWrite(m) if m.ends_with("is empty")),
+            "{side:?}: {e}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bounds_stated_earlier_in_the_transaction_or_before_an_unrelated_retraction_still_count() {
+    let w = World::new().await;
+    let (node, first) = w
+        .node(
+            "Acme",
+            ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
+        )
+        .await;
+    // Another Episode of the Tenant, with its own Node, is retracted.
+    let (other, _) = w.node("Initech", ValidTime::UNKNOWN).await;
+    let unrelated = w
+        .read(other, AsOf::current(at(2024, 1, 1, 0)))
+        .await
+        .unwrap();
+    let cited = w
+        .caller()
+        .list_citations(w.tenant, unrelated.id)
+        .await
+        .unwrap()[0]
+        .episode;
+    w.caller().retract_episode(w.tenant, cited).await.unwrap();
+
+    // Two statements in one transaction: the second moves the end the first
+    // gave.
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let end = async |tx: &mut gnomon::Transaction, version, to| {
+        let episode = w.episode(at(2024, 6, 1, 0)).await;
+        tx.state_bound(
+            node,
+            &BoundStatement {
+                episode,
+                version,
+                side: BoundSide::End,
+                bound: Bound::At(to),
+            },
+        )
+        .await
+        .unwrap()
+    };
+    let march = end(&mut tx, first.opened[0], at(2024, 3, 1, 0)).await;
+    let february = end(&mut tx, march.opened[0], at(2024, 2, 1, 0)).await;
+    assert_eq!(february.change, BoundChange::Correction);
+    tx.commit().await.unwrap();
+    let read = w
+        .read(node, AsOf::current(at(2024, 1, 15, 0)))
+        .await
+        .unwrap();
+    assert_eq!(read.valid_time.to, Bound::At(at(2024, 2, 1, 0)));
+    assert_eq!(w.read(node, AsOf::current(at(2024, 2, 15, 0))).await, None);
+    // The April end the Contribution itself gives is a change from there.
+    let back = w
+        .state(node, read.id, BoundSide::End, Bound::At(at(2024, 4, 1, 0)))
+        .await;
+    assert_eq!(back.change, BoundChange::Correction);
+
+    // Under recency merge the statement recorded last gives the bound,
+    // whatever its Episode's Reference time, so the end the other one named
+    // is a change.
+    let (node, first) = w
+        .node(
+            "Hooli",
+            ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
+        )
+        .await;
+    let late = w.episode(at(2024, 6, 10, 0)).await;
+    let march = w
+        .state_citing(
+            late,
+            node,
+            first.opened[0],
+            BoundSide::End,
+            Bound::At(at(2024, 3, 1, 0)),
+        )
+        .await;
+    let early = w.episode(at(2024, 6, 1, 0)).await;
+    let february = w
+        .state_citing(
+            early,
+            node,
+            march.opened[0],
+            BoundSide::End,
+            Bound::At(at(2024, 2, 1, 0)),
+        )
+        .await;
+    let again = w
+        .state(
+            node,
+            february.opened[0],
+            BoundSide::End,
+            Bound::At(at(2024, 3, 1, 0)),
+        )
+        .await;
+    assert_eq!(again.change, BoundChange::Correction);
+
+    // An end an End of validity gave, a statement of a live Episode, can be
+    // moved too.
+    let (ended, _) = w.node("Globex", ValidTime::since(at(2024, 1, 1, 0))).await;
+    w.end(ended, Bound::At(at(2024, 4, 1, 0))).await;
+    let version = w
+        .read(ended, AsOf::current(at(2024, 2, 1, 0)))
+        .await
+        .unwrap()
+        .id;
+    let moved = w
+        .state(ended, version, BoundSide::End, Bound::At(at(2024, 3, 1, 0)))
+        .await;
+    assert_eq!(moved.change, BoundChange::Correction);
+    assert_eq!(w.read(ended, AsOf::current(at(2024, 3, 15, 0))).await, None);
 }
 
 #[tokio::test]
@@ -1260,4 +1913,62 @@ async fn a_start_a_retracted_episode_stated_does_not_make_a_new_end_empty() {
         period(Precision::Day, at(2023, 1, 1, 0))
     );
     assert_eq!(w.read(node, AsOf::current(at(2023, 6, 1, 0))).await, None);
+}
+
+#[tokio::test]
+async fn a_version_split_again_keeps_the_end_precision_it_has_now_not_one_it_had_before() {
+    // An End of validity cut the Version at an instant and a later value
+    // from a month cuts it there too. Once the End's Episode is retracted
+    // the Version ends at the month alone, and a value written inside it
+    // keeps that precision, whatever an earlier Version recorded.
+    let w = World::new().await;
+    let (node, _) = w.node("Acme", ValidTime::since(at(2020, 1, 1, 0))).await;
+    let ender = w.episode(at(2024, 8, 1, 0)).await;
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            node,
+            &EndOfValidity {
+                episode: ender,
+                at: Bound::At(at(2024, 3, 1, 0)),
+            },
+        )
+        .await
+        .unwrap();
+    let write = async |episode, valid_time, name: &str| {
+        w.caller()
+            .write_node(
+                w.tenant,
+                node,
+                &Patch::new(episode, valid_time, values(json!({ "name": name }))),
+            )
+            .await
+            .unwrap()
+    };
+    let renamer = w.episode(at(2024, 7, 1, 0)).await;
+    write(
+        renamer,
+        ValidTime::since_bound(period(Precision::Month, at(2024, 3, 9, 0))),
+        "Acme Corp",
+    )
+    .await;
+    let end_of = async || {
+        w.read(node, AsOf::current(at(2023, 6, 1, 0)))
+            .await
+            .unwrap()
+            .valid_time
+            .to
+    };
+    assert_eq!(end_of().await, Bound::At(at(2024, 3, 1, 0)));
+    w.caller().retract_episode(w.tenant, ender).await.unwrap();
+    assert_eq!(end_of().await, period(Precision::Month, at(2024, 3, 1, 0)));
+
+    let inside = w.episode(at(2024, 7, 2, 0)).await;
+    write(
+        inside,
+        ValidTime::between(at(2023, 1, 1, 0), at(2023, 2, 1, 0)),
+        "Acme Inc",
+    )
+    .await;
+    assert_eq!(end_of().await, period(Precision::Month, at(2024, 3, 1, 0)));
 }

@@ -214,6 +214,47 @@ impl World {
             .unwrap()
     }
 
+    /// Holds the advisory lock of the Node or Edge `id` in a transaction of
+    /// its own, as a write to it does, until the returned client commits.
+    /// The operator takes it, because no caller may run the write path's
+    /// helpers.
+    pub async fn hold_lock(&self, id: Uuid) -> Client {
+        let holder = self.db.admin().await;
+        holder.batch_execute("begin").await.unwrap();
+        holder
+            .query_typed(
+                "select pg_advisory_xact_lock(gnomon.node_lock_key($1, $2))",
+                &[(&self.tenant.0, Type::UUID), (&id, Type::UUID)],
+            )
+            .await
+            .unwrap();
+        holder
+    }
+
+    /// Returns once a transaction waits for the advisory lock of the Node or
+    /// Edge `id`.
+    pub async fn until_one_waits_for(&self, id: Uuid) {
+        let admin = self.db.admin().await;
+        for _ in 0..200 {
+            let waiting = admin
+                .query_typed(
+                    "select count(*) from pg_locks l, gnomon.node_lock_key($1, $2) k
+                     where l.locktype = 'advisory' and not l.granted
+                       and l.classid::bigint = (k >> 32) & 4294967295
+                       and l.objid::bigint = k & 4294967295",
+                    &[(&self.tenant.0, Type::UUID), (&id, Type::UUID)],
+                )
+                .await
+                .unwrap()[0]
+                .get::<_, i64>(0);
+            if waiting > 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("nothing waits for the lock of {id}");
+    }
+
     /// A user who sees these Scopes of the Tenant. Erasure is not granted to
     /// users, so this caller writes and reads but does not erase.
     pub fn seeing(&self, scopes: &[&str]) -> gnomon::Caller<'_> {

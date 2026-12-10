@@ -7,9 +7,9 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, EdgeId, EndOfValidity, EpisodeId, Error, KindOf, MergeRule, NewEdge, NewEpisode,
-    NewKind, NewNode, NodeId, NodeVersion, Patch, Scope, Store, TenantId, ValidTime, WriteOutcome,
-    WriteStatus,
+    AsOf, Bound, BoundSide, BoundStatement, EdgeId, EndOfValidity, EpisodeId, Error, KindOf,
+    MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, NodeVersion, Patch, Scope, Store,
+    TenantId, ValidTime, WriteOutcome, WriteStatus,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -387,6 +387,29 @@ async fn a_version_another_episode_corroborates_stays_current_and_is_not_reporte
 }
 
 #[tokio::test]
+async fn a_version_that_cited_the_episode_and_closed_before_the_retraction_is_not_reported() {
+    // E states the plan, and a later Episode states another over the same
+    // Valid time, so the Version E's Citation names was closed before the
+    // Retraction. Only Versions current at the call are reported.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let vt = ValidTime::since(at(2024, 1, 1));
+    let node = w.account(e, vt, "gold").await;
+    let closed = w.read(node, at(2024, 3, 1)).await.unwrap();
+    let f = w.episode(at(2024, 2, 1), None).await;
+    w.write(node, f, vt, json!({ "plan": "silver" })).await;
+    let current = w.read(node, at(2024, 3, 1)).await.unwrap();
+    assert_ne!(current.id, closed.id, "F's write closed E's Version");
+    assert_eq!(w.citing(current.id).await, vec![(f, "plan".to_string())]);
+
+    let done = w.retract_episode(e).await;
+
+    assert!(done.retracted.is_empty(), "{:?}", done.retracted);
+    let now = w.read(node, at(2024, 3, 1)).await.unwrap();
+    assert_eq!(now.id, current.id, "F's Version stays current");
+}
+
+#[tokio::test]
 async fn an_episode_whose_citations_overlap_another_retracts_every_version_it_cites() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
@@ -587,6 +610,29 @@ async fn retracting_an_episode_again_retracts_nothing_and_an_unknown_episode_is_
         matches!(missing, Err(Error::InvalidWrite(_))),
         "{missing:?}"
     );
+}
+
+#[tokio::test]
+async fn an_episode_reads_as_retracted_only_once_it_is_retracted_itself() {
+    let w = World::new().await;
+    let retracted = w.episode(at(2024, 1, 1), None).await;
+    let standing = w.episode(at(2024, 1, 2), None).await;
+    w.account(retracted, ValidTime::since(at(2024, 1, 1)), "gold")
+        .await;
+    let retraction = w.retract_episode(retracted).await;
+
+    let read = async |id| {
+        w.caller()
+            .read_episode(w.tenant, id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        read(retracted).await.retracted.map(|x| x.recorded_at),
+        Some(retraction.recorded_at)
+    );
+    assert_eq!(read(standing).await.retracted, None);
 }
 
 // The criteria #11 gives for Retract Episode, under ranked merge.
@@ -1753,4 +1799,249 @@ async fn a_write_that_started_before_an_episode_retraction_that_closed_no_versio
         None,
         "the retracted gold stays withdrawn"
     );
+}
+
+#[tokio::test]
+async fn a_retraction_by_a_caller_of_two_scopes_takes_the_scope_of_its_own_episode() {
+    // The caller sees an earlier Episode of another Scope too, which sorts
+    // first by Scope, ID and insertion, so Retract Episode and its row must
+    // take their Scope from the Episode it names: the Version only it cites
+    // is retracted, and a caller of that Scope alone reads the Episode as
+    // retracted.
+    let w = World::new().await;
+    let both = w
+        .store
+        .as_user(support::user(w.tenant, &["billing", SCOPE]));
+    both.record_episode(&NewEpisode {
+        tenant: Some(w.tenant),
+        scope: Scope::new("billing"),
+        content: "an Episode of billing".into(),
+        reference_time: at(2024, 1, 1),
+        authority: None,
+    })
+    .await
+    .unwrap();
+    let e = w.episode(at(2024, 1, 2), None).await;
+    let node = w.account(e, ValidTime::since(at(2024, 1, 2)), "gold").await;
+    let retraction = both.retract_episode(w.tenant, e).await.unwrap();
+    assert_eq!(retraction.retracted.len(), 1);
+    assert_eq!(w.read(node, at(2024, 3, 1)).await, None);
+
+    let read = w
+        .caller()
+        .read_episode(w.tenant, e)
+        .await
+        .unwrap()
+        .expect("a caller of the Scope reads its Episode");
+    assert_eq!(
+        read.retracted.map(|r| r.recorded_at),
+        Some(retraction.recorded_at)
+    );
+}
+
+#[tokio::test]
+async fn retract_episode_holds_the_lock_of_every_node_its_episode_touched_and_of_no_other() {
+    // Retract Episode takes the locks of what its Episode touched up front.
+    // A transaction holding the Episode's row stops it at its first
+    // statement, after those locks and before any recompute takes one.
+    let w = World::new().await;
+    let retracted = w.episode(at(2024, 1, 1), None).await;
+    let standing = w.episode(at(2024, 1, 2), None).await;
+    let bound = |episode, version| BoundStatement {
+        episode,
+        version,
+        side: BoundSide::Start,
+        bound: Bound::At(at(2024, 1, 1)),
+    };
+    // A Node it wrote beside the standing Episode, whose Version stays.
+    let written = w
+        .account(standing, ValidTime::since(at(2024, 1, 1)), "gold")
+        .await;
+    w.write(
+        written,
+        retracted,
+        ValidTime::since(at(2024, 1, 1)),
+        json!({ "plan": "gold" }),
+    )
+    .await;
+    // A Node whose start it stated.
+    let bounded = w.account(standing, ValidTime::UNKNOWN, "gold").await;
+    let version = w.read(bounded, at(2024, 6, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(w.tenant, bounded, &bound(retracted, version))
+        .await
+        .unwrap();
+    // A Node only it cites.
+    let alone = w
+        .account(retracted, ValidTime::since(at(2024, 1, 1)), "gold")
+        .await;
+    // A Node the standing Episode wrote, bounded and ended.
+    let other = w.account(standing, ValidTime::UNKNOWN, "gold").await;
+    let version = w.read(other, at(2024, 6, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(w.tenant, other, &bound(standing, version))
+        .await
+        .unwrap();
+    w.end(other, standing, at(2024, 6, 1)).await;
+
+    let mut client = w.db.admin().await;
+    let holder = client.transaction().await.unwrap();
+    holder
+        .query_typed(
+            "select from gnomon.episode where id = $1 for update",
+            &[(&retracted.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    let tenant = w.tenant;
+    let retraction = tokio::spawn({
+        let store = w.db.store().await;
+        async move {
+            store
+                .as_worker(tenant, Scope::new(SCOPE), None)
+                .retract_episode(tenant, retracted)
+                .await
+        }
+    });
+    let admin = w.db.admin().await;
+    let mut waiting = 0;
+    for _ in 0..200 {
+        waiting = admin
+            .query_typed(
+                "select count(*) from pg_stat_activity
+                 where wait_event_type = 'Lock' and datname = current_database()",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get::<_, i64>(0);
+        if waiting >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting, 1, "Retract Episode waits on the Episode's row");
+    let mut free = Vec::new();
+    for (name, node) in [
+        ("written", written),
+        ("bounded", bounded),
+        ("alone", alone),
+        ("other", other),
+    ] {
+        let taken: bool = admin
+            .query_typed(
+                "select pg_try_advisory_xact_lock(gnomon.node_lock_key($1, $2))",
+                &[(&tenant.0, Type::UUID), (&node.0, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        if taken {
+            free.push(name);
+        }
+    }
+    holder.commit().await.unwrap();
+    let done = tokio::time::timeout(std::time::Duration::from_secs(30), retraction)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        free,
+        vec!["other"],
+        "the locks Retract Episode did not hold"
+    );
+    assert_eq!(done.retracted.len(), 1);
+}
+
+#[tokio::test]
+async fn retract_episode_recomputes_only_what_its_episode_shaped() {
+    // A change of merge rule touches no Version until a write recomputes
+    // it, so a Node that Retract Episode recomputes without cause changes.
+    // The Node the retracted Episode shaped is recomputed under the new
+    // rule; the one it never touched keeps its Version.
+    let w = World::new().await;
+    let higher = w.episode(at(2024, 1, 1), Some(5)).await;
+    let later = w.episode(at(2024, 3, 1), Some(0)).await;
+    let retracted = w.episode(at(2024, 2, 1), Some(0)).await;
+    // Under recency the later Episode's gold wins over silver on each.
+    let stale = async || {
+        let node = w.account(higher, ValidTime::UNKNOWN, "silver").await;
+        w.write(node, later, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
+            .await;
+        node
+    };
+    // A Node the retracted Episode states the same value of, beside the
+    // later one, so its Version stays.
+    let shaped = stale().await;
+    w.write(
+        shaped,
+        retracted,
+        ValidTime::UNKNOWN,
+        json!({ "plan": "gold" }),
+    )
+    .await;
+    // A Node it never touched, with a bound statement and an End of
+    // validity of the later Episode.
+    let untouched = stale().await;
+    let bounded = w.read(untouched, at(2024, 6, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(
+            w.tenant,
+            untouched,
+            &BoundStatement {
+                episode: later,
+                version: bounded,
+                side: BoundSide::Start,
+                bound: Bound::At(at(2024, 1, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    w.end(untouched, later, at(2030, 1, 1)).await;
+    for node in [shaped, untouched] {
+        assert_eq!(w.plan(node, at(2024, 6, 1)).await.as_deref(), Some("gold"));
+    }
+
+    let kept = w.read(untouched, at(2024, 6, 1)).await.unwrap().id;
+
+    w.set_rule("account", MergeRule::Ranked).await;
+    let report = w.retract_episode(retracted).await.retracted;
+    assert!(!report.contains(&kept), "{report:?}");
+    assert_eq!(w.read(untouched, at(2024, 6, 1)).await.unwrap().id, kept);
+    assert_eq!(
+        w.plan(untouched, at(2024, 6, 1)).await.as_deref(),
+        Some("gold"),
+        "Retract Episode recomputed the Node its Episode never touched"
+    );
+}
+
+#[tokio::test]
+async fn a_bound_statement_its_episode_retraction_follows_in_one_transaction_takes_no_effect() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .account(first, ValidTime::since(at(2024, 1, 1)), "gold")
+        .await;
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+
+    // Both rows are recorded at the start of the transaction, which is the
+    // instant the Episode Retraction's recompute reads as of.
+    let bounding = w.episode(at(2024, 2, 1), None).await;
+    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+    tx.state_bound(
+        node,
+        &BoundStatement {
+            episode: bounding,
+            version,
+            side: BoundSide::End,
+            bound: Bound::At(at(2024, 6, 1)),
+        },
+    )
+    .await
+    .unwrap();
+    tx.retract_episode(bounding).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(w.plan(node, at(2024, 7, 1)).await.as_deref(), Some("gold"));
 }

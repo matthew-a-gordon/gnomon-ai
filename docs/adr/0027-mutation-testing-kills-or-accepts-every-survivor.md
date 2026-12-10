@@ -32,6 +32,8 @@ The script finds mutation sites by parsing the SQL inside each function body, sk
 
 A prototype on `gnomon.search_vector` measured about 35 s per mutant when only its covering test file ran: 4 s to rebuild, because the migrations are compiled into the crate, about 1 s to build the template, and 30 to 35 s of tests. The whole crate took about 180 s per mutant. The prototype is on the `prototype/sql-mutants` branch.
 
+Since #226 the script writes each mutant into a copy of the files, which the test harness reads through `GNOMON_TEST_MIGRATIONS_DIR` in place of the compiled SQL, so nothing is rebuilt, and it runs mutants in lanes. `docs/testing/mutation.md` gives the measured times.
+
 ## Where it runs
 
 Module sweeps run on the developer's machine, worked ticket by ticket by worker agents, with `TMPDIR` under `target/`. `cargo-mutants` builds a copy of the tree for each parallel job, and those copies filled the user's quota in `/tmp` during the pilot.

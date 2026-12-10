@@ -318,6 +318,61 @@ async fn writing_the_edge_from_b_to_a_addresses_the_edge_from_a_to_b_and_travers
 }
 
 #[tokio::test]
+async fn creating_a_reserved_edge_again_addresses_its_own_edge_among_others_of_an_end_kind_or_scope()
+ {
+    let w = World::new().await;
+    let mut nodes = [
+        w.node(ROOT_NODE_KIND, "x").await,
+        w.node(ROOT_NODE_KIND, "y").await,
+        w.node(ROOT_NODE_KIND, "z").await,
+    ];
+    nodes.sort();
+    let (x, y, z) = (nodes[0], nodes[1], nodes[2]);
+    let user = w.store.as_user(support::user(w.tenant, &[SCOPE, "shared"]));
+    let shared_episode = user
+        .record_episode(&NewEpisode {
+            tenant: Some(w.tenant),
+            scope: Scope::new("shared"),
+            content: "an Episode in shared".into(),
+            reference_time: day(2),
+            authority: None,
+        })
+        .await
+        .unwrap();
+    let ep = w.episode(day(2)).await;
+    let create = async |scope: &str, kind: &str, source, target| {
+        let mut edge = w.new_edge(kind, source, target);
+        edge.scope = Scope::new(scope);
+        let episode = if scope == SCOPE { ep } else { shared_episode };
+        user.create_edge(&edge, &Patch::new(episode, ValidTime::UNKNOWN, Map::new()))
+            .await
+            .unwrap()
+            .0
+    };
+
+    // Edges that share the pair's later end, or the pair, or the pair and
+    // the Kind, each in its own Scope.
+    let made = [
+        (SCOPE, SAME_AS_KIND, x, z),
+        (SCOPE, SAME_AS_KIND, y, z),
+        (SCOPE, DIFFERENT_FROM_KIND, y, z),
+        ("shared", SAME_AS_KIND, y, z),
+    ];
+    let mut ids = vec![];
+    for (scope, kind, source, target) in made {
+        ids.push(create(scope, kind, source, target).await);
+    }
+    // Created again from the other end, each addresses its own Edge.
+    for ((scope, kind, source, target), id) in made.into_iter().zip(ids) {
+        assert_eq!(
+            create(scope, kind, target, source).await,
+            id,
+            "{kind} in {scope}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_reserved_edge_joins_two_different_nodes() {
     let w = World::new().await;
     let a = w.node(ROOT_NODE_KIND, "Ada").await;

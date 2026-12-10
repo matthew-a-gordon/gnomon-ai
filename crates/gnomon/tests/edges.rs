@@ -8,9 +8,10 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, BoundChange, BoundSide, BoundStatement, Direction, EdgeId, EpisodeId, Error,
-    KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, Patch, Precision,
-    ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, Store, TenantId, Traversal, ValidTime, WriteStatus,
+    AsOf, Bound, BoundChange, BoundSide, BoundStatement, Direction, EdgeId, EndOfValidity,
+    EpisodeId, Error, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, Patch,
+    Precision, ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, Store, TenantId, Traversal, ValidTime,
+    WriteStatus,
 };
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value, json};
@@ -313,6 +314,99 @@ async fn an_edges_property_values_go_through_contributions_and_versions_as_a_nod
 }
 
 #[tokio::test]
+async fn an_edges_values_are_checked_against_its_own_kind_beside_other_edges_of_the_scope() {
+    let w = World::new().await;
+    w.ontology().await;
+    w.caller()
+        .register_kind(&NewKind {
+            tenant: Some(w.tenant),
+            name: "employs".into(),
+            of: KindOf::Edge {
+                source: vec!["company".into()],
+                target: vec!["person".into()],
+            },
+            parent: None,
+            properties: json!({
+                "type": "object",
+                "properties": { "since": { "type": "string" } },
+                "required": ["since"]
+            }),
+            search: vec![],
+        })
+        .await
+        .unwrap();
+    let (ada, acme) = (
+        w.node("person", "Ada").await,
+        w.node("company", "Acme").await,
+    );
+    // An Edge of the root Kind, written first, so a check that read any
+    // Edge of the Scope would read this one, which has no `since`.
+    w.edge(
+        ROOT_EDGE_KIND,
+        ada,
+        acme,
+        day(1),
+        ValidTime::UNKNOWN,
+        json!({}),
+    )
+    .await;
+
+    let employs = w
+        .edge(
+            "employs",
+            acme,
+            ada,
+            day(5),
+            ValidTime::UNKNOWN,
+            json!({ "since": "2020" }),
+        )
+        .await;
+    assert_eq!(
+        w.read_edge(employs, AsOf::current(day(5)))
+            .await
+            .unwrap()
+            .values,
+        values(json!({ "since": "2020" }))
+    );
+
+    let ep = w.episode(day(5)).await;
+    let missing = w
+        .caller()
+        .create_edge(
+            &w.new_edge("employs", acme, ada),
+            &Patch::new(ep, ValidTime::UNKNOWN, Map::new()),
+        )
+        .await;
+    match missing {
+        Err(Error::InvalidWrite(m)) => assert_eq!(
+            m,
+            "the write leaves required property \"since\" of Kind \"employs\" without a value \
+             over [-infinity, infinity)"
+        ),
+        other => panic!("{other:?}"),
+    }
+
+    // A value its Kind refuses is refused even from an Episode that loses
+    // the merge, whose value no Version would hold.
+    let earlier = w.episode(day(2)).await;
+    let refused = w
+        .caller()
+        .write_edge(
+            w.tenant,
+            employs,
+            &Patch::new(earlier, ValidTime::UNKNOWN, values(json!({ "since": 5 }))),
+        )
+        .await;
+    match refused {
+        Err(Error::InvalidWrite(m)) => assert_eq!(
+            m,
+            "the value 5 of property \"since\" does not satisfy Kind \"employs\""
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn an_edge_whose_endpoint_kinds_the_edge_kind_does_not_allow_is_refused() {
     let w = World::new().await;
     w.ontology().await;
@@ -567,6 +661,72 @@ async fn an_edges_endpoints_may_be_in_any_scope_of_the_tenant_the_caller_can_see
 }
 
 #[tokio::test]
+async fn an_edge_reads_as_no_edge_to_a_caller_who_cannot_see_either_endpoint() {
+    let w = World::new().await;
+    let ep = w.episode(day(1)).await;
+    let mine = w.node(ROOT_NODE_KIND, "mine").await;
+    let shared = {
+        let caller = w.store.as_worker(w.tenant, Scope::new("shared"), None);
+        let ep = caller
+            .record_episode(&NewEpisode {
+                tenant: Some(w.tenant),
+                scope: Scope::new("shared"),
+                content: "a Node in shared".into(),
+                reference_time: day(1),
+                authority: None,
+            })
+            .await
+            .unwrap();
+        caller
+            .create_node(
+                &NewNode {
+                    tenant: Some(w.tenant),
+                    scope: Scope::new("shared"),
+                    kind: ROOT_NODE_KIND.into(),
+                },
+                &Patch::new(ep, ValidTime::UNKNOWN, values(json!({ "name": "shared" }))),
+            )
+            .await
+            .unwrap()
+            .0
+    };
+    // A user of both Scopes writes an Edge in `support` each way between
+    // them, so the Node in `shared` is the source of one and the target of
+    // the other.
+    let user = w.user(&[SCOPE, "shared"]);
+    let mut versions = vec![];
+    for (source, target) in [(shared, mine), (mine, shared)] {
+        let (edge, written) = user
+            .create_edge(
+                &w.new_edge(ROOT_EDGE_KIND, source, target),
+                &Patch::new(ep, ValidTime::UNKNOWN, Map::new()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            user.read_edge_version(w.tenant, written.opened[0])
+                .await
+                .unwrap()
+                .is_some()
+        );
+        versions.push((edge, written.opened[0]));
+    }
+
+    // A worker of `support` alone sees the Edges' Scope and one end of each,
+    // and reads neither Edge by its ID nor by its Version's ID.
+    for (edge, version) in versions {
+        assert_eq!(w.read_edge(edge, AsOf::current(day(5))).await, None);
+        assert_eq!(
+            w.caller()
+                .read_edge_version(w.tenant, version)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_edge_to_a_node_in_another_tenant_is_refused() {
     let w = World::new().await;
     let other = TenantId(uuid::Uuid::new_v4());
@@ -695,6 +855,159 @@ async fn reads_and_traversal_return_each_edge_versions_sentence_or_none_until_on
         .await
         .unwrap();
     assert_eq!(before.sentence.as_deref(), Some("Ada works at Acme."));
+    // Read by their IDs, each Version has its own Sentence or none.
+    let by_id = async |version| {
+        w.caller()
+            .read_edge_version(w.tenant, version)
+            .await
+            .unwrap()
+            .unwrap()
+            .sentence
+    };
+    assert_eq!(by_id(v.id).await.as_deref(), Some("Ada works at Acme."));
+    for version in outcome.opened {
+        assert_eq!(by_id(version).await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_traversal_reads_each_edge_and_neighbour_at_the_bounds_of_its_valid_and_recorded_time() {
+    let w = World::new().await;
+    let ada = w.node(ROOT_NODE_KIND, "Ada").await;
+    let acme = w.node(ROOT_NODE_KIND, "Acme").await;
+    // A neighbour named only from day 10 to day 20.
+    let ep = w.episode(day(1)).await;
+    let (temp, _) = w
+        .caller()
+        .create_node(
+            &NewNode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: ROOT_NODE_KIND.into(),
+            },
+            &Patch::new(
+                ep,
+                ValidTime::between(day(10), day(20)),
+                values(json!({ "name": "Temp" })),
+            ),
+        )
+        .await
+        .unwrap();
+    let create = async |target, vt| {
+        let ep = w.episode(day(1)).await;
+        w.caller()
+            .create_edge(
+                &w.new_edge(ROOT_EDGE_KIND, ada, target),
+                &Patch::new(ep, vt, Map::new()),
+            )
+            .await
+            .unwrap()
+    };
+    let (bounded, _) = create(acme, ValidTime::between(day(10), day(20))).await;
+    let (to_temp, created) = create(temp, ValidTime::UNKNOWN).await;
+
+    let follow = async |as_of| {
+        w.caller()
+            .traverse(w.tenant, ada, as_of, &Traversal::all())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| {
+                (
+                    s.edge.edge,
+                    s.neighbour_version
+                        .map(|v| v.values["name"].as_str().unwrap().to_owned()),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let sorted = |mut v: Vec<(EdgeId, Option<String>)>| {
+        v.sort_by_key(|s| s.0);
+        v
+    };
+    let temp_named = Some("Temp".to_owned());
+
+    // A Valid time starts at its start and ends before its end, for the
+    // Edge and for the neighbour.
+    assert_eq!(
+        follow(AsOf::current(day(10))).await,
+        sorted(vec![
+            (bounded, Some("Acme".to_owned())),
+            (to_temp, temp_named.clone())
+        ])
+    );
+    assert_eq!(follow(AsOf::current(day(20))).await, vec![(to_temp, None)]);
+    // A Version is known from the instant it was recorded.
+    assert_eq!(
+        follow(AsOf::at(day(15), created.recorded_at)).await,
+        sorted(vec![
+            (bounded, Some("Acme".to_owned())),
+            (to_temp, temp_named.clone())
+        ])
+    );
+
+    // A neighbour Version recorded later is unknown before it was recorded,
+    // and known from the instant it was.
+    let later = w.episode(day(2)).await;
+    let renamed = w
+        .caller()
+        .write_node(
+            w.tenant,
+            temp,
+            &Patch::new(
+                later,
+                ValidTime::between(day(25), day(28)),
+                values(json!({ "name": "Temp again" })),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        follow(AsOf::at(day(26), created.recorded_at)).await,
+        vec![(to_temp, None)]
+    );
+    assert_eq!(
+        follow(AsOf::at(day(26), renamed.recorded_at)).await,
+        vec![(to_temp, Some("Temp again".to_owned()))]
+    );
+
+    // A Version closed at an instant is no longer known at that instant,
+    // for the Edge and for the neighbour.
+    let ender = w.episode(day(3)).await;
+    let ended = w
+        .caller()
+        .end_edge_validity(
+            w.tenant,
+            to_temp,
+            &EndOfValidity {
+                episode: ender,
+                at: Bound::At(day(29)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(follow(AsOf::at(day(30), ended.recorded_at)).await, vec![]);
+    assert_eq!(
+        w.read_edge(to_temp, AsOf::at(day(30), ended.recorded_at))
+            .await,
+        None
+    );
+    let ended = w
+        .caller()
+        .end_node_validity(
+            w.tenant,
+            temp,
+            &EndOfValidity {
+                episode: ender,
+                at: Bound::At(day(26)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        follow(AsOf::at(day(27), ended.recorded_at)).await,
+        vec![(to_temp, None)]
+    );
 }
 
 #[tokio::test]
@@ -1299,5 +1612,93 @@ async fn a_scope_s_edges_are_those_that_join_two_of_its_nodes() {
     assert_eq!(
         edge.sentence.as_deref(),
         Some("The account owns a tenth of the company.")
+    );
+}
+
+/// The Edges a Scope's Community detection reads hold at the valid-at
+/// instant asked and were held at the known-at instant asked. An Edge of
+/// another Scope, one from a Node to itself, and one from or to a Node of
+/// another Scope are left out, though the caller sees both Scopes.
+#[tokio::test]
+async fn a_scope_s_edges_are_read_as_of_the_instants_asked() {
+    use support::erasure::{ALL_SCOPES, World, at};
+
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let later = w.episode(at(2024, 2, 1), None).await;
+    let billing = w
+        .episode_in("billing", at(2024, 1, 1), "a billing Episode")
+        .await;
+    let a = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    let b = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let d = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let c = w
+        .node_in("billing", "account", billing, json!({ "plan": "gold" }))
+        .await;
+    let summer = ValidTime::between(at(2024, 3, 1), at(2024, 9, 1));
+    let held = w.edge(a, b, e, summer, json!({ "share": 10 })).await;
+    let restated = w
+        .edge(d, b, e, ValidTime::UNKNOWN, json!({ "share": 1 }))
+        .await;
+    w.write_edge(restated, later, ValidTime::UNKNOWN, json!({ "share": 2 }))
+        .await;
+    w.edge_in("billing", a, b, billing, json!({ "share": 3 }))
+        .await;
+    w.seeing(ALL_SCOPES)
+        .create_edge(
+            &gnomon::NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: gnomon::ROOT_EDGE_KIND.into(),
+                source: a,
+                target: a,
+            },
+            &gnomon::Patch::new(e, ValidTime::UNKNOWN, Map::new()),
+        )
+        .await
+        .unwrap();
+    w.edge_in(SCOPE, c, b, e, json!({ "share": 5 })).await;
+    let initech = w
+        .node_in("billing", "company", billing, json!({ "name": "Initech" }))
+        .await;
+    w.edge_in(SCOPE, a, initech, e, json!({ "share": 6 })).await;
+
+    let caller = w.seeing(ALL_SCOPES);
+    let read = async |as_of: AsOf| {
+        caller
+            .read_scope_edges(w.tenant, &Scope::new(SCOPE), as_of)
+            .await
+            .unwrap()
+    };
+    let now = read(AsOf::current(at(2024, 6, 1))).await;
+    let edges = |read: &[gnomon::ScopeEdge]| read.iter().map(|r| r.edge).collect::<Vec<_>>();
+    assert_eq!(edges(&now), [held, restated]);
+    // The valid-at instant: from the start of the held Edge's Valid time, and
+    // not from its end.
+    for (valid_at, expected) in [
+        (at(2024, 2, 1), vec![restated]),
+        (at(2024, 3, 1), vec![held, restated]),
+        (at(2024, 9, 1), vec![restated]),
+    ] {
+        assert_eq!(
+            edges(&read(AsOf::current(valid_at)).await),
+            expected,
+            "at {valid_at}"
+        );
+    }
+    // The known-at instant the restatement was recorded at reads its Version
+    // alone.
+    let restatement = now[1].clone();
+    let then = read(AsOf::at(at(2024, 6, 1), restatement.recorded_from)).await;
+    let versions: Vec<_> = then.iter().map(|r| (r.edge, r.version)).collect();
+    assert_eq!(
+        versions,
+        [(held, now[0].version), (restated, restatement.version)]
     );
 }

@@ -9,7 +9,10 @@ mod support;
 
 use std::time::Duration;
 
-use gnomon::{Bound, EndOfValidity, EpisodeId, NewEdge, NodeId, Patch, Scope, ValidTime};
+use gnomon::{
+    Bound, BoundSide, BoundStatement, EndOfValidity, EpisodeId, NewEdge, NodeId, Patch, Precision,
+    Scope, ValidTime,
+};
 use serde_json::json;
 use support::erasure::{
     ALL_SCOPES, Residue, SCOPE, World, assert_no_residue, assert_only_removed, at, every_row,
@@ -244,6 +247,78 @@ async fn erasing_a_node_erases_every_edge_that_joins_it_and_every_bare_endpoint_
         );
     }
     assert_eq!(w.stage_records_of(SCOPE, e).await, e_stages);
+}
+
+#[tokio::test]
+async fn erasing_a_node_removes_its_bound_statements_and_keeps_other_nodes_statements() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let g = w.episode(at(2024, 1, 2), None).await;
+    // G states the end of each account.
+    let mut accounts = vec![];
+    for plan in ["basic", "pro"] {
+        let node = w
+            .node("account", e, ValidTime::UNKNOWN, json!({ "plan": plan }))
+            .await;
+        let version = w.read(node, at(2024, 1, 1)).await.unwrap().id;
+        w.caller()
+            .state_bound(
+                w.tenant,
+                node,
+                &BoundStatement {
+                    episode: g,
+                    version,
+                    side: BoundSide::End,
+                    bound: Bound::Period {
+                        at: at(2030, 1, 1),
+                        precision: Precision::Year,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        accounts.push(node);
+    }
+    let [erased, kept] = accounts[..] else {
+        unreachable!()
+    };
+    // G ends a third account, a statement about a Node the Erasure keeps.
+    let ended = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
+        .await;
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            ended,
+            &EndOfValidity {
+                episode: g,
+                at: Bound::At(at(2025, 1, 1)),
+            },
+        )
+        .await
+        .unwrap();
+
+    w.erase_node(erased).await;
+
+    assert!(!w.exists("node", erased.0).await);
+    let statements = w
+        .caller()
+        .list_node_statements(w.tenant, ended)
+        .await
+        .unwrap();
+    assert_eq!(statements.len(), 1, "{statements:?}");
+    // A later write merges the other account's whole Valid time again, and
+    // its plan still ends where G stated.
+    w.write(kept, e, ValidTime::UNKNOWN, json!({ "aliases": ["a"] }))
+        .await;
+    assert_eq!(
+        w.current_values(kept, at(2029, 1, 1)).await,
+        Some(json!({ "plan": "pro", "aliases": ["a"] }))
+    );
+    assert_eq!(
+        w.current_values(kept, at(2031, 1, 1)).await,
+        Some(json!({ "aliases": ["a"] }))
+    );
 }
 
 #[tokio::test]
@@ -544,27 +619,46 @@ async fn writes_to_what_an_erasure_erases_wait_for_it_and_writes_elsewhere_do_no
 }
 
 #[tokio::test]
-async fn an_episode_recorded_in_a_scope_while_its_erasure_waits_is_erased_on_the_retry() {
+async fn erasing_a_scope_erases_its_edge_between_nodes_of_other_scopes() {
     let w = World::new().await;
-    let b1 = w
-        .episode_in("billing", at(2024, 1, 1), "billing's Episode")
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let billing = w
+        .episode_in("billing", at(2024, 1, 2), "billing's Episode")
+        .await;
+    let a = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
         .await;
     let acme = w
-        .node_in("billing", "company", b1, json!({ "name": "Acme" }))
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    // An Edge of billing whose endpoints are both of another Scope.
+    let edge = w
+        .edge_in("billing", a, acme, billing, json!({ "share": 1 }))
         .await;
 
-    // A write to Acme holds Acme's lock, so the Erasure waits there after it
-    // has locked billing's Episodes. The operator takes the lock a write
-    // would, because no caller may run the write path's helpers.
-    let mut client = w.db.admin().await;
-    let holder = client.transaction().await.unwrap();
-    holder
-        .query_typed(
-            "select pg_advisory_xact_lock(gnomon.node_lock_key($1, $2))",
-            &[(&w.tenant.0, Type::UUID), (&acme.0, Type::UUID)],
-        )
-        .await
-        .unwrap();
+    let erased = w.erase_scope("billing").await;
+
+    assert_eq!(erased.erased_edges, vec![edge]);
+    assert!(!w.exists("edge", edge.0).await);
+    assert!(w.exists("node", a.0).await && w.exists("node", acme.0).await);
+}
+
+#[tokio::test]
+async fn an_erasure_of_a_scope_locks_no_other_scopes_episode() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let billing = w
+        .episode_in("billing", at(2024, 1, 2), "billing's Episode")
+        .await;
+    let acme = w
+        .node_in("billing", "company", billing, json!({ "name": "Acme" }))
+        .await;
+
+    // The operator holds Acme's lock, as a write would, so the Erasure waits
+    // there before it locks billing's Episodes. A Node recorded meanwhile,
+    // whose lock the operator holds too, makes it wait again after it has
+    // locked them.
+    let holds_acme = w.hold_lock(acme.0).await;
     let tenant = w.tenant;
     let erasure = tokio::spawn({
         let other = w.db.store().await;
@@ -575,30 +669,201 @@ async fn an_episode_recorded_in_a_scope_while_its_erasure_waits_is_erased_on_the
                 .await
         }
     });
-    let admin = w.db.admin().await;
-    let mut waiting = 0;
-    for _ in 0..200 {
-        waiting = admin
-            .query_typed(
-                "select count(*) from pg_locks where locktype = 'advisory' and not granted
-                 and database = (select oid from pg_database where datname = current_database())",
-                &[],
-            )
-            .await
-            .unwrap()[0]
-            .get::<_, i64>(0);
-        if waiting >= 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    w.until_one_waits_for(acme.0).await;
+    let later = w
+        .node_in("billing", "company", billing, json!({ "name": "Later" }))
+        .await;
+    let holds_later = w.hold_lock(later.0).await;
+    holds_acme.batch_execute("commit").await.unwrap();
+    w.until_one_waits_for(later.0).await;
+
+    // A new Node another Scope's Episode describes goes on.
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        w.caller().create_node(
+            &gnomon::NewNode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "account".into(),
+            },
+            &Patch::new(e, ValidTime::UNKNOWN, values(json!({ "plan": "basic" }))),
+        ),
+    )
+    .await
+    .expect("a write citing another Scope's Episode does not wait")
+    .unwrap();
+    holds_later.batch_execute("commit").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), erasure)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_erasure_locks_each_endpoint_of_the_edges_it_erases_and_no_endpoint_of_another_edge() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let company =
+        |name: &'static str| w.node("company", e, ValidTime::UNKNOWN, json!({ "name": name }));
+    let account =
+        |plan: &'static str| w.node("account", e, ValidTime::UNKNOWN, json!({ "plan": plan }));
+    // The Erasure erases Acme, so the Edge from Owner to Acme goes, and
+    // Owner is locked as its source.
+    let acme = company("Acme").await;
+    let owner = account("basic").await;
+    let edge = w
+        .edge(owner, acme, e, ValidTime::UNKNOWN, json!({ "share": 1 }))
+        .await;
+    // An Edge the Erasure does not erase: neither end is locked.
+    let other = company("Other").await;
+    let free = account("pro").await;
+    w.edge(free, other, e, ValidTime::UNKNOWN, json!({ "share": 2 }))
+        .await;
+
+    // The operator holds the locks of the other Edge's ends throughout, and
+    // those of Acme, the Edge and Owner, as writes would.
+    let mut others = Vec::new();
+    for node in [free, other] {
+        others.push(w.hold_lock(node.0).await);
     }
-    assert_eq!(waiting, 1, "the Erasure waits on Acme's lock");
+    let mut held = Vec::new();
+    for id in [acme.0, edge.0, owner.0] {
+        held.push((id, w.hold_lock(id).await));
+    }
+    held.sort_by_key(|(id, _)| *id);
+    let tenant = w.tenant;
+    let erasure = tokio::spawn({
+        let store = w.db.store().await;
+        async move {
+            store
+                .as_worker(tenant, Scope::new(SCOPE), None)
+                .erase_node(tenant, acme)
+                .await
+        }
+    });
+    // The Erasure waits for each lock in order of ID, and for no other.
+    for (id, holder) in held {
+        w.until_one_waits_for(id).await;
+        holder.batch_execute("commit").await.unwrap();
+    }
+    let erasure = tokio::time::timeout(Duration::from_secs(30), erasure)
+        .await
+        .expect("the Erasure waits for no endpoint of another Edge")
+        .unwrap()
+        .unwrap();
+    for holder in others {
+        holder.batch_execute("commit").await.unwrap();
+    }
+    assert_eq!(erasure.erased_edges, vec![edge]);
+    assert!(!w.exists("node", acme.0).await);
+}
+
+#[tokio::test]
+async fn a_write_citing_a_scopes_episode_once_its_erasure_has_locked_the_episodes_waits_and_fails()
+{
+    let w = World::new().await;
+    let b1 = w
+        .episode_in("billing", at(2024, 1, 1), "billing's Episode")
+        .await;
+    let acme = w
+        .node_in("billing", "company", b1, json!({ "name": "Acme" }))
+        .await;
+
+    // The operator holds Acme's lock, as a write would, so the Erasure waits
+    // there before it locks billing's Episodes.
+    let holds_acme = w.hold_lock(acme.0).await;
+    let tenant = w.tenant;
+    let erasure = tokio::spawn({
+        let other = w.db.store().await;
+        async move {
+            other
+                .as_worker(tenant, Scope::new("billing"), None)
+                .erase_scope(tenant, &Scope::new("billing"))
+                .await
+        }
+    });
+    w.until_one_waits_for(acme.0).await;
+    // A Node recorded meanwhile, whose lock the operator holds too, so the
+    // Erasure's next pass waits there, after it has locked the Episodes.
+    let later = w
+        .node_in("billing", "company", b1, json!({ "name": "Later" }))
+        .await;
+    let holds_later = w.hold_lock(later.0).await;
+    holds_acme.batch_execute("commit").await.unwrap();
+    w.until_one_waits_for(later.0).await;
+
+    // A new Node billing's Episode describes waits for the Erasure, and
+    // fails once the Episode is gone.
+    let write = tokio::spawn({
+        let other = w.db.store().await;
+        async move {
+            other
+                .as_worker(tenant, Scope::new("billing"), None)
+                .create_node(
+                    &gnomon::NewNode {
+                        tenant: Some(tenant),
+                        scope: Scope::new("billing"),
+                        kind: "company".into(),
+                    },
+                    &Patch::new(b1, ValidTime::UNKNOWN, values(json!({ "name": "Last" }))),
+                )
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    holds_later.batch_execute("commit").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), erasure)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let written = tokio::time::timeout(Duration::from_secs(30), write)
+        .await
+        .unwrap()
+        .unwrap();
+    // The write checked the Episode before it waited, so its insert fails
+    // on the Episode's foreign key.
+    assert!(
+        matches!(
+            &written,
+            Err(gnomon::Error::Database(e))
+                if e.code() == Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION)
+        ),
+        "{written:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_episode_recorded_in_a_scope_while_its_erasure_waits_is_erased_on_the_retry() {
+    let w = World::new().await;
+    let b1 = w
+        .episode_in("billing", at(2024, 1, 1), "billing's Episode")
+        .await;
+    let acme = w
+        .node_in("billing", "company", b1, json!({ "name": "Acme" }))
+        .await;
+
+    // A write to Acme holds Acme's lock, so the Erasure waits there after it
+    // has locked billing's Episodes.
+    let holds_acme = w.hold_lock(acme.0).await;
+    let tenant = w.tenant;
+    let erasure = tokio::spawn({
+        let other = w.db.store().await;
+        async move {
+            other
+                .as_worker(tenant, Scope::new("billing"), None)
+                .erase_scope(tenant, &Scope::new("billing"))
+                .await
+        }
+    });
+    w.until_one_waits_for(acme.0).await;
     // Meanwhile billing records another Episode, whose lock would come after
     // the Nodes' locks.
     let b2 = w
         .episode_in("billing", at(2024, 1, 2), "recorded meanwhile")
         .await;
-    holder.commit().await.unwrap();
+    holds_acme.batch_execute("commit").await.unwrap();
 
     let erasure = tokio::time::timeout(Duration::from_secs(30), erasure)
         .await
@@ -609,6 +874,7 @@ async fn an_episode_recorded_in_a_scope_while_its_erasure_waits_is_erased_on_the
     episodes.sort_by_key(|e| e.0);
     assert_eq!(erasure.erased_episodes, episodes, "the retry erased both");
     assert_eq!(erasure.erased_nodes, vec![acme]);
+    let admin = w.db.admin().await;
     for table in tables_with_a_scope(&admin).await {
         let n: i64 = admin
             .query_typed(
@@ -635,6 +901,13 @@ async fn without_the_grant_no_erasure_runs_and_what_is_erased_cannot_be_erased_a
     let edge = w
         .edge(a, acme, e, ValidTime::UNKNOWN, json!({ "share": 1 }))
         .await;
+    // Another Edge, which stays, so the refusals below cannot name it.
+    let b = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let kept = w
+        .edge(b, acme, e, ValidTime::UNKNOWN, json!({ "share": 2 }))
+        .await;
     // A user, whom the deployment granted no Erasure.
     let user = w.seeing(&[SCOPE]);
     for err in [
@@ -660,6 +933,7 @@ async fn without_the_grant_no_erasure_runs_and_what_is_erased_cannot_be_erased_a
     ] {
         assert!(matches!(err, gnomon::Error::InvalidWrite(_)), "{err:?}");
     }
+    assert!(w.exists("edge", kept.0).await);
     // A Scope with nothing left in it erases nothing, and that is no error.
     w.erase_scope(SCOPE).await;
     let empty = w.erase_scope(SCOPE).await;
@@ -845,7 +1119,12 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
     // These reach x only through what the list leaves out.
     let grouping = support(7, "a community holding x").await;
     let initech_own = support(8, "Initech's name").await;
-    let _unrelated = support(9, "nothing about x").await;
+    let unrelated = support(9, "nothing about x").await;
+    // An Episode whose plan for x loses to `replacing`, so no Version cites
+    // it, and only its Contribution reaches x.
+    let losing = w
+        .episode_saying(at(2023, 12, 1), None, "x's older plan")
+        .await;
 
     let x = w
         .node(
@@ -857,6 +1136,8 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         .await;
     // `replacing` closes the Version `value` alone supplied.
     w.write(x, replacing, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
+        .await;
+    w.write(x, losing, ValidTime::UNKNOWN, json!({ "plan": "silver" }))
         .await;
     w.caller()
         .end_node_validity(
@@ -874,10 +1155,10 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         .state_bound(
             w.tenant,
             x,
-            &gnomon::BoundStatement {
+            &BoundStatement {
                 episode: bounding,
                 version: current.id,
-                side: gnomon::BoundSide::Start,
+                side: BoundSide::Start,
                 bound: Bound::At(at(2020, 1, 1)),
             },
         )
@@ -907,10 +1188,10 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         .state_edge_bound(
             w.tenant,
             to_initech,
-            &gnomon::BoundStatement {
+            &BoundStatement {
                 episode: edge_bounding,
                 version: edge_version,
-                side: gnomon::BoundSide::Start,
+                side: BoundSide::Start,
                 bound: Bound::At(at(2020, 1, 1)),
             },
         )
@@ -962,6 +1243,70 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         )
         .await
         .unwrap();
+    // Another account with an Edge, an End of validity, a bound and a
+    // Summary of its own, all from `unrelated`.
+    let y = w
+        .node(
+            "account",
+            unrelated,
+            ValidTime::UNKNOWN,
+            json!({ "plan": "pro" }),
+        )
+        .await;
+    let globex = w
+        .node(
+            "company",
+            unrelated,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Globex" }),
+        )
+        .await;
+    w.edge(
+        y,
+        globex,
+        unrelated,
+        ValidTime::UNKNOWN,
+        json!({ "share": 1 }),
+    )
+    .await;
+    let y_version = w.read(y, at(2024, 6, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(
+            w.tenant,
+            y,
+            &BoundStatement {
+                episode: unrelated,
+                version: y_version,
+                side: BoundSide::Start,
+                bound: Bound::At(at(2020, 1, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            y,
+            &EndOfValidity {
+                episode: unrelated,
+                at: Bound::At(at(2030, 1, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    w.seeing(ALL_SCOPES)
+        .write_summary(
+            w.tenant,
+            &gnomon::NewSummary {
+                scope: Scope::new(SCOPE),
+                node: y,
+                content: "y is an account".into(),
+                as_of_valid: at(2024, 6, 1),
+                citations: cite(unrelated),
+            },
+        )
+        .await
+        .unwrap();
     // billing, which the support worker cannot read: an Edge from x and a
     // Summary of x, and the Episodes behind billing's own company.
     let billing_joining = w
@@ -993,6 +1338,7 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
     let in_support: Vec<(EpisodeId, String)> = [
         value,
         replacing,
+        losing,
         ending,
         bounding,
         joining,
@@ -1026,5 +1372,15 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
     assert_eq!(
         episodes_behind(w.seeing(&[SCOPE, "billing"]), &w, x).await,
         sorted([in_support, in_billing].concat())
+    );
+    // Initech, which an Edge from x ends at.
+    assert_eq!(
+        episodes_behind(w.caller(), &w, initech).await,
+        sorted(
+            [initech_own, joining, edge_ending, edge_bounding]
+                .into_iter()
+                .map(|e| (e, SCOPE.to_owned()))
+                .collect()
+        )
     );
 }

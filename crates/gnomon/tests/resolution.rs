@@ -5,11 +5,11 @@
 
 mod support;
 
-use gnomon::{AsOf, KindOf, Mention, NewKind, ValidTime};
+use gnomon::{AsOf, KindOf, Mention, NewKind, NewNode, Patch, Scope, ValidTime};
 use jiff::SignedDuration;
 use serde_json::json;
-use support::erasure::{World, at};
-use support::vectors::{Rng, cosine_distance};
+use support::erasure::{SCOPE, World, at, values};
+use support::vectors::{Rng, cosine_distance, embed_text};
 use tokio_postgres::types::Type;
 
 #[tokio::test]
@@ -80,6 +80,133 @@ async fn a_mention_returns_ranked_candidate_nodes_with_the_name_or_alias_that_ma
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn a_node_both_halves_rank_alike_takes_the_full_text_halfs_name() {
+    // The full-text half matches the Alias and the vector half the name,
+    // and each ranks the one Node first.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let n = w
+        .node(
+            "company",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Ada", "aliases": ["Countess"] }),
+        )
+        .await;
+    let v = Rng::new(32).unit();
+    embed_text(&w, SCOPE, "Ada", &v).await.unwrap();
+
+    let found = w
+        .caller()
+        .resolve(w.tenant, &Mention::text("countess").with_embedding(&v), 10)
+        .await
+        .unwrap();
+
+    assert_eq!(found.len(), 1, "{found:?}");
+    let c = &found[0];
+    assert_eq!(c.node, n);
+    assert_eq!(c.full_text.as_ref().map(|t| t.rank), Some(1), "{c:?}");
+    assert_eq!(c.vector.as_ref().map(|v| v.rank), Some(1), "{c:?}");
+    assert_eq!((c.name.as_str(), c.alias), ("Countess", true));
+}
+
+#[tokio::test]
+async fn each_half_matches_a_name_from_its_valid_from_and_not_at_its_valid_to() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let n = w
+        .node(
+            "company",
+            e,
+            ValidTime::between(at(2024, 3, 1), at(2024, 6, 1)),
+            json!({ "name": "Umbrella" }),
+        )
+        .await;
+    let v = Rng::new(31).unit();
+    embed_text(&w, SCOPE, "Umbrella", &v).await.unwrap();
+    let found = async |when| {
+        w.caller()
+            .resolve(
+                w.tenant,
+                &Mention::text("umbrella").with_embedding(&v).valid_at(when),
+                10,
+            )
+            .await
+            .unwrap()
+    };
+
+    let from = found(at(2024, 3, 1)).await;
+    assert_eq!(from.len(), 1, "{from:?}");
+    assert_eq!(from[0].node, n);
+    assert!(
+        from[0].full_text.is_some() && from[0].vector.is_some(),
+        "{from:?}"
+    );
+    let to = found(at(2024, 6, 1)).await;
+    assert!(to.is_empty(), "{to:?}");
+}
+
+#[tokio::test]
+async fn a_resolution_in_the_transaction_that_wrote_a_name_counts_it_in_the_scope() {
+    // The counts change at commit, so a Resolution in the writing
+    // transaction adds that transaction's own changes to them, those of the
+    // mention's word alone. With the uncommitted Version, N = 2, df = 1 and
+    // the mean length is 1 word, so "alpha" scores ln(1 + 1.5 / 1.5) = ln 2
+    // for the name "alpha". Counting the committed Version alone, N would be
+    // 1, and counting the changes of the other words, df would be 0.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    w.node("company", e, ValidTime::UNKNOWN, json!({ "name": "gamma" }))
+        .await;
+
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let (a, _) = tx
+        .create_node(
+            &NewNode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "company".into(),
+            },
+            &Patch::new(e, ValidTime::UNKNOWN, values(json!({ "name": "alpha" }))),
+        )
+        .await
+        .unwrap();
+    let found = tx.resolve(&Mention::text("alpha"), 10).await.unwrap();
+    tx.rollback().await.unwrap();
+
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].node, a);
+    let score = found[0].full_text.as_ref().unwrap().score;
+    assert!((score - 2f64.ln()).abs() < 1e-9, "{score}");
+}
+
+#[tokio::test]
+async fn a_name_is_scored_once_however_many_texts_of_its_scope_hold_the_word() {
+    // Four Versions of one word each: N = 4, df("alpha") = 2 and every
+    // length is the mean, so each "alpha" scores ln(1 + 2.5 / 2.5) = ln 2,
+    // though two texts of the Scope hold the word.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    for name in ["alpha", "alpha", "gamma", "gamma"] {
+        w.node("company", e, ValidTime::UNKNOWN, json!({ "name": name }))
+            .await;
+    }
+
+    let found = w
+        .caller()
+        .resolve(w.tenant, &Mention::text("alpha"), 10)
+        .await
+        .unwrap();
+
+    assert_eq!(found.len(), 2, "{found:?}");
+    for c in &found {
+        let score = c.full_text.as_ref().unwrap().score;
+        assert!((score - 2f64.ln()).abs() < 1e-9, "{score}");
+    }
 }
 
 #[tokio::test]
