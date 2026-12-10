@@ -3,10 +3,11 @@
 #
 #   scripts/smoke/image.sh <image> <version> <database url>
 #
-# Checks `gnomon --version` in the image, then runs `serve` on the host's
-# network with the image's own listen address (0.0.0.0:8080) and waits for
-# GET /readyz to answer 200, which needs the database and its schema. Set
-# SMOKE_IMAGE_PORT to listen elsewhere when 8080 is taken on this machine.
+# Checks `gnomon --version` in the image and that the image holds the root
+# LICENSE, then runs `serve` on the host's network with the image's own
+# listen address (0.0.0.0:8080) and waits for GET /readyz to answer 200,
+# which needs the database and its schema. Set SMOKE_IMAGE_PORT to listen
+# elsewhere when 8080 is taken on this machine.
 set -euo pipefail
 image=${1:?the image}
 version=${2:?the expected version}
@@ -23,6 +24,16 @@ esac
 work=$(mktemp -d)
 name="gnomon-smoke-image-$$"
 trap 'docker rm -f "$name" >/dev/null 2>&1; rm -rf "$work"' EXIT
+
+# Every artifact carries the root LICENSE (docs/releasing.md).
+licence="$(dirname "$0")/../../LICENSE"
+docker create --name "$name" "$image" >/dev/null
+docker cp "$name:/usr/share/doc/gnomon/LICENSE" "$work/LICENSE" >/dev/null
+docker rm "$name" >/dev/null
+cmp -s "$work/LICENSE" "$licence" ||
+  { echo "the image does not hold the repository's LICENSE" >&2; exit 1; }
+echo "the image holds the LICENSE"
+
 model='{ adapter = "openai", base_url = "http://127.0.0.1:1/v1", model = "none" }'
 printf '[models]\nmain = %s\nsmall = %s\n' "$model" "$model" >"$work/gnomon.toml"
 chmod 644 "$work/gnomon.toml"

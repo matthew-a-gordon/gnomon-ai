@@ -10,7 +10,8 @@
 # wheel comes from <dist>/wheels only (pip picks the one whose tags fit this
 # platform), and the npm packages install from their tarballs with no network
 # and no build step. Without a database each artifact is loaded and its
-# version checked; with one, each calls run_queue.
+# version checked; with one, each calls run_queue. The wheel must hold the
+# root LICENSE.
 #
 #   SMOKE_PYTHON   the interpreter to install the wheel into (default python3)
 #   SMOKE_PARTS    which artifacts to test (default "python node server")
@@ -32,6 +33,16 @@ for part in $parts; do
       venv_python="$work/venv/bin/python"
       [ -x "$venv_python" ] || venv_python="$work/venv/Scripts/python.exe"
       "$venv_python" -m pip install --quiet --no-index --find-links "$dist/wheels" "gnomon-ai==$version"
+      # Every artifact carries the root LICENSE (docs/releasing.md).
+      "$venv_python" - "$here/../../LICENSE" <<'PY'
+import importlib.metadata, pathlib, sys
+found = [f for f in importlib.metadata.distribution("gnomon-ai").files or []
+         if f.name == "LICENSE" and ".dist-info" in str(f)]
+expected = pathlib.Path(sys.argv[1]).read_text()
+if not found or pathlib.Path(found[0].locate()).read_text() != expected:
+    sys.exit("the wheel does not hold the root LICENSE")
+print("the wheel holds the LICENSE")
+PY
       # Run from the work directory, so `import gnomon` finds the wheel.
       (cd "$work" && "$venv_python" "$here/smoke.py" "$version" ${database_url:+"$database_url"})
       ;;

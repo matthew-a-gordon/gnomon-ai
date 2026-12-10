@@ -62,3 +62,92 @@ fn the_accepted_schema_versions_end_at_the_last_migration_file() {
             .any(|m| m.version == *ACCEPTED_SCHEMA_VERSIONS.start())
     );
 }
+
+// Apache-2.0 asks that every copy carry the licence text, so each artifact
+// ships the root LICENSE (docs/releasing.md). The wheel takes it from a copy
+// beside pyproject.toml, since maturin includes only licence files in the
+// project's directory. scripts/pack-npm.sh, scripts/smoke/image.sh and
+// scripts/smoke/run.sh check the built npm tarballs, image and wheel.
+
+#[test]
+fn the_root_licence_names_its_holder_and_is_the_apache_2_text() {
+    let licence = read("LICENSE");
+    for line in [
+        "Copyright 2026 Matt Gordon",
+        "Apache License",
+        "Version 2.0, January 2004",
+        "END OF TERMS AND CONDITIONS",
+    ] {
+        assert!(licence.contains(line), "LICENSE lacks {line:?}");
+    }
+}
+
+#[test]
+fn the_wheel_ships_the_root_licence() {
+    assert_eq!(
+        read("crates/gnomon-python/LICENSE"),
+        read("LICENSE"),
+        "crates/gnomon-python/LICENSE differs from the root LICENSE"
+    );
+}
+
+#[test]
+fn every_image_build_context_holds_the_licence() {
+    for workflow in [
+        ".github/workflows/packages.yml",
+        ".github/workflows/release.yml",
+    ] {
+        let commands = commands(&read(workflow));
+        let contexts = commands.iter().filter(|c| *c == "mkdir context").count();
+        assert!(contexts > 0, "{workflow} lays out no build context");
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| *c == "cp LICENSE context/LICENSE")
+                .count(),
+            contexts,
+            "{workflow} lays out a build context without LICENSE"
+        );
+    }
+}
+
+#[test]
+fn the_github_release_attaches_the_licence_under_its_checksums() {
+    let commands = commands(&read(".github/workflows/release.yml"));
+    let sums = commands
+        .iter()
+        .find(|c| c.contains("sha256sum"))
+        .expect("release.yml writes SHA256SUMS");
+    assert!(
+        sums.split_whitespace().any(|w| w == "LICENSE"),
+        "SHA256SUMS leaves out LICENSE: {sums}"
+    );
+    let create = commands
+        .iter()
+        .find(|c| c.starts_with("gh release create"))
+        .expect("release.yml creates the release");
+    assert!(
+        create.split_whitespace().any(|w| w == "server/LICENSE"),
+        "the release leaves out LICENSE: {create}"
+    );
+}
+
+/// The shell commands of a workflow, one per entry: comment lines left out,
+/// each line trimmed, and a line that ends in a backslash joined to the next.
+fn commands(workflow: &str) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut pending = String::new();
+    for line in workflow.lines().map(str::trim) {
+        if line.starts_with('#') {
+            continue;
+        }
+        match line.strip_suffix('\\') {
+            Some(start) => pending.push_str(start),
+            None => {
+                pending.push_str(line);
+                commands.push(std::mem::take(&mut pending));
+            }
+        }
+    }
+    commands
+}
