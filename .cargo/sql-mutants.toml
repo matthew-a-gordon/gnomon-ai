@@ -2399,7 +2399,7 @@ function = "gnomon.list_node_episodes"
 operator = "="
 original = "c.tenant_id = p_tenant_id"
 replacement = "c.tenant_id <> p_tenant_id"
-reason = "Equivalent: row-level security shows only the caller's Tenant, so this select finds no Citation, and every Episode a Version cites has a Contribution the Version holds, which the first select finds."
+reason = "Equivalent at the select of Citations, the occurrence that survives (those in the selects of Contributions and summary Citations are killed): row-level security shows only the caller's Tenant, so this select finds no Citation, and every Episode a Version cites has a Contribution the Version holds, which the first select finds."
 
 [[accepted]]
 function = "gnomon.list_node_episodes"
@@ -2652,13 +2652,6 @@ reason = "Equivalent: the bound check then passes for every Edge. A bound statem
 
 [[accepted]]
 function = "gnomon.erase_episode"
-operator = "and"
-original = "not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id) and not exists (select from gnomon.bound_statement b where b.tenant_id = e.tenant_id and b.edge_id = e.id)"
-replacement = "not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id) or not exists (select from gnomon.bound_statement b where b.tenant_id = e.tenant_id and b.edge_id = e.id)"
-reason = "Equivalent: with `or`, the checks after it take on their own any Edge in v_touched with no Version and none of the rows they check. Every write to an Edge states that it holds over its Valid time, so such an Edge has no Contribution either, and outside an Erasure every Edge has one, so the only such Edges are those the Erasure left with nothing, which the first half takes as before."
-
-[[accepted]]
-function = "gnomon.erase_episode"
 operator = "drop term"
 original = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.edge_id = e.id)"
 replacement = "true"
@@ -2701,13 +2694,6 @@ reason = "Equivalent: the version check then passes for every Edge. A Version ci
 
 [[accepted]]
 function = "gnomon.erase_episode"
-operator = "and"
-original = "not exists (select from gnomon.bound_statement b where b.tenant_id = e.tenant_id and b.edge_id = e.id) and not exists (select from gnomon.version v where v.tenant_id = e.tenant_id and v.edge_id = e.id)"
-replacement = "not exists (select from gnomon.bound_statement b where b.tenant_id = e.tenant_id and b.edge_id = e.id) or not exists (select from gnomon.version v where v.tenant_id = e.tenant_id and v.edge_id = e.id)"
-reason = "Equivalent: with `or`, the checks after it take on their own any Edge in v_touched with no Version and none of the rows they check. Every write to an Edge states that it holds over its Valid time, so such an Edge has no Contribution either, and outside an Erasure every Edge has one, so the only such Edges are those the Erasure left with nothing, which the first half takes as before."
-
-[[accepted]]
-function = "gnomon.erase_episode"
 operator = "="
 original = "c.tenant_id = e.tenant_id"
 replacement = "c.tenant_id <> e.tenant_id"
@@ -2739,7 +2725,7 @@ function = "gnomon.erase_episode"
 operator = "drop term"
 original = "e.id = any(v_touched)"
 replacement = "true"
-reason = "Equivalent: outside an Erasure every Edge has a Contribution, and this Erasure deletes only the Episode's rows, which are all on Edges in v_touched, so an Edge outside it keeps a Contribution and a Version and is not deleted."
+reason = "Equivalent at the Edge delete, the occurrence that survives (the two in the lock loop are killed): outside an Erasure every Edge has a Contribution, and this Erasure deletes only the Episode's rows, which are all on Edges in v_touched, so an Edge outside it keeps a Contribution and a Version and is not deleted."
 
 [[accepted]]
 function = "gnomon.erase_episode"
