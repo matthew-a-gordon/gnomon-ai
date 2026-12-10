@@ -1807,6 +1807,7 @@
       "crates/gnomon/tests/writable_scopes.rs"
     ],
     "gnomon.close_change": [
+      "crates/gnomon/tests/install.rs",
       "crates/gnomon/tests/upgrade.rs"
     ],
     "gnomon.community_member_exclusive": [
@@ -4310,6 +4311,7 @@
       "crates/gnomon/tests/writable_scopes.rs"
     ],
     "gnomon.open_change": [
+      "crates/gnomon/tests/install.rs",
       "crates/gnomon/tests/upgrade.rs"
     ],
     "gnomon.period_end": [
