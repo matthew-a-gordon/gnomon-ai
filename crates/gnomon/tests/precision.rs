@@ -884,6 +884,55 @@ async fn a_retract_episode_counts_for_later_statements_in_its_transaction_and_af
 }
 
 #[tokio::test]
+async fn a_bound_stated_again_in_its_transaction_is_judged_against_the_first_statement() {
+    // A transaction moves a Version's end, then states the end back where
+    // the Contribution gave it. The second statement is judged against the
+    // first, which this transaction recorded, so it is a Correction and not
+    // the bound the Contribution already has.
+    let w = World::new().await;
+    let (node, first) = w
+        .node(
+            "Acme",
+            ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
+        )
+        .await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let state_end = async |tx: &mut gnomon::Transaction, to| {
+        let version = tx
+            .read_node(node, AsOf::current(at(2024, 1, 15, 0)))
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let episode = w.episode(at(2024, 6, 1, 0)).await;
+        tx.state_bound(
+            node,
+            &BoundStatement {
+                episode,
+                version,
+                side: BoundSide::End,
+                bound: Bound::At(to),
+            },
+        )
+        .await
+        .unwrap()
+        .change
+    };
+    assert_eq!(first.opened.len(), 1);
+    let moved = state_end(&mut tx, at(2024, 3, 1, 0)).await;
+    assert_eq!(moved, BoundChange::Correction);
+    let back = state_end(&mut tx, at(2024, 4, 1, 0)).await;
+    assert_eq!(back, BoundChange::Correction);
+    tx.commit().await.unwrap();
+    let current = w
+        .read(node, AsOf::current(at(2024, 3, 15, 0)))
+        .await
+        .unwrap();
+    assert_eq!(current.valid_time.to, Bound::At(at(2024, 4, 1, 0)));
+}
+
+#[tokio::test]
 async fn an_end_refined_to_the_precision_its_neighbours_start_already_has_moves_only_the_end() {
     let w = World::new().await;
     // "A" ends in 2024, a year, where "B" starts in January 2024, a month.
