@@ -1735,43 +1735,6 @@ async fn full_text_search_and_resolution_find_a_node_by_its_name_after_erasing_a
     found("after erasing an Episode that left Acme's Version open").await;
 }
 
-/// Holds `node`'s lock in a transaction of its own, as a write to it does,
-/// until the returned client commits.
-async fn hold_lock(w: &World, node: Uuid) -> tokio_postgres::Client {
-    let holder = w.db.admin().await;
-    holder.batch_execute("begin").await.unwrap();
-    holder
-        .query_typed(
-            "select pg_advisory_xact_lock(gnomon.node_lock_key($1, $2))",
-            &[(&w.tenant.0, Type::UUID), (&node, Type::UUID)],
-        )
-        .await
-        .unwrap();
-    holder
-}
-
-/// Returns once a request for `node`'s lock waits.
-async fn until_one_waits_for(admin: &tokio_postgres::Client, w: &World, node: Uuid) {
-    for _ in 0..200 {
-        let waiting = admin
-            .query_typed(
-                "select count(*) from pg_locks l, gnomon.node_lock_key($1, $2) k
-                 where l.locktype = 'advisory' and not l.granted
-                   and l.classid::bigint = (k >> 32) & 4294967295
-                   and l.objid::bigint = k & 4294967295",
-                &[(&w.tenant.0, Type::UUID), (&node, Type::UUID)],
-            )
-            .await
-            .unwrap()[0]
-            .get::<_, i64>(0);
-        if waiting > 0 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("nothing waits for the lock of {node}");
-}
-
 /// Erase Episode `episode` from another connection, as the worker.
 async fn erase_elsewhere(
     w: &World,
@@ -1882,18 +1845,17 @@ async fn an_erasure_locks_each_node_the_episode_wrote_even_where_it_lost_and_the
 
     let mut others = Vec::new();
     for node in [other_source, other_target] {
-        others.push(hold_lock(&w, node.0).await);
+        others.push(w.hold_lock(node.0).await);
     }
     let mut held = Vec::new();
     for node in [lost, source, target] {
-        held.push((node.0, hold_lock(&w, node.0).await));
+        held.push((node.0, w.hold_lock(node.0).await));
     }
     held.sort_by_key(|(node, _)| *node);
     let erasure = erase_elsewhere(&w, e).await;
     // The Erasure waits for each lock in order of ID, and for no other.
-    let admin = w.db.admin().await;
     for (node, holder) in held {
-        until_one_waits_for(&admin, &w, node).await;
+        w.until_one_waits_for(node).await;
         holder.batch_execute("commit").await.unwrap();
     }
     let erasure = tokio::time::timeout(Duration::from_secs(30), erasure)
@@ -1978,7 +1940,7 @@ async fn an_erasure_locks_a_node_a_write_citing_the_episode_recorded_while_it_wa
     // The operator holds Acme's lock, as a write would, so the Erasure waits
     // there before it locks the Episode's row. It runs in a transaction, so
     // nothing runs it again when it fails.
-    let holds_acme = hold_lock(&w, acme.0).await;
+    let holds_acme = w.hold_lock(acme.0).await;
     let tenant = w.tenant;
     let store = w.db.store().await;
     let erasure = tokio::spawn(async move {
@@ -1986,8 +1948,7 @@ async fn an_erasure_locks_a_node_a_write_citing_the_episode_recorded_while_it_wa
         let mut tx = caller.transaction(tenant).await.unwrap();
         tx.erase_episode(e).await.map(|_| ())
     });
-    let admin = w.db.admin().await;
-    until_one_waits_for(&admin, &w, acme.0).await;
+    w.until_one_waits_for(acme.0).await;
     // A Node E describes, recorded meanwhile. G's write states the same name,
     // so it adds no Citation of E, and it holds the Node's lock, so the
     // Erasure's next pass waits there, and G's write commits before the
@@ -2004,7 +1965,7 @@ async fn an_erasure_locks_a_node_a_write_citing_the_episode_recorded_while_it_wa
         .await
         .unwrap();
     holds_acme.batch_execute("commit").await.unwrap();
-    until_one_waits_for(&admin, &w, later.0).await;
+    w.until_one_waits_for(later.0).await;
     holds_later.commit().await.unwrap();
 
     let refused = tokio::time::timeout(Duration::from_secs(30), erasure)
@@ -2174,7 +2135,7 @@ async fn an_erasure_is_not_refused_for_what_its_own_or_a_later_transaction_wrote
             json!({ "plan": "gold" }),
         )
         .await;
-    // Q is retracted below, so let it touch only a third account.
+    // Q2 is retracted below, so let it touch only a third account.
     let q2 = w.episode(at(2024, 1, 5), None).await;
     w.node("account", q2, ValidTime::UNKNOWN, json!({ "plan": "q" }))
         .await;

@@ -32,7 +32,15 @@
   does not; the Sentence of every Edge Version the Erasure deletes or recomputes gone; a Version
   that a retracted Episode and the erased Episode both cite no longer current, because the replay
   applies the Episode Retraction at its step; an Erasure of 500 Nodes holding 501 advisory locks;
-  and Erasure refused without the grant and for an Episode already erased. The no-residue test also writes a
+  and Erasure refused without the grant and for an Episode already erased. The lock tests show the
+  Erasure locking each Node the Episode wrote, where its write lost too, and the ends of its Edges
+  and no other Node; waiting for a running write that cites the Episode and undoing it; locking a
+  Node such a write recorded while it waited before it checks for later writes; and refused with a
+  serialization failure when a later transaction wrote what the Episode touched, and as an invalid
+  write in a transaction that already did, though not for what either wrote elsewhere. The Sentence
+  of each Version recorded from the Episode's first write goes, where that write lost or only held a
+  bound too, while one closed before it stays, and a Citation a Version took only because the
+  Episode reopened it goes. The no-residue test also writes a
   Summary that cites the erased Episode and is then regenerated to cite another, so a closed row
   cites it, and a Community that cites both. Every row that cites the erased Episode goes, closed or
   open, with its Citations and members, and the rows that cite the other alone stand. Each of the
@@ -64,7 +72,10 @@
   write to an endpoint of an Edge the Erasure erases and a new Edge to the erased Node waiting for
   the Erasure, the new Edge then failing, while a write elsewhere does not wait; an Episode recorded
   in a Scope while its Erasure waits erased on the Store's retry; and Erasure refused without the
-  grant and for what is already erased. Last, `Caller::list_node_episodes` lists each Episode once,
+  grant and for what is already erased. An Erasure locks each endpoint of the Edges it erases and
+  no endpoint of another Edge, an Erasure of a Scope locks no other Scope's Episode, and a write
+  citing a Scope's Episode once its Erasure has locked the Episodes waits and fails on the Episode's
+  foreign key. Last, `Caller::list_node_episodes` lists each Episode once,
   with its Scope, that states a value, an End of validity or a bound of the Node, replaced one of
   its Versions, states an Edge that joins it or that Edge's End of validity or bound, or a current
   or closed Summary of it cites. It leaves out an Episode that only a Community holding the Node
