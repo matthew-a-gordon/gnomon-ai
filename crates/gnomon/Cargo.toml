@@ -19,6 +19,10 @@ performance = []
 # Builds the on-demand prompt set, tests/prompt_set.rs. It calls live models and
 # needs a key, so it is off by default (#47, docs/testing/prompt-set.md).
 prompt-set = []
+# PROTOTYPE (prototype/lean-merge-model): runs the Lean merge model in lean/
+# beside the Rust oracle of tests/erase_oracle.rs. Build it first with
+# `cd lean && lake build`.
+lean-oracle = []
 
 [[test]]
 name = "performance"

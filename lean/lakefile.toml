@@ -1,0 +1,11 @@
+# PROTOTYPE (branch prototype/lean-merge-model): the Lean merge model and the
+# oracle executable the `lean-oracle` feature of crates/gnomon runs.
+name = "gnomon_model"
+defaultTargets = ["gnomon-oracle", "GnomonModel"]
+
+[[lean_lib]]
+name = "GnomonModel"
+
+[[lean_exe]]
+name = "gnomon-oracle"
+root = "Main"
