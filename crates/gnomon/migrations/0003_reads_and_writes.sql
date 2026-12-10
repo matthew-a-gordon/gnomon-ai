@@ -1437,7 +1437,11 @@ create function gnomon.uncertain_at(
 -- Sentence until one is stored. A null known-at reads the current belief.
 -- The read follows the rule of `traverse`: an Edge with an endpoint the
 -- caller cannot see reads as no Edge, so a read never names a Node outside
--- the caller's Scopes.
+-- the caller's Scopes. It finds the Edge by its key, then each endpoint, the
+-- Version and its Sentence by theirs, each in a lateral subquery with
+-- `offset 0`. Plain joins let the planner, on tables with no statistics,
+-- read every Version of the Tenant and every Node of the Scope for each
+-- endpoint: 41 index entries of `node` for one Edge among 60 Nodes (#224).
 create function gnomon.read_edge(
   p_tenant_id uuid,
   p_edge_id uuid,
@@ -1468,25 +1472,44 @@ create function gnomon.read_edge(
            v.recorded_from, v.recorded_to, v.merge_rule,
            gnomon.uncertain_at(p_valid_at, v.valid_from, v.valid_from_precision),
            s.sentence
-    from gnomon.version v
-    join gnomon.edge e on e.tenant_id = v.tenant_id and e.id = v.edge_id
-    join gnomon.node src on src.tenant_id = e.tenant_id and src.id = e.source_id
-    join gnomon.node tgt on tgt.tenant_id = e.tenant_id and tgt.id = e.target_id
-    left join gnomon.sentence s
-      on s.tenant_id = v.tenant_id and s.scope = v.scope and s.version_id = v.id
-    where v.tenant_id = p_tenant_id and v.edge_id = p_edge_id
-      and v.valid_from <= p_valid_at and v.valid_to > p_valid_at
-      and case
-            when p_known_at is null then v.recorded_to = 'infinity'
-            else v.recorded_from <= p_known_at and v.recorded_to > p_known_at
-          end
+    from (
+      select x.tenant_id, x.scope, x.id, x.kind, x.source_id, x.target_id
+      from gnomon.edge x
+      where x.tenant_id = p_tenant_id and x.id = p_edge_id
+      offset 0
+    ) e
+    cross join lateral (
+      select from gnomon.node x where x.tenant_id = e.tenant_id and x.id = e.source_id
+      offset 0
+    ) src
+    cross join lateral (
+      select from gnomon.node x where x.tenant_id = e.tenant_id and x.id = e.target_id
+      offset 0
+    ) tgt
+    cross join lateral (
+      select x.* from gnomon.version x
+      where x.tenant_id = e.tenant_id and x.scope = e.scope and x.edge_id = e.id
+        and x.versioned_id = e.id
+        and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
+        and case
+              when p_known_at is null then x.recorded_to = 'infinity'
+              else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
+            end
+      offset 0
+    ) v
+    left join lateral (
+      select x.sentence from gnomon.sentence x
+      where x.tenant_id = v.tenant_id and x.scope = v.scope and x.version_id = v.id
+      offset 0
+    ) s on true
   $$;
 
 -- Reads one Edge Version by its ID, open or closed, as `read_edge` returns
 -- it, for a stage that writes from the Version as the Store holds it. It has
 -- no valid-at instant, so `uncertain` is false. The visibility rule is
 -- `read_edge`'s: a Version of an Edge with an endpoint the caller cannot see
--- reads as no Version.
+-- reads as no Version. It finds the Version by its key, then the Edge, each
+-- endpoint and the Sentence by theirs, as `read_edge` does.
 create function gnomon.read_edge_version(p_tenant_id uuid, p_version_id uuid)
   returns table (
     id uuid,
@@ -1513,19 +1536,38 @@ create function gnomon.read_edge_version(p_tenant_id uuid, p_version_id uuid)
            v.recorded_from, v.recorded_to, v.merge_rule,
            false,
            s.sentence
-    from gnomon.version v
-    join gnomon.edge e on e.tenant_id = v.tenant_id and e.id = v.edge_id
-    join gnomon.node src on src.tenant_id = e.tenant_id and src.id = e.source_id
-    join gnomon.node tgt on tgt.tenant_id = e.tenant_id and tgt.id = e.target_id
-    left join gnomon.sentence s
-      on s.tenant_id = v.tenant_id and s.scope = v.scope and s.version_id = v.id
-    where v.tenant_id = p_tenant_id and v.id = p_version_id
+    from (
+      select x.* from gnomon.version x
+      where x.tenant_id = p_tenant_id and x.id = p_version_id
+      offset 0
+    ) v
+    cross join lateral (
+      select x.kind, x.source_id, x.target_id from gnomon.edge x
+      where x.tenant_id = v.tenant_id and x.scope = v.scope and x.id = v.edge_id
+      offset 0
+    ) e
+    cross join lateral (
+      select from gnomon.node x where x.tenant_id = v.tenant_id and x.id = e.source_id
+      offset 0
+    ) src
+    cross join lateral (
+      select from gnomon.node x where x.tenant_id = v.tenant_id and x.id = e.target_id
+      offset 0
+    ) tgt
+    left join lateral (
+      select x.sentence from gnomon.sentence x
+      where x.tenant_id = v.tenant_id and x.scope = v.scope and x.version_id = v.id
+      offset 0
+    ) s on true
   $$;
 
 -- Reads many Nodes As-of one valid-at and one known-at instant, in one
 -- call: for each Node in `p_node_ids` that the caller can see and that held
 -- a Version then, that Version, as `read_node` returns it. The rows come in
--- the order the Nodes were given, each Node once.
+-- the order the Nodes were given, each Node once. Each Node, then its
+-- Version, is found by its key in a lateral subquery with `offset 0`: a
+-- plain join let the planner, on tables with no statistics, read every Node
+-- of the Scope and every Version of the Tenant for 3 Nodes (#224).
 create function gnomon.read_nodes(
   p_tenant_id uuid,
   p_node_ids uuid[],
@@ -1557,13 +1599,22 @@ create function gnomon.read_nodes(
       from unnest(p_node_ids) with ordinality as x(node_id, ord)
       group by x.node_id
     ) w
-    join gnomon.node n on n.tenant_id = p_tenant_id and n.id = w.node_id
-    join gnomon.version v on v.tenant_id = n.tenant_id and v.scope = n.scope and v.node_id = n.id
-    where v.valid_from <= p_valid_at and v.valid_to > p_valid_at
-      and case
-            when p_known_at is null then v.recorded_to = 'infinity'
-            else v.recorded_from <= p_known_at and v.recorded_to > p_known_at
-          end
+    cross join lateral (
+      select x.tenant_id, x.scope, x.id, x.kind from gnomon.node x
+      where x.tenant_id = p_tenant_id and x.id = w.node_id
+      offset 0
+    ) n
+    cross join lateral (
+      select x.* from gnomon.version x
+      where x.tenant_id = n.tenant_id and x.scope = n.scope and x.node_id = n.id
+        and x.versioned_id = n.id
+        and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
+        and case
+              when p_known_at is null then x.recorded_to = 'infinity'
+              else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
+            end
+      offset 0
+    ) v
     order by w.ord
   $$;
 
@@ -1629,13 +1680,6 @@ create function gnomon.traverse(
     -- `versioned_id`, which its Node or Edge ID implies, so the probe has a
     -- key on every index of `version`: without it, on tables with no
     -- statistics, each probe read every Version of the Tenant.
-    --
-    -- The Node lookups depart from the rule. On tables with no statistics
-    -- the planner still takes `node_tenant_scope`, which serves the policy's
-    -- Tenant and Scope, over the primary key, and each probe reads every Node
-    -- of the Scope: 300 index entries for the origin and 4 neighbours among
-    -- 60 Nodes. The neighbour's Scope is not known before the read, so no
-    -- condition here can lead to a narrower index.
     return query
       with origin as (
         select o.tenant_id, o.id from gnomon.node o
