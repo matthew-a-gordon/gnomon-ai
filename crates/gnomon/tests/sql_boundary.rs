@@ -1456,212 +1456,6 @@ async fn history_rows(db: &TestDb) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn as_the_writer_role_a_retraction_of_an_episode_that_alone_cites_a_current_version_is_refused_at_commit()
- {
-    // Only Retract Episode records the Retractions first. The billing
-    // Episode alone cites the billing Node's one Version, and the support
-    // Episode cites Versions of its own beside it.
-    let e = edges().await;
-    let (t1, billing) = (e.n.w.t1, e.n.w.t1_billing);
-    let mut client = e.n.w.db.admin().await;
-    let tx = as_writer(&mut client, &claims(t1, &["support", "billing"])).await;
-    tx.execute_typed(
-        "insert into gnomon.episode_retraction (tenant_id, episode_id) values ($1, $2)",
-        &[(&t1, Type::UUID), (&billing, Type::UUID)],
-    )
-    .await
-    .unwrap();
-    assert_invalid_write(
-        tx.commit().await,
-        &format!(
-            "Episode {billing} still has a current Version that only it cites; \
-             retract it with gnomon.retract_episode"
-        ),
-    );
-    let retracted: i64 =
-        e.n.w
-            .db
-            .admin()
-            .await
-            .query_typed("select count(*) from gnomon.episode_retraction", &[])
-            .await
-            .unwrap()[0]
-            .get(0);
-    assert_eq!(retracted, 0);
-}
-
-#[tokio::test]
-async fn as_the_writer_role_a_retraction_commits_beside_a_current_version_no_episode_cites() {
-    // The commit's checks, and Retract Episode, ask for a current Version
-    // cited by the retracted Episode and by no other. Here the Episode cites only Versions the
-    // support Episode cites too, and the first transaction leaves a current
-    // Version with no Citation at all, which no Episode alone cites.
-    let w = world().await;
-    let store = Store::connect(&w.db.login_url(), &support::connect_options())
-        .await
-        .unwrap();
-    let EpisodeId(retracted) = store
-        .as_worker(TenantId(w.t1), Scope::new("support"), None)
-        .record_episode(&NewEpisode {
-            tenant: Some(TenantId(w.t1)),
-            scope: Scope::new("support"),
-            content: "an Episode to retract".into(),
-            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-            authority: None,
-        })
-        .await
-        .unwrap();
-    let mut client = w.db.admin().await;
-    let tx = as_writer(&mut client, &claims(w.t1, &["support"])).await;
-    tx.batch_execute(&format!(
-        "do $$ declare shared uuid := gnomon.create_node('{t1}', 'support', '{kind}');
-                       uncited uuid := gnomon.create_node('{t1}', 'support', '{kind}'); begin
-           perform gnomon.write_node('{t1}', shared, '{standing}', null, 'unknown', null,
-                                     'unknown', '{{\"name\": \"shared\"}}', null);
-           perform gnomon.write_node('{t1}', shared, '{retracted}', null, 'unknown', null,
-                                     'unknown', '{{\"name\": \"shared\"}}', null);
-           perform gnomon.write_node('{t1}', uncited, '{standing}', null, 'unknown', null,
-                                     'unknown', '{{\"name\": \"uncited\"}}', null);
-           delete from gnomon.citation c using gnomon.version x
-             where x.id = c.version_id and x.node_id = uncited;
-           insert into gnomon.episode_retraction (tenant_id, episode_id)
-             values ('{t1}', '{retracted}');
-         end $$",
-        t1 = w.t1,
-        kind = gnomon::ROOT_NODE_KIND,
-        standing = w.t1_support,
-    ))
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    // A later write that cites the retracted Episode beside the support one
-    // commits beside the uncited Version too.
-    let tx = as_writer(&mut client, &claims(w.t1, &["support"])).await;
-    tx.batch_execute(&format!(
-        "do $$ declare later uuid := gnomon.create_node('{t1}', 'support', '{kind}'); begin
-           perform gnomon.write_node('{t1}', later, '{standing}', null, 'unknown', null,
-                                     'unknown', '{{\"name\": \"later\"}}', null);
-           perform gnomon.write_node('{t1}', later, '{retracted}', null, 'unknown', null,
-                                     'unknown', '{{\"name\": \"later\"}}', null);
-         end $$",
-        t1 = w.t1,
-        kind = gnomon::ROOT_NODE_KIND,
-        standing = w.t1_support,
-    ))
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    // Retract Episode of an Episode that cites only a Version the support
-    // Episode cites too retracts nothing, and leaves the uncited Version.
-    let caller = store.as_worker(TenantId(w.t1), Scope::new("support"), None);
-    let another = caller
-        .record_episode(&NewEpisode {
-            tenant: Some(TenantId(w.t1)),
-            scope: Scope::new("support"),
-            content: "an Episode that cites alongside".into(),
-            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-            authority: None,
-        })
-        .await
-        .unwrap();
-    let alongside = |episode| {
-        gnomon::Patch::new(
-            episode,
-            gnomon::ValidTime::UNKNOWN,
-            serde_json::from_value(json!({ "name": "alongside" })).unwrap(),
-        )
-    };
-    let (node, _) = caller
-        .create_node(
-            &gnomon::NewNode {
-                tenant: Some(TenantId(w.t1)),
-                scope: Scope::new("support"),
-                kind: gnomon::ROOT_NODE_KIND.into(),
-            },
-            &alongside(EpisodeId(w.t1_support)),
-        )
-        .await
-        .unwrap();
-    caller
-        .write_node(TenantId(w.t1), node, &alongside(another))
-        .await
-        .unwrap();
-    let done = caller
-        .retract_episode(TenantId(w.t1), another)
-        .await
-        .unwrap();
-    assert_eq!(done.retracted, vec![]);
-}
-
-#[tokio::test]
-async fn as_the_writer_role_a_retraction_that_retracts_its_episode_needs_that_episodes_retraction_in_its_own_transaction()
- {
-    // A Retraction marked as Retract Episode's commits only beside the
-    // Retraction of its own Episode, recorded in the same transaction.
-    let e = edges().await;
-    let (t1, n1, open) = (e.n.w.t1, e.n.n1, e.n.open);
-    let (support_ep, billing_ep) = (e.n.w.t1_support, e.n.w.t1_billing);
-    let both = claims(t1, &["support", "billing"]);
-    let refused = "only Retract Episode makes a Retraction that retracts its Episode";
-    let mark =
-        "select gnomon.write_ending_as($1, $2, false, $3, 'retraction', $4, null, null, true)";
-
-    // Another Episode's Retraction in the same transaction.
-    let mut client = e.n.w.db.admin().await;
-    let tx = as_writer(&mut client, &both).await;
-    tx.query_typed(
-        "select gnomon.retract_episode($1, $2)",
-        &[(&t1, Type::UUID), (&billing_ep, Type::UUID)],
-    )
-    .await
-    .unwrap();
-    tx.query_typed(
-        mark,
-        &[
-            (&t1, Type::UUID),
-            (&n1, Type::UUID),
-            (&support_ep, Type::UUID),
-            (&open, Type::UUID),
-        ],
-    )
-    .await
-    .unwrap();
-    assert_invalid_write(tx.commit().await, refused);
-
-    // The Episode's own Retraction, by an earlier transaction.
-    let store = Store::connect(&e.n.w.db.login_url(), &support::connect_options())
-        .await
-        .unwrap();
-    let caller = store.as_worker(TenantId(t1), Scope::new("support"), None);
-    let earlier = caller
-        .record_episode(&NewEpisode {
-            tenant: Some(TenantId(t1)),
-            scope: Scope::new("support"),
-            content: "an Episode retracted earlier".into(),
-            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-            authority: None,
-        })
-        .await
-        .unwrap();
-    caller.retract_episode(TenantId(t1), earlier).await.unwrap();
-    let tx = as_writer(&mut client, &both).await;
-    tx.query_typed(
-        mark,
-        &[
-            (&t1, Type::UUID),
-            (&n1, Type::UUID),
-            (&earlier.0, Type::UUID),
-            (&open, Type::UUID),
-        ],
-    )
-    .await
-    .unwrap();
-    assert_invalid_write(tx.commit().await, refused);
-}
-
-#[tokio::test]
 async fn as_the_writer_role_the_merge_takes_only_recency_or_ranked() {
     let n = nodes().await;
     let mut client = n.w.db.admin().await;
@@ -4517,7 +4311,8 @@ async fn a_correction_closes_the_earlier_version_and_no_caller_can_reopen_or_rew
 // Retract Episode (ADR-0003, ADR-0007, ADR-0009). It runs as the invoker, so
 // a caller gets no UPDATE or DELETE right from it, deletes no committed
 // history, and cannot retract an Episode outside its Tenant and Scopes. The
-// marker that stops an Episode's statements counting is written only by it.
+// marker that stops an Episode's Contributions counting is written only by
+// it.
 
 const RETRACT_EPISODE: &str = "select versions from gnomon.retract_episode($1, $2)";
 
@@ -4560,7 +4355,10 @@ async fn retract_episode_deletes_no_committed_row_and_closes_the_version_in_reco
     let after = counts().await;
     assert_eq!(after[0], before[0], "no Version row deleted or added");
     assert_eq!(after[1], before[1], "no Citation deleted");
-    assert!(after[2] > before[2], "Contributions only added to");
+    assert_eq!(
+        after[2], before[2],
+        "no Contribution deleted or added (#258)"
+    );
     assert_eq!(after[3], before[3], "the Episode stays");
     let open = admin
         .query_typed(

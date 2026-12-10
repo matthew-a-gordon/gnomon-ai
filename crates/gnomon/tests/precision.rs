@@ -881,47 +881,6 @@ async fn a_retract_episode_counts_for_later_statements_in_its_transaction_and_af
     assert_eq!(outcome.change, BoundChange::Refinement);
     tx.commit().await.unwrap();
     assert_eq!(w.read(node, AsOf::current(at(2024, 3, 15, 0))).await, None);
-
-    // A Retraction Retract Episode made gives the bound where it ends, and
-    // a statement can move it.
-    let (node, _) = w.node("first", ValidTime::since(at(2024, 1, 1, 0))).await;
-    let later = w.episode(at(2024, 2, 1, 0)).await;
-    w.caller()
-        .write_node(
-            w.tenant,
-            node,
-            &Patch::new(
-                later,
-                ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
-                values(json!({ "name": "second" })),
-            ),
-        )
-        .await
-        .unwrap();
-    w.caller().retract_episode(w.tenant, later).await.unwrap();
-    let after = w
-        .read(node, AsOf::current(at(2024, 5, 1, 0)))
-        .await
-        .unwrap();
-    // The Retraction states the second name never held over [January,
-    // April), so the Node holds no Version there and the first name from
-    // April, where the Retraction ends.
-    assert_eq!(after.valid_time.from, Bound::At(at(2024, 4, 1, 0)));
-    assert_eq!(w.read(node, AsOf::current(at(2024, 2, 1, 0))).await, None);
-    let moved = w
-        .state(
-            node,
-            after.id,
-            BoundSide::Start,
-            Bound::At(at(2024, 3, 1, 0)),
-        )
-        .await;
-    assert_eq!(moved.change, BoundChange::Correction);
-    let read = w
-        .read(node, AsOf::current(at(2024, 3, 15, 0)))
-        .await
-        .unwrap();
-    assert_eq!(read.values["name"], "first");
 }
 
 #[tokio::test]

@@ -615,8 +615,6 @@ create table gnomon.node (
   unique (tenant_id, scope, id)
 );
 
-create index node_tenant_scope on gnomon.node (tenant_id, scope, kind);
-
 -- An Edge: a stable identity of an Edge Kind, in one Scope, from a source
 -- Node to a target Node.
 create table gnomon.edge (
@@ -666,7 +664,6 @@ create table gnomon.statement (
   recorded_at timestamptz not null default transaction_timestamp(),
   episode_reference_time timestamptz not null,
   episode_recorded_at timestamptz not null,
-  retracts_episode boolean not null default false,
   primary key (tenant_id, id),
   unique (tenant_id, scope, id),
   foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id),
@@ -677,9 +674,7 @@ create table gnomon.statement (
   check ((kind = 'correction') = (version_id is null)),
   check (valid_from < valid_to),
   check ((valid_from = '-infinity') = (valid_from_precision = 'unknown')),
-  check ((valid_to = 'infinity') = (valid_to_precision = 'unknown')),
-  constraint statement_retracts_episode_is_a_retraction
-    check (not retracts_episode or kind = 'retraction')
+  check ((valid_to = 'infinity') = (valid_to_precision = 'unknown'))
 );
 
 create index statement_versioned on gnomon.statement (tenant_id, scope, versioned_id, id);

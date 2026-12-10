@@ -239,9 +239,6 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     ] {
         assert!(embedded.contains_key(&text), "{text:?} is embedded");
     }
-    // Last, E is retracted, which marks it and retracts what only it cites.
-    w.caller().retract_episode(w.tenant, e).await.unwrap();
-
     // Every Version the Erasure deletes or recomputes: those of a Node or
     // Edge E touched, held at or after the first Recorded time E touched it.
     let admin = w.db.admin().await;
@@ -313,6 +310,11 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         embedded >= 1,
         "E's Alias is embedded in each current Version of a"
     );
+
+    // Last, E is retracted, which marks it and retracts every Version that
+    // cites it. It comes after the checks above, which find E's words in
+    // current Versions.
+    w.caller().retract_episode(w.tenant, e).await.unwrap();
 
     let erasure = w.erase(e).await;
     assert_eq!(erasure.erased_edges, vec![e_only]);
@@ -1053,10 +1055,10 @@ async fn a_citation_of_a_retracted_episode_does_not_keep_a_version_current_once_
 
     w.erase(e).await;
 
-    // As if E never existed, Retract Episode found the Version cited by R
-    // alone and retracted it. R's Citation counts as another Episode's for
-    // what the Erasure deletes, so R's value is still there before the
-    // Retraction, but R is retracted, so it is not current after it.
+    // As if E never existed, the Version was cited by R alone, and the
+    // replay applies R's Episode Retraction at its step. R's Citation counts
+    // as another Episode's for what the Erasure deletes, so R's value is
+    // still there before the Episode Retraction, but not after it (#258).
     assert_eq!(
         w.values_as_of(acct, at(2024, 1, 1), written).await,
         Some(json!({ "plan": "basic" }))
@@ -1072,9 +1074,10 @@ async fn a_citation_of_a_retracted_episode_does_not_keep_a_version_current_once_
         .list_node_statements(w.tenant, acct)
         .await
         .unwrap();
-    assert_eq!(statements.len(), 1, "{statements:?}");
-    assert_eq!(statements[0].episode, r);
-    assert_eq!(statements[0].recorded_at, retraction.recorded_at);
+    assert!(
+        statements.is_empty(),
+        "the replay writes no statement: {statements:?}"
+    );
 }
 
 #[tokio::test]

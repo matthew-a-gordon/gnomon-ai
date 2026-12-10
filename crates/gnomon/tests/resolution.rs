@@ -611,13 +611,16 @@ async fn erasure_deletes_the_name_and_alias_rows_of_erased_text_and_keeps_a_shar
             .unwrap()
             .is_empty()
     );
+    // Ada is still found by vector, but by its own name, which a kept
+    // Episode gave it (#191), and never by the erased Alias.
     assert!(
         w.caller()
             .resolve(w.tenant, &Mention::embedding(&v_engine), 10)
             .await
             .unwrap()
             .iter()
-            .all(|c| c.node != ada)
+            .filter(|c| c.node == ada)
+            .all(|c| c.vector.as_ref().is_some_and(|m| m.name == "Ada"))
     );
     // The other Node's name with the same text keeps the full vector, and
     // only Ada lost the Alias.
@@ -635,10 +638,15 @@ async fn erasure_deletes_the_name_and_alias_rows_of_erased_text_and_keeps_a_shar
         found.iter().map(|c| c.node).collect::<Vec<_>>()[..1],
         [countess]
     );
-    assert!(found.iter().all(|c| c.node != ada));
+    assert!(
+        found
+            .iter()
+            .filter(|c| c.node == ada)
+            .all(|c| c.full_text.is_none() && c.vector.as_ref().is_some_and(|m| m.name == "Ada"))
+    );
     // Ada's name stands, as the first Episode gave it, found by full text.
-    // The Version that held it was recomputed, so its embedding goes with
-    // it, and the Pipeline embeds the name again.
+    // The Version that held it was recomputed with the same name, so it
+    // keeps its full vector and needs no new embedding (#191).
     assert_eq!(
         w.caller()
             .resolve(w.tenant, &Mention::text("ada"), 10)
@@ -647,8 +655,7 @@ async fn erasure_deletes_the_name_and_alias_rows_of_erased_text_and_keeps_a_shar
             .node,
         ada
     );
-    assert_eq!(stored(&w, "Ada").await, (1, 0));
-    embed_name(&w, "Ada", &v_ada).await;
+    assert_eq!(stored(&w, "Ada").await, (1, 1));
     assert_eq!(
         w.caller()
             .resolve(w.tenant, &Mention::embedding(&v_ada), 1)

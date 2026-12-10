@@ -1442,66 +1442,117 @@ async fn a_traversal_reads_its_nodes_edges_and_their_rows_by_key() {
     // companies. A traversal both ways from an account must find its 4 Edges,
     // and one from a company the 4 to it, by one index scan of each
     // endpoint's key. Then, for each Edge, one probe each of its Version, its
-    // Sentence (it has none) and the neighbour's Version, by key: no other
-    // row, at the default settings and with nested loops off. The Node reads
-    // are not counted: `traverse`'s comment says why. No timing is asserted.
-    use support::erasure::World as PlanWorld;
+    // Sentence (it has none), the neighbour and the neighbour's Version, by
+    // key, and one probe of the origin: no other row, at the default settings
+    // and with nested loops off. No timing is asserted.
     use tokio_postgres::types::Type;
-    let w = PlanWorld::new().await;
-    let episode = w.episode(day(1), None).await;
-    let mut accounts = vec![];
-    let mut companies = vec![];
-    for i in 0..30 {
-        let name = json!({ "name": format!("n{i}") });
-        accounts.push(
-            w.node("account", episode, ValidTime::UNKNOWN, name.clone())
-                .await,
-        );
-        companies.push(w.node("company", episode, ValidTime::UNKNOWN, name).await);
-    }
-    for (i, account) in accounts.iter().enumerate() {
-        for k in 0..4 {
-            w.edge(
-                *account,
-                companies[(i + k) % companies.len()],
-                episode,
-                ValidTime::UNKNOWN,
-                json!({}),
-            )
-            .await;
-        }
-    }
+    let (w, plan_scope) = support::graph_plans::PlanScope::load().await;
+    let (accounts, companies) = (&plan_scope.accounts, &plan_scope.companies);
 
     // (table, (sequential scans, index scans, index entries, rows fetched)).
     let plan = [
+        ("gnomon.node", (0, 5, 5, 5)),
         ("gnomon.edge", (0, 2, 4, 4)),
         ("gnomon.version", (0, 8, 8, 8)),
         ("gnomon.sentence", (0, 4, 0, 0)),
     ];
     for (origin, of) in [(accounts[0], "account"), (companies[0], "company")] {
         for (table, expected) in plan {
-            let reads = support::texts::reads_of_call(
+            support::graph_plans::assert_reads(
                 &w,
                 table,
                 "select count(*) from gnomon.traverse($1, $2, now(), null, 'both', null)",
                 &[(&w.tenant.0, Type::UUID), (&origin.0, Type::UUID)],
+                4,
+                expected,
+                &format!(
+                    "a traversal from the {of}, which reads its 4 Edges and their rows by key,"
+                ),
             )
             .await;
-            for (setting, r, found) in reads {
-                assert_eq!(found, 4, "with {setting:?}, from the {of}");
-                assert_eq!(
-                    (
-                        r.sequential_scans,
-                        r.index_scans,
-                        r.index_entries,
-                        r.rows_fetched
-                    ),
-                    expected,
-                    "with {setting:?}, a traversal from the {of} read {table} by {r:?}, where \
-                     reading the {of}'s 4 Edges, and each one's rows, by key is the plan; the \
-                     Scope holds 60 Nodes and 120 Edges"
-                );
-            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn reading_many_nodes_reads_each_one_by_key() {
+    // A read of 3 Nodes, one of them asked for twice, an ID no Node has and
+    // a Node of a Scope the caller cannot see, among the Scope's 60 Nodes,
+    // probes `node` by key once for each ID asked for and reads one index
+    // entry for each Node the caller sees, then each one's Version by key: no
+    // other row, at the default settings and with nested loops off. With
+    // plain joins it read all 60 Nodes (#224).
+    use tokio_postgres::types::Type;
+    let (w, scope) = support::graph_plans::PlanScope::load().await;
+    let billing = w.episode_in("billing", day(1), "a billing Episode").await;
+    let hidden = w
+        .node_in("billing", "company", billing, json!({ "name": "Initech" }))
+        .await;
+    let ids: Vec<uuid::Uuid> = vec![
+        scope.accounts[3].0,
+        scope.companies[7].0,
+        scope.accounts[3].0,
+        uuid::Uuid::new_v4(),
+        hidden.0,
+        scope.companies[20].0,
+    ];
+    for (table, expected) in [
+        ("gnomon.node", (0, 5, 3, 3)),
+        ("gnomon.version", (0, 3, 3, 3)),
+    ] {
+        support::graph_plans::assert_reads(
+            &w,
+            table,
+            "select count(*) from gnomon.read_nodes($1, $2, now(), null)",
+            &[(&w.tenant.0, Type::UUID), (&ids, Type::UUID_ARRAY)],
+            3,
+            expected,
+            "a read of 3 Nodes, an unknown ID and a Node the caller cannot see",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn reading_an_edge_reads_its_endpoints_by_key() {
+    // A read of one Edge among the Scope's 120 finds it by key, then its
+    // source and its target, to check the caller sees both, its Version and
+    // its Sentence (it has none): one probe of each by key and no other row, at the default settings and
+    // with nested loops off. With plain joins it read 41 Nodes (#224).
+    // `read_edge_version` reads the same rows from the Version.
+    use tokio_postgres::types::Type;
+    let (w, scope) = support::graph_plans::PlanScope::load().await;
+    let edge = scope.edges[37];
+    let version = w.current_edge_version(edge, Timestamp::now()).await;
+    let calls: [(&str, &(dyn tokio_postgres::types::ToSql + Sync), &str); 2] = [
+        (
+            "select count(*) from gnomon.read_edge($1, $2, now(), null)",
+            &edge.0,
+            "a read of one Edge",
+        ),
+        (
+            "select count(*) from gnomon.read_edge_version($1, $2)",
+            &version.0,
+            "a read of one Edge Version",
+        ),
+    ];
+    for (call, id, what) in calls {
+        for (table, expected) in [
+            ("gnomon.node", (0, 2, 2, 2)),
+            ("gnomon.edge", (0, 1, 1, 1)),
+            ("gnomon.version", (0, 1, 1, 1)),
+            ("gnomon.sentence", (0, 1, 0, 0)),
+        ] {
+            support::graph_plans::assert_reads(
+                &w,
+                table,
+                call,
+                &[(&w.tenant.0, Type::UUID), (id, Type::UUID)],
+                1,
+                expected,
+                what,
+            )
+            .await;
         }
     }
 }

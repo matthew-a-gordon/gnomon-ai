@@ -81,7 +81,7 @@ grant insert (tenant_id, scope, id, kind, source_id, target_id) on gnomon.edge t
 
 grant select on gnomon.statement to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.statement to gnomon_eraser;
-grant insert (tenant_id, scope, node_id, edge_id, episode_id, kind, version_id, valid_from, valid_from_precision, valid_to, valid_to_precision, episode_reference_time, episode_recorded_at, retracts_episode) on gnomon.statement to gnomon_writer;
+grant insert (tenant_id, scope, node_id, edge_id, episode_id, kind, version_id, valid_from, valid_from_precision, valid_to, valid_to_precision, episode_reference_time, episode_recorded_at) on gnomon.statement to gnomon_writer;
 
 grant select on gnomon.contribution to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.contribution to gnomon_eraser;
@@ -315,8 +315,6 @@ grant execute on function gnomon.correct_edge(uuid, uuid, uuid, timestamptz, tex
   to authenticated, gnomon_worker;
 grant execute on function gnomon.list_statements(uuid, uuid)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.write_ending_as(uuid, uuid, boolean, uuid, text, uuid, timestamptz, text, boolean)
-  to gnomon_writer;
 grant execute on function gnomon.write_ending(uuid, uuid, boolean, uuid, text, uuid, timestamptz, text)
   to gnomon_writer;
 grant execute on function gnomon.retract_version(uuid, uuid, boolean, uuid, uuid)

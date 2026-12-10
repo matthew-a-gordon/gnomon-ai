@@ -757,7 +757,7 @@ pub async fn list_node_episodes(
 // ---------------------------------------------------------------------------
 // Retract Episode and the Erasures
 
-/// Retracts an Episode: ends what it alone stated, and keeps the history.
+/// Retracts an Episode: withdraws what it stated, and keeps the history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RetractEpisodeRequest {
@@ -772,7 +772,8 @@ pub struct RetractEpisodeResponse {
     /// When the Retractions were recorded.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_at: String,
-    /// The Versions retracted, each cited only by the Episode.
+    /// The Versions retracted: each current Version that cited the Episode
+    /// and changed when its values were withdrawn.
     pub retracted: Vec<Uuid>,
 }
 

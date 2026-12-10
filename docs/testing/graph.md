@@ -34,8 +34,13 @@
   Erasure itself. A bound stated where Contributions meet ranks as one group (#182), on a Node and
   on an Edge: an Episode whose Authority falls between those of two Contributions that meet, or of
   two properties that end together, moves nothing, whether it states the bound earlier or later.
-  Erasing or retracting the higher Episode lets the held statement take effect, and an Episode with
-  Authority at least each Contribution's moves both bounds.
+  Erasing or retracting the higher Episode lets the held statement take effect, whether it moves the
+  bound earlier or later (#222), and an Episode with Authority at least each Contribution's moves
+  both bounds. Retracting a higher-Authority Episode brings back, on a Node, a lower-Authority value
+  it outranked, as erasing it does (#222). A held bound statement that another transaction commits
+  after a transaction started, on either side, does not count in that transaction's patch of the
+  Node or Edge: the held statement opens no Version, so the patch is not refused, and its merge
+  leaves the Version whole (#259).
 - `crates/gnomon/tests/edges.rs` is seam 1 for Edges: an Edge with no property values holding over
   its Valid time and citing its Episode, its values going through Contributions and Versions as a
   Node's do, endpoint Kinds the Edge Kind refuses, endpoints in any Scope the caller can see and
@@ -43,11 +48,15 @@
   As-of an instant with the neighbours' Versions then, a Node with no Versions staying while an Edge
   joins it, the batch As-of read of many Nodes, same-transaction replacement, and ranked merge and
   bound statements on Edges. A Scope's Edges, as Community detection reads them, are those joining
-  two of its Nodes, with their Sentences. Last, a plan test (#221): a traversal reads its Node's Edges by one
-  index scan of each endpoint's key and no other Edge of the Scope, then each Edge's Version, its
-  Sentence and the neighbour's Version by key, with nested loops on or off. Its cost follows the
-  Node's Edges, not the Scope's Nodes and Edges. The Node reads are not counted: on tables with no
-  statistics the planner reads every Node of the Scope for each, as `traverse`'s comment records.
+  two of its Nodes, with their Sentences. Last, three plan tests in one Scope of 60 Nodes and 120
+  Edges with no statistics (`support::graph_plans`), each with nested loops on and off. A traversal
+  (#221) reads its Node and its Node's Edges by one index scan of each key and no other Node or Edge
+  of the Scope, then each Edge's Version, its Sentence, the neighbour and the neighbour's Version by
+  key, so its cost follows the Node's Edges, not the Scope's Nodes and Edges. The batch As-of read of
+  3 Nodes, an unknown ID and a Node of a Scope the caller cannot see (#224) reads one index entry of
+  `node` for each Node the caller sees and one of `version` for each Version. A read of one Edge,
+  and of one Edge Version, reads the Edge, its Version, its Sentence and its two endpoints by key:
+  two index entries of `node`.
 - `crates/gnomon/tests/reserved_edge_kinds.rs` is seam 1 for the reserved Edge Kinds `same_as` and
   `different_from` (ADR-0012). A fresh deployment, which has granted no one Kind registration, reads
   both as Edge Kinds below `edge`. Each joins `node` to `node` and is symmetric. They read the same
@@ -74,21 +83,47 @@
   and taking effect when the higher-Authority Episode's rows are deleted. These tests predate
   Erasure: the ones that show a held statement taking effect delete an Episode's `contribution`,
   `statement` and `bound_statement` rows as the operator and let the Node's next write recompute its
-  current Versions. `erase_episode.rs` shows the same through Erasure itself.
-- `crates/gnomon/tests/retract_episode.rs` is seam 1 for Retract Episode (ADR-0003, ADR-0007): a
-  Retraction for every current Version, of a Node or an Edge, that only the Episode cites, no
-  Retraction for a Version another Episode also cites (a value both state, and a Valid time split so
-  that one half is shared), one Retraction for a Version the Episode cites twice, As-of reads before
-  the Retraction still returning the Version with no Contribution, Citation or Episode deleted, and
-  a second call retracting nothing. It also covers the two criteria ticket #11 names for Retract
+  current Versions. `erase_episode.rs` shows the same through Erasure itself. Last, a write in a
+  transaction that started before another transaction wrote the same Node or Edge is refused with
+  `Error::Conflict` and SQLSTATE 40001, whatever committed in between: a bound statement on a Node
+  or an Edge, Retract Episode of the Episode that made one or of a Node's only Episode, an End of
+  validity or a Retraction (#259). Retract Episode of an Episode whose only statement on the Node is
+  a bound statement records no Contribution, and is refused both where it opens a Version and
+  closes none and where it closes one and opens none. The transaction run again succeeds with the
+  merged result. A transaction that started after the other committed, or that wrote the Node
+  itself several times, is not refused, and one open while an Erasure commits merges what the
+  Erasure left.
+- `crates/gnomon/tests/retract_episode.rs` is seam 1 for Retract Episode (ADR-0003, ADR-0007): an
+  Episode Retraction closes every current Version, of a Node or an Edge, that cites the Episode,
+  whatever other Episodes it also cites (a Valid time split so that one half is shared, a Version
+  taking one property from each of two Episodes, and an Edge whose `holds` the creating Episode
+  supplies), with the result matched against an Erasure control (#251), and writes no statement. A
+  Version another Episode corroborates is left current and unreported, an Erasure replays the
+  Episode Retraction, a Version the Episode cites twice is reported once, As-of reads before the
+  Episode Retraction still return the Version with no row of the Episode's added or deleted, and a
+  second call retracts nothing. It also covers the two criteria ticket #11 names for Retract
   Episode: the lower-Authority Episode's held End of validity or Correction stops counting, so
   erasing the higher-Authority Episode's rows later leaves it without effect (a control runs the
   same sequence with no Retract Episode and shows it ending the plan), and, with ranked merge on,
   retracting a lower-Authority Episode leaves the Version a higher-Authority Episode supplied. These
   tests predate Erasure, so the ones that erase the higher-Authority Episode delete its rows as the
-  operator. Two cases write after the Retraction (#196, ADR-0028): a write that cites the retracted
-  Episode alone is refused at commit and leaves no row of it, and one that repeats a value a
-  standing Episode states commits and adds the retracted Episode's Citation.
+  operator. Two cases write after the Episode Retraction (#196, ADR-0028, #258): a write that cites
+  the retracted Episode alone, and one that repeats a value a standing Episode states, are both
+  refused at commit and leave no row of it. A transaction that writes a value citing an Episode and
+  retracts it is refused, in either order. Eight cases run the same setup and a later write twice,
+  once with Retract Episode and once with Erase Episode, and compare the Versions on a ranked Node
+  and a ranked Edge (#256): a bound statement stated before the Episode Retraction and one stated
+  after it, both from a lower Authority, one stated after it at the retracted Episode's Authority,
+  and a Correction after it over the retracted Episode's Valid time. Four more do the same for an
+  Episode retracted while another outranked it (#258): retracting the other then, on a Node and on
+  an Edge where the outranked Episode alone states `holds`, leaves what Erasure of both leaves;
+  erasing the other leaves the outranked value withdrawn; and erasing a third Episode that touched
+  the Node replays the Episode Retraction. #258's own reproduction, where retracting the other
+  Episode was refused, now succeeds, and an As-of read before it still returns the Version. A write
+  whose transaction started before a Retract Episode that then committed fails as a conflict, which
+  the caller retries: where the Retract Episode closed a Version through an Episode that had only a
+  bound statement there, and where it closed none but the write would have let the retracted value
+  back.
 - `crates/gnomon/tests/node_oracle.rs` is the oracle test (ADR-0020). An oracle picks each
   property's winner straight from the Contributions, and `proptest` compares it with As-of reads
   after random sequences of writes, some batched in one transaction. Each write states each bound as

@@ -1975,46 +1975,11 @@ replacement = "true"
 reason = "Equivalent: only Retract Episode inserts the row, after it refuses a Tenant other than the caller's, and row-level security on episode repeats the Tenant term."
 
 [[accepted]]
-function = "gnomon.episode_retraction_check_complete"
-operator = "drop term"
-original = "x.tenant_id = new.tenant_id"
-replacement = "true"
-reason = "Equivalent: the writer's insert policy holds the Retraction to the caller's Tenant, and row-level security on version repeats the Tenant term."
-
-[[accepted]]
-function = "gnomon.episode_retraction_check_complete"
-operator = "drop term"
-original = "c.tenant_id = x.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security on citation repeats the Tenant term, and a Citation is read by its Version's ID."
-
-[[accepted]]
-function = "gnomon.episode_retraction_check_complete"
-operator = "drop term"
-original = "r.tenant_id = new.tenant_id"
-replacement = "true"
-reason = "Equivalent: the insert policy holds the statement to the caller's Tenant, and row-level security on episode_retraction repeats the Tenant term."
-
-[[accepted]]
-function = "gnomon.episode_retraction_check_complete"
-operator = "drop term"
-original = "c.episode_id = new.episode_id"
-replacement = "true"
-reason = "Equivalent: the next term requires that no other Episode cite the Version, so a Version with a Citation and none from another Episode is cited by this one."
-
-[[accepted]]
 function = "gnomon.write_of_retracted_episode_check"
 operator = "drop term"
 original = "r.tenant_id = new.tenant_id"
 replacement = "true"
 reason = "Equivalent: the insert policy holds every row the trigger fires for to the caller's Tenant, and row-level security on episode_retraction repeats the Tenant term."
-
-[[accepted]]
-function = "gnomon.write_of_retracted_episode_check"
-operator = "drop term"
-original = "r.xmin <> pg_catalog.xid(pg_catalog.pg_current_xact_id())"
-replacement = "true"
-reason = "Equivalent: for an Episode retracted in the same transaction, episode_retraction_check_complete asks the same question of the same rows at the same commit, so the commit fails or passes alike."
 
 [[accepted]]
 function = "gnomon.retract_episode"
@@ -2040,13 +2005,6 @@ reason = "Equivalent: Retract Episode refuses a Tenant other than the caller's f
 [[accepted]]
 function = "gnomon.retract_episode"
 operator = "drop term"
-original = "s.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: Retract Episode refuses a Tenant other than the caller's first, and row-level security on statement repeats the Tenant term."
-
-[[accepted]]
-function = "gnomon.retract_episode"
-operator = "drop term"
 original = "b.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: Retract Episode refuses a Tenant other than the caller's first, and row-level security on bound_statement repeats the Tenant term."
@@ -2065,58 +2023,9 @@ original = "x.scope = v_scope"
 replacement = "true"
 reason = "Equivalent: the Versions the Episode cites are in its Scope, because a Citation's foreign keys to its Version and its Episode share one Scope column."
 
-[[accepted]]
-function = "gnomon.write_of_retracted_episode_check"
-operator = "drop term"
-original = "x.tenant_id = new.tenant_id"
-replacement = "true"
-reason = "Equivalent: the insert policy holds every row the trigger fires for to the caller's Tenant, and row-level security on version repeats the Tenant term."
-
-[[accepted]]
-function = "gnomon.write_of_retracted_episode_check"
-operator = "drop term"
-original = "c.tenant_id = x.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security on citation repeats the Tenant term, and a Citation is read by its Version's ID."
-
-[[accepted]]
-function = "gnomon.write_of_retracted_episode_check"
-operator = "drop term"
-original = "c.episode_id = new.episode_id"
-replacement = "true"
-reason = "Equivalent: the next term requires that no other Episode cite the Version, so a Version with a Citation and none from another Episode is cited by this one."
-
-[[accepted]]
-function = "gnomon.write_ending_as"
-operator = "drop term"
-original = "e.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on episode repeats the predicate."
-
-[[accepted]]
-function = "gnomon.write_ending_as"
-operator = "drop term"
-original = "x.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on version repeats the predicate."
-
-[[accepted]]
-function = "gnomon.write_ending_as"
-operator = "drop term"
-original = "x.scope = v_scope"
-replacement = "true"
-reason = "Equivalent: the Node or Edge ID beside it picks Versions of its Scope only, because the foreign key that joins them includes the Scope."
-
 # The locks Retract Episode takes up front come from its Episode's
 # Contributions, statements and bound statements. The same text in the
 # recompute loop is killed, so a run notes that one as accepted but killed.
-[[accepted]]
-function = "gnomon.retract_episode"
-operator = "="
-original = "s.tenant_id = p_tenant_id"
-replacement = "s.tenant_id <> p_tenant_id"
-reason = "Equivalent at the locks: every statement comes with Contributions of its Episode on the same Node or Edge, since a Node Version holds a property and an Edge's ending contributes holds, so the Contributions' part locks it."
-
 [[accepted]]
 function = "gnomon.retract_episode"
 operator = "drop term"
@@ -2147,27 +2056,6 @@ replacement = "true"
 reason = "Equivalent in the selection and the first check: the check skips a selected Version that is not current, and no selected Version stops being current before its turn."
 
 [[accepted]]
-function = "gnomon.retract_episode"
-operator = "drop term"
-original = "x.id = v.id"
-replacement = "true"
-reason = "Equivalent in the first check: no selected Version stops being current before its turn, so the check passes either way."
-
-[[accepted]]
-function = "gnomon.retract_episode"
-operator = "and"
-original = "x.tenant_id = p_tenant_id and x.id = v.id"
-replacement = "x.tenant_id = p_tenant_id or x.id = v.id"
-reason = "Equivalent in the first check: no selected Version stops being current before its turn, so the check passes either way."
-
-[[accepted]]
-function = "gnomon.retract_episode"
-operator = "and"
-original = "x.id = v.id and x.recorded_to = 'infinity'"
-replacement = "x.id = v.id or x.recorded_to = 'infinity'"
-reason = "Equivalent in the first check: no selected Version stops being current before its turn, so the check passes either way."
-
-[[accepted]]
 function = "gnomon.merge_versions"
 operator = "drop term"
 original = "c.tenant_id = p_tenant_id"
@@ -2184,20 +2072,6 @@ reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles
 [[accepted]]
 function = "gnomon.merge_versions"
 operator = "drop term"
-original = "st.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on statement."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "drop term"
-original = "r.tenant_id = st.tenant_id"
-replacement = "true"
-reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on episode_retraction."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "drop term"
 original = "c.scope = v_scope"
 replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it, or the Version ID of a Citation, picks rows of the merge's Scope only, because the foreign key that joins them includes the Scope."
@@ -2208,27 +2082,6 @@ operator = "drop term"
 original = "x.scope = v_scope"
 replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it picks Versions of the merge's Scope only, because the foreign key that joins them includes the Scope."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "drop term"
-original = "st.scope = v_scope"
-replacement = "true"
-reason = "Equivalent: the Node or Edge ID beside it picks statements of the merge's Scope only, because the foreign key that joins them includes the Scope."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "drop term"
-original = "st.versioned_id = p_id"
-replacement = "true"
-reason = "Equivalent: the list of left-out statements filters only this Node's or Edge's Contributions by their statement ID, so the IDs of other statements match none."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "drop term"
-original = "st.recorded_at <= t"
-replacement = "true"
-reason = "Equivalent: the list of left-out statements filters only Contributions recorded by the step, and a statement's Contributions are recorded with it, so a later statement's ID matches none."
 
 [[accepted]]
 function = "gnomon.edge_await_endpoints"
@@ -2287,20 +2140,6 @@ replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it picks Versions of the merge's Scope only, because the foreign key that joins them includes the Scope."
 
 
-
-[[accepted]]
-function = "gnomon.retract_episode"
-operator = "drop term"
-original = "not s.retracts_episode"
-replacement = "true"
-reason = "Equivalent: a statement that retracts the Episode is a Retraction this call has just made, whose write recomputed the same Valid time in the same transaction, so the merge finds the same Versions again."
-
-[[accepted]]
-function = "gnomon.retract_episode"
-operator = "drop term"
-original = "b.episode_id <> p_episode_id"
-replacement = "true"
-reason = "Equivalent: a bound statement of the Episode itself puts its Node or Edge in the bound statements' part of the same loop, which recomputes all of its Valid time too."
 
 # The check after each Retraction decides what is reported. The same text in
 # the selection and in the check before the Retraction is killed, so a run

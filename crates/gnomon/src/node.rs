@@ -378,9 +378,10 @@ pub struct Statement {
 /// What Retract Episode recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpisodeRetraction {
-    /// When the Retractions were recorded: when the call's transaction
-    /// started.
+    /// When the Episode Retraction was recorded: when the call's
+    /// transaction started.
     pub recorded_at: Timestamp,
-    /// The Versions retracted, each cited only by the Episode.
+    /// The Versions retracted: each current Version that cited the Episode
+    /// and changed when its values were withdrawn.
     pub retracted: Vec<VersionId>,
 }

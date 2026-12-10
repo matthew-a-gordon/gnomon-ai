@@ -1,6 +1,6 @@
-//! Seam 1, Retract Episode: a Retraction for every Version cited only by the
-//! Episode, none for a Version another Episode also cites, and history that
-//! stays readable (ADR-0003, ADR-0007, ADR-0009), through the Rust core's
+//! Seam 1, Retract Episode: an Episode Retraction, from which on none of the
+//! Episode's Contributions count, which leaves what Erase Episode of it would
+//! leave, and history that stays readable (ADR-0003, ADR-0007, ADR-0009), through the Rust core's
 //! Store API against real Postgres. The adversarial cases live in
 //! sql_boundary.rs.
 
@@ -8,8 +8,8 @@ mod support;
 
 use gnomon::{
     AsOf, Bound, BoundSide, BoundStatement, EdgeId, EndOfValidity, EpisodeId, Error, KindOf,
-    MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, NodeVersion, Patch, Scope,
-    StatementKind, Store, TenantId, ValidTime, WriteOutcome, WriteStatus,
+    MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, NodeVersion, Patch, Scope, Store,
+    TenantId, ValidTime, WriteOutcome, WriteStatus,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -341,22 +341,23 @@ async fn every_version_cited_only_by_the_retracted_episode_is_retracted() {
     assert_eq!(w.plan(node, at(2024, 9, 1)).await, None);
     assert_eq!(w.plan(other, at(2024, 9, 1)).await, None);
 
-    // Each Retraction is a statement of the retracted Episode.
+    // An Episode Retraction is no statement about a Version (#258).
     let statements = w
         .caller()
         .list_node_statements(w.tenant, node)
         .await
         .unwrap();
-    assert_eq!(statements.len(), 2);
-    for s in &statements {
-        assert_eq!(s.kind, StatementKind::Retraction);
-        assert_eq!(s.episode, e);
-        assert_eq!(s.recorded_at, done.recorded_at);
-    }
+    assert!(statements.is_empty(), "{statements:?}");
+    let read = w.caller().read_episode(w.tenant, e).await.unwrap().unwrap();
+    assert_eq!(
+        read.retracted.map(|r| r.recorded_at),
+        Some(done.recorded_at),
+        "the Episode Retraction is recorded"
+    );
 }
 
 #[tokio::test]
-async fn a_version_also_cited_by_another_episode_is_not_retracted() {
+async fn a_version_another_episode_corroborates_stays_current_and_is_not_reported() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
     let vt = ValidTime::between(at(2024, 1, 1), at(2024, 12, 1));
@@ -369,7 +370,9 @@ async fn a_version_also_cited_by_another_episode_is_not_retracted() {
 
     let done = w.retract_episode(e).await;
 
-    assert!(done.retracted.is_empty());
+    // E's Contribution no longer counts, and F's gives the Version the same
+    // values over the same Valid time, so it stays current.
+    assert!(done.retracted.is_empty(), "{:?}", done.retracted);
     let now = w.read(node, at(2024, 3, 1)).await.unwrap();
     assert_eq!(now.id, version.id, "the same Version, untouched");
     assert!(now.recorded_to.is_none());
@@ -378,12 +381,13 @@ async fn a_version_also_cited_by_another_episode_is_not_retracted() {
             .list_node_statements(w.tenant, node)
             .await
             .unwrap()
-            .is_empty()
+            .is_empty(),
+        "Retract Episode writes no statement"
     );
 }
 
 #[tokio::test]
-async fn an_episode_whose_citations_overlap_another_retracts_only_the_version_it_alone_cites() {
+async fn an_episode_whose_citations_overlap_another_retracts_every_version_it_cites() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
     let node = w
@@ -409,11 +413,17 @@ async fn an_episode_whose_citations_overlap_another_retracts_only_the_version_it
 
     let done = w.retract_episode(e).await;
 
-    assert_eq!(done.retracted, vec![early.id]);
-    assert_eq!(w.plan(node, at(2024, 2, 1)).await, None);
-    let still = w.read(node, at(2024, 4, 1)).await.unwrap();
-    assert_eq!(still.id, late.id);
-    assert_eq!(still.values["plan"], "gold");
+    let mut retracted = done.retracted.clone();
+    retracted.sort_by_key(|v| v.0);
+    let mut expected = vec![early.id, late.id];
+    expected.sort_by_key(|v| v.0);
+    assert_eq!(retracted, expected);
+    assert!(w.read(node, at(2024, 2, 1)).await.is_none());
+    let now = w.read(node, at(2024, 4, 1)).await.unwrap();
+    assert_ne!(now.id, late.id, "a new Version without E's plan");
+    assert_eq!(now.values.get("plan"), None);
+    assert_eq!(now.values["name"], "Acme", "F's value stays");
+    assert_eq!(w.citing(now.id).await, vec![(f, "name".to_string())]);
 }
 
 #[tokio::test]
@@ -444,17 +454,12 @@ async fn a_version_the_retracted_episode_cites_twice_is_retracted_once() {
 
     let done = w.retract_episode(e).await;
 
-    assert_eq!(done.retracted, vec![version.id]);
-    assert!(w.read(node, at(2024, 3, 1)).await.is_none());
     assert_eq!(
-        w.caller()
-            .list_node_statements(w.tenant, node)
-            .await
-            .unwrap()
-            .len(),
-        1,
-        "one Retraction, not one for each Citation"
+        done.retracted,
+        vec![version.id],
+        "reported once, not for each Citation"
     );
+    assert!(w.read(node, at(2024, 3, 1)).await.is_none());
 }
 
 #[tokio::test]
@@ -481,12 +486,9 @@ async fn as_of_reads_before_the_retraction_still_return_the_retracted_versions_a
     assert!(w.read(node, at(2024, 3, 1)).await.is_none());
 
     // Retract Episode is not Erasure. Its Contributions, its Citations and
-    // the Episode remain, and the Retraction is added to them.
+    // the Episode remain, and it adds no row of the Episode's to them.
     let after = w.rows_of(e).await;
-    assert_eq!(after.0, rows.0 + 1, "one more Contribution: the null");
-    assert_eq!(after.1, rows.1, "no Citation deleted");
-    assert_eq!(after.2, rows.2 + 1, "the Retraction is a statement");
-    assert_eq!(after.3, 1, "the Episode stays");
+    assert_eq!(after, rows, "no row of the Episode's added or deleted");
     assert_eq!(w.citing(version.id).await.len(), 1);
 }
 
@@ -518,18 +520,19 @@ async fn an_edge_version_cited_only_by_the_retracted_episode_is_retracted() {
         .unwrap()
         .expect("readable before the Retraction");
     assert_eq!(then.id, version.id);
-    let statements = w
-        .caller()
-        .list_edge_statements(w.tenant, edge)
-        .await
-        .unwrap();
-    assert_eq!(statements.len(), 1);
-    assert_eq!(statements[0].kind, StatementKind::Retraction);
-    assert_eq!(statements[0].episode, e);
+    assert!(
+        w.caller()
+            .list_edge_statements(w.tenant, edge)
+            .await
+            .unwrap()
+            .is_empty(),
+        "Retract Episode writes no statement"
+    );
 }
 
 #[tokio::test]
-async fn an_edge_version_another_episode_also_cites_stays_current() {
+async fn an_edge_version_another_episode_also_cites_loses_the_retracted_episodes_values_and_still_holds()
+ {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
     let edge = w.edge(e, ValidTime::since(at(2024, 1, 1))).await;
@@ -542,13 +545,29 @@ async fn an_edge_version_another_episode_also_cites_stays_current() {
         )
         .await
         .unwrap();
+    let version = w
+        .caller()
+        .read_edge(w.tenant, edge, AsOf::current(at(2024, 6, 1)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(version.values["share"], 40);
 
-    w.retract_episode(e).await;
+    let done = w.retract_episode(e).await;
 
     assert!(
-        w.edge_holds(edge, at(2024, 6, 1)).await,
-        "the second Episode also says it holds"
+        done.retracted.contains(&version.id),
+        "E's share is withdrawn, so the Version is retracted: {:?}",
+        done.retracted
     );
+    let now = w
+        .caller()
+        .read_edge(w.tenant, edge, AsOf::current(at(2024, 6, 1)))
+        .await
+        .unwrap()
+        .expect("the second Episode also says it holds");
+    assert_ne!(now.id, version.id);
+    assert_eq!(now.values.get("share"), None, "E's share is gone");
 }
 
 #[tokio::test]
@@ -558,14 +577,7 @@ async fn retracting_an_episode_again_retracts_nothing_and_an_unknown_episode_is_
     let node = w.account(e, ValidTime::since(at(2024, 1, 1)), "gold").await;
     assert_eq!(w.retract_episode(e).await.retracted.len(), 1);
     assert!(w.retract_episode(e).await.retracted.is_empty());
-    assert_eq!(
-        w.caller()
-            .list_node_statements(w.tenant, node)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert!(w.read(node, at(2024, 3, 1)).await.is_none());
 
     let missing = w
         .caller()
@@ -711,8 +723,7 @@ async fn a_held_correction_of_the_retracted_episode_stops_counting() {
     );
 }
 
-// The criterion #9 gives: ranked merge applies to a Retraction made by
-// Retract Episode.
+// The criterion #9 gives: Retract Episode under ranked merge.
 
 #[tokio::test]
 async fn with_ranked_merge_on_retracting_a_lower_authority_episode_leaves_the_version_a_higher_authority_supplied()
@@ -751,7 +762,7 @@ async fn with_ranked_merge_on_retracting_a_lower_authority_episode_leaves_the_ve
     expected.sort_by_key(|v| v.0);
     assert_eq!(
         retracted, expected,
-        "only the Versions the lower Authority alone cites"
+        "only the Versions that cite the lower Authority"
     );
     let still = w.read(node, at(2024, 6, 1)).await.unwrap();
     assert_eq!(
@@ -769,10 +780,6 @@ async fn with_ranked_merge_on_retracting_a_lower_authority_episode_leaves_the_ve
 #[tokio::test]
 async fn a_write_that_cites_an_already_retracted_episode_alone_is_refused_at_commit() {
     let w = World::new().await;
-    // Another Episode cites a Version of its own in the Tenant.
-    let standing = w.episode(at(2024, 1, 1), None).await;
-    w.account(standing, ValidTime::since(at(2024, 1, 1)), "silver")
-        .await;
     let e = w.episode(at(2024, 1, 1), None).await;
     assert!(
         w.retract_episode(e).await.retracted.is_empty(),
@@ -807,41 +814,968 @@ async fn a_write_that_cites_an_already_retracted_episode_alone_is_refused_at_com
 }
 
 #[tokio::test]
-async fn a_write_that_cites_an_already_retracted_episode_beside_a_standing_one_commits() {
+async fn a_write_that_cites_an_already_retracted_episode_beside_a_standing_one_is_refused_at_commit()
+ {
+    // A retracted Episode takes no new rows (#258), even where the write
+    // would leave no current Version that only that Episode cites.
     let w = World::new().await;
     let standing = w.episode(at(2024, 1, 1), None).await;
     let node = w
         .account(standing, ValidTime::since(at(2024, 1, 1)), "gold")
         .await;
-    // The retracted Episode alone cited a Version, which its Retraction
-    // closed.
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap();
     let retracted = w.episode(at(2024, 2, 1), None).await;
-    w.account(retracted, ValidTime::since(at(2024, 2, 1)), "silver")
-        .await;
-    assert_eq!(w.retract_episode(retracted).await.retracted.len(), 1);
+    w.retract_episode(retracted).await;
+    let rows = w.rows_of(retracted).await;
 
-    // The same value again: no new Version, and the Version the standing
-    // Episode cites gains the retracted Episode's Citation.
-    w.write(
-        node,
+    // The same value again, which the standing Episode's Version holds.
+    let refused = w
+        .caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(
+                retracted,
+                ValidTime::since(at(2024, 1, 1)),
+                values(json!({ "plan": "gold" })),
+            ),
+        )
+        .await;
+
+    match refused {
+        Err(Error::InvalidWrite(m)) => assert!(m.contains("is retracted"), "{m}"),
+        other => panic!("the write committed: {other:?}"),
+    }
+    assert_eq!(w.rows_of(retracted).await, rows, "the write left no row");
+    let current = w.read(node, at(2024, 3, 1)).await.unwrap();
+    assert_eq!(current.id, version.id);
+    assert_eq!(
+        w.citing(current.id).await,
+        vec![(standing, "plan".to_string())]
+    );
+}
+
+// A Version another Episode also cites (#251). Retract Episode withdraws the
+// Episode's Contributions from it, so it leaves what Erase Episode leaves.
+
+/// What a current read returns on each of `days`: the values and Valid time.
+type Timeline = Vec<Option<(Map<String, Value>, ValidTime)>>;
+
+impl World {
+    /// A World whose worker may also erase Episodes, for the Erasure controls.
+    async fn erasing() -> World {
+        let w = World::new().await;
+        w.db.grant_erasure("gnomon_worker").await;
+        w
+    }
+
+    async fn node_timeline(&self, node: NodeId, days: &[Timestamp]) -> Timeline {
+        let mut out = Vec::new();
+        for day in days {
+            out.push(
+                self.read(node, *day)
+                    .await
+                    .map(|v| (v.values, v.valid_time)),
+            );
+        }
+        out
+    }
+
+    async fn edge_timeline(&self, edge: EdgeId, days: &[Timestamp]) -> Timeline {
+        let mut out = Vec::new();
+        for day in days {
+            out.push(
+                self.caller()
+                    .read_edge(self.tenant, edge, AsOf::current(*day))
+                    .await
+                    .unwrap()
+                    .map(|v| (v.values, v.valid_time)),
+            );
+        }
+        out
+    }
+
+    async fn retract_or_erase(&self, episode: EpisodeId, retract: bool) {
+        if retract {
+            self.retract_episode(episode).await;
+        } else {
+            self.caller()
+                .erase_episode(self.tenant, episode)
+                .await
+                .unwrap();
+        }
+    }
+}
+
+/// An `owns` Edge, ranked, whose share an Episode of Authority 1 states as
+/// 40 from January on, with `holds`, and an Episode of Authority 3 states as
+/// 60 from April. It returns the Edge and the second Episode.
+async fn forty_then_sixty(w: &World) -> (EdgeId, EpisodeId) {
+    w.set_rule("owns", MergeRule::Ranked).await;
+    let low = w.episode(at(2024, 1, 1), Some(1)).await;
+    let edge = w.edge(low, ValidTime::since(at(2024, 1, 1))).await;
+    let high = w.episode(at(2024, 2, 1), Some(3)).await;
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(
+                high,
+                ValidTime::since(at(2024, 4, 1)),
+                values(json!({ "share": 60 })),
+            ),
+        )
+        .await
+        .unwrap();
+    (edge, high)
+}
+
+#[tokio::test]
+async fn retracting_the_episode_that_changed_an_edge_brings_back_the_value_it_outranked_as_erasure_does()
+ {
+    let days = [at(2024, 2, 15), at(2024, 5, 15)];
+    let mut timelines = Vec::new();
+    for retract in [false, true] {
+        let w = World::erasing().await;
+        let (edge, high) = forty_then_sixty(&w).await;
+        let april = w
+            .caller()
+            .read_edge(w.tenant, edge, AsOf::current(at(2024, 5, 15)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(april.values["share"], 60);
+        if retract {
+            let done = w.retract_episode(high).await;
+            assert_eq!(done.retracted, vec![april.id], "the Version from April");
+        } else {
+            w.retract_or_erase(high, false).await;
+        }
+        let after = w.edge_timeline(edge, &days).await;
+        let may = after[1].as_ref().expect("the Edge holds in May");
+        assert_eq!(may.0["share"], 40, "retract {retract}");
+        timelines.push(after);
+    }
+    assert_eq!(
+        timelines[0], timelines[1],
+        "Retract Episode leaves what Erasure leaves"
+    );
+}
+
+#[tokio::test]
+async fn retracting_one_of_two_episodes_a_node_version_cites_removes_its_property_as_erasure_does()
+{
+    let days = [at(2024, 3, 1)];
+    let mut timelines = Vec::new();
+    for retract in [false, true] {
+        let w = World::erasing().await;
+        let named = w.episode(at(2024, 1, 1), None).await;
+        let node = w
+            .caller()
+            .create_node(
+                &NewNode {
+                    tenant: Some(w.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: "account".into(),
+                },
+                &Patch::new(
+                    named,
+                    ValidTime::since(at(2024, 1, 1)),
+                    values(json!({ "name": "Acme" })),
+                ),
+            )
+            .await
+            .unwrap()
+            .0;
+        let planned = w.episode(at(2024, 2, 1), None).await;
+        w.write(
+            node,
+            planned,
+            ValidTime::since(at(2024, 1, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+        let both = w.read(node, at(2024, 3, 1)).await.unwrap();
+        assert_eq!(both.values["plan"], "gold");
+        assert_eq!(both.values["name"], "Acme");
+
+        if retract {
+            let done = w.retract_episode(planned).await;
+            assert_eq!(done.retracted, vec![both.id]);
+        } else {
+            w.retract_or_erase(planned, false).await;
+        }
+        let after = w.read(node, at(2024, 3, 1)).await.unwrap();
+        assert_eq!(after.values.get("plan"), None, "retract {retract}");
+        assert_eq!(after.values["name"], "Acme", "retract {retract}");
+        timelines.push(w.node_timeline(node, &days).await);
+    }
+    assert_eq!(
+        timelines[0], timelines[1],
+        "Retract Episode leaves what Erasure leaves"
+    );
+}
+
+#[tokio::test]
+async fn a_version_the_episode_alone_cites_that_merges_into_its_neighbour_is_still_retracted() {
+    // The Episode states the plan over [Jan, Apr), beside another Episode's
+    // name there, and the same name over [Apr, Jun), alone. Retracting the
+    // first Version leaves the name alone over [Jan, Apr), the same value as
+    // the second, so the recompute can join them.
+    let days = [at(2024, 2, 1), at(2024, 5, 1), at(2024, 7, 1)];
+    let mut timelines = Vec::new();
+    for retract in [false, true] {
+        let w = World::erasing().await;
+        let other = w.episode(at(2024, 1, 1), None).await;
+        let node = w
+            .caller()
+            .create_node(
+                &NewNode {
+                    tenant: Some(w.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: "account".into(),
+                },
+                &Patch::new(
+                    other,
+                    ValidTime::between(at(2024, 1, 1), at(2024, 4, 1)),
+                    values(json!({ "name": "Acme" })),
+                ),
+            )
+            .await
+            .unwrap()
+            .0;
+        let e = w.episode(at(2024, 2, 1), None).await;
+        w.write(
+            node,
+            e,
+            ValidTime::between(at(2024, 1, 1), at(2024, 4, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+        w.write(
+            node,
+            e,
+            ValidTime::between(at(2024, 4, 1), at(2024, 6, 1)),
+            json!({ "name": "Acme" }),
+        )
+        .await;
+        let shared = w.read(node, at(2024, 2, 1)).await.unwrap();
+        let alone = w.read(node, at(2024, 5, 1)).await.unwrap();
+        assert_eq!(shared.values["plan"], "gold");
+        assert_eq!(Value::Object(alone.values), json!({ "name": "Acme" }));
+        assert_eq!(w.citing(alone.id).await, vec![(e, "name".to_string())]);
+        w.retract_or_erase(e, retract).await;
+        assert!(
+            w.read(node, at(2024, 5, 1)).await.is_none(),
+            "retract {retract}: the name only the Episode stated is gone"
+        );
+        timelines.push(w.node_timeline(node, &days).await);
+    }
+    assert_eq!(
+        timelines[0], timelines[1],
+        "Retract Episode leaves what Erasure leaves"
+    );
+}
+
+#[tokio::test]
+async fn erasing_another_episode_after_retract_episode_replays_the_episode_retraction() {
+    // A ranked account: gold and a name from Authority 1 since January, basic
+    // from Authority 3 since April, and silver from Authority 5 over
+    // [Apr, Jun). When Retract Episode retracts the basic Episode, the
+    // Version over [Apr, Jun) does not cite it. Erasing the silver Episode
+    // replays the step of the Episode Retraction, where without the silver
+    // Episode the basic Episode would win over [Apr, Jun).
+    let days = [at(2024, 2, 15), at(2024, 5, 1), at(2024, 7, 1)];
+    let mut timelines = Vec::new();
+    for retract in [false, true] {
+        let w = World::erasing().await;
+        w.set_rule("account", MergeRule::Ranked).await;
+        let low = w.episode(at(2024, 1, 1), Some(1)).await;
+        let node = w
+            .account(low, ValidTime::since(at(2024, 1, 1)), "gold")
+            .await;
+        w.write(
+            node,
+            low,
+            ValidTime::since(at(2024, 1, 1)),
+            json!({ "name": "Acme" }),
+        )
+        .await;
+        let high = w.episode(at(2024, 2, 1), Some(3)).await;
+        w.write(
+            node,
+            high,
+            ValidTime::since(at(2024, 4, 1)),
+            json!({ "plan": "basic" }),
+        )
+        .await;
+        let top = w.episode(at(2024, 3, 1), Some(5)).await;
+        w.write(
+            node,
+            top,
+            ValidTime::between(at(2024, 4, 1), at(2024, 6, 1)),
+            json!({ "plan": "silver" }),
+        )
+        .await;
+        let middle = w.read(node, at(2024, 5, 1)).await.unwrap();
+        assert!(
+            !w.citing(middle.id).await.iter().any(|(e, _)| *e == high),
+            "the silver Version does not cite the basic Episode"
+        );
+        w.retract_or_erase(high, retract).await;
+        w.retract_or_erase(top, false).await;
+        let after = w.node_timeline(node, &days).await;
+        for (day, read) in days.iter().zip(&after) {
+            let read = read.as_ref().expect("a Version holds");
+            assert_eq!(read.0["plan"], "gold", "retract {retract}, {day}");
+        }
+        timelines.push(after);
+    }
+    assert_eq!(
+        timelines[0], timelines[1],
+        "the replay leaves what Erasure leaves"
+    );
+}
+
+// Writes after Retract Episode (#256). Retract Episode leaves the Versions as
+// Erase Episode would, and a later write must see no difference either: a
+// bound statement stated before or after it, and a Correction after it, end
+// in the same Versions as after Erase Episode.
+
+#[derive(Clone, Copy)]
+enum Subject {
+    Node(NodeId),
+    Edge(EdgeId),
+}
+
+/// The write each comparison makes besides Retract Episode or Erase Episode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OtherWrite {
+    /// A bound statement from an Episode of Authority 1 that moves the July
+    /// bound to May, stated before the Episode is retracted or erased.
+    BoundBefore,
+    /// The same bound statement, stated after.
+    BoundAfter,
+    /// A bound statement from an Episode of the retracted Episode's
+    /// Authority, 3, stated after, that moves the July bound to September.
+    /// It names the retracted Episode's Contributions too, which must stay
+    /// withdrawn, or the retracted value would come back over [Jul, Sep).
+    OutrankingBoundAfter,
+    /// A Correction from an Episode of Authority 1 over [Apr, Jul), where the
+    /// retracted Episode's value was, stated after.
+    CorrectionAfter,
+}
+
+/// The days each comparison reads.
+const DAYS: [(i8, i8); 6] = [(2, 15), (4, 15), (5, 15), (6, 15), (8, 15), (11, 15)];
+
+/// [`DAYS`], in 2024.
+fn days() -> Vec<Timestamp> {
+    DAYS.iter().map(|&(m, d)| at(2024, m, d)).collect()
+}
+
+/// What a current read gave on one of [`DAYS`].
+fn on(t: &Timeline, m: i8, d: i8) -> Option<&(Map<String, Value>, ValidTime)> {
+    let i = DAYS
+        .iter()
+        .position(|&day| day == (m, d))
+        .expect("one of DAYS");
+    t[i].as_ref()
+}
+
+/// The values of a comparison: the lower Authority's over [Jan, Jul) and
+/// from July, the retracted Episode's over [Apr, Jul), and the
+/// Correction's.
+struct Values {
+    early: Value,
+    late: Value,
+    retracted: Value,
+    corrected: Value,
+}
+
+impl Values {
+    fn of(on_edge: bool) -> Values {
+        if on_edge {
+            // `World::edge` states a share of 40.
+            Values {
+                early: json!({ "share": 40 }),
+                late: json!({ "share": 50 }),
+                retracted: json!({ "share": 60 }),
+                corrected: json!({ "share": 70 }),
+            }
+        } else {
+            Values {
+                early: json!({ "plan": "silver" }),
+                late: json!({ "plan": "basic" }),
+                retracted: json!({ "plan": "gold" }),
+                corrected: json!({ "plan": "bronze" }),
+            }
+        }
+    }
+}
+
+impl World {
+    async fn write_to(&self, s: Subject, episode: EpisodeId, vt: ValidTime, v: Value) {
+        match s {
+            Subject::Node(n) => self.write(n, episode, vt, v).await,
+            Subject::Edge(e) => {
+                self.caller()
+                    .write_edge(self.tenant, e, &Patch::new(episode, vt, values(v)))
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    async fn version_at(&self, s: Subject, day: Timestamp) -> gnomon::VersionId {
+        match s {
+            Subject::Node(n) => self.read(n, day).await.expect("a Node Version").id,
+            Subject::Edge(e) => {
+                self.caller()
+                    .read_edge(self.tenant, e, AsOf::current(day))
+                    .await
+                    .unwrap()
+                    .expect("an Edge Version")
+                    .id
+            }
+        }
+    }
+
+    async fn timeline(&self, s: Subject, days: &[Timestamp]) -> Timeline {
+        match s {
+            Subject::Node(n) => self.node_timeline(n, days).await,
+            Subject::Edge(e) => self.edge_timeline(e, days).await,
+        }
+    }
+
+    /// States the start of the Version current in November, which starts in
+    /// July, as `when`, citing `episode`.
+    async fn move_july_to(
+        &self,
+        s: Subject,
+        episode: EpisodeId,
+        when: Timestamp,
+    ) -> gnomon::BoundOutcome {
+        let statement = gnomon::BoundStatement {
+            episode,
+            version: self.version_at(s, at(2024, 11, 15)).await,
+            side: gnomon::BoundSide::Start,
+            bound: Bound::At(when),
+        };
+        match s {
+            Subject::Node(n) => self.caller().state_bound(self.tenant, n, &statement).await,
+            Subject::Edge(e) => {
+                self.caller()
+                    .state_edge_bound(self.tenant, e, &statement)
+                    .await
+            }
+        }
+        .unwrap()
+    }
+
+    async fn correct_over(&self, s: Subject, episode: EpisodeId, vt: ValidTime, v: Value) {
+        let patch = Patch::new(episode, vt, values(v));
+        match s {
+            Subject::Node(n) => self.caller().correct_node(self.tenant, n, &patch).await,
+            Subject::Edge(e) => self.caller().correct_edge(self.tenant, e, &patch).await,
+        }
+        .unwrap();
+    }
+}
+
+/// A ranked Node or Edge whose values an Episode of Authority 1 states over
+/// [Jan, Jul) and from July, and an Episode of Authority 3 over [Apr, Jul).
+/// That Episode is retracted or erased, and another Episode makes `other`.
+/// This returns what a current read gives on each of [`DAYS`] afterwards.
+async fn after_retract_or_erase(on_edge: bool, other: OtherWrite, retract: bool) -> Timeline {
+    let w = World::erasing().await;
+    let v = Values::of(on_edge);
+    let low = w.episode(at(2024, 1, 1), Some(1)).await;
+    let first_half = ValidTime::between(at(2024, 1, 1), at(2024, 7, 1));
+    let s = if on_edge {
+        w.set_rule("owns", MergeRule::Ranked).await;
+        Subject::Edge(w.edge(low, first_half).await)
+    } else {
+        w.set_rule("account", MergeRule::Ranked).await;
+        Subject::Node(
+            w.account(low, first_half, v.early["plan"].as_str().unwrap())
+                .await,
+        )
+    };
+    w.write_to(s, low, ValidTime::since(at(2024, 7, 1)), v.late)
+        .await;
+    let high = w.episode(at(2024, 2, 1), Some(3)).await;
+    let middle = ValidTime::between(at(2024, 4, 1), at(2024, 7, 1));
+    w.write_to(s, high, middle, v.retracted).await;
+    let writer_authority = if other == OtherWrite::OutrankingBoundAfter {
+        3
+    } else {
+        1
+    };
+    let writer = w.episode(at(2024, 9, 1), Some(writer_authority)).await;
+
+    if other == OtherWrite::BoundBefore {
+        let held = w.move_july_to(s, writer, at(2024, 5, 1)).await;
+        assert!(
+            held.opened.is_empty(),
+            "the higher Authority's value over [Apr, Jul) holds the group"
+        );
+    }
+    w.retract_or_erase(high, retract).await;
+    match other {
+        OtherWrite::BoundBefore => {}
+        OtherWrite::BoundAfter => {
+            w.move_july_to(s, writer, at(2024, 5, 1)).await;
+        }
+        OtherWrite::OutrankingBoundAfter => {
+            w.move_july_to(s, writer, at(2024, 9, 1)).await;
+        }
+        OtherWrite::CorrectionAfter => w.correct_over(s, writer, middle, v.corrected).await,
+    }
+    w.timeline(s, &days()).await
+}
+
+/// Runs the same setup and other write once with Erase Episode and once with
+/// Retract Episode, and asserts that both leave the same Versions. It
+/// returns them.
+async fn retract_matches_erase(on_edge: bool, other: OtherWrite) -> Timeline {
+    let erased = after_retract_or_erase(on_edge, other, false).await;
+    let retracted = after_retract_or_erase(on_edge, other, true).await;
+    assert_eq!(
         retracted,
-        ValidTime::since(at(2024, 1, 1)),
-        json!({ "plan": "gold" }),
+        erased,
+        "{other:?} on {}: Retract Episode leaves what Erase Episode leaves",
+        if on_edge { "an Edge" } else { "a Node" }
+    );
+    erased
+}
+
+/// Asserts the Version a current read gave on a day: its values and Valid
+/// time.
+fn holds(t: &Timeline, (m, d): (i8, i8), values: &Value, vt: ValidTime) {
+    let (v, got) = on(t, m, d).unwrap_or_else(|| panic!("a Version holds on {m}-{d}"));
+    assert_eq!(&Value::Object(v.clone()), values, "on {m}-{d}");
+    assert_eq!(*got, vt, "on {m}-{d}");
+}
+
+/// The July bound moved to May: the lower Authority's earlier value over
+/// [Jan, May), and its later value from May.
+fn moved_to_may(t: &Timeline, on_edge: bool) {
+    let v = Values::of(on_edge);
+    let until_may = ValidTime::between(at(2024, 1, 1), at(2024, 5, 1));
+    holds(t, (4, 15), &v.early, until_may);
+    holds(t, (5, 15), &v.late, ValidTime::since(at(2024, 5, 1)));
+}
+
+/// The July bound moved to September: the lower Authority's earlier value
+/// over [Jan, Sep), and its later value from September.
+fn moved_to_september(t: &Timeline, on_edge: bool) {
+    let v = Values::of(on_edge);
+    let until_september = ValidTime::between(at(2024, 1, 1), at(2024, 9, 1));
+    holds(t, (8, 15), &v.early, until_september);
+    holds(t, (11, 15), &v.late, ValidTime::since(at(2024, 9, 1)));
+}
+
+/// The Correction over [Apr, Jul), between the lower Authority's values.
+fn corrected(t: &Timeline, on_edge: bool) {
+    let v = Values::of(on_edge);
+    let until_april = ValidTime::between(at(2024, 1, 1), at(2024, 4, 1));
+    holds(t, (2, 15), &v.early, until_april);
+    let middle = ValidTime::between(at(2024, 4, 1), at(2024, 7, 1));
+    holds(t, (5, 15), &v.corrected, middle);
+    holds(t, (8, 15), &v.late, ValidTime::since(at(2024, 7, 1)));
+}
+
+#[tokio::test]
+async fn a_bound_stated_after_retract_episode_takes_effect_on_a_node_as_after_erasure() {
+    let t = retract_matches_erase(false, OtherWrite::BoundAfter).await;
+    moved_to_may(&t, false);
+}
+
+#[tokio::test]
+async fn a_bound_stated_after_retract_episode_takes_effect_on_an_edge_as_after_erasure() {
+    let t = retract_matches_erase(true, OtherWrite::BoundAfter).await;
+    moved_to_may(&t, true);
+}
+
+#[tokio::test]
+async fn an_outranking_bound_stated_after_retract_episode_takes_effect_on_a_node_as_after_erasure()
+{
+    let t = retract_matches_erase(false, OtherWrite::OutrankingBoundAfter).await;
+    moved_to_september(&t, false);
+}
+
+#[tokio::test]
+async fn an_outranking_bound_stated_after_retract_episode_takes_effect_on_an_edge_as_after_erasure()
+{
+    let t = retract_matches_erase(true, OtherWrite::OutrankingBoundAfter).await;
+    moved_to_september(&t, true);
+}
+
+#[tokio::test]
+async fn a_bound_stated_before_retract_episode_takes_effect_on_a_node_as_after_erasure() {
+    let t = retract_matches_erase(false, OtherWrite::BoundBefore).await;
+    moved_to_may(&t, false);
+}
+
+#[tokio::test]
+async fn a_bound_stated_before_retract_episode_takes_effect_on_an_edge_as_after_erasure() {
+    let t = retract_matches_erase(true, OtherWrite::BoundBefore).await;
+    moved_to_may(&t, true);
+}
+
+#[tokio::test]
+async fn a_correction_after_retract_episode_leaves_a_node_as_after_erasure() {
+    let t = retract_matches_erase(false, OtherWrite::CorrectionAfter).await;
+    corrected(&t, false);
+}
+
+#[tokio::test]
+async fn a_correction_after_retract_episode_leaves_an_edge_as_after_erasure() {
+    let t = retract_matches_erase(true, OtherWrite::CorrectionAfter).await;
+    corrected(&t, true);
+}
+
+// An Episode Retraction withdraws every Contribution of its Episode, not
+// only those the Versions current when it is recorded cite (#258). So an
+// Episode retracted while another outranked it stays withdrawn once that
+// other Episode goes, as after Erase Episode of both.
+
+#[tokio::test]
+async fn retracting_the_episode_that_outranked_a_retracted_one_leaves_a_node_as_after_erasure() {
+    let t = outranked_retract_matches_erase(Then::RetractOutranking).await;
+    holds_all_year(&t, &json!({ "name": "Acme" }));
+}
+
+#[tokio::test]
+async fn retracting_the_episode_that_outranked_a_retracted_one_is_not_refused() {
+    // #258's reproduction: with no other Episode on the Node, the outranked
+    // value came back cited only by its retracted Episode, and the commit
+    // check refused the call.
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await;
+    let since_january = ValidTime::since(at(2024, 1, 1));
+    let low = w.episode(at(2024, 1, 1), Some(1)).await;
+    let node = w.account(low, since_january, "gold").await;
+    let high = w.episode(at(2024, 2, 1), Some(3)).await;
+    w.write(node, high, since_january, json!({ "plan": "basic" }))
+        .await;
+    let basic = w.read(node, at(2024, 5, 15)).await.unwrap();
+    assert!(w.retract_episode(low).await.retracted.is_empty());
+
+    let done = w
+        .caller()
+        .retract_episode(w.tenant, high)
+        .await
+        .expect("the outranking Episode can be retracted");
+
+    assert_eq!(done.retracted, vec![basic.id]);
+    assert_eq!(w.node_timeline(node, &days()).await, vec![None; DAYS.len()]);
+    let then = w
+        .read_as_of(node, at(2024, 5, 15), basic.recorded_from)
+        .await
+        .expect("an As-of read before the Episode Retractions still finds the Version");
+    assert_eq!(then.id, basic.id);
+    assert_eq!(then.values["plan"], "basic");
+}
+
+/// What follows the outranked Episode's Episode Retraction or Erasure in
+/// [`outranked_then`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Then {
+    /// The Episode that outranked it is retracted, or erased.
+    RetractOutranking,
+    /// The Episode that outranked it is erased.
+    EraseOutranking,
+    /// The Episode that gave the name, which touched the same Node, is
+    /// erased. Its Erasure replays the step of the Episode Retraction.
+    EraseNamed,
+}
+
+/// A ranked account whose plan an Episode of Authority 1 states as gold
+/// since January, and an Episode of Authority 3 as basic over the same Valid
+/// time. An Episode of Authority 0 gives it a name, so the Node keeps a
+/// Version. The outranked Episode is retracted or erased, and then `then`.
+/// This returns what a current read gives on each of [`DAYS`] afterwards.
+async fn outranked_then(retract: bool, then: Then) -> Timeline {
+    let w = World::erasing().await;
+    w.set_rule("account", MergeRule::Ranked).await;
+    let since_january = ValidTime::since(at(2024, 1, 1));
+    let low = w.episode(at(2024, 1, 1), Some(1)).await;
+    let node = w.account(low, since_january, "gold").await;
+    let high = w.episode(at(2024, 2, 1), Some(3)).await;
+    w.write(node, high, since_january, json!({ "plan": "basic" }))
+        .await;
+    let named = w.episode(at(2024, 3, 1), Some(0)).await;
+    w.write(node, named, since_january, json!({ "name": "Acme" }))
+        .await;
+    assert_eq!(
+        w.plan(node, at(2024, 5, 15)).await.as_deref(),
+        Some("basic")
+    );
+
+    if retract {
+        let done = w.retract_episode(low).await;
+        assert!(
+            done.retracted.is_empty(),
+            "no current Version cites the outranked Episode: {:?}",
+            done.retracted
+        );
+    } else {
+        w.retract_or_erase(low, false).await;
+    }
+    match then {
+        Then::RetractOutranking => w.retract_or_erase(high, retract).await,
+        Then::EraseOutranking => w.retract_or_erase(high, false).await,
+        Then::EraseNamed => w.retract_or_erase(named, false).await,
+    }
+    w.node_timeline(node, &days()).await
+}
+
+/// Runs [`outranked_then`] once with Erase Episode of the outranked Episode
+/// and once with Retract Episode of it, and asserts that both leave the same
+/// Versions. It returns them.
+async fn outranked_retract_matches_erase(then: Then) -> Timeline {
+    let erased = outranked_then(false, then).await;
+    let retracted = outranked_then(true, then).await;
+    assert_eq!(
+        retracted, erased,
+        "{then:?}: Retract Episode leaves what Erase Episode leaves"
+    );
+    erased
+}
+
+/// Asserts that a current read gives `values` since January on every one of
+/// [`DAYS`].
+fn holds_all_year(t: &Timeline, values: &Value) {
+    for &day in &DAYS {
+        holds(t, day, values, ValidTime::since(at(2024, 1, 1)));
+    }
+}
+
+#[tokio::test]
+async fn an_outranked_episode_retracted_and_then_the_one_that_outranked_it_erased_stays_withdrawn()
+{
+    let t = outranked_retract_matches_erase(Then::EraseOutranking).await;
+    holds_all_year(&t, &json!({ "name": "Acme" }));
+}
+
+#[tokio::test]
+async fn erasing_a_third_episode_after_an_outranked_one_is_retracted_replays_the_episode_retraction()
+ {
+    let t = outranked_retract_matches_erase(Then::EraseNamed).await;
+    holds_all_year(&t, &json!({ "plan": "basic" }));
+}
+
+/// A ranked `owns` Edge from an Episode of Authority 1, with a share of 40
+/// since January, which an Episode of Authority 3 corrects to say it never
+/// held over [Apr, Jul). There the outranked Episode alone states `holds`.
+/// The outranked Episode, then the other, is retracted or erased. This
+/// returns what a current read gives on each of [`DAYS`] afterwards.
+async fn edge_outranked_then_outranking(retract: bool) -> Timeline {
+    let w = World::erasing().await;
+    w.set_rule("owns", MergeRule::Ranked).await;
+    let low = w.episode(at(2024, 1, 1), Some(1)).await;
+    let edge = w.edge(low, ValidTime::since(at(2024, 1, 1))).await;
+    let high = w.episode(at(2024, 2, 1), Some(3)).await;
+    w.correct_over(
+        Subject::Edge(edge),
+        high,
+        ValidTime::between(at(2024, 4, 1), at(2024, 7, 1)),
+        json!({ "holds": null }),
     )
     .await;
+    assert!(w.edge_holds(edge, at(2024, 2, 15)).await);
+    assert!(!w.edge_holds(edge, at(2024, 5, 15)).await);
 
-    let current = w.read(node, at(2024, 3, 1)).await.unwrap();
-    let mut cited: Vec<EpisodeId> = w
-        .citing(current.id)
-        .await
-        .into_iter()
-        .map(|c| c.0)
-        .collect();
-    cited.sort_by_key(|v| v.0);
-    cited.dedup();
-    let mut expected = vec![standing, retracted];
-    expected.sort_by_key(|v| v.0);
-    assert_eq!(cited, expected);
+    if retract {
+        let done = w.retract_episode(low).await;
+        assert_eq!(
+            done.retracted.len(),
+            3,
+            "the Edge's Versions either side of the gap, and its account's"
+        );
+        w.retract_episode(high).await;
+    } else {
+        w.retract_or_erase(low, false).await;
+        w.retract_or_erase(high, false).await;
+    }
+    w.edge_timeline(edge, &days()).await
+}
+
+#[tokio::test]
+async fn retracting_the_episode_that_outranked_a_retracted_one_leaves_an_edge_as_after_erasure() {
+    let erased = edge_outranked_then_outranking(false).await;
+    let retracted = edge_outranked_then_outranking(true).await;
+    assert_eq!(
+        retracted, erased,
+        "Retract Episode leaves what Erase Episode leaves"
+    );
+    assert_eq!(retracted, vec![None; DAYS.len()], "the Edge holds nowhere");
+}
+
+// A retracted Episode takes no new rows, even from the transaction that
+// retracts it, in either order (#258, ADR-0028).
+
+/// Retracts an Episode and writes a value citing it, in one transaction, in
+/// the order given, and asserts that the commit is refused and changed
+/// nothing.
+async fn retract_and_write_in_one_transaction(retract_first: bool) {
+    let w = World::new().await;
+    let standing = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .account(standing, ValidTime::since(at(2024, 1, 1)), "gold")
+        .await;
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap();
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let patch = Patch::new(
+        e,
+        ValidTime::since(at(2024, 6, 1)),
+        values(json!({ "plan": "silver" })),
+    );
+
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    if retract_first {
+        tx.retract_episode(e).await.unwrap();
+        tx.write_node(node, &patch).await.unwrap();
+    } else {
+        tx.write_node(node, &patch).await.unwrap();
+        tx.retract_episode(e).await.unwrap();
+    }
+    match tx.commit().await {
+        Err(Error::InvalidWrite(m)) => assert!(m.contains("is retracted"), "{m}"),
+        other => panic!("retract first {retract_first}: the transaction committed: {other:?}"),
+    }
+
+    assert_eq!(w.rows_of(e).await, (0, 0, 0, 1), "no row of the Episode's");
+    assert!(
+        w.caller()
+            .read_episode(w.tenant, e)
+            .await
+            .unwrap()
+            .unwrap()
+            .retracted
+            .is_none(),
+        "the Episode Retraction was rolled back too"
+    );
+    let now = w.read(node, at(2024, 8, 1)).await.unwrap();
+    assert_eq!(now.id, version.id, "the Node is as it was");
+}
+
+#[tokio::test]
+async fn a_transaction_that_retracts_an_episode_and_then_writes_citing_it_is_refused() {
+    retract_and_write_in_one_transaction(true).await;
+}
+
+#[tokio::test]
+async fn a_transaction_that_writes_citing_an_episode_and_then_retracts_it_is_refused() {
+    retract_and_write_in_one_transaction(false).await;
+}
+
+// A write whose transaction started before a Retract Episode that then
+// committed. Retract Episode writes no Contribution, so the merge's check
+// for a later transaction reads its Versions and its Episode Retraction, and
+// the write fails as a conflict, which the caller retries (#258).
+
+#[tokio::test]
+async fn a_write_that_started_before_a_retract_episode_that_closed_a_version_is_a_conflict() {
+    // The retracted Episode has only a bound statement on the Node, so only
+    // the Versions its Retract Episode opened and closed tell the write.
+    let w = World::new().await;
+    let standing = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .account(
+            standing,
+            ValidTime::between(at(2024, 1, 1), at(2024, 7, 1)),
+            "gold",
+        )
+        .await;
+    w.write(
+        node,
+        standing,
+        ValidTime::since(at(2024, 7, 1)),
+        json!({ "plan": "silver" }),
+    )
+    .await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let moved = w.move_july_to(Subject::Node(node), e, at(2024, 5, 1)).await;
+    assert!(!moved.opened.is_empty(), "the bound moves to May");
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+
+    w.retract_episode(e).await;
+    assert_eq!(
+        w.plan(node, at(2024, 6, 1)).await.as_deref(),
+        Some("gold"),
+        "the bound is back in July"
+    );
+
+    let late = tx
+        .write_node(
+            node,
+            &Patch::new(
+                standing,
+                ValidTime::since(at(2024, 1, 1)),
+                values(json!({ "name": "Acme" })),
+            ),
+        )
+        .await;
+    assert!(matches!(late, Err(Error::Conflict(_))), "{late:?}");
+    drop(tx);
+
+    // Run again, the write sees what Retract Episode recorded.
+    w.write(
+        node,
+        standing,
+        ValidTime::since(at(2024, 1, 1)),
+        json!({ "name": "Acme" }),
+    )
+    .await;
+    assert_eq!(w.plan(node, at(2024, 6, 1)).await.as_deref(), Some("gold"));
+}
+
+#[tokio::test]
+async fn a_write_that_started_before_an_episode_retraction_that_closed_no_version_is_a_conflict() {
+    // The outranked Episode is retracted and no Version changes. Ending the
+    // value that outranked it would let its value back, from a transaction
+    // that started before the Episode Retraction.
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await;
+    let since_january = ValidTime::since(at(2024, 1, 1));
+    let low = w.episode(at(2024, 1, 1), Some(1)).await;
+    let node = w.account(low, since_january, "gold").await;
+    let high = w.episode(at(2024, 2, 1), Some(3)).await;
+    w.write(node, high, since_january, json!({ "plan": "basic" }))
+        .await;
+    let ender = w.episode(at(2024, 3, 1), Some(3)).await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+
+    assert!(w.retract_episode(low).await.retracted.is_empty());
+
+    let late = tx
+        .end_node_validity(
+            node,
+            &EndOfValidity {
+                episode: ender,
+                at: Bound::At(at(2024, 7, 1)),
+            },
+        )
+        .await;
+    assert!(matches!(late, Err(Error::Conflict(_))), "{late:?}");
+    drop(tx);
+
+    w.end(node, ender, at(2024, 7, 1)).await;
+    assert_eq!(
+        w.plan(node, at(2024, 5, 15)).await.as_deref(),
+        Some("basic")
+    );
+    assert_eq!(
+        w.plan(node, at(2024, 8, 1)).await,
+        None,
+        "the retracted gold stays withdrawn"
+    );
 }
 
 #[tokio::test]
@@ -995,97 +1929,4 @@ async fn retract_episode_holds_the_lock_of_every_node_its_episode_touched_and_of
         "the locks Retract Episode did not hold"
     );
     assert_eq!(done.retracted.len(), 1);
-}
-
-#[tokio::test]
-async fn retract_episode_recomputes_only_what_its_episode_shaped() {
-    // A change of merge rule touches no Version until a write recomputes
-    // it, so a Node that Retract Episode recomputes without cause changes.
-    let w = World::new().await;
-    let higher = w.episode(at(2024, 1, 1), Some(5)).await;
-    let later = w.episode(at(2024, 3, 1), Some(0)).await;
-    let retracted = w.episode(at(2024, 2, 1), Some(0)).await;
-    // Under recency the later Episode's gold wins over silver on each.
-    let stale = async || {
-        let node = w.account(higher, ValidTime::UNKNOWN, "silver").await;
-        w.write(node, later, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
-            .await;
-        node
-    };
-    // A Node the retracted Episode states the same value of, beside the
-    // later one, so its Version stays.
-    let shaped = stale().await;
-    w.write(
-        shaped,
-        retracted,
-        ValidTime::UNKNOWN,
-        json!({ "plan": "gold" }),
-    )
-    .await;
-    // A Node it never touched, with a bound statement and an End of
-    // validity of the later Episode.
-    let untouched = stale().await;
-    let version = w.read(untouched, at(2024, 6, 1)).await.unwrap().id;
-    w.caller()
-        .state_bound(
-            w.tenant,
-            untouched,
-            &BoundStatement {
-                episode: later,
-                version,
-                side: BoundSide::Start,
-                bound: Bound::At(at(2024, 1, 1)),
-            },
-        )
-        .await
-        .unwrap();
-    w.end(untouched, later, at(2030, 1, 1)).await;
-    for node in [shaped, untouched] {
-        assert_eq!(w.plan(node, at(2024, 6, 1)).await.as_deref(), Some("gold"));
-    }
-
-    w.set_rule("account", MergeRule::Ranked).await;
-    assert!(w.retract_episode(retracted).await.retracted.is_empty());
-    for node in [shaped, untouched] {
-        assert_eq!(
-            w.plan(node, at(2024, 6, 1)).await.as_deref(),
-            Some("gold"),
-            "Retract Episode recomputed {node:?}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn an_end_of_validity_or_a_bound_that_cites_an_already_retracted_episode_takes_no_effect() {
-    // The statements and bound statements of a retracted Episode no longer
-    // count, from the one that its own write records on.
-    let w = World::new().await;
-    let standing = w.episode(at(2024, 1, 1), None).await;
-    let node = w
-        .account(standing, ValidTime::since(at(2024, 1, 1)), "gold")
-        .await;
-    let retracted = w.episode(at(2024, 2, 1), None).await;
-    w.retract_episode(retracted).await;
-
-    let ended = w.end(node, retracted, at(2024, 6, 1)).await;
-    assert_eq!(ended.status, WriteStatus::Unchanged);
-    assert_eq!(w.plan(node, at(2024, 9, 1)).await.as_deref(), Some("gold"));
-
-    let version = w.read(node, at(2024, 2, 1)).await.unwrap().id;
-    let bound = w
-        .caller()
-        .state_bound(
-            w.tenant,
-            node,
-            &BoundStatement {
-                episode: retracted,
-                version,
-                side: BoundSide::End,
-                bound: Bound::At(at(2024, 6, 1)),
-            },
-        )
-        .await
-        .unwrap();
-    assert!(bound.opened.is_empty());
-    assert_eq!(w.plan(node, at(2024, 9, 1)).await.as_deref(), Some("gold"));
 }

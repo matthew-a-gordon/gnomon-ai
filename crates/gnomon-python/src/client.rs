@@ -446,7 +446,7 @@ operations! {
     required(node_id: Text);
     optional(tenant: Text, limit: Count, cursor: Text);
 
-    /// Retracts an Episode: it stays in history, and what only it supported
+    /// Retracts an Episode: it stays in history, and what it supported
     /// stops being believed from now on.
     retract_episode, retract_episode_sync = api::RETRACT_EPISODE => RetractEpisodeResponse;
     required(episode_id: Text);
