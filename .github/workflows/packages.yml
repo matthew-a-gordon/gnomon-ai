@@ -26,6 +26,7 @@ on:
       - .github/workflows/release.yml
       - Cargo.toml
       - Cargo.lock
+      - LICENSE
       - rust-toolchain.toml
       - crates/gnomon-node/**
       - crates/gnomon-python/**
@@ -208,6 +209,7 @@ jobs:
           mkdir context
           cp "server/gnomon-$VERSION-x86_64-unknown-linux-musl" context/gnomon-amd64
           cp "server/gnomon-$VERSION-aarch64-unknown-linux-musl" context/gnomon-arm64
+          cp LICENSE context/LICENSE
         env:
           VERSION: ${{ needs.version.outputs.version }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

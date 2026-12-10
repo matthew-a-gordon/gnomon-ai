@@ -7,7 +7,8 @@
 #
 # <addons> holds files named gnomon.<platform>.node, such as
 # gnomon.linux-x64-gnu.node (scripts/build-linux.sh and the macOS and Windows
-# jobs of .github/workflows/packages.yml make them). The tarballs go to <out>.
+# jobs of .github/workflows/packages.yml make them). The tarballs go to <out>,
+# and the script fails if any of them lacks the root LICENSE.
 # Needs Node, npm and the napi-rs CLI (`napi`, or set NAPI to another command
 # such as "npx --yes -p @napi-rs/cli@3.11.1 napi").
 set -euo pipefail
@@ -24,6 +25,7 @@ pkg="$work/pkg"
 mkdir -p "$pkg"
 cp "$crate/package.json" "$crate/README.md" "$crate/index.js" "$crate/index.d.ts" "$crate/api.d.ts" "$crate/native.js" "$crate/native.d.ts" \
   "$pkg/"
+cp LICENSE "$pkg/"
 # One directory per target in package.json, as `napi pre-publish` lays them out.
 $napi create-npm-dirs --cwd "$pkg" --npm-dir npm >/dev/null
 shopt -s nullglob
@@ -36,6 +38,7 @@ for addon in "$addons"/gnomon.*.node; do
     exit 1
   fi
   cp "$addon" "$pkg/npm/$platform/"
+  cp LICENSE "$pkg/npm/$platform/"
   (cd "$pkg/npm/$platform" && npm pack --silent --pack-destination "$out" >/dev/null)
   found=$((found + 1))
 done
@@ -59,4 +62,10 @@ node -e '
   fs.writeFileSync(file, JSON.stringify(main, null, 2))
 ' "$pkg" "$pkg/npm"
 (cd "$pkg" && npm pack --silent --pack-destination "$out" >/dev/null)
+
+# Every artifact carries the root LICENSE (docs/releasing.md).
+for tarball in "$out"/*.tgz; do
+  tar -xzOf "$tarball" package/LICENSE 2>/dev/null | cmp -s - LICENSE ||
+    { echo "$(basename "$tarball") does not hold the root LICENSE, or cannot be read" >&2; exit 1; }
+done
 ls "$out"

@@ -249,3 +249,11 @@ A serialization failure (40001) or a deadlock (40P01) rolls the whole transactio
 ## Development
 
 `docs/testing.md` explains how to run the test suites. They need Docker and start their own Postgres containers.
+
+## Security
+
+Report a vulnerability privately, as `SECURITY.md` describes. It also says which versions receive fixes and how a fix is released.
+
+## Licence
+
+gnomon is licensed under the Apache License, Version 2.0, in `LICENSE`. Every wheel, npm package, container image and GitHub release carries a copy.

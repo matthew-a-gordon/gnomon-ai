@@ -3,8 +3,8 @@
 # Store verifies the database's certificate against the platform's roots)
 # and a non-root user, and nothing else: no shell, no libc, no package manager.
 #
-# The build context holds gnomon-amd64 and gnomon-arm64, and buildx picks the
-# one for each platform:
+# The build context holds gnomon-amd64, gnomon-arm64 and the repository's
+# LICENSE, and buildx picks the binary for each platform:
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 \
 #     -f crates/gnomon-server/Dockerfile <context>
@@ -23,6 +23,7 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 
 ARG TARGETARCH
 COPY --chmod=0555 gnomon-${TARGETARCH} /usr/local/bin/gnomon
+COPY --chmod=0444 LICENSE /usr/share/doc/gnomon/LICENSE
 
 # server.listen defaults to 127.0.0.1:8080, which no one outside the
 # container could reach. The variable is laid over the configuration file.

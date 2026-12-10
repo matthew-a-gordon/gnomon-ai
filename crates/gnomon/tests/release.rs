@@ -62,3 +62,76 @@ fn the_accepted_schema_versions_end_at_the_last_migration_file() {
             .any(|m| m.version == *ACCEPTED_SCHEMA_VERSIONS.start())
     );
 }
+
+// Apache-2.0 asks that every copy carry the licence text, so each artifact
+// ships the root LICENSE (docs/releasing.md). The wheel takes it from a copy
+// beside pyproject.toml, since maturin includes only licence files in the
+// project's directory. scripts/pack-npm.sh, scripts/smoke/image.sh and
+// scripts/smoke/run.sh check the built npm tarballs, image and wheel.
+
+#[test]
+fn the_root_licence_is_the_apache_2_text() {
+    let licence = read("LICENSE");
+    for line in [
+        "Apache License",
+        "Version 2.0, January 2004",
+        "END OF TERMS AND CONDITIONS",
+    ] {
+        assert!(licence.contains(line), "LICENSE lacks {line:?}");
+    }
+}
+
+#[test]
+fn the_wheel_ships_the_root_licence() {
+    assert_eq!(
+        read("crates/gnomon-python/LICENSE"),
+        read("LICENSE"),
+        "crates/gnomon-python/LICENSE differs from the root LICENSE"
+    );
+}
+
+#[test]
+fn every_image_build_context_holds_the_licence() {
+    for workflow in [
+        ".github/workflows/packages.yml",
+        ".github/workflows/release.yml",
+    ] {
+        let text = read(workflow);
+        let contexts = text.matches("mkdir context").count();
+        assert!(contexts > 0, "{workflow} lays out no build context");
+        assert_eq!(
+            text.matches("LICENSE context/").count(),
+            contexts,
+            "{workflow} lays out a build context without LICENSE"
+        );
+    }
+}
+
+#[test]
+fn the_github_release_attaches_the_licence_under_its_checksums() {
+    let release = read(".github/workflows/release.yml");
+    let sums = release
+        .lines()
+        .find(|l| l.contains("sha256sum"))
+        .expect("release.yml writes SHA256SUMS");
+    assert!(
+        sums.contains("LICENSE"),
+        "SHA256SUMS leaves out LICENSE: {sums}"
+    );
+    // The command runs on to the first line that does not end in a backslash.
+    let start = release
+        .find("gh release create")
+        .expect("release.yml creates the release");
+    let command: String = release[start..]
+        .lines()
+        .scan(true, |more, line| {
+            let this = more.then_some(line);
+            *more = line.trim_end().ends_with('\\');
+            this
+        })
+        .collect();
+    assert!(
+        command.contains("LICENSE"),
+        "the release leaves out LICENSE: {command}"
+    );
+}

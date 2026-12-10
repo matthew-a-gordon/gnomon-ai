@@ -5,6 +5,11 @@ npm packages, the `gnomon` server binary and its container image. The workspace 
 `Cargo.toml`, and `crates/gnomon/tests/release.rs` fails when `crates/gnomon-node/package.json` or
 `crates/gnomon-python/pyproject.toml` disagree.
 
+Every artifact carries the root `LICENSE`. maturin includes only the licence files beside
+`pyproject.toml`, so `crates/gnomon-python/LICENSE` is a copy, and `release.rs` fails when it differs
+from the root file. `scripts/pack-npm.sh` and `scripts/smoke/image.sh` fail when an npm tarball or
+the image lacks it.
+
 Each release states the range of `gnomon.schema_version` it runs against,
 `gnomon::migrations::ACCEPTED_SCHEMA_VERSIONS`. The Store refuses a database outside it with
 `schema_version` (ADR-0006). The server prints it with `gnomon --version`, the Python package as
@@ -22,7 +27,7 @@ tests every artifact, and publishes only when all of it passes:
 |---|---|---|
 | abi3 wheel | manylinux_2_28 and musllinux_1_2 on x86_64 and aarch64, macOS arm64, Windows x64 | PyPI, trusted publishing |
 | npm packages | `gnomon-ai` and one `gnomon-ai-<platform>` per target above | npm, trusted publishing with provenance |
-| server binary | static musl, Linux x86_64 and aarch64 | GitHub release, with `SHA256SUMS` |
+| server binary | static musl, Linux x86_64 and aarch64 | GitHub release, with `SHA256SUMS` and `LICENSE` |
 | container image | linux/amd64 and linux/arm64 | `ghcr.io/<owner>/gnomon:<version>` and `:latest` |
 
 The release notes come from `scripts/release-notes.py`: the accepted schema versions, and the
@@ -55,6 +60,16 @@ scripts/smoke/database.sh stop
 
 `packages.yml` also runs on a pull request that changes what it builds, and on demand.
 
+## Releasing a security fix
+
+`SECURITY.md` says how vulnerabilities are reported. For a confirmed one:
+
+1. Open a draft GitHub security advisory for it, and develop the fix in the advisory's private fork.
+2. Cut the release as above from the merged fix. A fix to the schema is a new migration file, since
+   a released file never changes (ADR-0006).
+3. Publish the advisory once the release's artifacts are out. It names the affected versions and
+   artifacts and the migration file to apply, and requests a CVE where one applies.
+
 ## One-time setup by the repository owner
 
 These settings live outside the repository, so no pull request can make them:
@@ -70,5 +85,7 @@ These settings live outside the repository, so no pull request can make them:
   reviewers if a person should approve each publish.
 - **Rulesets**: add `test-python` and `test-node` from `ci.yml` to the required checks on `main`
   once they pass there, and protect tags matching `v*` so only maintainers can push them.
+- **Security**: turn on private vulnerability reporting under Settings, Security, so the reporting
+  link in `SECURITY.md` works, and turn on Dependabot security updates.
 - **Container package**: after the first release, make `ghcr.io/<owner>/gnomon` public and link it
   to the repository.
