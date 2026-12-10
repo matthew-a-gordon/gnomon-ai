@@ -3604,3 +3604,18 @@ operator = "drop term"
 original = "x.tenant_id = k.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's Kinds and rules, so the Kind and the rules this predicate joins are always of the same Tenant."
+
+# gnomon.close_change (0006_grants.sql) reads `pg_shdepend` for the objects
+# an owner role owns. A row there names its role by `refobjid` and the
+# catalog of that role by `refclassid`, which is `pg_authid` for an owner and
+# `pg_tablespace` for a tablespace an object lives in. Dropping the
+# `refclassid` term would count a tablespace row only when the tablespace's
+# OID is also an owner role's, and the row must also have the owner type
+# `o`, which Postgres never writes for a tablespace. So no row passes the
+# other terms without this one, and dropping it is equivalent (#273).
+[[accepted]]
+function = "gnomon.close_change"
+operator = "drop term"
+original = "d.refclassid = 'pg_catalog.pg_authid'::regclass"
+replacement = "true"
+reason = "Equivalent: a pg_shdepend row of owner type 'o' always names a pg_authid role, so the other terms already select only owner roles' ownership rows."

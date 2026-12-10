@@ -1,11 +1,134 @@
 -- gnomon 0006: grants. What each role may do on the schema, its tables and
--- its functions, and the hand-over of the definer functions to
--- `gnomon_writer`, `gnomon_definer` and `gnomon_eraser` (ADR-0009).
+-- its functions, the two procedures a later file changes definer functions
+-- through, and the hand-over of the definer functions to `gnomon_writer`,
+-- `gnomon_definer` and `gnomon_eraser` (ADR-0009).
+
+-- Later files. A migration file after this one may replace, recreate or add
+-- a definer function, which only its owner may do. It is laid out as:
+--
+--   1. `call gnomon.open_change();`
+--   2. for each definer function, `set local role <owner>;`, the
+--      `create or replace function`, then `reset role;`
+--   3. explicit `grant execute` statements;
+--   4. `call gnomon.close_change();`
+--   5. its own `gnomon.schema_version` insert.
+--
+-- `create or replace function` keeps the function's owner and grants. A
+-- dropped and recreated function loses both, so the file grants again. An
+-- invoker function is created by the migrating role, as in the files before
+-- this one, and the file revokes PUBLIC's EXECUTE on it, or
+-- `close_change()` refuses the file. The hand-over at the end of this file
+-- uses the same two procedures.
+
+-- Lets the migrating role create functions as the owner roles until
+-- `close_change()`. For each owner role it grants the migrating role SET on
+-- it, when the migrating role cannot set it already, and grants it CREATE on
+-- the schema. A CREATEROLE migrating role may grant itself a role it
+-- created, and a second migrating role one it holds with ADMIN.
+--
+-- What it granted is remembered in the setting `gnomon.change_granted`, set
+-- with `set_config(..., true)` so it ends with the transaction: an array of
+-- the roles, `{}` when it granted none, and empty or unset when no change is
+-- open. No table is involved and nothing outlives the file's transaction.
+create procedure gnomon.open_change()
+  language plpgsql security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    r text;
+    v_granted text[] := '{}';
+  begin
+    if coalesce(pg_catalog.current_setting('gnomon.change_granted', true), '') <> '' then
+      raise exception 'a change is open already: call gnomon.close_change() first';
+    end if;
+    foreach r in array array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser'] loop
+      if not pg_catalog.pg_has_role(current_user, r, 'SET') then
+        execute pg_catalog.format('grant %I to %I', r, current_user);
+        v_granted := v_granted || r;
+      end if;
+      execute pg_catalog.format('grant create on schema gnomon to %I', r);
+    end loop;
+    perform pg_catalog.set_config('gnomon.change_granted', v_granted::text, true);
+  end
+  $$;
+
+-- Takes back what `open_change()` granted, then refuses a change that left
+-- the schema weaker: the exception rolls the file's transaction back. It
+-- refuses when
+--
+--   - a definer function in `gnomon` is owned by none of the owner roles;
+--   - PUBLIC may execute a function in `gnomon`, a procedure included;
+--   - an owner role owns anything in this database but a function.
+--
+-- The last check reads `pg_shdepend`, where Postgres records the owner of
+-- every object in every catalog: `pg_class`, `pg_type`, `pg_operator` and
+-- the rest. It leaves out functions (`pg_proc`), which the owner roles are
+-- there to own, and the owner roles' default privileges (`pg_default_acl`),
+-- which Postgres records there too.
+create procedure gnomon.close_change()
+  language plpgsql security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    r text;
+    v_granted text := pg_catalog.current_setting('gnomon.change_granted', true);
+    v_owners regrole[] := array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser']::regrole[];
+    v_found text;
+  begin
+    if coalesce(v_granted, '') = '' then
+      raise exception 'no change is open: call gnomon.open_change() first, in the same transaction';
+    end if;
+    foreach r in array v_owners::text[] loop
+      execute pg_catalog.format('revoke create on schema gnomon from %I', r);
+    end loop;
+    foreach r in array v_granted::text[] loop
+      execute pg_catalog.format('revoke %I from %I', r, current_user);
+    end loop;
+    perform pg_catalog.set_config('gnomon.change_granted', '', true);
+
+    select pg_catalog.string_agg(p.oid::regprocedure::text, ', ' order by p.oid::regprocedure::text)
+      into v_found
+      from pg_catalog.pg_proc p
+      where p.pronamespace = 'gnomon'::regnamespace and p.prosecdef
+        and p.proowner <> all (v_owners::oid[]);
+    if v_found is not null then
+      raise exception 'a gnomon definer function is owned by none of gnomon_writer, '
+        'gnomon_definer and gnomon_eraser: %', v_found;
+    end if;
+
+    select pg_catalog.string_agg(p.oid::regprocedure::text, ', ' order by p.oid::regprocedure::text)
+      into v_found
+      from pg_catalog.pg_proc p
+      where p.pronamespace = 'gnomon'::regnamespace
+        and exists (select from pg_catalog.aclexplode(
+                                  coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+                    where a.grantee = 0);
+    if v_found is not null then
+      raise exception 'PUBLIC may execute a gnomon function: %', v_found;
+    end if;
+
+    -- An object `pg_describe_object` cannot name is still listed.
+    select pg_catalog.string_agg(o.object, ', ' order by o.object)
+      into v_found
+      from (select coalesce(pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid),
+                            pg_catalog.format('%s %s', d.classid::regclass, d.objid)) as object
+            from pg_catalog.pg_shdepend d
+            where d.dbid = (select db.oid from pg_catalog.pg_database db
+                            where db.datname = pg_catalog.current_database())
+              and d.refclassid = 'pg_catalog.pg_authid'::regclass
+              and d.refobjid = any (v_owners::oid[])
+              and d.deptype = 'o'
+              and d.classid <> 'pg_catalog.pg_proc'::regclass
+              and d.classid <> 'pg_catalog.pg_default_acl'::regclass) o;
+    if v_found is not null then
+      raise exception 'gnomon_writer, gnomon_definer or gnomon_eraser owns something '
+        'other than a function: %', v_found;
+    end if;
+  end
+  $$;
 
 -- Grants. First every grant a default privilege made on the schema and on
--- its functions, tables and sequences is revoked, so each holds only the
--- grants below. The sequences are those of the identity columns, and no
--- caller holds any right on them.
+-- its functions, procedures, tables and sequences is revoked, so each holds
+-- only the grants below. The sequences are those of the identity columns,
+-- and no caller holds any right on them.
 do $$
 declare
   g record;
@@ -15,7 +138,7 @@ begin
     from pg_namespace n, aclexplode(n.nspacl) a
     where n.oid = 'gnomon'::regnamespace and a.grantee <> n.nspowner
     union
-    select format('function %s', p.oid::regprocedure), a.grantee
+    select format('routine %s', p.oid::regprocedure), a.grantee
     from pg_proc p, aclexplode(p.proacl) a
     where p.pronamespace = 'gnomon'::regnamespace and a.grantee <> p.proowner
     union
@@ -32,6 +155,9 @@ end
 $$;
 revoke all on schema gnomon from public;
 revoke all on all functions in schema gnomon from public;
+-- `all functions` leaves out procedures. These two are the migrating role's
+-- alone: no caller role may run them.
+revoke all on procedure gnomon.open_change(), gnomon.close_change() from public;
 
 -- The schema. PostgREST does not expose it, and only these five roles may
 -- reach it.
@@ -446,40 +572,32 @@ grant execute on function gnomon.list_node_episodes(uuid, uuid)
 
 -- Hand the definer functions to their roles, after their grants are
 -- revoked: the migration role may revoke them only while it owns the
--- function. Owning a function needs SET ROLE on the new owner, which a
--- CREATEROLE migration role may grant itself on a role it created. The owner
--- also needs CREATE on the schema. Both are held only for this step.
+-- function. Owning a function needs SET ROLE on the new owner, and the owner
+-- needs CREATE on the schema, which `gnomon.open_change()` grants for this
+-- step and `gnomon.close_change()` takes back.
 --
 --   gnomon_writer   every function a caller writes through.
 --   gnomon_definer  Kind registration, the merge-rule setter and the search
 --                   index trigger.
 --   gnomon_eraser   Erasure.
 --
--- Every other function stays an invoker, and the last check refuses a
+-- Every other function stays an invoker, and `close_change()` refuses a
 -- definer function none of the three roles owns.
+call gnomon.open_change();
+alter function gnomon.register_kind(uuid, text, text, text, jsonb, text[], text[], text[])
+  owner to gnomon_definer;
+alter function gnomon.set_merge_rule(uuid, text, text) owner to gnomon_definer;
+alter function gnomon.erase_episode(uuid, uuid) owner to gnomon_eraser;
+alter function gnomon.erase_node(uuid, uuid) owner to gnomon_eraser;
+alter function gnomon.erase_edge(uuid, uuid) owner to gnomon_eraser;
+alter function gnomon.erase_scope(uuid, text) owner to gnomon_eraser;
+alter function gnomon.maintain_search_index() owner to gnomon_definer;
+alter function gnomon.forget_gap_failure() owner to gnomon_eraser;
+alter function gnomon.request_maintain_after_erasure() owner to gnomon_eraser;
 do $$
 declare
-  r text;
-  joined text[] := '{}';
   f regprocedure;
 begin
-  foreach r in array array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser'] loop
-    if not pg_has_role(current_user, r, 'SET') then
-      execute format('grant %I to %I', r, current_user);
-      joined := joined || r;
-    end if;
-    execute format('grant create on schema gnomon to %I', r);
-  end loop;
-  alter function gnomon.register_kind(uuid, text, text, text, jsonb, text[], text[], text[])
-    owner to gnomon_definer;
-  alter function gnomon.set_merge_rule(uuid, text, text) owner to gnomon_definer;
-  alter function gnomon.erase_episode(uuid, uuid) owner to gnomon_eraser;
-  alter function gnomon.erase_node(uuid, uuid) owner to gnomon_eraser;
-  alter function gnomon.erase_edge(uuid, uuid) owner to gnomon_eraser;
-  alter function gnomon.erase_scope(uuid, text) owner to gnomon_eraser;
-  alter function gnomon.maintain_search_index() owner to gnomon_definer;
-  alter function gnomon.forget_gap_failure() owner to gnomon_eraser;
-  alter function gnomon.request_maintain_after_erasure() owner to gnomon_eraser;
   for f in
     select p.oid::regprocedure from pg_catalog.pg_proc p
     where p.pronamespace = 'gnomon'::regnamespace
@@ -494,22 +612,14 @@ begin
   loop
     execute format('alter function %s owner to gnomon_writer', f);
   end loop;
-  foreach r in array array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser'] loop
-    execute format('revoke create on schema gnomon from %I', r);
-  end loop;
-  foreach r in array joined loop
-    execute format('revoke %I from %I', r, current_user);
-  end loop;
-  if exists (
-    select from pg_catalog.pg_proc p
-    where p.pronamespace = 'gnomon'::regnamespace and p.prosecdef
-      and p.proowner not in ('gnomon_definer'::regrole, 'gnomon_writer'::regrole,
-                             'gnomon_eraser'::regrole)
-  ) then
-    raise exception 'a gnomon definer function is owned by none of gnomon_writer, '
-      'gnomon_definer and gnomon_eraser';
-  end if;
 end
 $$;
+-- A function a later file creates under an owner role holds no PUBLIC
+-- EXECUTE. The statement names no schema: a default privilege given for one
+-- schema is added to the global defaults and cannot take PUBLIC's EXECUTE
+-- away. The owner roles create objects nowhere else.
+alter default privileges for role gnomon_writer, gnomon_definer, gnomon_eraser
+  revoke execute on functions from public;
+call gnomon.close_change();
 
 insert into gnomon.schema_version (version, name) values (6, '0006_grants');

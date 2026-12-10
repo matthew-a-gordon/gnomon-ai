@@ -23,3 +23,23 @@
   Three more tests, which need no server, show that the harness reads the files from the directory
   `GNOMON_TEST_MIGRATIONS_DIR` names, as the SQL mutation script's lanes use it, sets the dimension
   in them as in the compiled files, and names a file the directory lacks.
+- `crates/gnomon/tests/upgrade.rs` applies a later migration file on top of the six (#273). The
+  test-only seventh file, `crates/gnomon/tests/support/upgrade/0007_later_file.sql`, follows the
+  layout the last file describes: `gnomon.open_change()`, each definer function created under its
+  owner's role, explicit grants, `gnomon.close_change()`, and its own ledger row. It replaces
+  `gnomon.record_episode` under `gnomon_writer`, drops `gnomon.count_due(uuid)` and creates
+  `gnomon.count_due(uuid, text)` with its grants, and adds `gnomon.count_kinds(uuid)` under
+  `gnomon_definer`. It is never in the crate's migration list, and each case applies it to a
+  database of its own, as the migrating role logged in as itself (`TestDb::migrator`), under the
+  server's lock. The tests check, from the catalog, that after the six files and after the seventh
+  no owner role holds CREATE on `gnomon`, the migrating role keeps no SET it lacked, PUBLIC may
+  execute no gnomon function, and each definer function has its owner and exactly the grants the
+  file states; that no caller role may call either procedure; and, through the Store, that a write
+  and its read go through the replaced function. The Store of this build accepts only version 6, so
+  that case deletes the file's ledger row 7 first (`upgrade::accept_in_this_build`). Three flawed
+  variants, a definer function left with the migrating role, a function PUBLIC may execute and a
+  table created under `gnomon_writer`, each fail inside `close_change()` with the database as it
+  was before the file. A change opened twice, or closed without being opened, is refused, and what
+  lies outside `gnomon`, or in another database on the cluster, stops no file.
+  `crates/gnomon/tests/support/upgrade.rs` holds the file, its flawed variants and the checks, so
+  `install.rs` can apply it as a second migrating role.

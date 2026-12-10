@@ -1,0 +1,224 @@
+//! A later migration file applied on top of the six (#273): the test-only
+//! seventh file, its flawed variants, and the checks of what it leaves.
+//!
+//! `tests/upgrade.rs` applies it as the migrating role that created the
+//! gnomon roles, and `tests/install.rs` as a second migrating role.
+//!
+//! The file ends with its own `gnomon.schema_version` row, 7, as the layout
+//! of a later file says. A build of the Store accepts only the version of
+//! its own last file (`ACCEPTED_SCHEMA_VERSIONS`), so a test that uses the
+//! Store after the file deletes that row first, with [`accept_in_this_build`].
+//! Each case applies the file to a database of its own, so no other test
+//! sees the row.
+
+use tokio_postgres::Client;
+
+use super::{Server, TestDb};
+
+/// The seventh file, as a release would ship it.
+pub const SEVENTH_FILE: &str = include_str!("upgrade/0007_later_file.sql");
+
+/// What the seventh file's definer functions are, by signature, and who
+/// owns each.
+pub const REPLACED: &str = "gnomon.record_episode(uuid, text, text, timestamptz, integer)";
+pub const RECREATED: &str = "gnomon.count_due(uuid, text)";
+pub const DROPPED: &str = "gnomon.count_due(uuid)";
+pub const ADDED: &str = "gnomon.count_kinds(uuid)";
+
+/// The three owner roles of the definer functions (ADR-0009).
+pub const OWNER_ROLES: [&str; 3] = ["gnomon_definer", "gnomon_writer", "gnomon_eraser"];
+
+/// A mistake a later file could make, which `gnomon.close_change()` refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flaw {
+    /// A definer function left owned by the migrating role.
+    WrongOwner,
+    /// A function created by the migrating role, with no revoke from PUBLIC.
+    PublicExecute,
+    /// A table created under an owner role, which row-level security would
+    /// then not hold to its policies.
+    TableOwnedByOwnerRole,
+}
+
+impl Flaw {
+    pub const ALL: [Flaw; 3] = [
+        Flaw::WrongOwner,
+        Flaw::PublicExecute,
+        Flaw::TableOwnedByOwnerRole,
+    ];
+
+    /// The statements the flawed file runs before `close_change()`.
+    fn sql(self) -> &'static str {
+        match self {
+            Flaw::WrongOwner => {
+                "create function gnomon.misowned() returns integer
+                   language sql stable security definer set search_path = pg_catalog, pg_temp
+                   as $$ select 1 $$;
+                 revoke all on function gnomon.misowned() from public;"
+            }
+            Flaw::PublicExecute => {
+                "create function gnomon.open_to_all() returns integer
+                   language sql stable security invoker set search_path = pg_catalog, pg_temp
+                   as $$ select 1 $$;"
+            }
+            Flaw::TableOwnedByOwnerRole => {
+                "set local role gnomon_writer;
+                 create table gnomon.owned_by_writer (id integer);
+                 reset role;"
+            }
+        }
+    }
+
+    /// Words of `close_change()`'s message for this flaw, and the object it
+    /// names.
+    pub fn refusal(self) -> [&'static str; 2] {
+        match self {
+            Flaw::WrongOwner => ["owned by none of", "gnomon.misowned()"],
+            Flaw::PublicExecute => ["PUBLIC", "gnomon.open_to_all()"],
+            Flaw::TableOwnedByOwnerRole => ["own", "gnomon.owned_by_writer"],
+        }
+    }
+}
+
+/// The seventh file with `flaw` added just before `close_change()`.
+pub fn flawed_seventh_file(flaw: Flaw) -> String {
+    let close = "call gnomon.close_change();";
+    assert_eq!(SEVENTH_FILE.matches(close).count(), 1);
+    SEVENTH_FILE.replacen(close, &format!("{}\n\n{close}", flaw.sql()), 1)
+}
+
+/// Applies `sql` as one file, in one transaction, under the server's lock:
+/// `open_change()` may let the migrating role act as the owner roles until
+/// `close_change()`, which the test of the definer roles' members must not
+/// see (`tests/sql_boundary.rs`).
+pub async fn apply(client: &mut Client, sql: &str) -> Result<(), tokio_postgres::Error> {
+    let _lock = Server::get().await.lock();
+    let tx = client.transaction().await?;
+    tx.batch_execute(sql).await?;
+    tx.commit().await
+}
+
+/// Deletes the seventh file's ledger row, so this build's Store, which
+/// accepts only version 6, runs on the schema the file left. A release that
+/// shipped the file would accept 7.
+pub async fn accept_in_this_build(db: &TestDb) {
+    db.admin()
+        .await
+        .batch_execute("delete from gnomon.schema_version where version = 7")
+        .await
+        .expect("delete the seventh file's ledger row");
+}
+
+/// The owner, the grantees of EXECUTE but the owner, and whether it runs as
+/// its owner, of the function `signature`, or `None` when there is none.
+pub async fn function(client: &Client, signature: &str) -> Option<(String, Vec<String>, bool)> {
+    client
+        .query_opt(
+            "select p.proowner::regrole::text,
+                    array(select coalesce(nullif(a.grantee, 0)::regrole::text, 'public')
+                          from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                          where a.grantee <> p.proowner order by 1),
+                    p.prosecdef
+             from pg_proc p where p.oid = to_regprocedure($1)",
+            &[&signature],
+        )
+        .await
+        .unwrap()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+}
+
+/// Every function in `gnomon` that PUBLIC may execute.
+pub async fn public_functions(client: &Client) -> Vec<String> {
+    client
+        .query(
+            "select p.oid::regprocedure::text from pg_proc p
+             where p.pronamespace = 'gnomon'::regnamespace
+               and has_function_privilege('public', p.oid, 'EXECUTE')
+             order by 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// The owner roles that hold CREATE on the `gnomon` schema.
+pub async fn owner_roles_with_create(client: &Client) -> Vec<String> {
+    let mut found = Vec::new();
+    for role in OWNER_ROLES {
+        let create: bool = client
+            .query_one(
+                "select has_schema_privilege($1, 'gnomon', 'CREATE')",
+                &[&role],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if create {
+            found.push(role.to_owned());
+        }
+    }
+    found
+}
+
+/// The memberships in an owner role that let the connection's own role act
+/// as it, granted directly. A superuser may act as any role without one.
+pub async fn set_memberships(client: &Client) -> Vec<String> {
+    client
+        .query(
+            "select m.roleid::regrole::text from pg_auth_members m
+             where m.member = (select oid from pg_roles where rolname = current_user)
+               and m.roleid::regrole::text = any($1) and m.set_option
+             order by 1",
+            &[&OWNER_ROLES.as_slice()],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// What a file could change in the database, as lines to compare before and
+/// after a file that must leave it as it was: every object in `gnomon` with
+/// its owner and grants, each function's body, the ledger, the default
+/// privileges, and the connection's role's memberships in the owner roles.
+pub async fn state(client: &Client) -> Vec<String> {
+    let mut lines: Vec<String> = client
+        .query(
+            "select format('function %s owner %s acl %s body %s', p.oid::regprocedure,
+                           p.proowner::regrole, p.proacl, md5(p.prosrc))
+             from pg_proc p where p.pronamespace = 'gnomon'::regnamespace
+             union all
+             select format('relation %s owner %s acl %s', c.oid::regclass, c.relowner::regrole,
+                           c.relacl)
+             from pg_class c where c.relnamespace = 'gnomon'::regnamespace
+             union all
+             select format('type %s owner %s', t.oid::regtype, t.typowner::regrole)
+             from pg_type t where t.typnamespace = 'gnomon'::regnamespace
+             union all
+             select format('schema %s owner %s acl %s', n.nspname, n.nspowner::regrole, n.nspacl)
+             from pg_namespace n where n.nspname = 'gnomon'
+             union all
+             select format('ledger %s %s', v.version, v.name) from gnomon.schema_version v
+             union all
+             select format('default privileges %s %s %s', d.defaclrole::regrole,
+                           d.defaclnamespace, d.defaclacl)
+             from pg_default_acl d
+             union all
+             select format('member of %s set %s inherit %s admin %s', m.roleid::regrole,
+                           m.set_option, m.inherit_option, m.admin_option)
+             from pg_auth_members m
+             where m.member = (select oid from pg_roles where rolname = current_user)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    lines.sort();
+    lines
+}
