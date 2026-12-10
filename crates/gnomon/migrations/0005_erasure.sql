@@ -71,16 +71,11 @@
 -- is its own, and it takes effect once the values it lost to are gone.
 --
 -- A Citation of a retracted Episode counts as a Citation of another Episode.
--- Its value Contributions still count in the merge where no Retraction of
--- Retract Episode covers them. Retract Episode retracted the Versions that
--- cited the Episode then, and without the erased Episode the Versions at
--- that step can differ: one the erased Episode outranked the retracted one
--- in may now cite it. So the replay makes Retract Episode's choice again at
--- the step where the Episode was retracted. Each current Version there that
--- cites the retracted Episode, and that no Retraction Retract Episode made
--- covers, gets the Retraction Retract Episode would have made. A retracted
--- Episode's value is never left current because Erasure removed the Episode
--- that corroborated or outranked it.
+-- The replay applies an Episode Retraction at the step that recorded it: from
+-- that step on the merge counts none of the retracted Episode's
+-- Contributions or bound statements, as on the write path (#258). So a
+-- retracted Episode's value is never left current because Erasure removed
+-- the Episode that corroborated or outranked it.
 --
 -- Erasure also deletes what was derived from the text of every Version it
 -- deletes or recomputes, which is every Version of an affected Node or Edge
@@ -426,11 +421,8 @@ create function gnomon.replay_versions(
   declare
     s record;
     w record;
-    r record;
-    v record;
     v_rule text;
     v_whole boolean;
-    v_statement bigint;
   begin
     if not gnomon.running_as_eraser() then
       raise exception using errcode = 'insufficient_privilege',
@@ -460,8 +452,9 @@ create function gnomon.replay_versions(
       v_rule := coalesce(p_rules ->> s.at::text, gnomon.kind_merge_rule_at(p_tenant_id, p_kind, s.at));
 
       -- A bound statement can move a bound of the Contribution it names
-      -- anywhere, and an Episode Retraction stops statements counting
-      -- wherever they are, so such a step recomputes the whole Valid time.
+      -- anywhere, and an Episode Retraction stops the Episode's
+      -- Contributions counting wherever they are, so such a step recomputes
+      -- the whole Valid time.
       -- Every other step recomputes each Valid time its writes named, in the
       -- order they were written.
       v_whole := exists (
@@ -491,67 +484,6 @@ create function gnomon.replay_versions(
       loop
         perform gnomon.merge_versions(
           p_tenant_id, p_scope, p_id, p_is_edge, w.vf, w.vt, s.at, v_rule, true);
-      end loop;
-
-      -- Retract Episode's choice, made again for each Episode retracted at
-      -- this step: each current Version that cites it gets the Retraction
-      -- Retract Episode makes, recorded at the step. As in Retract Episode,
-      -- the Version is chosen again after each Retraction, and one that a
-      -- Retraction of the step already covers gets no second one.
-      for r in
-        select er.episode_id, e.reference_time, e.recorded_at
-          from gnomon.episode_retraction er
-          join gnomon.episode e on e.tenant_id = er.tenant_id and e.id = er.episode_id
-          where er.tenant_id = p_tenant_id and er.recorded_at = s.at
-            and exists (select from gnomon.contribution c
-                        where c.tenant_id = er.tenant_id and c.episode_id = er.episode_id
-                          and c.scope = p_scope and c.versioned_id = p_id)
-          order by er.episode_id
-      loop
-        loop
-          select * into v from gnomon.version x
-            where x.tenant_id = p_tenant_id and x.scope = p_scope and x.versioned_id = p_id
-              and x.recorded_to = 'infinity'
-              and exists (select from gnomon.citation c
-                          where c.tenant_id = x.tenant_id and c.version_id = x.id
-                            and c.episode_id = r.episode_id)
-              and not exists (
-                select from gnomon.statement st
-                where st.tenant_id = p_tenant_id and st.scope = p_scope and st.versioned_id = p_id
-                  and st.episode_id = r.episode_id and st.retracts_episode and st.recorded_at = s.at
-                  and st.valid_from <= x.valid_from and st.valid_to >= x.valid_to)
-            order by x.valid_from, x.id
-            limit 1;
-          exit when not found;
-          insert into gnomon.statement (
-            tenant_id, scope, node_id, edge_id, episode_id, kind, version_id,
-            valid_from, valid_from_precision, valid_to, valid_to_precision,
-            episode_reference_time, episode_recorded_at, retracts_episode, recorded_at
-          ) values (
-            p_tenant_id, p_scope, case when not p_is_edge then p_id end,
-            case when p_is_edge then p_id end, r.episode_id, 'retraction', v.id,
-            v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
-            r.reference_time, r.recorded_at, true, s.at
-          ) returning id into v_statement;
-          insert into gnomon.contribution (
-            tenant_id, scope, node_id, edge_id, episode_id, property, value,
-            valid_from, valid_from_precision, valid_to, valid_to_precision,
-            episode_reference_time, episode_recorded_at, statement_id, recorded_at
-          )
-          select p_tenant_id, p_scope,
-                 case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
-                 r.episode_id, x.property, 'null'::jsonb,
-                 v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
-                 r.reference_time, r.recorded_at, v_statement, s.at
-          from (
-            select k as property from jsonb_object_keys(v.props) k
-            union
-            select b.property from gnomon.edge_builtin_rules() b where p_is_edge
-          ) x
-          order by x.property;
-          perform gnomon.merge_versions(
-            p_tenant_id, p_scope, p_id, p_is_edge, v.valid_from, v.valid_to, s.at, v_rule, true);
-        end loop;
       end loop;
     end loop;
   end

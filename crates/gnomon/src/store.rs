@@ -788,29 +788,30 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.retract_edge_version(edge, retraction))
     }
 
-    /// Retracts an Episode: records a Retraction, made by that Episode, of
-    /// every current Version of a Node or an Edge that only that Episode
-    /// cites, and returns those Versions. A Version another Episode also
-    /// cites stays current. An As-of read at a known-at instant before the
+    /// Retracts an Episode: records an Episode Retraction, from which on
+    /// none of the Episode's Contributions count, whether or not they were
+    /// winning, so the current Versions read as an Erasure of the Episode
+    /// would leave them (ADR-0003, #258). It returns the Versions current at
+    /// the call that cited the Episode and that it closed. A Version where
+    /// another Episode states every value the retracted one did stays
+    /// current. An As-of read at a known-at instant before the Episode
     /// Retraction still returns each retracted Version, because nothing the
-    /// Episode wrote is deleted: that is Erasure's job, not Retract Episode's
-    /// (ADR-0003).
+    /// Episode wrote is deleted: that is Erasure's job, not Retract Episode's.
     ///
     /// The Episode's own statements, held or in effect, stop counting, so a
     /// held statement does not take effect if a higher-Authority Episode is
-    /// erased later (ADR-0007). A Retraction that Retract Episode makes
-    /// from a lower-Authority Episode does not end values a higher-Authority
-    /// Episode supplied where their Valid times overlap, with ranked merge
-    /// on. Under ranked merge the Episode's Contributions no longer hold a
-    /// bound another Episode stated about them together with other
-    /// Contributions, such as where two Contributions meet, so such a
-    /// statement can take effect on the others. Retracting an Episode twice
-    /// retracts nothing the second time.
+    /// erased later (ADR-0007). A value the Episode outranked comes back, and
+    /// a value of the Episode's that something else outranked stays
+    /// withdrawn once that goes. Under ranked merge the Episode's
+    /// Contributions no longer hold a bound another Episode stated about them
+    /// together with other Contributions, such as where two Contributions
+    /// meet, so such a statement can take effect on the others. Retracting an
+    /// Episode twice retracts nothing the second time.
     ///
-    /// A later write that cites the retracted Episode, this caller's or any
-    /// other's, fails at commit with [`Error::InvalidWrite`] when it would
-    /// leave a current Version whose only Citation is that Episode, so an
-    /// `add_episode` whose graph stage was running ends with that stage
+    /// A later write that names the retracted Episode in a Contribution,
+    /// statement or Citation, of a Version, a Summary or a Community, this
+    /// caller's or any other's, fails at commit with [`Error::InvalidWrite`],
+    /// so an `add_episode` whose graph stage was running ends with that stage
     /// failed (ADR-0028).
     pub async fn retract_episode(
         &self,

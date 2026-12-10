@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 use super::Pipeline;
 use super::graph::with_deployment;
 use super::rerun::rerun_on_conflict;
-use super::summaries::{EpisodeScopes, Refresh};
+use super::summaries::{CitableScopes, Refresh};
 use super::usage::Metered;
 use crate::leiden::{GraphDataBuilder, Leiden, LeidenConfig, Partition};
 use crate::model::{Call, ChatRequest, ModelError};
@@ -444,14 +444,21 @@ impl Pipeline {
 
         let mut groups = link(&parts, &matched, &stored_members);
         let mut then: HashMap<Timestamp, CommunityInputs> = HashMap::new();
-        let mut episodes = EpisodeScopes::default();
+        let mut episodes = CitableScopes::default();
         let mut decisions: Vec<Option<Decision>> = parts.iter().map(|_| None).collect();
         for group in &mut groups {
             let mut changes: Vec<(usize, usize)> = Vec::new();
+            // A stored Community that cites an Episode that is gone or
+            // retracted must be written whatever the minimum, as a Summary
+            // must: an Erasure of the Episode would have deleted it (#258).
+            let mut uncitable = false;
             for &n in &group.news {
                 let changed = match matched[n] {
                     None => 0,
                     Some(s) => {
+                        for c in &stored[s].citations {
+                            uncitable |= episodes.citable_scope_of(tx, c.episode).await?.is_none();
+                        }
                         let at = stored[s].recorded_from;
                         #[allow(clippy::map_entry)] // The read awaits, which an entry cannot.
                         if !then.contains_key(&at) {
@@ -467,11 +474,13 @@ impl Pipeline {
                 };
                 changes.push((n, changed));
             }
-            // A Community that is new, or stale to the minimum, must be
-            // written, and then its whole group is.
-            group.must_write = changes
-                .iter()
-                .any(|&(n, changed)| matched[n].is_none() || changed >= minimum);
+            // A Community that is new, stale to the minimum or citing an
+            // Episode nothing may cite, must be written, and then its whole
+            // group is.
+            group.must_write = uncitable
+                || changes
+                    .iter()
+                    .any(|&(n, changed)| matched[n].is_none() || changed >= minimum);
             for (n, changed) in changes {
                 let decision = if group.must_write {
                     gather_decision(tx, scope, &now, &parts[n], &mut episodes).await?
@@ -947,7 +956,7 @@ async fn gather_decision(
     scope: &Scope,
     now: &CommunityInputs,
     members: &BTreeSet<NodeId>,
-    episodes: &mut EpisodeScopes,
+    episodes: &mut CitableScopes,
 ) -> Result<Decision, Error> {
     let mut summaries = Vec::new();
     let mut sentences = Vec::new();
@@ -956,6 +965,17 @@ async fn gather_decision(
     let mut pending = false;
     for node in members {
         if let Some(summary) = now.summaries.get(node) {
+            // A member Summary written before an Episode it cites was
+            // retracted is left out whole, its text and its Citations, as an
+            // Erasure of the Episode would have deleted it. The Summary
+            // refresh writes it again (#258).
+            let mut citable = true;
+            for c in &summary.citations {
+                citable &= episodes.citable_scope_of(tx, c.episode).await?.is_some();
+            }
+            if !citable {
+                continue;
+            }
             summaries.push(summary.content.clone());
             for c in &summary.citations {
                 if seen.insert(c.clone()) {
@@ -971,8 +991,9 @@ async fn gather_decision(
         };
         sentences.push(sentence.clone());
         for c in tx.list_citations(edge.version).await? {
-            // Only an Episode that still exists, in this Scope, is cited.
-            if episodes.scope_of(tx, c.episode).await?.as_ref() != Some(scope) {
+            // Only an Episode that still exists, in this Scope, and is not
+            // retracted, is cited.
+            if episodes.citable_scope_of(tx, c.episode).await?.as_ref() != Some(scope) {
                 continue;
             }
             let citation = DerivedCitation {
@@ -985,8 +1006,8 @@ async fn gather_decision(
             }
         }
     }
-    // A member Summary's Citations are of Episodes that exist: Erasure deletes
-    // a Summary that cites one it erases.
+    // A member Summary's Citations are of Episodes of its Scope, and one
+    // that cites an Episode gone or retracted is left out above.
     if citations.is_empty() && !pending {
         return Ok(Decision::Missing);
     }
