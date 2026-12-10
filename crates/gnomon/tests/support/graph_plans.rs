@@ -8,11 +8,28 @@ use tokio_postgres::types::{ToSql, Type};
 use super::erasure::World;
 pub use super::texts::RunAs;
 
+/// The tables the `PlanScope` tests assert reads of. [`PlanScope::load`]
+/// keeps autovacuum off them.
+const UNANALYZED: [&str; 4] = [
+    "gnomon.node",
+    "gnomon.edge",
+    "gnomon.version",
+    "gnomon.sentence",
+];
+
 /// One Scope of 60 Nodes and 120 Edges: each of 30 accounts owns 4 of 30
 /// companies, account `i` the companies `i` to `i + 3`, modulo 30. Each Node
-/// and Edge has one Version and no Edge has a Sentence. The tables have no
-/// statistics, so under RLS the planner estimates one row for every scan
-/// (ADR-0010).
+/// and Edge has one Version and no Edge has a Sentence.
+///
+/// The tables have no statistics, so under RLS the planner estimates one row
+/// for every scan (ADR-0010). The load passes autovacuum's analyze threshold
+/// of `node`, `edge` and `version`, and an autovacuum worker can visit the
+/// test's database while the test runs (#228). With statistics, a sequential
+/// scan of these few pages costs less than the keyed reads the tests assert.
+/// So [`PlanScope::load`] turns autovacuum off for each table the tests
+/// assert reads of, in this database alone, before it inserts any row. Their
+/// `pg_class.reltuples` then stays -1, unless the test itself analyzes them,
+/// as [`super::texts::load`] does.
 pub struct PlanScope {
     pub accounts: Vec<NodeId>,
     pub companies: Vec<NodeId>,
@@ -24,6 +41,11 @@ pub struct PlanScope {
 impl PlanScope {
     pub async fn load() -> (World, PlanScope) {
         let w = World::new().await;
+        let off: String = UNANALYZED
+            .iter()
+            .map(|t| format!("alter table {t} set (autovacuum_enabled = off);"))
+            .collect();
+        w.db.admin().await.batch_execute(&off).await.unwrap();
         let episode = w.episode(super::utc(2024, 1, 1), None).await;
         let mut accounts = vec![];
         let mut companies = vec![];
@@ -89,16 +111,32 @@ pub async fn assert_reads_as(
 ) {
     for (setting, r, count) in super::texts::reads_of_call_as(w, who, table, call, params).await {
         assert_eq!(count, found, "with {setting:?}, {what}");
-        assert_eq!(
-            (
-                r.sequential_scans,
-                r.index_scans,
-                r.index_entries,
-                r.rows_fetched
-            ),
-            expected,
-            "with {setting:?}, {what} read {table} by {r:?}; the Scope holds 60 Nodes and \
-             120 Edges"
+        let read = (
+            r.sequential_scans,
+            r.index_scans,
+            r.index_entries,
+            r.rows_fetched,
         );
+        if read != expected {
+            let reltuples = reltuples(w, table).await;
+            assert_eq!(
+                read, expected,
+                "with {setting:?}, {what} read {table} by {r:?}; the Scope holds 60 Nodes and \
+                 120 Edges, and {table} has reltuples {reltuples}, where -1 means no statistics"
+            );
+        }
     }
+}
+
+/// `table`'s `pg_class.reltuples`: -1 until it is first analyzed or vacuumed.
+async fn reltuples(w: &World, table: &str) -> f32 {
+    w.db.admin()
+        .await
+        .query_typed(
+            "select reltuples from pg_class where oid = $1::regclass",
+            &[(&table, Type::TEXT)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0)
 }
