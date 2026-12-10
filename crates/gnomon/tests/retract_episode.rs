@@ -387,6 +387,29 @@ async fn a_version_another_episode_corroborates_stays_current_and_is_not_reporte
 }
 
 #[tokio::test]
+async fn a_version_that_cited_the_episode_and_closed_before_the_retraction_is_not_reported() {
+    // E states the plan, and a later Episode states another over the same
+    // Valid time, so the Version E's Citation names was closed before the
+    // Retraction. Only Versions current at the call are reported.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let vt = ValidTime::since(at(2024, 1, 1));
+    let node = w.account(e, vt, "gold").await;
+    let closed = w.read(node, at(2024, 3, 1)).await.unwrap();
+    let f = w.episode(at(2024, 2, 1), None).await;
+    w.write(node, f, vt, json!({ "plan": "silver" })).await;
+    let current = w.read(node, at(2024, 3, 1)).await.unwrap();
+    assert_ne!(current.id, closed.id, "F's write closed E's Version");
+    assert_eq!(w.citing(current.id).await, vec![(f, "plan".to_string())]);
+
+    let done = w.retract_episode(e).await;
+
+    assert!(done.retracted.is_empty(), "{:?}", done.retracted);
+    let now = w.read(node, at(2024, 3, 1)).await.unwrap();
+    assert_eq!(now.id, current.id, "F's Version stays current");
+}
+
+#[tokio::test]
 async fn an_episode_whose_citations_overlap_another_retracts_every_version_it_cites() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;

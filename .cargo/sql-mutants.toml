@@ -953,7 +953,6 @@ original = "f.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the writer's delete policy on gap_failure repeats the Tenant term (#200)."
 
-
 # gnomon.list_gaps runs as the caller, under its policies, which hold rows to
 # its Tenant. A Sentence and a gap failure name their Version by its ID,
 # unique from gnomon.uuid_v7(), and their foreign keys carry its Scope.
@@ -2265,7 +2264,6 @@ original = "v.tenant_id = n.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
 
-
 [[accepted]]
 function = "gnomon.erase_edge"
 operator = "drop term"
@@ -2781,37 +2779,12 @@ original = "x.scope = v_scope"
 replacement = "true"
 reason = "Equivalent: the Versions the Episode cites are in its Scope, because a Citation's foreign keys to its Version and its Episode share one Scope column."
 
-# The locks Retract Episode takes up front come from its Episode's
-# Contributions, statements and bound statements. The same text in the
-# recompute loop is killed, so a run notes that one as accepted but killed.
 [[accepted]]
 function = "gnomon.retract_episode"
 operator = "drop term"
 original = "c.tenant_id = x.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security on citation repeats the Tenant term, and a Citation is read by its Version's ID."
-
-# In the selection of the Versions to retract. The same text in the lock set
-# and the recompute loop is killed.
-[[accepted]]
-function = "gnomon.retract_episode"
-operator = "drop term"
-original = "c.episode_id = p_episode_id"
-replacement = "true"
-reason = "Equivalent in the selection: the next term requires that no other Episode cite the Version, so a Version with a Citation and none from another Episode is cited by this one."
-
-# The loop checks that each selected Version is still current before it
-# retracts it. The Versions one call selects are disjoint in Valid time for
-# each Node or Edge, and retracting one recomputes only its own Valid time,
-# which leaves the others' values and Valid time and so their rows: the
-# check never finds one closed. The same texts in the check after the
-# Retraction, which decides what is reported, are killed.
-[[accepted]]
-function = "gnomon.retract_episode"
-operator = "drop term"
-original = "x.recorded_to = 'infinity'"
-replacement = "true"
-reason = "Equivalent in the selection and the first check: the check skips a selected Version that is not current, and no selected Version stops being current before its turn."
 
 [[accepted]]
 function = "gnomon.merge_versions"
@@ -2896,18 +2869,6 @@ operator = "drop term"
 original = "v.scope = v_scope"
 replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it picks Versions of the merge's Scope only, because the foreign key that joins them includes the Scope."
-
-
-
-# The check after each Retraction decides what is reported. The same text in
-# the selection and in the check before the Retraction is killed, so a run
-# notes those as accepted but killed.
-[[accepted]]
-function = "gnomon.retract_episode"
-operator = "="
-original = "x.tenant_id = p_tenant_id"
-replacement = "x.tenant_id <> p_tenant_id"
-reason = "Equivalent at the report: the Retraction withdraws the Episode's own Contributions, which gave the Version all its values, so the Version is never left current and the check reports every Version either way."
 
 [[accepted]]
 function = "gnomon.merge_versions"
