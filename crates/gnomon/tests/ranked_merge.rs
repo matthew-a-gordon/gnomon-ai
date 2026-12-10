@@ -676,6 +676,32 @@ async fn a_bound_statement_from_a_lower_authority_episode_loses_and_stays_held()
 }
 
 #[tokio::test]
+async fn a_bound_statement_is_held_only_by_the_contributions_it_states_not_by_another_nodes() {
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await.unwrap();
+    let (node, version, _) = account_to_april(&w, 1).await;
+    // Another account, stated by an Episode that outranks the statement's.
+    let high = w.episode(at(2024, 1, 2), Some(9)).await;
+    w.create(
+        "account",
+        high,
+        ValidTime::between(at(2024, 1, 1), at(2024, 4, 1)),
+        json!({ "plan": "platinum" }),
+    )
+    .await;
+
+    // The statement outranks the one Contribution it states, so it takes
+    // effect, whatever Authority the other account's Contribution has.
+    let middle = w.episode(at(2024, 6, 1), Some(5)).await;
+    let outcome = state_end(&w, node, version, middle, at(2024, 3, 1)).await;
+    assert_eq!(outcome.change, BoundChange::Correction);
+    assert_eq!(outcome.opened.len(), 1, "the statement took effect");
+    let v = w.read(node, at(2024, 2, 15)).await.unwrap();
+    assert_eq!(v.valid_time.to, Bound::At(at(2024, 3, 1)));
+    assert_eq!(w.read(node, at(2024, 3, 15)).await, None);
+}
+
+#[tokio::test]
 async fn the_higher_of_two_counted_bound_statements_gives_the_bound_a_later_statement_moves() {
     let w = World::new().await;
     w.set_rule("account", MergeRule::Ranked).await.unwrap();

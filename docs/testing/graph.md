@@ -21,7 +21,9 @@
   what `state_bound` states, as the merge leaves it out (#165). The bound statement insert check
   leaves out a retracted Episode's bound statements too (#181): a live Episode can state, of a Node
   or of an Edge, the bound a retracted Episode stated, as a Refinement, and a start a retracted
-  Episode stated does not make a new end empty.
+  Episode stated does not make a new end empty. A bound stated again in the transaction that moved
+  it is judged against that transaction's own statement, so stating it back where the Contribution
+  gave it is a Correction.
 - `crates/gnomon/tests/ranked_merge.rs` is seam 1 for ranked merge and Authority (ADR-0007): a
   higher-Authority Contribution beating a later lower one where Valid times overlap and each period
   keeping its own winner where they do not, equal Authority falling back to Reference time then
@@ -40,7 +42,8 @@
   it outranked, as erasing it does (#222). A held bound statement that another transaction commits
   after a transaction started, on either side, does not count in that transaction's patch of the
   Node or Edge: the held statement opens no Version, so the patch is not refused, and its merge
-  leaves the Version whole (#259).
+  leaves the Version whole (#259). A bound statement is held only by the Contributions it states: a
+  higher-Authority Contribution of another Node does not hold it.
 - `crates/gnomon/tests/edges.rs` is seam 1 for Edges: an Edge with no property values holding over
   its Valid time and citing its Episode, its values going through Contributions and Versions as a
   Node's do, endpoint Kinds the Edge Kind refuses, endpoints in any Scope the caller can see and

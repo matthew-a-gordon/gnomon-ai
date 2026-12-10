@@ -58,32 +58,28 @@ original = "x.scope = r.tscope"
 replacement = "true"
 reason = "Equivalent: a source's ID has one Scope, so its ID and Tenant find the same row of search_text without the Scope, and the policy's Scopes still bound the lookup."
 
-# gnomon.search_texts (0004_search.sql) joins each Version to its Node, Edge
-# and Sentence by Tenant and ID. Every role's policy on node, edge and
-# sentence holds the row to the caller's Tenant, as the policy on version and
-# the function's own `v.tenant_id = p_tenant_id` hold the Version, so the
-# joined row is in the Version's Tenant with the join's Tenant term or without
-# it.
+# gnomon.search_texts (0004_search.sql) reads each Version's Node, Edge and
+# Sentence by Tenant and ID, each in a lateral subquery (#224). Every role's
+# policy on node, edge and sentence holds the row to the caller's Tenant, as
+# the policy on version and the function's own `v.tenant_id = p_tenant_id`
+# hold the Version, so the row read is in the Version's Tenant with the
+# Tenant term or without it. The policy's term also gives the planner the
+# Tenant of each key: search_texts_read_each_version_s_node_or_edge_by_key
+# (crates/gnomon/tests/search.rs) still counts one probe per row on these
+# mutants. The test loader in crates/gnomon/tests/support/texts.rs indexes as
+# the superuser, which bypasses the policies. There the Node site without its
+# term scans the Nodes for each Version, so the full-text tests that load
+# 61,000 texts run past the time limit. One of them,
+# the_cutoff_keeps_a_word_in_exactly_x_of_the_texts, took 147 s alone on that
+# mutant and 21 s without it, with the same result.
+# Those tests tell the mutant apart by time alone, and only as the
+# superuser, which no Store role is.
 [[accepted]]
 function = "gnomon.search_texts"
 operator = "drop term"
-original = "n.tenant_id = v.tenant_id"
+original = "x.tenant_id = v.tenant_id"
 replacement = "true"
-reason = "Equivalent: row-level security holds node and version to the caller's Tenant for every role, so the join's Tenant term is repeated."
-
-[[accepted]]
-function = "gnomon.search_texts"
-operator = "drop term"
-original = "e.tenant_id = v.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security holds edge and version to the caller's Tenant for every role, so the join's Tenant term is repeated."
-
-[[accepted]]
-function = "gnomon.search_texts"
-operator = "drop term"
-original = "s.tenant_id = v.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security holds sentence and version to the caller's Tenant for every role, so the join's Tenant term is repeated."
+reason = "Equivalent: row-level security holds node, edge, sentence and version to the caller's Tenant for every role the Store uses, so the Tenant term is repeated, and the policy's term still lets the planner probe each key."
 
 # A Sentence's foreign key is (tenant_id, scope, version_id) to the Version's
 # (tenant_id, scope, id), and a Version's ID is unique in its Tenant, so the
@@ -91,7 +87,7 @@ reason = "Equivalent: row-level security holds sentence and version to the calle
 [[accepted]]
 function = "gnomon.search_texts"
 operator = "drop term"
-original = "s.scope = v.scope"
+original = "x.scope = v.scope"
 replacement = "true"
 reason = "Equivalent: a Sentence's foreign key carries its Version's Scope, so the Version's Tenant and ID find the same Sentence without the Scope term."
 
@@ -838,30 +834,37 @@ reason = "Equivalent: depth 2 from a seed finds the same Edges depth 1 kept for 
 [[accepted]]
 function = "gnomon.search_neighbourhood"
 operator = "drop term"
-original = "n.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: the caller's policy on node repeats the Tenant term, and a seed is read by its ID."
-
-[[accepted]]
-function = "gnomon.search_neighbourhood"
-operator = "drop term"
 original = "x.tenant_id = p_tenant_id"
 replacement = "true"
-reason = "Equivalent: the caller's policy on node repeats the Tenant term, and the Node reached is read by its ID."
+reason = "Equivalent: the caller's policy on node repeats the Tenant term, and each seed and each Node reached is read by its ID. For a direct call naming another Tenant, gnomon.neighbourhood_edges names that Tenant at each Edge and Version it reads, so the call finds nothing (#200)."
 
 [[accepted]]
 function = "gnomon.search_neighbourhood"
 operator = "drop term"
-original = "y.tenant_id = x.tenant_id"
+original = "y.tenant_id = nx.tenant_id"
 replacement = "true"
-reason = "Equivalent: the caller's policy on version repeats the Tenant term, and the Versions are read by the Node's ID."
+reason = "Equivalent: the caller's policy on version repeats the Tenant term, and the Versions are read by the ID of a Node read with p_tenant_id."
 
 [[accepted]]
 function = "gnomon.search_neighbourhood"
 operator = "drop term"
-original = "y.scope = x.scope"
+original = "y.scope = nx.scope"
 replacement = "true"
 reason = "Equivalent: a Node's Versions are read by its ID, which is unique, and their foreign key carries its Scope."
+
+[[accepted]]
+function = "gnomon.search_neighbourhood"
+operator = "drop term"
+original = "y.node_id = nx.id"
+replacement = "true"
+reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), and no Node shares an ID with an Edge, since every ID comes from gnomon.uuid_v7(), so the versioned_id term beside it picks the same Versions."
+
+[[accepted]]
+function = "gnomon.search_neighbourhood"
+operator = "drop term"
+original = "y.versioned_id = nx.id"
+replacement = "true"
+reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), so the `y.node_id = nx.id` term beside it picks the same Versions, and version_as_of, keyed on (tenant_id, scope, node_id), still finds them by one probe."
 
 # gnomon.search joins each branch's ranks to the fused candidates by ID and
 # kind. Every Version, Summary and Community ID comes from gnomon.uuid_v7(),
@@ -1557,6 +1560,13 @@ reason = "Equivalent: one call writes every statement of a group, all about one 
 [[accepted]]
 function = "gnomon.held_bound_groups"
 operator = "drop term"
+original = "b.recorded_at <= p_at"
+replacement = "true"
+reason = "Equivalent: through the Store, one call writes every statement of a group in one transaction, so they share one recorded_at. Each caller (merge_versions, state_bound_of, contribution_bound) reads only the bound statements recorded by the instant it passes. A group recorded after that instant is one whose statements the caller leaves out already, held or not."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
 original = "c.tenant_id = b.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
@@ -1583,13 +1593,6 @@ replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
 
 [[accepted]]
-function = "gnomon.held_bound_groups"
-operator = "drop term"
-original = "st.tenant_id = c.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
 function = "gnomon.lock_for_write"
 operator = "drop term"
 original = "e.tenant_id = p_tenant_id"
@@ -1611,76 +1614,6 @@ replacement = "true"
 reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
 
 [[accepted]]
-function = "gnomon.read_edge"
-operator = "drop term"
-original = "e.tenant_id = v.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.read_edge"
-operator = "drop term"
-original = "s.scope = v.scope"
-replacement = "true"
-reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
-
-[[accepted]]
-function = "gnomon.read_edge"
-operator = "drop term"
-original = "s.tenant_id = v.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.read_edge"
-operator = "drop term"
-original = "src.tenant_id = e.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.read_edge"
-operator = "drop term"
-original = "tgt.tenant_id = e.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.read_edge_version"
-operator = "drop term"
-original = "e.tenant_id = v.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.read_edge_version"
-operator = "drop term"
-original = "s.scope = v.scope"
-replacement = "true"
-reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
-
-[[accepted]]
-function = "gnomon.read_edge_version"
-operator = "drop term"
-original = "s.tenant_id = v.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.read_edge_version"
-operator = "drop term"
-original = "src.tenant_id = e.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.read_edge_version"
-operator = "drop term"
-original = "tgt.tenant_id = e.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
 function = "gnomon.read_episode"
 operator = "drop term"
 original = "r.tenant_id = e.tenant_id"
@@ -1694,19 +1627,86 @@ original = "n.tenant_id = v.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
 
+# gnomon.read_edge, gnomon.read_edge_version and gnomon.read_nodes
+# (0003_reads_and_writes.sql) find the Edge or Node by its key first, with
+# `x.tenant_id = p_tenant_id`, then each row that hangs off it in a lateral
+# subquery by its key (#224). Every role the Store calls them as reads under
+# a policy that holds each table to its own Tenant, `tenant_id = (select
+# gnomon.tenant_id())`, so the later Tenant terms are repeated. The policy's
+# term also gives the planner the Tenant of each `(tenant_id, id)` key:
+# reading_an_edge_reads_its_endpoints_by_key and
+# reading_many_nodes_reads_each_one_by_key (crates/gnomon/tests/edges.rs)
+# still count one probe per row on these mutants. Only a superuser bypasses
+# the policies, and no Store role is one.
 [[accepted]]
-function = "gnomon.read_nodes"
+function = "gnomon.read_edge"
 operator = "drop term"
-original = "v.scope = n.scope"
+original = "x.tenant_id = e.tenant_id"
 replacement = "true"
-reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+reason = "Equivalent: row-level security holds every table to the caller's Tenant for every role the Store uses, so the two rows this predicate joins are always of the same Tenant, and the policy's Tenant term still lets the planner probe the key."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "x.scope = e.scope"
+replacement = "true"
+reason = "Equivalent: the Versions are read by the Edge's ID, unique in the Tenant, and their foreign key carries the Edge's Scope."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "x.edge_id = e.id"
+replacement = "true"
+reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), and no Node shares an ID with an Edge, since every ID comes from gnomon.uuid_v7(), so the versioned_id term beside it picks the same Versions."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "x.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security holds every table to the caller's Tenant for every role the Store uses, so the two rows this predicate joins are always of the same Tenant, and the policy's Tenant term still lets the planner probe the key."
+
+[[accepted]]
+function = "gnomon.read_edge"
+operator = "drop term"
+original = "x.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: a Sentence's foreign key carries its Version's Scope, so the Version's Tenant and ID find the same Sentence without the Scope term."
+
+[[accepted]]
+function = "gnomon.read_edge_version"
+operator = "drop term"
+original = "x.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security holds every table to the caller's Tenant for every role the Store uses, so the two rows this predicate joins are always of the same Tenant, and the policy's Tenant term still lets the planner probe the key."
+
+[[accepted]]
+function = "gnomon.read_edge_version"
+operator = "drop term"
+original = "x.scope = v.scope"
+replacement = "true"
+reason = "Equivalent: the Edge is read by its ID and the Sentence by its Version's ID, each unique in the Tenant, and each foreign key carries the Version's Scope."
 
 [[accepted]]
 function = "gnomon.read_nodes"
 operator = "drop term"
-original = "v.tenant_id = n.tenant_id"
+original = "x.tenant_id = n.tenant_id"
 replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+reason = "Equivalent: row-level security holds every table to the caller's Tenant for every role the Store uses, so the two rows this predicate joins are always of the same Tenant, and the policy's Tenant term still lets the planner probe the key."
+
+[[accepted]]
+function = "gnomon.read_nodes"
+operator = "drop term"
+original = "x.scope = n.scope"
+replacement = "true"
+reason = "Equivalent: the Versions are read by the Node's ID, unique in the Tenant, and their foreign key carries the Node's Scope."
+
+[[accepted]]
+function = "gnomon.read_nodes"
+operator = "drop term"
+original = "x.node_id = n.id"
+replacement = "true"
+reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), and no Node shares an ID with an Edge, since every ID comes from gnomon.uuid_v7(), so the versioned_id term beside it picks the same Versions."
 
 [[accepted]]
 function = "gnomon.sentence_check_insert"
@@ -1774,13 +1774,6 @@ reason = "Equivalent: row-level security shows the caller only its own Tenant's 
 [[accepted]]
 function = "gnomon.state_bound_of"
 operator = "drop term"
-original = "c.recorded_at <= t"
-replacement = "true"
-reason = "Equivalent: a Contribution recorded after the transaction started is another transaction's write, and the recompute this call ends with refuses the call with a serialization failure whenever one exists (merge_versions)."
-
-[[accepted]]
-function = "gnomon.state_bound_of"
-operator = "drop term"
 original = "c.scope = v_scope"
 replacement = "true"
 reason = "Equivalent: the ID beside it picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
@@ -1816,7 +1809,7 @@ reason = "Equivalent: row-level security shows the caller only its own Tenant's 
 [[accepted]]
 function = "gnomon.state_bound_of"
 operator = "drop term"
-original = "r.tenant_id = st.tenant_id"
+original = "r.tenant_id = c.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
 
@@ -1824,13 +1817,6 @@ reason = "Equivalent: row-level security shows the caller only its own Tenant's 
 function = "gnomon.state_bound_of"
 operator = "drop term"
 original = "se.tenant_id = b.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.state_bound_of"
-operator = "drop term"
-original = "st.tenant_id = c.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
 
