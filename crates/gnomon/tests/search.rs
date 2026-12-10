@@ -1696,7 +1696,60 @@ async fn search_texts_read_each_version_s_node_or_edge_by_key() {
     // one probe of its key: no other Node or Edge, at the default settings
     // and with nested loops off. With plain joins they read 65 Nodes and 360
     // Edges (#224).
-    use support::graph_plans::{PlanScope, assert_reads};
+    search_texts_read_by_key(support::graph_plans::RunAs::Worker).await;
+}
+
+#[tokio::test]
+async fn search_texts_read_each_version_s_node_or_edge_by_key_outside_row_level_security() {
+    // The operator's own writes run the search index trigger outside
+    // row-level security, as the texts fixture's load of 61,000 texts does.
+    // There no policy repeats the Tenant, and only the function's own Tenant
+    // terms let it probe each key; without one it reads every Node or Edge
+    // for each Version.
+    search_texts_read_by_key(support::graph_plans::RunAs::Operator).await;
+}
+
+#[tokio::test]
+async fn search_texts_read_each_edge_version_s_sentence_by_key() {
+    // Beside the 60 Nodes and 120 Edges, 1,000 Edges with a Sentence each,
+    // and Edge 37 has one too. The search texts of 3 Node Versions and Edge
+    // 37's Version probe `sentence` once for each Version and find Edge 37's
+    // alone, for a caller and for the operator, whose writes run the search
+    // index trigger outside row-level security. With no policy and no Tenant
+    // term the lookup reads every Sentence.
+    use support::graph_plans::{PlanScope, RunAs, assert_reads_as};
+    use tokio_postgres::types::Type;
+    let (w, scope) = PlanScope::load().await;
+    support::texts::load_edges_with_sentences(&w.db, w.tenant, support::erasure::SCOPE, 1_000)
+        .await;
+    let edge = w.versions_of(&[scope.edges[37].0]).await[0];
+    w.store_sentence_in(support::erasure::SCOPE, edge, "edge 37")
+        .await;
+    let mut versions = w
+        .versions_of(&[
+            scope.accounts[3].0,
+            scope.companies[7].0,
+            scope.companies[20].0,
+        ])
+        .await;
+    versions.push(edge);
+    for who in [RunAs::Worker, RunAs::Operator] {
+        assert_reads_as(
+            &w,
+            who,
+            "gnomon.sentence",
+            "select count(*) from gnomon.search_texts($1, 'version', $2)",
+            &[(&w.tenant.0, Type::UUID), (&versions, Type::UUID_ARRAY)],
+            4,
+            (0, 4, 1, 1),
+            &format!("the search texts of 3 Node Versions and an Edge Version, as {who:?}"),
+        )
+        .await;
+    }
+}
+
+async fn search_texts_read_by_key(who: support::graph_plans::RunAs) {
+    use support::graph_plans::{PlanScope, assert_reads_as};
     use tokio_postgres::types::Type;
     let (w, scope) = PlanScope::load().await;
     let mut versions = w
@@ -1714,14 +1767,15 @@ async fn search_texts_read_each_version_s_node_or_edge_by_key() {
         ("gnomon.edge", (0, 1, 1, 1)),
         ("gnomon.sentence", (0, 4, 0, 0)),
     ] {
-        assert_reads(
+        assert_reads_as(
             &w,
+            who,
             table,
             "select count(*) from gnomon.search_texts($1, 'version', $2)",
             &[(&w.tenant.0, Type::UUID), (&versions, Type::UUID_ARRAY)],
             4,
             expected,
-            "the search texts of 3 Node Versions and an Edge Version",
+            &format!("the search texts of 3 Node Versions and an Edge Version, as {who:?}"),
         )
         .await;
     }

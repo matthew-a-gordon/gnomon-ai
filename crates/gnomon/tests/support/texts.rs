@@ -208,6 +208,89 @@ pub async fn vacuum_until_clean(db: &TestDb, table: &str) {
 /// (ADR-0010) by pushing it off the plan a lookup by key needs.
 pub const PLAN_SETTINGS: [&str; 2] = ["", "set local enable_nestloop = off"];
 
+/// Loads `n` Edges of the root Kind in `scope`, each from one Node [`load`]
+/// writes to the next, with one Version as `load` gives its Nodes and a
+/// Sentence `edge <i>`, as the superuser with triggers off, as `load` does.
+/// A plan test loads them so that a lookup of `sentence` that is no probe of
+/// its key reads every row: with fewer than a few hundred rows and no
+/// statistics, the planner scans the primary key's index for a condition on
+/// its later columns, which reads only the matching rows.
+pub async fn load_edges_with_sentences(
+    db: &TestDb,
+    tenant: gnomon::TenantId,
+    scope: &str,
+    n: usize,
+) {
+    let names: Vec<String> = (0..=n).map(|i| format!("endpoint {i}")).collect();
+    let nodes: Vec<Uuid> = load(db, tenant, scope, &names, &vec![None; names.len()])
+        .await
+        .into_iter()
+        .map(|l| l.node)
+        .collect();
+    let edges: Vec<Uuid> = (0..n).map(|_| Uuid::new_v4()).collect();
+    let versions: Vec<Uuid> = (0..n).map(|_| Uuid::new_v4()).collect();
+    let sentences: Vec<String> = (0..n).map(|i| format!("edge {i}")).collect();
+    let mut admin = db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute("set local session_replication_role = replica")
+        .await
+        .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.edge (tenant_id, scope, id, kind, source_id, target_id)
+         select $1, $2, x.id, 'edge', x.source, x.target
+         from unnest($3::uuid[], $4::uuid[], $5::uuid[]) x(id, source, target)",
+        &[
+            (&tenant.0, Type::UUID),
+            (&scope, Type::TEXT),
+            (&edges, Type::UUID_ARRAY),
+            (&nodes[..n].to_vec(), Type::UUID_ARRAY),
+            (&nodes[1..].to_vec(), Type::UUID_ARRAY),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.version (tenant_id, scope, id, edge_id, props,
+                                     valid_from, valid_from_precision, valid_to, valid_to_precision,
+                                     recorded_from, merge_rule)
+         select $1, $2, x.id, x.edge, '{}', '-infinity', 'unknown', 'infinity', 'unknown',
+                '2024-01-01', 'recency'
+         from unnest($3::uuid[], $4::uuid[]) x(id, edge)",
+        &[
+            (&tenant.0, Type::UUID),
+            (&scope, Type::TEXT),
+            (&versions, Type::UUID_ARRAY),
+            (&edges, Type::UUID_ARRAY),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.sentence (tenant_id, scope, version_id, sentence)
+         select $1, $2, x.id, x.sentence from unnest($3::uuid[], $4::text[]) x(id, sentence)",
+        &[
+            (&tenant.0, Type::UUID),
+            (&scope, Type::TEXT),
+            (&versions, Type::UUID_ARRAY),
+            (&sentences, Type::TEXT_ARRAY),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// Who a plan test runs its call as.
+#[derive(Clone, Copy, Debug)]
+pub enum RunAs {
+    /// The worker of the World's Scope, under row-level security.
+    Worker,
+    /// The operator, the superuser, whose own writes run the search index
+    /// trigger outside row-level security, as the texts fixture's load does:
+    /// no policy repeats a Tenant term.
+    Operator,
+}
+
 /// Runs `call`, a query that returns one count, as the worker of `w`, in a
 /// transaction of its own under each of [`PLAN_SETTINGS`], and returns, for
 /// each setting, the reads of `table` the call made and the count.
@@ -217,10 +300,27 @@ pub async fn reads_of_call(
     call: &str,
     params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)],
 ) -> Vec<(&'static str, Reads, i64)> {
-    let mut client = w.db.login().await;
+    reads_of_call_as(w, RunAs::Worker, table, call, params).await
+}
+
+/// As [`reads_of_call`], run as `who`.
+pub async fn reads_of_call_as(
+    w: &super::erasure::World,
+    who: RunAs,
+    table: &str,
+    call: &str,
+    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)],
+) -> Vec<(&'static str, Reads, i64)> {
+    let mut client = match who {
+        RunAs::Worker => w.db.login().await,
+        RunAs::Operator => w.db.admin().await,
+    };
     let mut out = vec![];
     for setting in PLAN_SETTINGS {
-        let tx = w.raw(&mut client).await;
+        let tx = match who {
+            RunAs::Worker => w.raw(&mut client).await,
+            RunAs::Operator => client.transaction().await.unwrap(),
+        };
         if !setting.is_empty() {
             tx.batch_execute(setting).await.unwrap();
         }

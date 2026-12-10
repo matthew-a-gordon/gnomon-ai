@@ -58,29 +58,6 @@ original = "x.scope = r.tscope"
 replacement = "true"
 reason = "Equivalent: a source's ID has one Scope, so its ID and Tenant find the same row of search_text without the Scope, and the policy's Scopes still bound the lookup."
 
-# gnomon.search_texts (0004_search.sql) reads each Version's Node, Edge and
-# Sentence by Tenant and ID, each in a lateral subquery (#224). Every role's
-# policy on node, edge and sentence holds the row to the caller's Tenant, as
-# the policy on version and the function's own `v.tenant_id = p_tenant_id`
-# hold the Version, so the row read is in the Version's Tenant with the
-# Tenant term or without it. The policy's term also gives the planner the
-# Tenant of each key: search_texts_read_each_version_s_node_or_edge_by_key
-# (crates/gnomon/tests/search.rs) still counts one probe per row on these
-# mutants. The test loader in crates/gnomon/tests/support/texts.rs indexes as
-# the superuser, which bypasses the policies. There the Node site without its
-# term scans the Nodes for each Version, so the full-text tests that load
-# 61,000 texts run past the time limit. One of them,
-# the_cutoff_keeps_a_word_in_exactly_x_of_the_texts, took 147 s alone on that
-# mutant and 21 s without it, with the same result.
-# Those tests tell the mutant apart by time alone, and only as the
-# superuser, which no Store role is.
-[[accepted]]
-function = "gnomon.search_texts"
-operator = "drop term"
-original = "x.tenant_id = v.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security holds node, edge, sentence and version to the caller's Tenant for every role the Store uses, so the Tenant term is repeated, and the policy's term still lets the planner probe each key."
-
 # A Sentence's foreign key is (tenant_id, scope, version_id) to the Version's
 # (tenant_id, scope, id), and a Version's ID is unique in its Tenant, so the
 # Sentence of a Version always has the Version's Scope.

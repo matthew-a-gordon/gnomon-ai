@@ -6,6 +6,7 @@ use serde_json::json;
 use tokio_postgres::types::{ToSql, Type};
 
 use super::erasure::World;
+pub use super::texts::RunAs;
 
 /// One Scope of 60 Nodes and 120 Edges: each of 30 accounts owns 4 of 30
 /// companies, account `i` the companies `i` to `i + 3`, modulo 30. Each Node
@@ -71,7 +72,22 @@ pub async fn assert_reads(
     expected: (i64, i64, i64, i64),
     what: &str,
 ) {
-    for (setting, r, count) in super::texts::reads_of_call(w, table, call, params).await {
+    assert_reads_as(w, RunAs::Worker, table, call, params, found, expected, what).await;
+}
+
+/// As [`assert_reads`], with the call run as `who`.
+#[allow(clippy::too_many_arguments)]
+pub async fn assert_reads_as(
+    w: &World,
+    who: RunAs,
+    table: &str,
+    call: &str,
+    params: &[(&(dyn ToSql + Sync), Type)],
+    found: i64,
+    expected: (i64, i64, i64, i64),
+    what: &str,
+) {
+    for (setting, r, count) in super::texts::reads_of_call_as(w, who, table, call, params).await {
         assert_eq!(count, found, "with {setting:?}, {what}");
         assert_eq!(
             (
