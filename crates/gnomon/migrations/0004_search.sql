@@ -2221,32 +2221,53 @@ create function gnomon.search_connectedness(
       from unnest(p_keys, p_nodes, p_skip) a(key, node, skip)
       where a.node is not null
     ),
+    -- Each Node's Edges are found by a probe of `edge_source` and one of
+    -- `edge_target` on its key. As plain joins, on tables with no statistics,
+    -- they read every Edge of the Scope from each end (#263).
     joining as materialized (
       select a.key, x.id, x.scope, x.source_id, x.target_id
       from about a
-      join gnomon.edge x on x.tenant_id = p_tenant_id and x.source_id = a.node
+      cross join lateral (
+        select x.id, x.scope, x.source_id, x.target_id
+        from gnomon.edge x
+        where x.tenant_id = p_tenant_id and x.source_id = a.node
+        offset 0
+      ) x
       where x.id is distinct from a.skip
       union
       select a.key, x.id, x.scope, x.source_id, x.target_id
       from about a
-      join gnomon.edge x on x.tenant_id = p_tenant_id and x.target_id = a.node
+      cross join lateral (
+        select x.id, x.scope, x.source_id, x.target_id
+        from gnomon.edge x
+        where x.tenant_id = p_tenant_id and x.target_id = a.node
+        offset 0
+      ) x
       where x.id is distinct from a.skip
     ),
-    -- Each Edge is checked once, whichever things it joins.
+    -- Each Edge is checked once, whichever things it joins. Its Version and
+    -- each endpoint are probed by key: `offset 0` keeps the planner from
+    -- turning a check into a join, which on tables with no statistics read
+    -- every Version of the Scope for each Edge (#263) and every Node of the
+    -- Scope for each Edge (#224). The Version is probed by `versioned_id`,
+    -- the Edge's ID, as well as `edge_id`, so that `version_no_overlap` can
+    -- serve the probe by (tenant, ID). Under RLS the planner costs
+    -- `version_edge_as_of` with the policy's `scope = any(...)` as one of its
+    -- index conditions, at about ten descents, so with `edge_id` alone it
+    -- read every Version of the tenant for each Edge instead (#263).
     held as materialized (
       select e.id
       from (select distinct j.id, j.scope, j.source_id, j.target_id from joining j) e
       where exists (
           select from gnomon.version y
           where y.tenant_id = p_tenant_id and y.scope = e.scope and y.edge_id = e.id
+            and y.versioned_id = e.id
             and y.valid_from <= p_valid_at and p_valid_at < y.valid_to
             and case
                   when p_known_at is null then y.recorded_to = 'infinity'
                   else y.recorded_from <= p_known_at and p_known_at < y.recorded_to
-                end)
-        -- Each endpoint is probed by its key: `offset 0` keeps the planner
-        -- from turning the check into a join, which on tables with no
-        -- statistics read every Node of the Scope for each Edge (#224).
+                end
+          offset 0)
         and exists (select from gnomon.node a
                     where a.tenant_id = p_tenant_id and a.id = e.source_id
                     offset 0)
