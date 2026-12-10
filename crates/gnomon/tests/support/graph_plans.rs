@@ -8,9 +8,8 @@ use tokio_postgres::types::{ToSql, Type};
 use super::erasure::World;
 pub use super::texts::RunAs;
 
-/// The tables the `PlanScope` tests assert reads of. [`PlanScope::load`]
-/// keeps autovacuum off them.
-const UNANALYZED: [&str; 4] = [
+/// The tables the `PlanScope` tests assert reads of.
+const ASSERTED_TABLES: [&str; 4] = [
     "gnomon.node",
     "gnomon.edge",
     "gnomon.version",
@@ -41,7 +40,7 @@ pub struct PlanScope {
 impl PlanScope {
     pub async fn load() -> (World, PlanScope) {
         let w = World::new().await;
-        let off: String = UNANALYZED
+        let off: String = ASSERTED_TABLES
             .iter()
             .map(|t| format!("alter table {t} set (autovacuum_enabled = off);"))
             .collect();
@@ -109,6 +108,10 @@ pub async fn assert_reads_as(
     expected: (i64, i64, i64, i64),
     what: &str,
 ) {
+    assert!(
+        ASSERTED_TABLES.contains(&table),
+        "PlanScope::load keeps autovacuum off {ASSERTED_TABLES:?} alone, not {table}"
+    );
     for (setting, r, count) in super::texts::reads_of_call_as(w, who, table, call, params).await {
         assert_eq!(count, found, "with {setting:?}, {what}");
         let read = (
@@ -118,25 +121,33 @@ pub async fn assert_reads_as(
             r.rows_fetched,
         );
         if read != expected {
-            let reltuples = reltuples(w, table).await;
+            let reltuples = reltuples(w).await;
             assert_eq!(
                 read, expected,
                 "with {setting:?}, {what} read {table} by {r:?}; the Scope holds 60 Nodes and \
-                 120 Edges, and {table} has reltuples {reltuples}, where -1 means no statistics"
+                 120 Edges, and the tables have reltuples {reltuples:?}, where -1 means no \
+                 statistics"
             );
         }
     }
 }
 
-/// `table`'s `pg_class.reltuples`: -1 until it is first analyzed or vacuumed.
-async fn reltuples(w: &World, table: &str) -> f32 {
-    w.db.admin()
-        .await
-        .query_typed(
-            "select reltuples from pg_class where oid = $1::regclass",
-            &[(&table, Type::TEXT)],
-        )
-        .await
-        .unwrap()[0]
-        .get(0)
+/// Each of [`ASSERTED_TABLES`] with its `pg_class.reltuples`, which is -1
+/// until the table is first analyzed or vacuumed. Statistics on any of them
+/// can change the plan of a read of another.
+async fn reltuples(w: &World) -> Vec<(&'static str, f32)> {
+    let admin = w.db.admin().await;
+    let mut out = vec![];
+    for table in ASSERTED_TABLES {
+        let n: f32 = admin
+            .query_typed(
+                "select reltuples from pg_class where oid = $1::regclass",
+                &[(&table, Type::TEXT)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        out.push((table, n));
+    }
+    out
 }
