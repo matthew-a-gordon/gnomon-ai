@@ -27,6 +27,10 @@ pub const RECREATED: &str = "gnomon.count_due(uuid, text)";
 pub const DROPPED: &str = "gnomon.count_due(uuid)";
 pub const ADDED: &str = "gnomon.count_kinds(uuid)";
 
+/// The statement a later file returns to the migrating role with, from an
+/// owner role: the role `open_change()` recorded in `gnomon.change_migrator`.
+pub const RETURN_TO_MIGRATOR: &str = "select pg_catalog.set_config('role', pg_catalog.current_setting('gnomon.change_migrator'), true);";
+
 /// The three owner roles of the definer functions (ADR-0009).
 pub const OWNER_ROLES: [&str; 3] = ["gnomon_definer", "gnomon_writer", "gnomon_eraser"];
 
@@ -60,7 +64,7 @@ impl Flaw {
             Flaw::TableOwnedByOwnerRole => {
                 "set local role gnomon_writer;
                  create table gnomon.owned_by_writer (id integer);
-                 reset role;"
+                 select pg_catalog.set_config('role', pg_catalog.current_setting('gnomon.change_migrator'), true);"
             }
         }
     }
@@ -86,11 +90,48 @@ impl Flaw {
     }
 }
 
+/// Checks that `err` is a refusal `close_change()` raised, with SQLSTATE
+/// P0001 and a message holding each of `words`.
+pub fn assert_refused_by_close_change(err: &tokio_postgres::Error, words: &[&str]) {
+    let db_error = err
+        .as_db_error()
+        .unwrap_or_else(|| panic!("not a database error: {}", super::chain(err)));
+    assert_eq!(
+        db_error.code(),
+        &tokio_postgres::error::SqlState::RAISE_EXCEPTION,
+        "{db_error:?}"
+    );
+    assert!(
+        db_error
+            .where_()
+            .is_some_and(|w| w.contains("gnomon.close_change()")),
+        "failed outside close_change(): {db_error:?}"
+    );
+    for word in words {
+        assert!(db_error.message().contains(word), "{}", db_error.message());
+    }
+}
+
 /// The seventh file with `flaw` added just before `close_change()`.
 pub fn flawed_seventh_file(flaw: Flaw) -> String {
     let close = "call gnomon.close_change();";
     assert_eq!(SEVENTH_FILE.matches(close).count(), 1);
     SEVENTH_FILE.replacen(close, &format!("{}\n\n{close}", flaw.sql()), 1)
+}
+
+/// The seventh file with each return from an owner role made with `reset
+/// role`, which returns to the session's own role. Under `set role` that is
+/// not the migrating role, and `close_change()` refuses the file.
+pub fn seventh_file_returning_with_reset_role() -> String {
+    assert_eq!(SEVENTH_FILE.matches(RETURN_TO_MIGRATOR).count(), 3);
+    SEVENTH_FILE.replace(RETURN_TO_MIGRATOR, "reset role;")
+}
+
+/// The seventh file without its `call gnomon.open_change();`.
+pub fn seventh_file_without_open_change() -> String {
+    let open = "call gnomon.open_change();";
+    assert_eq!(SEVENTH_FILE.matches(open).count(), 1);
+    SEVENTH_FILE.replacen(open, "", 1)
 }
 
 /// The seventh file with each of its grants made under `set local role` to
@@ -105,12 +146,14 @@ grant execute on function gnomon.count_kinds(uuid) to authenticated;";
     assert_eq!(SEVENTH_FILE.matches(grants).count(), 1);
     SEVENTH_FILE.replacen(
         grants,
-        "set local role gnomon_writer;
+        &format!(
+            "set local role gnomon_writer;
 grant execute on function gnomon.count_due(uuid, text) to authenticated, gnomon_worker;
-reset role;
+{RETURN_TO_MIGRATOR}
 set local role gnomon_definer;
 grant execute on function gnomon.count_kinds(uuid) to authenticated;
-reset role;",
+{RETURN_TO_MIGRATOR}"
+        ),
         1,
     )
 }

@@ -188,24 +188,6 @@ async fn a_caller_runs_the_added_definer_function_as_its_owner() {
     assert_eq!(kinds, 1);
 }
 
-/// Checks that `err` is a refusal `close_change()` raised, with SQLSTATE
-/// P0001 and a message holding each of `words`.
-fn assert_refused_by_close_change(err: &tokio_postgres::Error, words: &[&str]) {
-    let db_error = err
-        .as_db_error()
-        .unwrap_or_else(|| panic!("not a database error: {}", support::chain(err)));
-    assert_eq!(db_error.code(), &SqlState::RAISE_EXCEPTION, "{db_error:?}");
-    assert!(
-        db_error
-            .where_()
-            .is_some_and(|w| w.contains("gnomon.close_change()")),
-        "failed outside close_change(): {db_error:?}"
-    );
-    for word in words {
-        assert!(db_error.message().contains(word), "{}", db_error.message());
-    }
-}
-
 /// Applies the seventh file with `flaw` and checks that `close_change()`
 /// refused it and the database is as it was before.
 async fn refused(flaw: Flaw) {
@@ -217,7 +199,7 @@ async fn refused(flaw: Flaw) {
         .await
         .expect_err("close_change() let a flawed file through");
 
-    assert_refused_by_close_change(&err, &[flaw.refusal(), flaw.object()]);
+    upgrade::assert_refused_by_close_change(&err, &[flaw.refusal(), flaw.object()]);
     assert_eq!(upgrade::state(&migrator).await, before, "{flaw:?}");
 }
 
@@ -257,7 +239,32 @@ async fn a_change_is_opened_once_and_closed_only_after_it_was_opened() {
         "{}",
         upgrade::message(&twice)
     );
-    assert_refused_by_close_change(&unopened, &["no change is open"]);
+    upgrade::assert_refused_by_close_change(&unopened, &["no change is open"]);
+}
+
+#[tokio::test]
+async fn a_later_file_that_forgot_to_open_the_change_is_rolled_back() {
+    // Without `open_change()`'s grants it fails at its first step as an
+    // owner role: a migrating role that needs the grant may not set the
+    // owner role, and a superuser may, but the owner role then holds no
+    // CREATE on the schema. The return to the migrating role, whose setting
+    // `open_change()` never made, and `close_change()`, which refuses an
+    // unopened change, would fail after it.
+    let db = TestDb::migrated().await;
+    let mut migrator = db.migrator().await;
+    let before = upgrade::state(&migrator).await;
+
+    let err = upgrade::apply(&mut migrator, &upgrade::seventh_file_without_open_change())
+        .await
+        .expect_err("a later file ran without opening a change");
+
+    let message = upgrade::message(&err);
+    assert!(
+        message == "permission denied to set role \"gnomon_writer\""
+            || message == "permission denied for schema gnomon",
+        "{message}"
+    );
+    assert_eq!(upgrade::state(&migrator).await, before);
 }
 
 #[tokio::test]
@@ -327,7 +334,7 @@ async fn a_function_an_owner_role_owns_outside_gnomon_stops_a_later_file() {
         .await
         .expect_err("close_change() let an owner role own a function outside gnomon");
 
-    assert_refused_by_close_change(
+    upgrade::assert_refused_by_close_change(
         &err,
         &[
             "owns something other than a gnomon function",

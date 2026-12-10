@@ -10,15 +10,25 @@
 --
 --   1. `call gnomon.open_change();`
 --   2. for each definer function, `set local role <owner>;`, the
---      `create or replace function`, then `reset role;`
+--      `create or replace function`, then the return to the migrating role:
+--      `select pg_catalog.set_config('role',
+--      pg_catalog.current_setting('gnomon.change_migrator'), true);`
 --   3. explicit `grant execute` statements;
 --   4. `call gnomon.close_change();`
 --   5. its own `gnomon.schema_version` insert.
 --
+-- The setting `gnomon.change_migrator` is part of the layout:
+-- `open_change()` sets it to the migrating role, and nothing else sets it.
+-- `reset role` in its place returns to the session's own role, which is the
+-- migrating role only when the session logged in as it. Under `set role` it
+-- is another role, and `close_change()` refuses a file that does not end on
+-- the role that opened the change.
+--
 -- A grant in step 3 on an owner role's function needs that role's
 -- privileges, which SET without INHERIT does not carry. A NOINHERIT
 -- migrating role, or one already holding SET on an owner role without
--- INHERIT, runs its step-3 grants under `set local role <owner>`.
+-- INHERIT, runs its step-3 grants under `set local role <owner>` and
+-- returns as in step 2.
 --
 -- `create or replace function` keeps the function's owner and grants. A
 -- dropped and recreated function loses both, so the file grants again. An
@@ -35,10 +45,13 @@
 -- the schema. A CREATEROLE migrating role may grant itself a role it
 -- created, and a second migrating role one it holds with ADMIN.
 --
--- What it granted is remembered in the setting `gnomon.change_granted`, set
--- with `set_config(..., true)` so it ends with the transaction: an array of
--- the roles, `{}` when it granted none, and empty or unset when no change is
--- open. No table is involved and nothing outlives the file's transaction.
+-- It remembers two settings, each set with `set_config(..., true)` so it
+-- ends with the transaction. `gnomon.change_granted` holds what it granted:
+-- an array of the roles, `{}` when it granted none, and empty or unset when
+-- no change is open. `gnomon.change_migrator` holds the migrating role, the
+-- `current_user` that opened the change, as a plain role name, which a file
+-- returns to from an owner role. No table is involved and nothing outlives
+-- the file's transaction.
 create procedure gnomon.open_change()
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -57,12 +70,16 @@ create procedure gnomon.open_change()
       execute pg_catalog.format('grant create on schema gnomon to %I', r);
     end loop;
     perform pg_catalog.set_config('gnomon.change_granted', v_granted::text, true);
+    perform pg_catalog.set_config('gnomon.change_migrator', current_user, true);
   end
   $$;
 
 -- Takes back what `open_change()` granted, then refuses a change that left
--- the schema weaker: the exception rolls the file's transaction back. It
--- refuses when
+-- the schema weaker: the exception rolls the file's transaction back. First
+-- it refuses a file that did not return to the role that opened the change,
+-- such as one that left an owner role with `reset role` while it runs under
+-- `set role`, since the SET grants it takes back are the migrating role's.
+-- Then it refuses when
 --
 --   - a definer function in `gnomon` is owned by none of the owner roles;
 --   - PUBLIC may execute a function in `gnomon`, a procedure included;
@@ -82,19 +99,25 @@ create procedure gnomon.close_change()
   declare
     r text;
     v_granted text := pg_catalog.current_setting('gnomon.change_granted', true);
+    v_migrator text := pg_catalog.current_setting('gnomon.change_migrator', true);
     v_owners regrole[] := array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser']::regrole[];
     v_found text;
   begin
     if coalesce(v_granted, '') = '' then
       raise exception 'no change is open: call gnomon.open_change() first, in the same transaction';
     end if;
+    if v_migrator is distinct from current_user then
+      raise exception 'the file did not return to the role that opened the change: '
+        'it was opened as %, and closed as %', v_migrator, current_user;
+    end if;
     foreach r in array v_owners::text[] loop
       execute pg_catalog.format('revoke create on schema gnomon from %I', r);
     end loop;
     foreach r in array v_granted::text[] loop
-      execute pg_catalog.format('revoke %I from %I', r, current_user);
+      execute pg_catalog.format('revoke %I from %I', r, v_migrator);
     end loop;
     perform pg_catalog.set_config('gnomon.change_granted', '', true);
+    perform pg_catalog.set_config('gnomon.change_migrator', '', true);
 
     select pg_catalog.string_agg(p.oid::regprocedure::text, ', ' order by p.oid::regprocedure::text)
       into v_found

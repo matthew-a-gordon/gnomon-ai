@@ -103,7 +103,7 @@ Rolling deploys are not supported yet (#270).
 This part is for contributors. A later file that replaces, recreates or adds a definer function creates it under the role that owns it, between `call gnomon.open_change()` and `call gnomon.close_change()`. The file runs in one transaction, because `open_change()`'s record of its grants ends with the transaction. It is laid out as:
 
 1. `call gnomon.open_change();`
-2. For each definer function: `set local role <owner>;`, the `create or replace function`, then `reset role;`.
+2. For each definer function: `set local role <owner>;`, the `create or replace function`, then the return to the migrating role, `select pg_catalog.set_config('role', pg_catalog.current_setting('gnomon.change_migrator'), true);`.
 3. Explicit `grant execute` statements. A dropped and recreated function has lost its grants, and nothing restores them.
 4. `call gnomon.close_change();`
 5. The file's own `gnomon.schema_version` insert.
@@ -114,9 +114,11 @@ This part is for contributors. A later file that replaces, recreates or adds a d
 - PUBLIC may execute a function or procedure in `gnomon`;
 - one of those three roles owns anything else in the database.
 
-So revoke PUBLIC's EXECUTE on each new invoker function explicitly.
+So revoke PUBLIC's EXECUTE on each new invoker function explicitly. It also refuses a file that did not return to the role that opened the change.
 
-A grant in step 3 on an owner role's function needs that role's privileges, which SET without INHERIT does not carry. The grant `open_change()` makes carries INHERIT when the migrating role has the INHERIT attribute, as roles do unless created NOINHERIT. A NOINHERIT migrating role, or one that already holds SET on an owner role without INHERIT, runs its step-3 grants under `set local role <owner>`.
+The setting `gnomon.change_migrator` is part of the layout: `open_change()` sets it to the migrating role, and nothing else sets it. `reset role` in place of the return in step 2 goes back to the session's own role, which is the migrating role only when the session logged in as it. A tool that applies the files under `set role` would end on another role, and `close_change()` refuses the file.
+
+A grant in step 3 on an owner role's function needs that role's privileges, which SET without INHERIT does not carry. The grant `open_change()` makes carries INHERIT when the migrating role has the INHERIT attribute, as roles do unless created NOINHERIT. A NOINHERIT migrating role, or one that already holds SET on an owner role without INHERIT, runs its step-3 grants under `set local role <owner>` and returns as in step 2.
 
 The comment above the procedures in `crates/gnomon/migrations/0006_grants.sql` gives the same layout, and `crates/gnomon/tests/support/upgrade/0007_later_file.sql` is an example. ADR-0029 records why.
 

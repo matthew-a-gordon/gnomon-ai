@@ -29,7 +29,12 @@
   (`support::upgrade::seventh_file_granting_as_the_owners`), it goes through. A third case applies
   the last file one statement at a time, as a tool that commits each statement does, and the
   migrating role still keeps no SET and the owner roles no CREATE, because the hand-over is one
-  DO block. It changes cluster-wide roles, so the step that lets the migrating role act as the three
+  DO block. A fourth case applies the seventh file from a superuser's session under `set role` to
+  the migrating role, as the harness builds a database on the `supabase/postgres` image. A variant
+  that returns from each owner role with `reset role`, which then returns to the superuser, fails
+  inside `close_change()` with SQLSTATE `P0001`, naming both roles, with the database as it was
+  before the file. The seventh file itself, which returns by the name `open_change()` recorded in
+  `gnomon.change_migrator`, goes through and leaves no SET. It changes cluster-wide roles, so the step that lets the migrating role act as the three
   roles holds the server's lock, as does the test that no role may act as any of them.
   Four more tests, which need no server, show that the harness reads the files from the directory
   `GNOMON_TEST_MIGRATIONS_DIR` names, as the SQL mutation script's lanes use it, sets the dimension
@@ -38,7 +43,7 @@
 - `crates/gnomon/tests/upgrade.rs` applies a later migration file on top of the six (#273). The
   test-only seventh file, `crates/gnomon/tests/support/upgrade/0007_later_file.sql`, follows the
   layout the last file describes: `gnomon.open_change()`, each definer function created under its
-  owner's role, explicit grants, `gnomon.close_change()`, and its own ledger row. It replaces
+  owner's role with a return to the migrating role by name, explicit grants, `gnomon.close_change()`, and its own ledger row. It replaces
   `gnomon.record_episode` under `gnomon_writer`, drops `gnomon.count_due(uuid)` and creates
   `gnomon.count_due(uuid, text)` with its grants, and adds `gnomon.count_kinds(uuid)` under
   `gnomon_definer`. It is never in the crate's migration list, and each case applies it to a
@@ -52,7 +57,8 @@
   variants, a definer function left with the migrating role, a function PUBLIC may execute and a
   table created under `gnomon_writer`, each fail inside `close_change()` with the database as it
   was before the file, with SQLSTATE `P0001`. So does a function an owner role owns in another
-  schema. A change opened twice, or closed without being opened, is refused. A definer function or a
+  schema. A change opened twice, or closed without being opened, is refused, and the seventh file
+  without its `open_change()` fails at its first step as an owner role and is rolled back. A definer function or a
   function PUBLIC may execute outside `gnomon`, an object of another role, and an object an owner
   role owns in another database on the cluster stop no file. `crates/gnomon/tests/support/upgrade.rs`
   holds the file, its flawed variants and the checks, which assume no particular migrating role,

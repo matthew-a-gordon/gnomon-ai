@@ -14,7 +14,8 @@
 //! migrating role created NOINHERIT installs the six files with the same
 //! grant, and applies the seventh once its grants run as their owners. The
 //! last file also leaves no grant behind when a tool commits each of its
-//! statements on its own.
+//! statements on its own, and a later file applied under `set role` must
+//! return from each owner role to the migrating role by name.
 //!
 //! The harness reads the files from a directory instead of the crate when
 //! `GNOMON_TEST_MIGRATIONS_DIR` names one, as the SQL mutation script's lanes
@@ -107,6 +108,24 @@ impl SecondTeam {
             ))
             .await
             .unwrap();
+    }
+
+    /// Applies the six files as the migrator, which holds ADMIN on the owner
+    /// roles, and returns its connection.
+    async fn install_the_six(&self) -> Client {
+        let files = support::migration_files(support::DEFAULT_DIMENSION);
+        let (last, earlier) = files.split_last().unwrap();
+        let mut client = self.client().await;
+        for (file, sql) in earlier {
+            apply(&mut client, sql)
+                .await
+                .unwrap_or_else(|e| panic!("{file}: {}", support::chain(&e)));
+        }
+        apply_last_locked(&mut client, &last.1)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {}", last.0, support::chain(&e)));
+        check_the_hand_over(&client).await;
+        client
     }
 
     /// Drops the database, then the migrator.
@@ -247,18 +266,7 @@ async fn a_noinherit_migrating_role_installs_the_files_and_grants_as_the_owner_i
     for role in support::upgrade::OWNER_ROLES {
         team.grant_admin_on(role).await;
     }
-    let files = support::migration_files(support::DEFAULT_DIMENSION);
-    let (last, earlier) = files.split_last().unwrap();
-    let mut client = team.client().await;
-    for (file, sql) in earlier {
-        apply(&mut client, sql)
-            .await
-            .unwrap_or_else(|e| panic!("{file}: {}", support::chain(&e)));
-    }
-    apply_last_locked(&mut client, &last.1)
-        .await
-        .unwrap_or_else(|e| panic!("{}: {}", last.0, support::chain(&e)));
-    check_the_hand_over(&client).await;
+    let mut client = team.install_the_six().await;
 
     // The seventh file grants on an owner role's function as the migrator,
     // which needs the owner's privileges, and so INHERIT. The file rolls
@@ -294,6 +302,69 @@ async fn a_noinherit_migrating_role_installs_the_files_and_grants_as_the_owner_i
         .expect("the Store accepts the second database");
 
     drop(client);
+    team.drop_all().await;
+}
+
+#[tokio::test]
+async fn a_later_file_applied_under_set_role_returns_to_the_migrating_role_by_name() {
+    // A superuser's session acts as the migrator through `set role`, as a
+    // tool may apply the files. `reset role` then returns to the superuser,
+    // not to the migrator that opened the change.
+    let team = SecondTeam::new("").await;
+    for role in support::upgrade::OWNER_ROLES {
+        team.grant_admin_on(role).await;
+    }
+    drop(team.install_the_six().await);
+    let mut acting = team.second.admin().await;
+    acting
+        .batch_execute(&format!("set role {}", quote_ident(&team.migrator)))
+        .await
+        .unwrap();
+    let session: String = acting
+        .query_one("select session_user::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let before = support::upgrade::state(&acting).await;
+
+    let err = match support::upgrade::apply(
+        &mut acting,
+        &support::upgrade::seventh_file_returning_with_reset_role(),
+    )
+    .await
+    {
+        Err(e) => e,
+        Ok(()) => {
+            // The file's `reset role` outlives it: act as the migrator again.
+            acting
+                .batch_execute(&format!("set role {}", quote_ident(&team.migrator)))
+                .await
+                .unwrap();
+            panic!(
+                "close_change() let through a file that returned to {session}, and the \
+                 migrator holds SET on {:?}",
+                support::upgrade::set_memberships(&acting).await
+            )
+        }
+    };
+
+    support::upgrade::assert_refused_by_close_change(
+        &err,
+        &[
+            "did not return to the role that opened the change",
+            &team.migrator,
+            &session,
+        ],
+    );
+    assert_eq!(support::upgrade::state(&acting).await, before);
+
+    // Returning by name, as the layout says, the same file goes through.
+    support::upgrade::apply(&mut acting, support::upgrade::SEVENTH_FILE)
+        .await
+        .unwrap_or_else(|e| panic!("the seventh file: {}", support::chain(&e)));
+    support::upgrade::check_what_the_seventh_file_left(&acting, &[]).await;
+
+    drop(acting);
     team.drop_all().await;
 }
 

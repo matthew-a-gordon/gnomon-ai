@@ -6,7 +6,9 @@
 --
 -- It changes the three kinds of definer function a later file may change:
 -- it replaces one, drops one and creates it again with a new signature, and
--- adds one.
+-- adds one. After each owner role it returns to the migrating role by the
+-- name `open_change()` recorded, not with `reset role`, which returns to the
+-- session's own role when the file runs under `set role`.
 
 call gnomon.open_change();
 
@@ -34,7 +36,7 @@ create or replace function gnomon.record_episode(
     return v_id;
   end
   $$;
-reset role;
+select pg_catalog.set_config('role', pg_catalog.current_setting('gnomon.change_migrator'), true);
 
 -- Dropped and created again under its owner, with a Scope to count in. The
 -- new function holds no grant of the old one, so the grants below give it
@@ -64,7 +66,7 @@ create function gnomon.count_due(p_tenant_id uuid, p_scope text default null)
                 and (m.lease_until is null or m.lease_until <= pg_catalog.now()));
   end
   $$;
-reset role;
+select pg_catalog.set_config('role', pg_catalog.current_setting('gnomon.change_migrator'), true);
 
 -- Added under its owner. The owner roles' default privileges keep PUBLIC
 -- from executing it.
@@ -78,7 +80,7 @@ create function gnomon.count_kinds(p_tenant_id uuid)
     return (select pg_catalog.count(*) from gnomon.kind k where k.tenant_id = p_tenant_id);
   end
   $$;
-reset role;
+select pg_catalog.set_config('role', pg_catalog.current_setting('gnomon.change_migrator'), true);
 
 grant execute on function gnomon.count_due(uuid, text) to authenticated, gnomon_worker;
 grant execute on function gnomon.count_kinds(uuid) to authenticated;
