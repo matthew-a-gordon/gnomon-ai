@@ -2736,6 +2736,7 @@
     ],
     "gnomon.end_community": [
       "crates/gnomon/tests/communities.rs",
+      "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/summaries.rs"
     ],
     "gnomon.end_validity": [
@@ -2897,6 +2898,7 @@
       "crates/gnomon/tests/erase_graph.rs",
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/full_text_search.rs",
+      "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/reserved_edge_kinds.rs",
       "crates/gnomon/tests/resolution.rs",
@@ -2929,6 +2931,7 @@
       "crates/gnomon/tests/erase_graph.rs",
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/full_text_search.rs",
+      "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/summaries.rs",
@@ -3012,6 +3015,7 @@
       "crates/gnomon/tests/erase_graph.rs",
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/full_text_search.rs",
+      "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/reserved_edge_kinds.rs",
       "crates/gnomon/tests/resolution.rs",
@@ -3029,6 +3033,7 @@
       "crates/gnomon/tests/erase_graph.rs",
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/full_text_search.rs",
+      "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/reserved_edge_kinds.rs",
       "crates/gnomon/tests/resolution.rs",
@@ -3867,6 +3872,7 @@
       "crates/gnomon/tests/add_episode_contradiction.rs",
       "crates/gnomon/tests/concurrent_writers.rs",
       "crates/gnomon/tests/erase_episode.rs",
+      "crates/gnomon/tests/erase_graph.rs",
       "crates/gnomon/tests/retract_episode.rs",
       "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/statements.rs",
@@ -5712,6 +5718,7 @@
     "gnomon.state_edge_bound": [
       "crates/gnomon/tests/add_episode_contradiction.rs",
       "crates/gnomon/tests/edges.rs",
+      "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
       "crates/gnomon/tests/gaps.rs",
       "crates/gnomon/tests/precision.rs",
