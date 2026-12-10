@@ -1060,6 +1060,34 @@ async fn a_caller_with_the_grant_cannot_register_a_kind_in_another_tenant_or_wit
     }
     assert_eq!(kind_rows(&w.db, w.t2).await, 0);
 
+    // A child of a Kind the other Tenant has is refused the same way, by the
+    // Tenant check before the parent is looked up, never as a parent the
+    // caller cannot see.
+    {
+        let mut client = w.db.login().await;
+        let tx = as_caller(&mut client, USER, &claims(w.t2, &["support"])).await;
+        tx.query_typed(REGISTER_PERSON, &[(&w.t2, Type::UUID)])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, USER, &claims(w.t1, &["support"])).await;
+    assert_refused(
+        tx.query_typed(
+            "select gnomon.register_kind($1, 'employee', 'node', 'person', '{}', '{}', null, null)",
+            &[(&w.t2, Type::UUID)],
+        )
+        .await,
+        "registering a child of another Tenant's Kind into that Tenant",
+    );
+    drop(tx);
+    assert_eq!(
+        kind_rows(&w.db, w.t2).await,
+        2,
+        "only its own Kind and rule"
+    );
+
     // The grant does let the caller register in its own Tenant.
     let mut client = w.db.login().await;
     let tx = as_caller(&mut client, USER, &claims(w.t1, &["support"])).await;
@@ -1103,6 +1131,20 @@ async fn a_caller_cannot_read_another_tenants_kinds() {
             read.is_empty(),
             "{role} read Tenant two's Kind through read_kind"
         );
+        // Not even the root and reserved Kinds every Ontology has.
+        for kind in ["node", "edge", "same_as", "different_from"] {
+            let read = tx
+                .query_typed(
+                    "select name from gnomon.read_kind($1, $2)",
+                    &[(&w.t2, Type::UUID), (&kind, Type::TEXT)],
+                )
+                .await
+                .unwrap();
+            assert!(
+                read.is_empty(),
+                "{role} read Tenant two's {kind} through read_kind"
+            );
+        }
     }
 }
 
@@ -1308,6 +1350,28 @@ async fn a_caller_calling_register_kind_directly_cannot_give_a_node_kind_endpoin
             .message()
             .contains("only an Edge Kind names the Node Kinds"),
         "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_caller_calling_register_kind_directly_names_a_kind_of_node_or_of_edge() {
+    // The Store's `KindOf` names only these two, so only a direct call can
+    // name another.
+    let w = world().await;
+    w.db.grant_kind_registration(USER).await;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, USER, &claims(w.t1, &["support"])).await;
+    let err = tx
+        .query_typed(
+            "select gnomon.register_kind($1, 'person', 'vertex', null, '{}', '{}', null, null)",
+            &[(&w.t1, Type::UUID)],
+        )
+        .await
+        .expect_err("a Kind of vertex was registered");
+    assert_eq!(err.code().map(|c| c.code()), Some(gnomon::INVALID_KIND));
+    assert_eq!(
+        err.as_db_error().unwrap().message(),
+        "a Kind is of node or of edge, not 'vertex'"
     );
 }
 
@@ -2415,6 +2479,15 @@ async fn in_multi_tenant_mode_claims_that_bind_no_tenant_reach_no_row_of_the_for
             .unwrap()[0]
             .get(0);
         assert_eq!(tenant, Some(first));
+        // A deployment's own `gnomon.tenant_id()` falls back to
+        // `gnomon.default_tenant()`, as 0001 says, so it gives the default
+        // Tenant here and null once the deployment is multi-tenant.
+        let default: Option<Uuid> = tx
+            .query_typed("select gnomon.default_tenant()", &[])
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(default, Some(first));
         let n: i64 = tx
             .query_typed("select count(*) from gnomon.node", &[])
             .await
@@ -2434,6 +2507,15 @@ async fn in_multi_tenant_mode_claims_that_bind_no_tenant_reach_no_row_of_the_for
     assert_eq!(
         tenant, None,
         "multi-tenant mode fell back to the default Tenant"
+    );
+    let default: Option<Uuid> = tx
+        .query_typed("select gnomon.default_tenant()", &[])
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(
+        default, None,
+        "gnomon.default_tenant() gave the first Tenant in multi-tenant mode"
     );
     for t in &tables {
         let n: i64 = tx
@@ -3123,6 +3205,34 @@ async fn no_caller_may_set_a_merge_rule_until_the_deployment_grants_it_and_then_
         .await
         .expect_err("a root Kind has no rule of its own");
     assert_eq!(err.code().map(|c| c.code()), Some(gnomon::INVALID_KIND));
+}
+
+#[tokio::test]
+async fn a_caller_calling_set_merge_rule_directly_names_recency_or_ranked() {
+    // The Store's `MergeRule` names only these two, so only a direct call can
+    // name another, and it is refused as an invalid Kind.
+    let n = nodes().await;
+    n.w.db.grant_kind_registration(USER).await;
+    let mut client = n.w.db.login().await;
+    let tx = as_caller(&mut client, USER, &claims(n.w.t1, &["support"])).await;
+    tx.query_typed(
+        "select gnomon.register_kind($1, 'person', 'node', null, '{}', '{}', null, null)",
+        &[(&n.w.t1, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    let err = tx
+        .query_typed(
+            "select gnomon.set_merge_rule($1, 'person', 'fastest')",
+            &[(&n.w.t1, Type::UUID)],
+        )
+        .await
+        .expect_err("a merge rule named fastest was set");
+    assert_eq!(err.code().map(|c| c.code()), Some(gnomon::INVALID_KIND));
+    assert_eq!(
+        err.as_db_error().unwrap().message(),
+        "a merge rule is recency or ranked"
+    );
 }
 
 #[tokio::test]

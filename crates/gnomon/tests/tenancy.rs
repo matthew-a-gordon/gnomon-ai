@@ -481,15 +481,18 @@ async fn switching_again_changes_nothing_and_the_deployment_stays_multi_tenant()
     let first = db.default_tenant().await;
     db.switch_to_multi_tenant().await;
     let operator = db.operator().await;
+    let switched_at = tenancy_switched_at(&db).await;
 
     // Switching again changes nothing, and the deployment is still
-    // multi-tenant with the same first Tenant.
+    // multi-tenant with the same first Tenant and the time of the first
+    // switch. No Store call returns that time, so the row is read.
     let again: uuid::Uuid = operator
         .query_typed("select gnomon.switch_to_multi_tenant()", &[])
         .await
         .unwrap()[0]
         .get(0);
     assert_eq!(TenantId(again), first);
+    assert_eq!(tenancy_switched_at(&db).await, switched_at);
     let store = store(&db).await;
     assert_eq!(
         tenant_required(
@@ -500,6 +503,15 @@ async fn switching_again_changes_nothing_and_the_deployment_stays_multi_tenant()
         ),
         TENANT_REQUIRED_MESSAGE
     );
+}
+
+async fn tenancy_switched_at(db: &TestDb) -> Option<Timestamp> {
+    db.operator()
+        .await
+        .query_typed("select switched_at from gnomon.tenancy", &[])
+        .await
+        .unwrap()[0]
+        .get(0)
 }
 
 async fn tenancy_mode(db: &TestDb) -> String {
