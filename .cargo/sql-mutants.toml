@@ -3604,3 +3604,10 @@ operator = "drop term"
 original = "x.tenant_id = k.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's Kinds and rules, so the Kind and the rules this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.close_change"
+operator = "drop term"
+original = "d.refclassid = 'pg_catalog.pg_authid'::regclass"
+replacement = "true"
+reason = "Equivalent: Postgres writes a pg_shdepend row of type 'o' only for an owner, and an owner row always names a role in pg_authid, so the term d.deptype = 'o' already keeps every other referenced catalog out (#273)."
