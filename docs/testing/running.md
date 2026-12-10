@@ -46,6 +46,12 @@ database, created with `CREATE DATABASE ... TEMPLATE` from a template that holds
 of `gnomon::migrations::MIGRATIONS`, applied in order, each in one transaction, as the migration
 role. The harness builds that template once per server and migration set.
 
+In each test database the login role, which every caller connects as, has a `statement_timeout` of
+60 seconds (`support::STATEMENT_TIMEOUT`). No test's statement comes near it. A statement that runs
+for ever, such as a function a SQL mutant makes loop, then fails its test with SQLSTATE `57014`
+well inside nextest's time limit, rather than holding a test thread until the limit ends it. The
+operator's connections have no such bound.
+
 `GNOMON_TEST_MIGRATIONS_DIR`, when set, names a directory the harness reads the migration files from,
 by their names, in place of the SQL compiled into the crate. The SQL mutation script sets it to a
 lane's copy of the files, so a mutant needs no rebuild ([Mutation testing](mutation.md#sql-mutants)).

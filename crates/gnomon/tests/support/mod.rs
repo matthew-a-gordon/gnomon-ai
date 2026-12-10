@@ -49,6 +49,9 @@ pub use server::Server;
 pub const LOGIN_ROLE: &str = "gnomon_test_login";
 const LOGIN_PASSWORD: &str = "gnomon-test-login";
 
+/// The longest a statement of the login role may run in a test database.
+pub const STATEMENT_TIMEOUT: &str = "60s";
+
 /// The settings the suites connect the Store with.
 ///
 /// The test servers run without TLS, so TLS is off, which a deployment
@@ -418,15 +421,24 @@ impl TestDb {
         let from = template
             .map(|t| format!(" template {t}"))
             .unwrap_or_default();
-        server
-            .admin("postgres")
-            .await
+        let admin = server.admin("postgres").await;
+        admin
             .batch_execute(&format!(
                 "create database {name}{from}{}",
                 server.owner_clause()
             ))
             .await
             .expect("create the test database");
+        // A statement a caller runs for longer than this fails its test, well
+        // inside nextest's time limit, so a SQL mutant that makes a function
+        // loop for ever fails the tests it hangs rather than timing them out
+        // (docs/testing/mutation.md). No test's statement comes near it.
+        admin
+            .batch_execute(&format!(
+                "alter role {LOGIN_ROLE} in database {name} set statement_timeout = '{STATEMENT_TIMEOUT}'"
+            ))
+            .await
+            .expect("bound the login role's statements");
         TestDb { server, name }
     }
 

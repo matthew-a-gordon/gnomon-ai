@@ -18,7 +18,11 @@ the SQL functions of the migration files ([SQL mutants](#sql-mutants)).
 - **Unviable**: the mutant does not build. It says nothing about the tests and needs no action.
 - **Timeout**: the tests ran past the time limit. `cargo-mutants` reports it apart from the others.
   Look at each one: a mutant that made a loop never end is caught, and a test that was only slow
-  needs a longer timeout before the mutant can be judged.
+  needs a longer timeout before the mutant can be judged. The SQL mutation script never counts a
+  timeout as a kill, so a SQL mutant that hangs is killed by a test that fails fast. The harness
+  bounds each statement a caller runs ([Running the database suites](running.md#the-shared-harness)),
+  so a function that loops for ever fails the tests it hangs. A hang outside that bound, such as in
+  the operator's own writes, takes a test of its own, such as a plan test that counts the reads.
 - **Unconfirmed**: an outcome of the SQL mutation script alone. A test failed on the mutant and
   failed again on the unmutated files, so the failure may not come from the mutant. Look at each
   one and run it again ([SQL mutants](#sql-mutants)).
@@ -300,9 +304,12 @@ of the migration files and:
    the mutant, unless they ran alone already among the earlier killers, and then on the unmutated
    copy. The mutant is **killed** only when they fail on the mutant and pass on the unmutated copy.
    Otherwise something other than the mutant failed them, such as the load of the other tests or a
-   server that stopped, and the mutant is **unconfirmed**. When nextest's output names no failed
-   test, the whole set runs in their place. A run whose only failures are nextest's own time limit
-   (`TIMEOUT`), which load alone can pass, is a **timeout**, not a kill;
+   server that stopped, and the mutant is **unconfirmed**. A run that exits as failed tests do but
+   whose output names no failed test is unconfirmed too, since nothing names a test the mutant
+   failed. A test past nextest's time limit (`TIMEOUT`, or `TMT` after a retry, ending lines such as
+   `TRY 1 TRMNTG [>180.000s]`) is not run again: load alone can pass the limit. So a run whose only
+   failures are that limit, on the whole set or run alone on the mutant, is a **timeout**, not a
+   kill, and a run with other failures beside one confirms those others;
 4. reports the mutant **killed**, **survived**, **timeout**, **unconfirmed**, **unviable** or
    **accepted**, with the time each step took and, for a kill, the test that killed it. The timeout
    is three times the unmutated tests, never under 60 seconds.
