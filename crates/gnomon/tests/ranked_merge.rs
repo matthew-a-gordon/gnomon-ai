@@ -486,6 +486,15 @@ async fn a_write_recomputes_only_the_versions_it_touches_so_the_others_keep_the_
     for vt in [jan, may] {
         w.write(node, later, vt, json!({ "plan": "silver" })).await;
     }
+    // Another account's Version runs over the whole year, and widens no
+    // window of this one.
+    w.create(
+        "account",
+        higher,
+        ValidTime::between(at(2024, 1, 1), at(2025, 1, 1)),
+        json!({ "plan": "gold" }),
+    )
+    .await;
     w.set_rule("account", MergeRule::Ranked).await.unwrap();
 
     let march = w.episode(at(2024, 3, 1), Some(0)).await;
@@ -688,6 +697,46 @@ async fn the_higher_of_two_counted_bound_statements_gives_the_bound_a_later_stat
     let outcome = state_end(&w, node, v.id, again, at(2024, 2, 1)).await;
     assert_eq!(outcome.change, BoundChange::Correction);
     assert_eq!(w.read(node, at(2024, 2, 15)).await, None);
+}
+
+#[tokio::test]
+async fn the_higher_of_two_counted_start_statements_gives_the_start() {
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await.unwrap();
+    let (node, version, _) = account_to_april(&w, 1).await;
+
+    // Both statements outrank the Contribution, so both count, and the
+    // higher one's start wins though the lower one is later.
+    let high = w.episode(at(2024, 6, 1), Some(9)).await;
+    state_start(&w, node, version, high, at(2023, 11, 1)).await;
+    let current = w.read(node, at(2024, 2, 1)).await.unwrap().id;
+    let lower = w.episode(at(2024, 6, 5), Some(5)).await;
+    state_start(&w, node, current, lower, at(2024, 2, 1)).await;
+    let v = w.read(node, at(2024, 2, 15)).await.unwrap();
+    assert_eq!(v.valid_time.from, Bound::At(at(2023, 11, 1)));
+    assert_eq!(w.plan(node, at(2023, 12, 1)).await.as_deref(), Some("gold"));
+}
+
+async fn state_start(
+    w: &World,
+    node: NodeId,
+    version: VersionId,
+    episode: EpisodeId,
+    from: Timestamp,
+) -> gnomon::BoundOutcome {
+    w.caller()
+        .state_bound(
+            w.tenant,
+            node,
+            &BoundStatement {
+                episode,
+                version,
+                side: BoundSide::Start,
+                bound: Bound::At(from),
+            },
+        )
+        .await
+        .unwrap()
 }
 
 #[tokio::test]

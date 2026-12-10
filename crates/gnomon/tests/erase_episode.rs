@@ -1399,8 +1399,8 @@ async fn an_erasure_replays_a_statement_and_a_bound_of_an_episode_as_counting_un
 
     w.erase(erased).await;
 
-    // Before the Retraction E's statements counted, and after it they do
-    // not.
+    // Before the Episode Retraction E's statements counted, and after it
+    // they do not.
     for (node, known) in [(ended, end), (bounded, bound)] {
         assert_eq!(
             w.values_as_of(node, at(2024, 9, 1), known).await,

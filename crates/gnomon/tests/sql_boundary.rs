@@ -5488,6 +5488,37 @@ async fn a_maintain_call_names_the_callers_own_tenant_and_intervals_it_can_keep(
 }
 
 #[tokio::test]
+async fn a_count_of_due_work_naming_another_tenant_counts_nothing() {
+    let w = staged_world().await;
+    let mut client = w.db.login().await;
+    let both = claims(w.t1, &["support", "billing"]);
+    let tx = as_caller(&mut client, WORKER, &both).await;
+    tx.query_typed(
+        "select gnomon.schedule_maintain($1, interval '1 hour')",
+        &[(&w.t1, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let tx = as_caller(&mut client, WORKER, &both).await;
+    let mut counts = Vec::new();
+    for tenant in [w.t1, w.t2] {
+        let row = tx
+            .query_typed(
+                "select stages, maintains from gnomon.count_due($1)",
+                &[(&tenant, Type::UUID)],
+            )
+            .await
+            .unwrap();
+        counts.push((row[0].get::<_, i64>(0), row[0].get::<_, i64>(1)));
+    }
+    tx.rollback().await.unwrap();
+    assert!(counts[0].0 > 0 && counts[0].1 > 0, "{counts:?}");
+    assert_eq!(counts[1], (0, 0), "{counts:?}");
+}
+
+#[tokio::test]
 async fn a_maintain_finish_ends_only_the_claim_it_names_at_the_attempt_it_names() {
     let w = staged_world().await;
     let mut client = w.db.login().await;

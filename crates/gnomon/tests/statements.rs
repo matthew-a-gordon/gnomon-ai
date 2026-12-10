@@ -1297,6 +1297,45 @@ async fn a_write_in_a_transaction_that_started_after_the_other_committed_or_that
 }
 
 #[tokio::test]
+async fn a_write_in_a_transaction_that_started_before_a_restatement_committed_is_refused_and_before_another_episode_s_retraction_is_not()
+ {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let node = w.account(first, ValidTime::UNKNOWN, "basic").await;
+    let version = w.read(node, at(2024, 4, 1)).await.unwrap().id;
+
+    // A restatement of the current value records a Contribution and
+    // changes no Version, and the merge that started before it would not
+    // count it.
+    let restating = w.episode(at(2024, 2, 1), None).await;
+    let patching = w.episode(at(2024, 3, 1), None).await;
+    let refused = w
+        .write_after(Target::Node(node), &spring_patch(patching, "pro"), async {
+            w.write(
+                node,
+                restating,
+                ValidTime::UNKNOWN,
+                json!({ "plan": "basic" }),
+            )
+            .await;
+            assert_eq!(w.read(node, at(2024, 4, 1)).await.unwrap().id, version);
+        })
+        .await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+
+    // The Retraction of an Episode with no Contribution to the Node, though
+    // one to another Node of its Scope, leaves the write alone.
+    let other = w.episode(at(2024, 4, 1), None).await;
+    w.account(other, ValidTime::UNKNOWN, "basic").await;
+    w.write_after(Target::Node(node), &spring_patch(patching, "pro"), async {
+        w.caller().retract_episode(w.tenant, other).await.unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(w.plan(node, at(2024, 4, 1)).await.as_deref(), Some("pro"));
+}
+
+#[tokio::test]
 async fn a_write_in_a_transaction_that_started_before_an_erasure_committed_merges_what_the_erasure_left()
  {
     // An Erasure replays history at the instants it was recorded, so it

@@ -577,10 +577,105 @@ async fn a_claim_takes_a_due_record_of_a_writable_scope_beside_one_of_a_read_onl
         )
         .await
         .unwrap_err();
+    assert_eq!(refused.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
     assert_eq!(
         refused.as_db_error().unwrap().message(),
         format!("Scope {READ_ONLY} is read-only for the caller")
     );
+}
+
+#[tokio::test]
+async fn a_stage_call_naming_another_tenant_reaches_none_of_the_callers_records() {
+    // Each call names an Episode of the caller's own beside a Tenant that is
+    // not the caller's, so it finds no Episode and no stage record: no
+    // read-only refusal and no claim, and a finish or usage is refused for
+    // the record it cannot find.
+    let r = read_only().await;
+    let w = &r.w;
+    let t = w.tenant;
+    let caller = restricted(w);
+    w.worker_in(READ_ONLY)
+        .write_stages(t, &[StageWrite::pending(r.episode, "graph")])
+        .await
+        .unwrap();
+    caller
+        .write_stages(t, &[StageWrite::pending(r.writable_episode, "graph")])
+        .await
+        .unwrap();
+    let held = caller
+        .claim_stage(
+            t,
+            Some(r.writable_episode),
+            std::time::Duration::from_secs(3600),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.attempts, 1);
+
+    let other = uuid::Uuid::new_v4();
+    let finish =
+        "select gnomon.finish_stage($1, $2, 'graph', 1, 'failed', 'store_error', null, null)";
+    let usage = "select gnomon.add_stage_usage($1, $2, 'graph', 'a-model', 1, 10, 1, null)";
+    let mut client = w.db.login().await;
+    for (sql, episode, refusal) in [
+        (
+            "select gnomon.stage_pending($1, $2, 'graph')",
+            r.writable_episode,
+            Some(gnomon::INVALID_WRITE),
+        ),
+        (
+            "select * from gnomon.claim_stage($1, $2, interval '1 hour')",
+            r.episode,
+            None,
+        ),
+        (finish, r.episode, Some(gnomon::STAGE_CLAIM_LOST)),
+        (finish, r.writable_episode, Some(gnomon::STAGE_CLAIM_LOST)),
+        (usage, r.episode, Some(gnomon::INVALID_WRITE)),
+        (usage, r.writable_episode, Some(gnomon::INVALID_WRITE)),
+    ] {
+        let tx = client.transaction().await.unwrap();
+        tx.batch_execute("set local role authenticated")
+            .await
+            .unwrap();
+        tx.query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&restricted_claims(w), Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        let result = tx
+            .query_typed(sql, &[(&other, Type::UUID), (&episode.0, Type::UUID)])
+            .await;
+        match (result, refusal) {
+            (Ok(rows), None) => {
+                assert!(rows.iter().all(|row| row.is_empty()), "{sql}: {rows:?}");
+                let used: i64 = tx
+                    .query_typed(
+                        "select count(*) from gnomon.stage_usage where episode_id = $1",
+                        &[(&episode.0, Type::UUID)],
+                    )
+                    .await
+                    .unwrap()[0]
+                    .get(0);
+                assert_eq!(used, 0, "{sql}");
+            }
+            (Err(e), Some(code)) => {
+                assert_eq!(e.code().map(|c| c.code()), Some(code), "{sql}: {e:?}");
+            }
+            (other, refusal) => panic!("{sql}: expected {refusal:?}, got {other:?}"),
+        }
+        tx.rollback().await.unwrap();
+    }
+
+    // The claim is still held at its attempt.
+    caller
+        .write_stages(
+            t,
+            &[StageWrite::finish(&held, StageOutcome::Succeeded, vec![])],
+        )
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

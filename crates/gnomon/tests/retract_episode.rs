@@ -1930,3 +1930,95 @@ async fn retract_episode_holds_the_lock_of_every_node_its_episode_touched_and_of
     );
     assert_eq!(done.retracted.len(), 1);
 }
+
+#[tokio::test]
+async fn retract_episode_recomputes_only_what_its_episode_shaped() {
+    // A change of merge rule touches no Version until a write recomputes
+    // it, so a Node that Retract Episode recomputes without cause changes.
+    // The Node the retracted Episode shaped is recomputed under the new
+    // rule; the one it never touched keeps its Version.
+    let w = World::new().await;
+    let higher = w.episode(at(2024, 1, 1), Some(5)).await;
+    let later = w.episode(at(2024, 3, 1), Some(0)).await;
+    let retracted = w.episode(at(2024, 2, 1), Some(0)).await;
+    // Under recency the later Episode's gold wins over silver on each.
+    let stale = async || {
+        let node = w.account(higher, ValidTime::UNKNOWN, "silver").await;
+        w.write(node, later, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
+            .await;
+        node
+    };
+    // A Node the retracted Episode states the same value of, beside the
+    // later one, so its Version stays.
+    let shaped = stale().await;
+    w.write(
+        shaped,
+        retracted,
+        ValidTime::UNKNOWN,
+        json!({ "plan": "gold" }),
+    )
+    .await;
+    // A Node it never touched, with a bound statement and an End of
+    // validity of the later Episode.
+    let untouched = stale().await;
+    let bounded = w.read(untouched, at(2024, 6, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(
+            w.tenant,
+            untouched,
+            &BoundStatement {
+                episode: later,
+                version: bounded,
+                side: BoundSide::Start,
+                bound: Bound::At(at(2024, 1, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    w.end(untouched, later, at(2030, 1, 1)).await;
+    for node in [shaped, untouched] {
+        assert_eq!(w.plan(node, at(2024, 6, 1)).await.as_deref(), Some("gold"));
+    }
+
+    let kept = w.read(untouched, at(2024, 6, 1)).await.unwrap().id;
+
+    w.set_rule("account", MergeRule::Ranked).await;
+    let report = w.retract_episode(retracted).await.retracted;
+    assert!(!report.contains(&kept), "{report:?}");
+    assert_eq!(w.read(untouched, at(2024, 6, 1)).await.unwrap().id, kept);
+    assert_eq!(
+        w.plan(untouched, at(2024, 6, 1)).await.as_deref(),
+        Some("gold"),
+        "Retract Episode recomputed the Node its Episode never touched"
+    );
+}
+
+#[tokio::test]
+async fn a_bound_statement_its_episode_retraction_follows_in_one_transaction_takes_no_effect() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .account(first, ValidTime::since(at(2024, 1, 1)), "gold")
+        .await;
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+
+    // Both rows are recorded at the start of the transaction, which is the
+    // instant the Episode Retraction's recompute reads as of.
+    let bounding = w.episode(at(2024, 2, 1), None).await;
+    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+    tx.state_bound(
+        node,
+        &BoundStatement {
+            episode: bounding,
+            version,
+            side: BoundSide::End,
+            bound: Bound::At(at(2024, 6, 1)),
+        },
+    )
+    .await
+    .unwrap();
+    tx.retract_episode(bounding).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(w.plan(node, at(2024, 7, 1)).await.as_deref(), Some("gold"));
+}

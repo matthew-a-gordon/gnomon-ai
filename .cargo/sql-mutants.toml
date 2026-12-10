@@ -1982,6 +1982,27 @@ replacement = "true"
 reason = "Equivalent: the insert policy holds every row the trigger fires for to the caller's Tenant, and row-level security on episode_retraction repeats the Tenant term."
 
 [[accepted]]
+function = "gnomon.write_ending"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on episode repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_ending"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on version repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_ending"
+operator = "drop term"
+original = "x.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks Versions of its Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
 function = "gnomon.retract_episode"
 operator = "drop term"
 original = "e.tenant_id = p_tenant_id"
@@ -2303,35 +2324,42 @@ function = "gnomon.merge_versions"
 operator = "and"
 original = "c.tenant_id = p_tenant_id and c.scope = v_scope"
 replacement = "c.tenant_id = p_tenant_id or c.scope = v_scope"
-reason = "Equivalent: the check is a guard that no public call reaches. Every Version the step opens holds a value, and the Contributions that state it are its Citations, so it cites an Episode whatever the check finds."
+reason = "Equivalent: the check never fails. Every Version the step opens holds a value, and the Contributions that state it are its Citations, so it cites an Episode whatever the check finds."
 
 [[accepted]]
 function = "gnomon.merge_versions"
 operator = "and"
 original = "c.scope = v_scope and c.version_id = v.id"
 replacement = "c.scope = v_scope or c.version_id = v.id"
-reason = "Equivalent: the check is a guard that no public call reaches. Every Version the step opens holds a value, and the Contributions that state it are its Citations, so it cites an Episode whatever the check finds."
+reason = "Equivalent: the check never fails. Every Version the step opens holds a value, and the Contributions that state it are its Citations, so it cites an Episode whatever the check finds."
 
 [[accepted]]
 function = "gnomon.merge_versions"
 operator = "drop term"
 original = "c.version_id = v.id"
 replacement = "true"
-reason = "Equivalent: the check is a guard that no public call reaches. Every Version the step opens holds a value, and the Contributions that state it are its Citations, so it cites an Episode whatever the check finds."
+reason = "Equivalent: the check never fails. Every Version the step opens holds a value, and the Contributions that state it are its Citations, so it cites an Episode whatever the check finds."
 
 [[accepted]]
-function = "gnomon.stage_pending"
-operator = "drop term"
-original = "e.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: the function runs as gnomon_writer, whose policy on episode repeats the Tenant term, so another Tenant's Episode is not visible and the call is refused as before."
+function = "gnomon.merge_versions"
+operator = ">="
+original = "x.recorded_from >= t"
+replacement = "x.recorded_from > t"
+reason = "Differs only for a Version another transaction opened at the exact microsecond this transaction started, an exact clock instant (ADR-0027)."
 
 [[accepted]]
-function = "gnomon.claim_stage"
+function = "gnomon.merge_versions"
 operator = "drop term"
-original = "e.tenant_id = p_tenant_id"
+original = "r.tenant_id = c.tenant_id"
 replacement = "true"
-reason = "Equivalent: the function runs as gnomon_writer, whose policy on episode repeats the Tenant term, so another Tenant's Episode gives no Scope to check."
+reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon.uuid_v7(), and an Episode Retraction's foreign key carries its Episode's Tenant."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = ">="
+original = "x.recorded_to >= t"
+replacement = "x.recorded_to > t"
+reason = "Differs only for a Version another transaction closed at the exact microsecond this transaction started, an exact clock instant (ADR-0027)."
 
 [[accepted]]
 function = "gnomon.claim_stage"
@@ -2353,34 +2381,6 @@ operator = "<="
 original = "d.lease_until <= pg_catalog.now()"
 replacement = "d.lease_until < pg_catalog.now()"
 reason = "Differs only at an exact clock instant (ADR-0027): a lease that runs out at the very microsecond the claim's transaction started."
-
-[[accepted]]
-function = "gnomon.finish_stage"
-operator = "drop term"
-original = "e.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: the function runs as gnomon_writer, whose policy on episode repeats the Tenant term, and the Episode is named by its ID, unique from gnomon.uuid_v7()."
-
-[[accepted]]
-function = "gnomon.finish_stage"
-operator = "drop term"
-original = "r.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: the writer's update policy on stage_record repeats the Tenant term, and the record is named by its Episode's ID, unique from gnomon.uuid_v7()."
-
-[[accepted]]
-function = "gnomon.add_stage_usage"
-operator = "drop term"
-original = "e.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: the function runs as gnomon_writer, whose policy on episode repeats the Tenant term, and the Episode is named by its ID, unique from gnomon.uuid_v7()."
-
-[[accepted]]
-function = "gnomon.add_stage_usage"
-operator = "drop term"
-original = "r.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: the writer's policy on stage_record repeats the Tenant term, and the record is named by its Episode's ID, unique from gnomon.uuid_v7()."
 
 [[accepted]]
 function = "gnomon.schedule_maintain"
@@ -2430,20 +2430,6 @@ operator = "drop term"
 original = "r.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: gnomon.check_write_scope refuses a Tenant other than the caller's first, and the writer's update policy on maintain_request repeats the Tenant term."
-
-[[accepted]]
-function = "gnomon.count_due"
-operator = "drop term"
-original = "d.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: the writer's policy on stage_record repeats the Tenant term, and gnomon.call_tenant makes a Store call name the caller's own Tenant."
-
-[[accepted]]
-function = "gnomon.count_due"
-operator = "drop term"
-original = "m.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: the writer's policy on maintain_request repeats the Tenant term, and gnomon.call_tenant makes a Store call name the caller's own Tenant."
 
 [[accepted]]
 function = "gnomon.count_due"

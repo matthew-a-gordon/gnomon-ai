@@ -1679,7 +1679,7 @@ async fn a_scope_s_edges_are_read_as_of_the_instants_asked() {
     let now = read(AsOf::current(at(2024, 6, 1))).await;
     let edges = |read: &[gnomon::ScopeEdge]| read.iter().map(|r| r.edge).collect::<Vec<_>>();
     assert_eq!(edges(&now), [held, restated]);
-    // The valid-at instant: from the start of the held Edge's valid time, and
+    // The valid-at instant: from the start of the held Edge's Valid time, and
     // not from its end.
     for (valid_at, expected) in [
         (at(2024, 2, 1), vec![restated]),
