@@ -261,3 +261,47 @@ pub async fn state(client: &Client) -> Vec<String> {
     lines.sort();
     lines
 }
+
+/// Checks what the seventh file left, as seen by the migrating role that
+/// applied it on `client`: each definer function's owner and grants, nothing
+/// in `gnomon` that PUBLIC may execute, no CREATE on the schema for an owner
+/// role, the migrating role's SET memberships in the owner roles as
+/// `memberships` (those it held before the file), and the ledger at 7.
+pub async fn check_what_the_seventh_file_left(client: &Client, memberships: &[String]) {
+    let callers = ["authenticated", "gnomon_worker"];
+    // Replaced: the owner and grants of 0006 stay, and the body is the new
+    // one.
+    assert_eq!(
+        function(client, REPLACED).await,
+        Some(Function::definer("gnomon_writer", &callers))
+    );
+    let body: String = client
+        .query_one(
+            "select prosrc from pg_proc where oid = to_regprocedure($1)",
+            &[&REPLACED],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(body.contains("Replaced by 0007_later_file."), "{body}");
+    // Dropped and created again: exactly the grants the file states.
+    assert_eq!(function(client, DROPPED).await, None);
+    assert_eq!(
+        function(client, RECREATED).await,
+        Some(Function::definer("gnomon_writer", &callers))
+    );
+    // Added under its owner.
+    assert_eq!(
+        function(client, ADDED).await,
+        Some(Function::definer("gnomon_definer", &["authenticated"]))
+    );
+    assert_eq!(public_functions(client).await, Vec::<String>::new());
+    assert_eq!(owner_roles_with_create(client).await, Vec::<String>::new());
+    assert_eq!(set_memberships(client).await, memberships);
+    let latest: i32 = client
+        .query_one("select max(version) from gnomon.schema_version", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(latest, 7);
+}

@@ -18,7 +18,7 @@ mod support;
 
 use gnomon::{KindOf, NewEpisode, NewKind, Scope};
 use support::TestDb;
-use support::upgrade::{self, ADDED, DROPPED, Flaw, Function, RECREATED, REPLACED};
+use support::upgrade::{self, Flaw};
 use tokio_postgres::error::SqlState;
 
 const SCOPE: &str = "upgrade";
@@ -87,48 +87,7 @@ async fn a_later_file_replaces_recreates_and_adds_definer_functions_under_their_
         .await
         .unwrap_or_else(|e| panic!("the seventh file: {}", support::chain(&e)));
 
-    let callers = ["authenticated", "gnomon_worker"];
-    // Replaced: the owner and grants of 0006 stay, and the body is the new
-    // one.
-    assert_eq!(
-        upgrade::function(&migrator, REPLACED).await,
-        Some(Function::definer("gnomon_writer", &callers))
-    );
-    let body: String = migrator
-        .query_one(
-            "select prosrc from pg_proc where oid = to_regprocedure($1)",
-            &[&REPLACED],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert!(body.contains("Replaced by 0007_later_file."), "{body}");
-    // Dropped and created again: exactly the grants the file states.
-    assert_eq!(upgrade::function(&migrator, DROPPED).await, None);
-    assert_eq!(
-        upgrade::function(&migrator, RECREATED).await,
-        Some(Function::definer("gnomon_writer", &callers))
-    );
-    // Added under its owner.
-    assert_eq!(
-        upgrade::function(&migrator, ADDED).await,
-        Some(Function::definer("gnomon_definer", &["authenticated"]))
-    );
-    assert_eq!(
-        upgrade::public_functions(&migrator).await,
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        upgrade::owner_roles_with_create(&migrator).await,
-        Vec::<String>::new()
-    );
-    assert_eq!(upgrade::set_memberships(&migrator).await, memberships);
-    let latest: i32 = migrator
-        .query_one("select max(version) from gnomon.schema_version", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(latest, 7);
+    upgrade::check_what_the_seventh_file_left(&migrator, &memberships).await;
 }
 
 #[tokio::test]

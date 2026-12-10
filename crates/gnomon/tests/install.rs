@@ -9,7 +9,8 @@
 //! holds ADMIN on each and grants itself SET for the step. A second migrating
 //! role holds nothing, so the last file fails until a role with ADMIN on all
 //! three grants it ADMIN on all three too, with neither SET nor INHERIT. The
-//! README states the requirement.
+//! README states the requirement. The same grant lets it apply a later
+//! file: the test-only seventh file of the upgrade test (#274).
 //!
 //! The harness reads the files from a directory instead of the crate when
 //! `GNOMON_TEST_MIGRATIONS_DIR` names one, as the SQL mutation script's lanes
@@ -192,6 +193,16 @@ async fn a_second_migrating_role_needs_admin_on_the_definer_roles_and_nothing_mo
     };
     assert_eq!(owner, "gnomon_eraser");
     assert!(!acting, "the migrator kept SET on gnomon_eraser");
+
+    // A later file (#274). `open_change()` grants the migrator SET on each
+    // owner role for the file, from its ADMIN, and `close_change()` takes
+    // the grants back. The grant carries INHERIT, the migrator's default, so
+    // the file's own grants on an owner role's function go through.
+    support::upgrade::apply(&mut client, support::upgrade::SEVENTH_FILE)
+        .await
+        .unwrap_or_else(|e| panic!("the seventh file: {}", support::chain(&e)));
+    support::upgrade::check_what_the_seventh_file_left(&client, &[]).await;
+    support::upgrade::accept_in_this_build(&second).await;
     support::connect_and_check(&second.login_url(), &support::connect_options())
         .await
         .expect("the Store accepts the second database");
