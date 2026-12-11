@@ -520,8 +520,8 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean
 /// The reproduction of #335. Episode 0 states a name and Episode 1 an Alias
 /// over the same days, so one Version holds both. Episode 0 ends it at day 5,
 /// and its statement row names that Version. Erasing Episode 1 replays the
-/// Node and deletes the Version, and the statement row must no longer name
-/// it, so the no-residue checks pass.
+/// Node and deletes the Version, and the no-residue checks must find no
+/// statement row naming it.
 #[tokio::test]
 async fn an_end_of_validity_names_no_version_an_erasure_deleted() {
     let (db, store, tenant) = setup().await;

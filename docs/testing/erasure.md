@@ -94,7 +94,7 @@
   exist and which transactions the Store accepted. Each write states each bound as an instant or
   as its day. Precision is outside the model, so on a case of writes alone the reads' bound
   precisions and `uncertain` markers are compared with those `support/bounds.rs` gives from the
-  remaining Contributions. After each Erasure the no-residue check of `erase_episode.rs` reads
+  remaining Contributions. After each Erasure the no-residue check of `support/erasure.rs` reads
   every table for the Episodes, Nodes, Edges and Versions the Erasure removed and the token and
   name rows of the Versions it recomputed, and the stored BM25 counts must equal the counts the
   token rows give. A failing sequence shrinks to a short one; `PROPTEST_RNG_SEED` fixes the

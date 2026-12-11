@@ -75,7 +75,7 @@ GNOMON_LEAN_CASES=300 cargo test -p gnomon --test erase_oracle \
   as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean_model -- --nocapture
 ```
 
-`.config/nextest.toml` gives the binary eight minutes, which a run of more than about 100 cases
+`.config/nextest.toml` gives the binary eight minutes, which a run of more than about 75 cases
 passes, so run a longer one with `cargo test` as above. The test prints how many transactions of
 each kind the Store accepted and refused, and the time spent in Lean.
 
