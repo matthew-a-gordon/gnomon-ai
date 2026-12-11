@@ -84,9 +84,10 @@ it picks a Node and a day where one Version holds at the day and the day before,
 model accepts an End of validity. One in five it picks a Node and day where none does instead, so
 some are refused. Where there is no Node and day of the kind wanted, it takes one of the other kind.
 An aimed statement cites an Episode not yet retracted, where its Node's Scope has one. An End of
-validity never comes first in the sequence, so there is always a read to aim at. It needs nothing beyond the output described above. These runs are left out of the
-time in Lean that the test prints. The test fails unless at least half of the Ends of validity were
-accepted and some were refused, in a run of at least the default 32 cases.
+validity never comes first in the sequence, so there is always a read to aim at. The generator
+needs nothing beyond the output described above. Its runs are left out of the time in Lean that the
+test prints. The test fails unless at least half of the Ends of validity were accepted and some
+were refused, in a run of at least the default 32 cases.
 
 ## Changing the model
 
