@@ -16,7 +16,7 @@ only on demand: see [The performance suite](testing/performance.md).
 | [The conformance suite](testing/conformance.md) | The cases as data, the shared types and error codes, and the runner for each surface. |
 | [Applying the migration files](testing/migrations.md) | `alembic.rs`, `supabase_cli.rs`, `install.rs` and `upgrade.rs`. |
 | [The Store API and its connections](testing/store.md) | `store_api.rs`, `times.rs`, `connect.rs`, `pool.rs`, `read_committed.rs` and `concurrency.rs`. |
-| [Kinds, Nodes, Edges and statements](testing/graph.md) | `kinds.rs`, `nodes.rs`, `precision.rs`, `ranked_merge.rs`, `edges.rs`, `reserved_edge_kinds.rs`, `statements.rs`, `retract_episode.rs` and `node_oracle.rs`. |
+| [Kinds, Nodes, Edges and statements](testing/graph.md) | `kinds.rs`, `nodes.rs`, `precision.rs`, `ranked_merge.rs`, `edges.rs`, `reserved_edge_kinds.rs`, `statements.rs` and `retract_episode.rs`. |
 | [The Lean reference model](testing/lean-model.md) | Installing elan, building the model in `lean/`, running the oracle test, raising its case count with `GNOMON_LEAN_CASES`, and changing the model and its theorems (ADR-0031). |
 | [Erasure](testing/erasure.md) | `erase_episode.rs`, `erase_graph.rs`, `erase_oracle.rs`, Erasure's locks and `max_locks_per_transaction`. |
 | [Stage records, derived text and the gap listing](testing/stages-and-derived-text.md) | `stages.rs`, `summaries.rs`, `sentences.rs` and `gaps.rs`. |
