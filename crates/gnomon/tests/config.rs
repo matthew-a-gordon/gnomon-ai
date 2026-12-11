@@ -372,11 +372,13 @@ fn the_server_has_a_grace_period_a_body_limit_a_model_call_cap_and_no_export_by_
     assert_eq!(config.server.shutdown_grace_seconds, 20);
     assert_eq!(config.server.max_body_bytes.get(), 2 * 1024 * 1024);
     assert_eq!(config.server.max_model_calls.get(), 16);
+    assert_eq!(config.server.max_requests_in_flight.get(), 256);
     assert_eq!(config.server.otlp, None);
 
     let config = Config::from_toml(
         &format!(
             "{TOML}\n[server]\nshutdown_grace_seconds = 5\nmax_model_calls = 4\n\
+             max_requests_in_flight = 7\n\
              [server.otlp]\nendpoint = \"http://collector:4318\"\n"
         ),
         env([("GNOMON_SERVER__MAX_BODY_BYTES", "1024")]),
@@ -384,13 +386,18 @@ fn the_server_has_a_grace_period_a_body_limit_a_model_call_cap_and_no_export_by_
     .unwrap();
     assert_eq!(config.server.shutdown_grace_seconds, 5);
     assert_eq!(config.server.max_model_calls.get(), 4);
+    assert_eq!(config.server.max_requests_in_flight.get(), 7);
     assert_eq!(config.server.max_body_bytes.get(), 1024);
     assert_eq!(
         config.server.otlp.unwrap().traces_url(),
         "http://collector:4318/v1/traces"
     );
 
-    for zero in ["max_body_bytes", "max_model_calls"] {
+    for zero in [
+        "max_body_bytes",
+        "max_model_calls",
+        "max_requests_in_flight",
+    ] {
         let mut d = dict();
         d["server"] = json!({ zero: 0 });
         let error = error_of(d, env([]));

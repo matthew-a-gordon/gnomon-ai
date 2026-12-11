@@ -419,6 +419,11 @@ pub struct ServerConfig {
     /// The most model, embedder and reranker calls the process makes at
     /// once. A call over it waits for one to end. The default is 16.
     pub max_model_calls: std::num::NonZeroUsize,
+    /// The most requests the server runs at once, over the HTTP API and MCP
+    /// together. `/healthz` and `/readyz` do not count. A request over it is
+    /// refused at once with 503, the code `unavailable` and
+    /// `Retry-After: 1`, and is not queued (ADR-0030). The default is 256.
+    pub max_requests_in_flight: std::num::NonZeroUsize,
     /// OpenTelemetry export over OTLP/HTTP. Left out, nothing is exported.
     /// A binary built without the `otlp` feature refuses to start with it
     /// set (ADR-0016).
@@ -432,6 +437,8 @@ impl ServerConfig {
     pub const DEFAULT_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
     /// The default of [`max_model_calls`](Self::max_model_calls).
     pub const DEFAULT_MAX_MODEL_CALLS: usize = 16;
+    /// The default of [`max_requests_in_flight`](Self::max_requests_in_flight).
+    pub const DEFAULT_MAX_REQUESTS_IN_FLIGHT: usize = 256;
 }
 
 impl Default for ServerConfig {
@@ -444,6 +451,7 @@ impl Default for ServerConfig {
             shutdown_grace_seconds: Self::DEFAULT_SHUTDOWN_GRACE_SECONDS,
             max_body_bytes: nonzero(Self::DEFAULT_MAX_BODY_BYTES),
             max_model_calls: nonzero(Self::DEFAULT_MAX_MODEL_CALLS),
+            max_requests_in_flight: nonzero(Self::DEFAULT_MAX_REQUESTS_IN_FLIGHT),
             otlp: None,
         }
     }

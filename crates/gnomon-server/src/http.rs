@@ -7,8 +7,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::body::Body as AxumBody;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use gnomon::Caller;
@@ -20,6 +22,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio::sync::Semaphore;
+use tower_http::catch_panic::CatchPanicLayer;
 use tracing::Instrument;
 
 use crate::App;
@@ -265,6 +269,39 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
         // The size limit of the body the gate reads (`App::invoke`).
         .layer(DefaultBodyLimit::max(app.max_body_bytes))
         .with_state(app)
+}
+
+/// Caps the requests `routes` runs at once at `server.max_requests_in_flight`
+/// (ADR-0030). A request over the cap is refused at once with 503 and is not
+/// queued, because a queued request would only wait on the database pool.
+/// Routes added after this call are not counted: the probes are merged in
+/// afterwards, so a busy replica still answers its liveness probe.
+pub(crate) fn limit_in_flight(routes: Router, app: &App) -> Router {
+    routes.layer(middleware::from_fn_with_state(
+        app.in_flight.clone(),
+        |State(permits): State<Arc<Semaphore>>, request: Request, next: Next| async move {
+            // The permit comes back when the answer is ready, or when the
+            // client goes and the request is dropped.
+            let Ok(_permit) = permits.try_acquire_owned() else {
+                return Problem::at_capacity().into_response();
+            };
+            next.run(request).await
+        },
+    ))
+}
+
+/// Answers a panic that reaches the router with a 500 problem details
+/// response and logs it, so the connection, the other requests and the
+/// process go on (ADR-0030). It is the outer net: a call that passes the gate
+/// has its panic caught there, which MCP needs because rmcp runs a tool in a
+/// task of its own. The permit of a request that panics is dropped as it
+/// unwinds.
+pub(crate) fn catch_panics(routes: Router) -> Router {
+    routes.layer(CatchPanicLayer::custom(
+        |panic: Box<dyn std::any::Any + Send>| -> Response<AxumBody> {
+            Problem::from_panic(panic.as_ref()).into_response()
+        },
+    ))
 }
 
 fn json(body: Value) -> Response {

@@ -32,6 +32,11 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 tracing-opentelemetry = { version = "0.34", default-features = false, optional = true }
 # A plain HTTP/1 server: axum brings in no TLS and no crypto provider (ADR-0021).
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# The listener runs hyper itself, with a timer, because `axum::serve` sets
+# none and hyper's header read timeout needs one (ADR-0030).
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service", "server-graceful"] }
 clap = { version = "4.6", features = ["derive"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 # MCP over Streamable HTTP (ADR-0019). Pinned exactly: rmcp ships minor
@@ -44,6 +49,10 @@ schemars = { version = "1", features = ["uuid1"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+# The catch-panic layer. The server's own concurrency cap is a small
+# middleware in `http.rs`, because tower-http has no layer that refuses a
+# request over the cap (tower's queues it, which ADR-0030 rules out).
+tower-http = { version = "0.6", default-features = false, features = ["catch-panic"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.22", default-features = false, features = ["fmt", "env-filter", "std"] }

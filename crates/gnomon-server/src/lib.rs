@@ -75,6 +75,14 @@
 //! - A body over `server.max_body_bytes` (2 MiB) is refused with 413, on the
 //!   HTTP API and on MCP. At most `server.max_model_calls` (16) model,
 //!   embedder and reranker calls run at once; the rest wait.
+//! - A client that sends no complete request header within 30 seconds is
+//!   disconnected (hyper's header read timeout, fixed). At most
+//!   `server.max_requests_in_flight` (256) requests run at once over the
+//!   HTTP API and MCP together; a request over it is refused at once with
+//!   503, `unavailable` and `Retry-After: 1`. `/healthz` and `/readyz` do not
+//!   count. A panic in a handler is logged and answered with a 500 problem
+//!   details response, and the process and the other requests go on
+//!   (ADR-0030).
 //! - `maintain` refuses a caller that cannot write the Scope before any
 //!   model call, and ends with `unavailable` at its deadline (`deadline_ms`,
 //!   25000 by default, at most 120000).
