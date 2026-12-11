@@ -127,5 +127,6 @@
   the caller retries: where the Retract Episode closed a Version through an Episode that had only a
   bound statement there, and where it closed none but the write would have let the retracted value
   back.
-- The Erasure oracle test checks how the merge rules combine Node writes, and the precision and
-  `uncertain` marker of each Version's bounds, before its first Erasure ([Erasure](erasure.md)).
+- The Erasure oracle test checks how the merge rules combine Node writes before its first
+  Erasure. On a case of writes alone it checks the precision and `uncertain` marker of each
+  Version's bounds before the first Erasure and after each ([Erasure](erasure.md)).

@@ -61,10 +61,10 @@
   Scope leaves no row in any table with a `scope` column, the stage records and usage counts of its
   Episodes among them, while another Scope's stay. Erasing a Node keeps the stage records of the
   Episodes that wrote it. It also removes every Edge of another Scope that joins one of its Nodes,
-  and the bare endpoints they leave. Each test runs the no-residue check of `erase_episode.rs`,
-  which now lives in `crates/gnomon/tests/support/erasure.rs`, for the Nodes, Edges, Versions and
-  Episodes it erased. It also compares every row of every table before and after, and finds that the
-  only rows gone are those naming what was erased. The BM25 counts are left out of that comparison,
+  and the bare endpoints they leave. Each test runs the shared no-residue check,
+  `assert_no_residue` in `crates/gnomon/tests/support/erasure.rs`, for the Nodes, Edges, Versions
+  and Episodes it erased. It also compares every row of every table before and after, and finds
+  that the only rows gone are those naming what was erased. The BM25 counts are left out of that comparison,
   because an Erasure lowers a count while its Scope holds other documents; instead the stored counts
   must equal those the token rows give. An Erasure's result names only the Nodes and Edges in Scopes
   the caller sees, though it erases the others too. One test runs Erase Episode, Erase Node, Erase
@@ -102,10 +102,12 @@
   Retractions to the sequence, 32 by default or `GNOMON_LEAN_CASES`, against the model with the
   same no-residue checks after each Erasure. Its generator runs the model on the sequence before
   each End of validity and aims four in five at a Node and day where a Version holds across the
-  day before; the rest go where none does, so the Store refuses them. With
+  day before. The rest go where none does, so the Store refuses them, and where there is no such
+  Node and day they fall back to one where a Version holds. An aimed statement cites an Episode not
+  yet retracted, where there is one, and an unaimed one may cite a retracted Episode. With
   `GNOMON_LEAN_CASES` set to 32 or more, the test fails unless at least half of its Ends of
-  validity were accepted and some were refused. A default run only prints the tally. Two
-  tests replay cases the sequences once shrank to: one where Erase Episode left a current Version
+  validity were accepted and some were refused. A default run only prints the tally. Two tests
+  replay cases the sequences once shrank to: one where Erase Episode left a current Version
   it never closed without its token and name rows, and one in which an Erasure adds texts to a
   Scope's totals and removes words from them. The reproduction of #335 erases an Episode that
   supplied part of a Version another Episode's End of validity names, and the no-residue checks
