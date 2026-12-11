@@ -127,6 +127,5 @@
   the caller retries: where the Retract Episode closed a Version through an Episode that had only a
   bound statement there, and where it closed none but the write would have let the retracted value
   back.
-- `crates/gnomon/tests/erase_oracle.rs` compares the merge of Node writes with the Lean reference
-  model before its first Erasure: random sequences of writes, some batched in one transaction, each
-  bound stated as an instant or as its day ([Erasure](erasure.md), ADR-0031).
+- The Erasure oracle test checks how the merge rules combine Node writes, and the precision and
+  `uncertain` marker of each Version's bounds, before its first Erasure ([Erasure](erasure.md)).
