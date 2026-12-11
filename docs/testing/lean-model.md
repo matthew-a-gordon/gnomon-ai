@@ -14,7 +14,9 @@ says (<https://github.com/leanprover/elan>):
 curl https://elan.lean-lang.org/elan-init.sh -sSf | sh
 ```
 
-CI installs it through a script that checks a pinned SHA-256 instead (ADR-0031).
+CI installs it with `scripts/install-elan.sh` instead, which checks the release archive against the
+SHA-256 in `.github/elan.sha256` before it runs anything, and then installs the pinned toolchain
+(ADR-0031, [What CI runs](ci.md)).
 
 `lean/lean-toolchain` pins the Lean version, `leanprover/lean4:v4.36.0`. elan downloads that
 toolchain the first time a command runs in `lean/`. It is about 580 MiB to download and 3.1 GiB
@@ -24,16 +26,21 @@ pull request of its own (ADR-0031).
 ## Building the model
 
 ```sh
-cd lean && lake build
+cd lean && lake build --wfail
 ```
 
-The build checks every proof and fails on a broken one or a `sorry`. It also builds the oracle
-executable, `lean/.lake/build/bin/gnomon-oracle`. Once the toolchain is installed it takes a few
-seconds. Build again after any change under `lean/`: the test runs whatever executable it finds.
+The build checks every proof and fails on a broken one. A `sorry` only warns
+(``declaration uses `sorry` ``), and a plain `lake build` still succeeds, so build with `--wfail`
+as CI does: it fails on any warning, the `sorry` included, and on one a cached build replays. The
+build also writes the oracle executable, `lean/.lake/build/bin/gnomon-oracle`. Once the toolchain is
+installed it takes a few seconds. Build again after any change under `lean/`: the test runs
+whatever executable it finds.
 
-To see that a theorem rests on no axiom beyond Lean's standard three (`propext`,
-`Classical.choice` and `Quot.sound`), run `#print axioms` on it from a scratch file outside the
-checkout:
+`scripts/check-lean-axioms.sh` runs `#print axioms` on T1 to T4 and T1b, and fails when one rests
+on an axiom beyond Lean's standard three (`propext`, `Classical.choice` and `Quot.sound`). A
+`sorry` shows up there as `sorryAx`. CI runs it after the build, and a new theorem goes into the
+script's list. To print the axioms of another declaration, run `#print axioms` from a scratch file
+outside the checkout:
 
 ```sh
 cat > /tmp/axioms.lean <<'EOF'
