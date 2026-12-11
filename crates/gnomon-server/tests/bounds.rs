@@ -60,7 +60,7 @@ async fn a_connection_that_sends_no_complete_header_is_closed_after_30_seconds()
 
 /// The scripted model, which can hold a call until the test lets it go, and
 /// can panic in the next call.
-struct Model {
+struct HoldingModel {
     /// Calls that have reached the model and are held there.
     entered: Semaphore,
     /// Permits that let a held call go.
@@ -69,9 +69,9 @@ struct Model {
     panic_next: AtomicBool,
 }
 
-impl Model {
-    fn new() -> Arc<Model> {
-        Arc::new(Model {
+impl HoldingModel {
+    fn new() -> Arc<HoldingModel> {
+        Arc::new(HoldingModel {
             entered: Semaphore::new(0),
             release: Semaphore::new(0),
             hold: AtomicBool::new(false),
@@ -80,7 +80,7 @@ impl Model {
     }
 }
 
-impl ModelClient for Model {
+impl ModelClient for HoldingModel {
     fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
         assert!(
             !self.panic_next.swap(false, Ordering::SeqCst),
@@ -103,14 +103,35 @@ const EPISODE: &str = r#"{
     "reference_time": "2026-03-01T09:00:00Z"
 }"#;
 
+/// `add_episode` over HTTP, started in the background: the call, once the
+/// model holds it, stays in flight until the test lets the model go.
+fn hold_add_episode(server: &Running, token: &str) -> tokio::task::JoinHandle<u16> {
+    let (http, url, token) = (
+        server.http.clone(),
+        format!("{}/v1/add_episode", server.base),
+        token.to_owned(),
+    );
+    tokio::spawn(async move {
+        http.post(url)
+            .bearer_auth(token)
+            .header("content-type", "application/json")
+            .body(EPISODE)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    })
+}
+
 /// A server on `db` whose model is `model`, with the API and MCP on, and at
 /// most `cap` requests in flight.
-async fn capped(db: &TestDb, model: Arc<Model>, cap: usize) -> Running {
+async fn capped(db: &TestDb, model: Arc<HoldingModel>, cap: usize) -> Running {
     Running::start_custom(
         &db.login_url(),
         Components::all(),
         model,
-        move |app| app.with_max_requests_in_flight(cap),
+        move |app| app.with_max_requests_in_flight(cap.try_into().unwrap()),
         std::future::pending(),
     )
     .await
@@ -119,30 +140,14 @@ async fn capped(db: &TestDb, model: Arc<Model>, cap: usize) -> Running {
 #[tokio::test]
 async fn a_request_over_the_cap_is_refused_at_once_and_the_probes_still_answer() {
     let db = TestDb::migrated().await;
-    let model = Model::new();
+    let model = HoldingModel::new();
     let server = capped(&db, model.clone(), 1).await;
     let tenant = db.default_tenant().await.to_string();
     let token = server.token(&tenant, &["support"]);
 
     // One call, held in the model.
     model.hold.store(true, Ordering::SeqCst);
-    let held = {
-        let (http, url, token) = (
-            server.http.clone(),
-            format!("{}/v1/add_episode", server.base),
-            token.clone(),
-        );
-        tokio::spawn(async move {
-            http.post(url)
-                .bearer_auth(token)
-                .header("content-type", "application/json")
-                .body(EPISODE)
-                .send()
-                .await
-                .unwrap()
-                .status()
-        })
-    };
+    let held = hold_add_episode(&server, &token);
     model.entered.acquire().await.unwrap().forget();
 
     // A second call over HTTP.
@@ -165,6 +170,8 @@ async fn a_request_over_the_cap_is_refused_at_once_and_the_probes_still_answer()
         .unwrap();
     assert_eq!(mcp.status().as_u16(), 503);
     assert_eq!(mcp.headers()["retry-after"], "1");
+    let problem: serde_json::Value = mcp.json().await.unwrap();
+    assert_eq!(problem["code"], "unavailable", "{problem}");
 
     // The probes do not count toward the cap.
     assert_eq!(server.get("/healthz").await.status, 200);
@@ -173,7 +180,7 @@ async fn a_request_over_the_cap_is_refused_at_once_and_the_probes_still_answer()
     // Once the held call ends, its slot is free.
     model.hold.store(false, Ordering::SeqCst);
     model.release.add_permits(1);
-    assert_eq!(held.await.unwrap().as_u16(), 200);
+    assert_eq!(held.await.unwrap(), 200);
     let after = server.post("add_episode", Some(&token), EPISODE).await;
     assert_eq!(after.status, 200, "{}", after.body);
 }
@@ -181,7 +188,7 @@ async fn a_request_over_the_cap_is_refused_at_once_and_the_probes_still_answer()
 #[tokio::test]
 async fn the_cap_allows_as_many_requests_as_it_names() {
     let db = TestDb::migrated().await;
-    let model = Model::new();
+    let model = HoldingModel::new();
     let server = capped(&db, model.clone(), 2).await;
     let tenant = db.default_tenant().await.to_string();
     let token = server.token(&tenant, &["support"]);
@@ -189,21 +196,7 @@ async fn the_cap_allows_as_many_requests_as_it_names() {
     model.hold.store(true, Ordering::SeqCst);
     let mut held = Vec::new();
     for _ in 0..2 {
-        let (http, url, token) = (
-            server.http.clone(),
-            format!("{}/v1/add_episode", server.base),
-            token.clone(),
-        );
-        held.push(tokio::spawn(async move {
-            http.post(url)
-                .bearer_auth(token)
-                .header("content-type", "application/json")
-                .body(EPISODE)
-                .send()
-                .await
-                .unwrap()
-                .status()
-        }));
+        held.push(hold_add_episode(&server, &token));
         model.entered.acquire().await.unwrap().forget();
     }
 
@@ -213,14 +206,14 @@ async fn the_cap_allows_as_many_requests_as_it_names() {
     model.hold.store(false, Ordering::SeqCst);
     model.release.add_permits(2);
     for call in held {
-        assert_eq!(call.await.unwrap().as_u16(), 200);
+        assert_eq!(call.await.unwrap(), 200);
     }
 }
 
 #[tokio::test]
 async fn a_panic_in_a_call_gets_a_500_and_the_next_call_succeeds() {
     let db = TestDb::migrated().await;
-    let model = Model::new();
+    let model = HoldingModel::new();
     let server = capped(&db, model.clone(), 1).await;
     let tenant = db.default_tenant().await.to_string();
     let token = server.token(&tenant, &["support"]);
@@ -244,17 +237,17 @@ async fn a_panic_in_a_call_gets_a_500_and_the_next_call_succeeds() {
     assert_eq!(next.status, 200, "{}", next.body);
 }
 
-/// A tool call is a request like any other: a panic in it does not end the
-/// server, and the next tool call succeeds.
+/// An Operation over MCP is a request like any other: a panic in it does not
+/// end the server, and the next call succeeds.
 #[tokio::test]
-async fn a_panic_in_a_tool_call_does_not_stop_the_next_call() {
+async fn a_panic_in_an_operation_over_mcp_does_not_stop_the_next_call() {
     use rmcp::model::{CallToolRequestParams, ProtocolVersion};
     use rmcp::transport::StreamableHttpClientTransport;
     use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
     use rmcp::{ClientLifecycleMode, ClientServiceExt};
 
     let db = TestDb::migrated().await;
-    let model = Model::new();
+    let model = HoldingModel::new();
     let server = capped(&db, model.clone(), 4).await;
     let tenant = db.default_tenant().await.to_string();
     let config = StreamableHttpClientTransportConfig::with_uri(server.mcp_url())

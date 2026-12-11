@@ -1,6 +1,7 @@
 //! Running the server: the listener, the worker and the shutdown.
 
 use std::future::Future;
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -158,11 +159,23 @@ async fn serve_connections(
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => stream,
                 Err(error) => {
-                    // A full descriptor table or a connection reset before
-                    // accept. Neither ends the server, and a pause keeps a
-                    // table that stays full from spinning.
-                    tracing::warn!(%error, "the listener could not accept a connection");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    // A client that went away before accept is not the
+                    // server's trouble, so the loop goes on at once. Any
+                    // other error, such as a full descriptor table, gets a
+                    // pause so a table that stays full does not spin the
+                    // loop, and the pause gives way to the shutdown.
+                    if !matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionRefused
+                            | ErrorKind::ConnectionAborted
+                            | ErrorKind::ConnectionReset
+                    ) {
+                        tracing::warn!(%error, "the listener could not accept a connection");
+                        tokio::select! {
+                            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                            () = &mut shutdown => break,
+                        }
+                    }
                     continue;
                 }
             },

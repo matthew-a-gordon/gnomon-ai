@@ -2,6 +2,7 @@
 //! verifier.
 
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,8 +103,8 @@ impl App {
     /// Sets how many requests the server runs at once, over the HTTP API and
     /// MCP together. A request over it is refused with 503 at once. The
     /// probes do not count.
-    pub fn with_max_requests_in_flight(mut self, requests: usize) -> App {
-        self.in_flight = Arc::new(Semaphore::new(requests));
+    pub fn with_max_requests_in_flight(mut self, requests: NonZeroUsize) -> App {
+        self.in_flight = Arc::new(Semaphore::new(requests.get()));
         self
     }
 
@@ -269,7 +270,7 @@ impl App {
             .with_mcp(config.mcp.clone())
             .with_shutdown_grace(Duration::from_secs(server.shutdown_grace_seconds))
             .with_max_body_bytes(server.max_body_bytes.get())
-            .with_max_requests_in_flight(server.max_requests_in_flight.get()))
+            .with_max_requests_in_flight(server.max_requests_in_flight))
     }
 }
 

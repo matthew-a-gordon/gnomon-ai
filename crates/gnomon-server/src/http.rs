@@ -274,7 +274,7 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
 /// Caps the requests `routes` runs at once at `server.max_requests_in_flight`
 /// (ADR-0030). A request over the cap is refused at once with 503 and is not
 /// queued, because a queued request would only wait on the database pool.
-/// Routes added after this call are not counted: the probes are merged in
+/// Routes merged in after this call are not counted: the probes are merged in
 /// afterwards, so a busy replica still answers its liveness probe.
 pub(crate) fn limit_in_flight(routes: Router, app: &App) -> Router {
     routes.layer(middleware::from_fn_with_state(
