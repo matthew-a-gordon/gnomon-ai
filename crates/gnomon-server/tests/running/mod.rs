@@ -125,11 +125,38 @@ impl Running {
         configure: impl FnOnce(App) -> App,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> Running {
+        let pool = ConnectOptions::default();
+        Running::start_pooled(url, components, model, embedder, pool, configure, shutdown).await
+    }
+
+    /// A server with every component on whose Store keeps one connection and
+    /// waits `wait` for it, so a call that queues behind others fails.
+    pub async fn start_with_one_connection(url: &str, wait: std::time::Duration) -> Running {
+        let pool = ConnectOptions::default()
+            .max_connections(1)
+            .wait_timeout(wait);
+        let model = Arc::new(Scripted);
+        let shutdown = std::future::pending();
+        let all = Components::all();
+        Running::start_pooled(url, all, model, None, pool, |app| app, shutdown).await
+    }
+
+    /// As [`start_with_embedder`](Running::start_with_embedder), with the
+    /// Store's pool as `pool` says.
+    async fn start_pooled(
+        url: &str,
+        components: Components,
+        model: Arc<dyn ModelClient>,
+        embedder: Option<Arc<dyn Embedder>>,
+        pool: ConnectOptions,
+        configure: impl FnOnce(App) -> App,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Running {
         let issuer = TestIssuer::start().await;
         // The user issuer and the worker issuer.
         let issuers: Vec<IssuerConfig> = serde_json::from_value(issuer.entries()).unwrap();
         let verifier = Verifier::with_env(&issuers, |_| None).unwrap();
-        let store = Store::connect(url, &ConnectOptions::default().tls(Tls::plaintext()))
+        let store = Store::connect(url, &pool.tls(Tls::plaintext()))
             .await
             .unwrap();
         let models = Models::new(model.clone(), model);
