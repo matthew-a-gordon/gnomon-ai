@@ -73,9 +73,16 @@ pub fn schema_versions() -> SchemaVersions {
 }
 
 /// An error a JS caller gets as a `GnomonError`: `index.js` rethrows a
-/// native error whose `code` is a stable code as one.
+/// native error whose `code` is a stable code as one. A native error has a
+/// code and one reason, so the reason is a JSON object of the public detail
+/// (`message`) and the full text (`privateDetail`), which `index.js` reads
+/// back (spec #281).
 fn gnomon_error(error: &ApiError) -> Error<String> {
-    Error::new(error.code().as_str().to_owned(), error.to_string())
+    let reason = json!({
+        "message": error.public_detail(),
+        "privateDetail": error.to_string(),
+    });
+    Error::new(error.code().as_str().to_owned(), reason.to_string())
 }
 
 /// A wrong argument, which is a plain JS error.
@@ -352,15 +359,22 @@ async fn execute(
 #[napi]
 impl Caller {
     /// Runs `operation` with `request`, the body the HTTP route takes.
-    /// Settles with `{ ok: <response> }` or `{ error: <code>, message }`:
+    /// Settles with `{ ok: <response> }` or `{ error: <code>, message,
+    /// privateDetail }`, the public detail and the full text of the error:
     /// napi-rs rejects an async call with a fixed `code`, so `index.js`
     /// turns the second into a rejected `GnomonError`.
-    #[napi(ts_return_type = "Promise<{ ok: any } | { error: string; message: string }>")]
+    #[napi(
+        ts_return_type = "Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>"
+    )]
     pub async fn call(&self, operation: String, request: Value) -> Result<Value> {
         let outcome = execute(&self.inner, &self.who, &operation, request).await;
         Ok(match outcome {
             Ok(body) => json!({ "ok": body }),
-            Err(e) => json!({ "error": e.code().as_str(), "message": e.to_string() }),
+            Err(e) => json!({
+                "error": e.code().as_str(),
+                "message": e.public_detail(),
+                "privateDetail": e.to_string(),
+            }),
         })
     }
 }

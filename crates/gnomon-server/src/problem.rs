@@ -125,21 +125,25 @@ impl Problem {
 impl From<ApiError> for Problem {
     fn from(error: ApiError) -> Problem {
         let code = error.code();
-        let detail = match code {
-            // These come from the database or the deployment and can name a
-            // host or quote a value, so the caller gets no more than the
-            // code. The log gets the SQLSTATE, and no text that could hold a
-            // value from a request.
-            ErrorCode::Database | ErrorCode::InvalidConnection => {
-                let sqlstate = match &error {
-                    ApiError::Store(e) => e.sqlstate().map(|s| s.code().to_owned()),
-                    _ => None,
-                };
-                tracing::error!(code = code.as_str(), sqlstate, "a call failed");
-                "the server could not complete the call".to_owned()
+        // The error's own text can name a host, a table, a function, a policy
+        // or a value from a request, so the response gets the public detail
+        // (spec #281) and the log gets the code and the SQLSTATE, and no text
+        // that could hold a value from a request.
+        if code.fixed_detail().is_some() {
+            let sqlstate = match &error {
+                ApiError::Store(e) => e.sqlstate().map(|s| s.code().to_owned()),
+                _ => None,
+            };
+            match code {
+                // The server's own trouble.
+                ErrorCode::Database | ErrorCode::InvalidConnection => {
+                    tracing::error!(code = code.as_str(), sqlstate, "a call failed");
+                }
+                // A caller's refusal or a race the caller can run again.
+                _ => tracing::warn!(code = code.as_str(), sqlstate, "a call failed"),
             }
-            _ => error.to_string(),
-        };
+        }
+        let detail = error.public_detail();
         let mut problem = Problem::new(code, detail);
         if let ApiError::RateLimited { retry_after } = &error {
             // Retry-After counts whole seconds, so a part of one rounds up.
@@ -181,40 +185,171 @@ impl IntoResponse for Problem {
 mod tests {
     use super::*;
 
-    /// The statuses are part of the API: this table is the literal, so a
-    /// change fails here and not in a client.
+    /// The statuses and the redacted details are part of the API: this table
+    /// is the literal, so a change fails here and not in a client. The last
+    /// member is the fixed public detail of a code, or `None` where the
+    /// error shows its own text.
     #[test]
-    fn each_code_has_its_status() {
-        let statuses: Vec<(&str, u16)> = ErrorCode::ALL
+    fn each_code_has_its_status_and_its_public_detail() {
+        let table: Vec<(&str, u16, Option<&str>)> = ErrorCode::ALL
             .iter()
-            .map(|c| (c.as_str(), status(*c).as_u16()))
+            .map(|c| (c.as_str(), status(*c).as_u16(), c.fixed_detail()))
             .collect();
+        let redacted = Some("the call could not be completed");
+        let conflict = Some(
+            "a concurrent transaction conflicted and nothing was saved; \
+             the call can run again",
+        );
+        let forbidden = Some("the caller may not make this call");
         assert_eq!(
-            statuses,
+            table,
             [
-                ("schema_version", 503),
-                ("invalid_embedding_dimension", 500),
-                ("invalid_kind", 422),
-                ("kind_conflict", 409),
-                ("invalid_write", 422),
-                ("tenant_required", 400),
-                ("tenant_mismatch", 403),
-                ("invalid_connection", 500),
-                ("stage_claim_lost", 409),
-                ("forbidden", 403),
-                ("conflict", 409),
-                ("unavailable", 503),
-                ("rolled_back", 503),
-                ("database", 500),
-                ("episode_id_reused", 409),
-                ("background_unreadable", 422),
-                ("background_other_scope", 422),
-                ("too_much_background", 422),
-                ("invalid_request", 400),
-                ("rate_limited", 429),
-                ("unauthenticated", 401),
+                ("schema_version", 503, None),
+                ("invalid_embedding_dimension", 500, None),
+                ("invalid_kind", 422, None),
+                ("kind_conflict", 409, None),
+                ("invalid_write", 422, None),
+                ("tenant_required", 400, None),
+                ("tenant_mismatch", 403, None),
+                ("invalid_connection", 500, redacted),
+                ("stage_claim_lost", 409, None),
+                ("forbidden", 403, forbidden),
+                ("conflict", 409, conflict),
+                ("unavailable", 503, None),
+                ("rolled_back", 503, None),
+                ("database", 500, redacted),
+                ("episode_id_reused", 409, None),
+                ("background_unreadable", 422, None),
+                ("background_other_scope", 422, None),
+                ("too_much_background", 422, None),
+                ("invalid_request", 400, None),
+                ("rate_limited", 429, None),
+                ("unauthenticated", 401, None),
             ]
         );
+    }
+
+    /// A database error can quote a table, a function, a policy or a value
+    /// from the request, so the response gets the fixed text of its code and
+    /// none of the error's own.
+    #[test]
+    fn a_response_carries_the_public_detail_and_none_of_the_private_text() {
+        let postgres = || {
+            "secret_table=1"
+                .parse::<tokio_postgres::Config>()
+                .unwrap_err()
+        };
+        let private = postgres().to_string();
+        for (error, code, fixed) in [
+            (
+                gnomon::Error::Database(postgres()),
+                ErrorCode::Database,
+                "the call could not be completed",
+            ),
+            (
+                gnomon::Error::InvalidConnection("postgres://u:hunter2@db".into()),
+                ErrorCode::InvalidConnection,
+                "the call could not be completed",
+            ),
+            (
+                gnomon::Error::Forbidden(postgres()),
+                ErrorCode::Forbidden,
+                "the caller may not make this call",
+            ),
+            (
+                gnomon::Error::Conflict(postgres()),
+                ErrorCode::Conflict,
+                "a concurrent transaction conflicted and nothing was saved; \
+                 the call can run again",
+            ),
+        ] {
+            let problem = Problem::from(ApiError::Store(error));
+            assert_eq!(problem.code, code);
+            assert_eq!(problem.detail, fixed);
+            assert!(!problem.detail.contains(&private) && !problem.detail.contains("hunter2"));
+        }
+    }
+
+    /// The log of a redacted error holds its code and, where Postgres gave
+    /// one, its SQLSTATE, and none of the error's text. A failure of the
+    /// server's own, `database` and `invalid_connection`, is logged at
+    /// `error`, and a refusal or a race the caller can run again at `warn`.
+    #[test]
+    fn a_redacted_error_logs_its_code_and_no_text() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buffer {
+            type Writer = Buffer;
+            fn make_writer(&'a self) -> Buffer {
+                self.clone()
+            }
+        }
+
+        let logged = |error: gnomon::Error| {
+            let buffer = Buffer::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(buffer.clone())
+                .with_ansi(false)
+                .finish();
+            tracing::subscriber::with_default(subscriber, || {
+                let _problem = Problem::from(ApiError::Store(error));
+            });
+            let bytes = buffer.0.lock().unwrap().clone();
+            String::from_utf8(bytes).unwrap()
+        };
+        let postgres = || {
+            "secret_table=1"
+                .parse::<tokio_postgres::Config>()
+                .unwrap_err()
+        };
+        let private = postgres().to_string();
+
+        let line = logged(gnomon::Error::Database(postgres()));
+        assert!(
+            line.contains("ERROR") && line.contains("code=\"database\""),
+            "{line}"
+        );
+        let line = logged(gnomon::Error::InvalidConnection(
+            "postgres://u:hunter2@db".into(),
+        ));
+        assert!(
+            line.contains("ERROR") && line.contains("code=\"invalid_connection\""),
+            "{line}"
+        );
+        assert!(!line.contains("hunter2"), "{line}");
+        for (error, code) in [
+            (gnomon::Error::Forbidden(postgres()), "forbidden"),
+            (gnomon::Error::Conflict(postgres()), "conflict"),
+        ] {
+            let line = logged(error);
+            assert!(
+                line.contains("WARN") && line.contains(&format!("code=\"{code}\"")),
+                "{line}"
+            );
+            assert!(
+                !line.contains(&private) && !line.contains("secret_table"),
+                "{line}"
+            );
+        }
+    }
+
+    /// Every other code keeps the text of its error.
+    #[test]
+    fn a_response_for_any_other_code_keeps_the_text_of_its_error() {
+        let error = ApiError::InvalidRequest("a time is not RFC 3339".into());
+        let text = error.to_string();
+        assert_eq!(Problem::from(error).detail, text);
     }
 
     #[test]
@@ -241,7 +376,7 @@ mod tests {
             gnomon::Error::InvalidConnection("postgres://gnomon:hunter2@db.internal".into());
         let problem = Problem::from(ApiError::Store(error));
         assert_eq!(problem.code, ErrorCode::InvalidConnection);
-        assert_eq!(problem.detail, "the server could not complete the call");
+        assert_eq!(problem.detail, "the call could not be completed");
     }
 
     /// Only a 405 says which method the route takes.

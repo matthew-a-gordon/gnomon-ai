@@ -66,11 +66,20 @@ const CODES = Object.freeze([
 const KNOWN = new Set(CODES)
 
 // The error of every failed gnomon call. `code` is one of GnomonError.CODES.
+// `message` is the public detail, safe to show to a user of the consumer.
+// `private_detail` is the full text of the error, which can name a host, a
+// table or a value from a request, so a consumer logs it and does not show
+// it. Left out, it is the message. Only the server's surfaces raise
+// 'unauthenticated' and 'rate_limited'; this binding verifies no token and has
+// no rate limiter.
 class GnomonError extends Error {
-  constructor(code, message) {
+  constructor(code, message, privateDetail = message) {
     super(message)
     this.name = 'GnomonError'
     this.code = code
+    // Not enumerable, so that JSON.stringify(error) and a spread of the
+    // error, which a consumer may send to its own users, leave it out.
+    Object.defineProperty(this, 'private_detail', { value: privateDetail })
   }
 }
 GnomonError.CODES = CODES
@@ -79,7 +88,9 @@ GnomonError.CODES = CODES
 // a wrong argument, is thrown as it is.
 function rethrow(error) {
   if (error && KNOWN.has(error.code)) {
-    throw new GnomonError(error.code, error.message)
+    // The native error's reason is a JSON object of the two details.
+    const { message, privateDetail } = JSON.parse(error.message)
+    throw new GnomonError(error.code, message, privateDetail)
   }
   throw error
 }
@@ -120,7 +131,7 @@ class Caller {
   async call(operation, request = {}) {
     const outcome = await this._inner.call(operation, request)
     if ('error' in outcome) {
-      throw new GnomonError(outcome.error, outcome.message)
+      throw new GnomonError(outcome.error, outcome.message, outcome.privateDetail)
     }
     return outcome.ok
   }

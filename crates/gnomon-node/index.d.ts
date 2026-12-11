@@ -79,11 +79,23 @@ type Req<Name extends keyof Operations> = Operations[Name]['request']
 /** The response of an operation. */
 type Res<Name extends keyof Operations> = Promise<Operations[Name]['response']>
 
-/** The error of every failed gnomon call. */
+/**
+ * The error of every failed gnomon call. Its `message` is the public detail,
+ * which is safe to show to a user of the consumer. `private_detail` is the
+ * full text of the error, which can name a host, a table or a value from a
+ * request, so log it and do not show it.
+ *
+ * Only the server's surfaces, HTTP and MCP, raise the codes `unauthenticated`
+ * and `rate_limited`: this binding verifies no token and has no rate limiter.
+ * They stay in `ErrorCode` so that every code has a class.
+ */
 export declare class GnomonError extends Error {
-  constructor(code: ErrorCode, message: string)
+  /** `privateDetail`, left out, is `message`. */
+  constructor(code: ErrorCode, message: string, privateDetail?: string)
   readonly name: 'GnomonError'
   readonly code: ErrorCode
+  /** The full text of the error. Log it on purpose; do not show it. */
+  readonly private_detail: string
   static readonly CODES: readonly ErrorCode[]
 }
 
