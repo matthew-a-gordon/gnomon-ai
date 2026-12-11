@@ -70,7 +70,7 @@ theorem lower_authority_end_of_validity_never_ends_higher_value
   have := hmax h hh
   simp [key, keyLt, hranked, hwe, hauth] at this
 
-/-- T3 (stretch). ADR-0007: the losing statement "stays held, like any losing
+/-- T3. ADR-0007: the losing statement "stays held, like any losing
 Contribution, and takes effect if the higher-Authority Episode is erased."
 
 `n` is a null the End of validity at `t` stored, in effect at `d`. If every
@@ -122,8 +122,7 @@ theorem held_end_of_validity_takes_effect_after_erasure
     obtain ⟨_, hwv, _⟩ := stored_endValidity c ht w hwst hwtx
     simp [hwv]
 
-/-- T4 (stretch). Erasing two Episodes in either order gives the same
-Versions. -/
+/-- T4. Erasing two Episodes in either order gives the same Versions. -/
 theorem erasures_commute
     (c : Case) (er : Erased) (a b k node : Nat) (d : Day) :
     readAt c (stored c) ((er.eraseEpisode a).eraseEpisode b) k node d =
@@ -138,7 +137,7 @@ theorem erasures_commute
   simp only [readAt, valueAt, winner, hcand]
   rfl
 
-/-! ## Review question: what "an Erasure of the Episode" means
+/-! ## T1b: when Episode Retraction reads as if the Episode never existed
 
 T1 reads Erasure as the SQL does it (0005_erasure.sql): delete the Episode's
 rows and merge again, keeping another Episode's End of validity with the end
@@ -149,7 +148,7 @@ replay the sequence without the Episode. The two differ when another Episode
 ended a Version that the erased Episode helped make. Under that reading T1 is
 false, as the case below shows. -/
 
-/-- T1b (stretch). T1 under the other reading of Erasure: from its Recorded
+/-- T1b. T1 under the other reading of Erasure: from its Recorded
 time on, Retract Episode gives the Versions the sequence would give if the
 Episode never existed, provided that before the Retraction no other Episode
 ended a Version of a Node the Episode contributed to.
