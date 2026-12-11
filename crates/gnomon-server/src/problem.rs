@@ -247,6 +247,77 @@ mod tests {
         }
     }
 
+    /// The log of a redacted error holds its code and, where Postgres gave
+    /// one, its SQLSTATE, and none of the error's text. A failure of the
+    /// server's own, `database` and `invalid_connection`, is logged at
+    /// `error`, and a refusal or a race the caller can run again at `warn`.
+    #[test]
+    fn a_redacted_error_logs_its_code_and_no_text() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buffer {
+            type Writer = Buffer;
+            fn make_writer(&'a self) -> Buffer {
+                self.clone()
+            }
+        }
+
+        let logged = |error: gnomon::Error| {
+            let buffer = Buffer::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(buffer.clone())
+                .with_ansi(false)
+                .finish();
+            tracing::subscriber::with_default(subscriber, || {
+                let _problem = Problem::from(ApiError::Store(error));
+            });
+            let bytes = buffer.0.lock().unwrap().clone();
+            String::from_utf8(bytes).unwrap()
+        };
+        let postgres = || {
+            "secret_table=1"
+                .parse::<tokio_postgres::Config>()
+                .unwrap_err()
+        };
+        let private = postgres().to_string();
+
+        let line = logged(gnomon::Error::Database(postgres()));
+        assert!(
+            line.contains("ERROR") && line.contains("code=\"database\""),
+            "{line}"
+        );
+        let line = logged(gnomon::Error::InvalidConnection(
+            "postgres://u:hunter2@db".into(),
+        ));
+        assert!(
+            line.contains("ERROR") && line.contains("code=\"invalid_connection\""),
+            "{line}"
+        );
+        assert!(!line.contains("hunter2"), "{line}");
+        for error in [
+            gnomon::Error::Forbidden(postgres()),
+            gnomon::Error::Conflict(postgres()),
+        ] {
+            let line = logged(error);
+            assert!(line.contains("WARN"), "{line}");
+            assert!(
+                !line.contains(&private) && !line.contains("secret_table"),
+                "{line}"
+            );
+        }
+    }
+
     /// Every other code keeps the text of its error.
     #[test]
     fn a_response_for_any_other_code_keeps_the_text_of_its_error() {
