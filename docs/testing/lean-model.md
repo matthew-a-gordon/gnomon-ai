@@ -71,6 +71,14 @@ GNOMON_LEAN_CASES=300 cargo test -p gnomon --test erase_oracle \
 passes, so run a longer one with `cargo test` as above. The test prints how many transactions of
 each kind the Store accepted and refused, and the time spent in Lean.
 
+The extended generator also runs the executable, once for each End of validity it draws, on the
+case's sequence up to that statement. From the reads at step 0 after the last of those transactions
+it picks a Node and a day where one Version holds at the day and the day before, which is where the
+model accepts an End of validity. One in five it picks a Node and day where none does instead, so
+some are refused. It needs nothing beyond the output described above. These runs are left out of the
+time in Lean that the test prints. The test fails unless at least half of the Ends of validity were
+accepted and some were refused, in a run of at least the default 32 cases.
+
 ## Changing the model
 
 A change to the merge or Erasure rules, in the SQL or in ADR-0007 or ADR-0008, updates the model and

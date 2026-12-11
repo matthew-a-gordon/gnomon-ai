@@ -368,60 +368,107 @@ fn as_of_reads_before_and_after_every_erasure_agree_with_the_lean_model() {
 }
 
 /// The cases of `case()` with one to three Ends of validity and Episode
-/// Retractions put among the transactions. An End of validity cites an
-/// Episode of the Node's Scope, at a day that may or may not fall inside a
-/// Version, and a write that cites an Episode already retracted is refused:
-/// the model predicts which transactions the Store accepts.
+/// Retractions put among the transactions. A write that cites an Episode
+/// already retracted is refused: the model predicts which transactions the
+/// Store accepts. An End of validity comes after at least one transaction and
+/// cites an Episode of its Node's Scope. [`AIMED`] of them are aimed at a
+/// Version that exists (`aim`) and cite an Episode not yet retracted, where
+/// there is one. The rest are aimed where no Version is, so the Store refuses
+/// them (#340).
 fn extended_case() -> impl Strategy<Value = Case> {
     case()
         .prop_flat_map(|case| {
             let n = case.episodes.len();
             let len = case.sequence.len();
             let statement = prop_oneof![
-                3 => (0..NODE_SCOPES.len(), 0..2usize, 2..30u32, any::<usize>()).prop_map(
-                    |(node, slot, at, pick)| (Some((node, slot, at, pick)), None)
-                ),
-                1 => (0..n).prop_map(|e| (None, Some(e))),
+                3 => (1..=len, proptest::bool::weighted(AIMED), any::<(usize, usize)>())
+                    .prop_map(|(i, aimed, picks)| (i, Statement::EndOfValidity { aimed, picks })),
+                1 => (0..=len, 0..n).prop_map(|(i, e)| (i, Statement::EpisodeRetraction(e))),
             ];
-            (
-                Just(case),
-                proptest::collection::vec((0..=len, statement), 1..4),
-            )
+            (Just(case), proptest::collection::vec(statement, 1..4))
         })
-        .prop_map(|(mut case, statements)| {
-            for (i, (end, retract)) in statements.into_iter().rev() {
-                let tx = match (end, retract) {
-                    (Some((node, slot, at, pick)), _) => {
+        .prop_map(|(mut case, mut statements)| {
+            // In the order of their places, so that each End of validity is
+            // aimed at the sequence before it, statements included.
+            statements.sort_by_key(|(i, _)| *i);
+            for (k, (i, statement)) in statements.into_iter().enumerate() {
+                let place = i + k;
+                let tx = match statement {
+                    Statement::EndOfValidity {
+                        aimed,
+                        picks: (version, episode),
+                    } => {
+                        let (node, at) = aim(&case, place, aimed, version);
+                        let retracted = |e: &usize| {
+                            case.sequence[..place]
+                                .iter()
+                                .any(|tx| matches!(tx, Tx::RetractEpisode(r) if r == e))
+                        };
                         let mine: Vec<usize> = (0..case.episodes.len())
                             .filter(|&e| case.episodes[e].scope == NODE_SCOPES[node])
                             .collect();
-                        // Mostly a day strictly inside a write to the Node, so
-                        // that a Version often holds across it.
-                        let inside: Vec<(u32, u32)> = case
-                            .sequence
-                            .iter()
-                            .flat_map(Tx::writes)
-                            .filter(|w| w.node == node)
-                            .map(|w| (w.from.unwrap_or(1), w.to.unwrap_or(w.from.unwrap_or(1) + 8)))
-                            .filter(|(f, t)| t - f >= 2)
-                            .collect();
-                        let at = match inside.get(pick % (inside.len() + 1)) {
-                            Some((f, t)) => f + 1 + at % (t - f - 1),
-                            None => at,
+                        let live: Vec<usize> =
+                            mine.iter().copied().filter(|e| !retracted(e)).collect();
+                        let cite = if aimed && !live.is_empty() {
+                            live
+                        } else {
+                            mine
                         };
                         Tx::EndValidity {
                             node,
-                            episode: mine[slot % mine.len()],
+                            episode: cite[episode % cite.len()],
                             at,
                         }
                     }
-                    (None, Some(e)) => Tx::RetractEpisode(e),
-                    (None, None) => unreachable!(),
+                    Statement::EpisodeRetraction(e) => Tx::RetractEpisode(e),
                 };
-                case.sequence.insert(i.min(case.sequence.len()), tx);
+                case.sequence.insert(place, tx);
             }
             case
         })
+}
+
+/// A statement the extended generator puts among the transactions: an End of
+/// validity, aimed or not, with the picks that choose its Version and its
+/// Episode, or an Episode Retraction.
+#[derive(Debug, Clone)]
+enum Statement {
+    EndOfValidity { aimed: bool, picks: (usize, usize) },
+    EpisodeRetraction(usize),
+}
+
+/// The share of generated Ends of validity aimed at a Version. The other
+/// fifth keeps the model's account of refused statements tested (#340).
+const AIMED: f64 = 0.8;
+
+/// A Node and a day, by index and in whole days.
+type NodeDay = (usize, u32);
+
+/// The Node and day of an End of validity placed after the first `place`
+/// transactions of the case. The model reads every Node after them at every
+/// day of the axis, and the Store accepts an End of validity of a Node at day
+/// `d` only where one Version of it holds at `d - 1` and at `d`. When `aimed`
+/// it picks such a Node and day, and otherwise one where none does, both by
+/// `pick`. Where there is none of the kind wanted, it takes one of the other.
+fn aim(case: &Case, place: usize, aimed: bool, pick: usize) -> NodeDay {
+    let so_far = Case {
+        ranked: case.ranked,
+        episodes: case.episodes.clone(),
+        sequence: case.sequence[..place].to_vec(),
+        erasures: vec![],
+    };
+    let reads = lean::reads(&so_far).swap_remove(place - 1);
+    let (hit, miss): (Vec<NodeDay>, Vec<NodeDay>) = (0..NODE_SCOPES.len())
+        .flat_map(|n| (1..=LAST_DAY).map(move |d| (n, d)))
+        .partition(|&(n, d)| {
+            let (before, here) = (&reads[n][d as usize - 1], &reads[n][d as usize]);
+            here.is_some() && here == before
+        });
+    let picks = match (aimed, hit.is_empty(), miss.is_empty()) {
+        (true, false, _) | (false, _, true) => hit,
+        _ => miss,
+    };
+    picks[pick % picks.len()]
 }
 
 /// The extended cases, checked against the model before every Erasure and
@@ -451,6 +498,15 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean
     result.unwrap();
     println!("{} reads, 0 disagreements", reads.get());
     lean::report(start.elapsed());
+    // The generator aims most Ends of validity at a Version and keeps some
+    // that the Store refuses (#340). A run of [`CASES`] draws about 45, a
+    // quarter of them refused, so this cannot fail by chance there; a shorter
+    // run leaves it out.
+    let (accepted, refused) = lean::ends_of_validity();
+    assert!(
+        cases < CASES || (accepted >= refused && refused > 0),
+        "Ends of validity accepted/refused: {accepted}/{refused}"
+    );
 }
 
 /// The reproduction of #335. Episode 0 states a name and Episode 1 an Alias
@@ -1101,13 +1157,30 @@ mod lean {
     /// run, with the reason [`expect_from`] gives, so a test without the
     /// executable fails and never skips (ADR-0031).
     pub fn expect(case: &Case) -> Expected {
-        expect_from(&exe(), case).unwrap_or_else(|e| panic!("{e}"))
+        let start = Instant::now();
+        let expected = expect_from(&exe(), case).unwrap_or_else(|e| panic!("{e}"));
+        NANOS.fetch_add(
+            u64::try_from(start.elapsed().as_nanos()).unwrap(),
+            Ordering::Relaxed,
+        );
+        RUNS.fetch_add(1, Ordering::Relaxed);
+        expected
+    }
+
+    /// The model's reads of the case before any Erasure, `reads[k - 1][node]
+    /// [day]` after `k` transactions, for the generator to aim at. These runs
+    /// are left out of the time [`report`] gives per case.
+    pub fn reads(case: &Case) -> Vec<Vec<Vec<Read>>> {
+        expect_from(&exe(), case)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .steps
+            .swap_remove(0)
+            .reads
     }
 
     /// What the model at `exe` expects of the case, or why it could not run.
     pub fn expect_from(exe: &Path, case: &Case) -> Result<Expected, String> {
         let input = input(case).to_string();
-        let start = Instant::now();
         let mut child = Command::new(exe)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1128,11 +1201,6 @@ mod lean {
             .write_all(input.as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
-        NANOS.fetch_add(
-            u64::try_from(start.elapsed().as_nanos()).unwrap(),
-            Ordering::Relaxed,
-        );
-        RUNS.fetch_add(1, Ordering::Relaxed);
         if !out.status.success() {
             return Err(format!(
                 "the Lean oracle failed on {input}: {}",
@@ -1179,6 +1247,14 @@ mod lean {
             Tx::RetractEpisode(_) => 4,
         };
         TALLY[kind + usize::from(!ok)].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The Ends of validity the Store accepted and refused so far.
+    pub fn ends_of_validity() -> (u64, u64) {
+        (
+            TALLY[2].load(Ordering::Relaxed),
+            TALLY[3].load(Ordering::Relaxed),
+        )
     }
 
     /// Prints the time spent in Lean beside the time of the whole run.
