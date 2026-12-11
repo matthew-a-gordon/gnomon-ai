@@ -48,7 +48,9 @@ export async function allowed(): Promise<void> {
   } catch (e) {
     if (e instanceof GnomonError) {
       const code: ErrorCode = e.code
-      void code
+      const publicDetail: string = e.message
+      const privateDetail: string = e.private_detail
+      void [code, publicDetail, privateDetail]
     }
   }
   throw new ModelRefused('no')

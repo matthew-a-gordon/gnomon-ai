@@ -897,6 +897,18 @@ DirectionView: TypeAlias = Literal["outgoing"] | Literal["incoming"] | Literal["
 # The stable string code of every [`ApiError`]. HTTP puts it in the `code`
 # member of the problem details, and a binding puts it on its exception.
 # A code is never renamed or reused: a new error adds one.
+#
+# # What a surface shows
+#
+# [`ApiError::public_detail`] decides the text any surface may show for an
+# error. Four codes get a fixed text, because the text of the error can
+# name a host, a table, a function, a policy or a value from a request:
+# `database` and `invalid_connection` ("the call could not be completed"),
+# `forbidden` (the caller may not make this call) and `conflict` (a
+# concurrent transaction conflicted, nothing was saved and the call can run
+# again). Every other code keeps the text of its error. A surface that
+# wants the full text of a redacted error keeps it apart from the public
+# one, as the bindings do on `private_detail`, and logs it on purpose.
 ErrorCode: TypeAlias = Literal["schema_version"] | Literal["invalid_embedding_dimension"] | Literal["invalid_kind"] | Literal["kind_conflict"] | Literal["invalid_write"] | Literal["tenant_required"] | Literal["tenant_mismatch"] | Literal["invalid_connection"] | Literal["stage_claim_lost"] | Literal["conflict"] | Literal["unavailable"] | Literal["rolled_back"] | Literal["database"] | Literal["background_unreadable"] | Literal["background_other_scope"] | Literal["too_much_background"] | Literal["invalid_request"] | Literal["forbidden"] | Literal["episode_id_reused"] | Literal["rate_limited"] | Literal["unauthenticated"]
 
 

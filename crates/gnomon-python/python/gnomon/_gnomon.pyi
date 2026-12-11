@@ -11,14 +11,14 @@ class BackgroundOtherScopeError(GnomonError):
     The error with the code `BackgroundOtherScope`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> BackgroundOtherScopeError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> BackgroundOtherScopeError: ...
 
 class BackgroundUnreadableError(GnomonError):
     """
     The error with the code `BackgroundUnreadable`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> BackgroundUnreadableError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> BackgroundUnreadableError: ...
 
 @final
 class Caller:
@@ -245,36 +245,39 @@ class ConflictError(GnomonError):
     The error with the code `Conflict`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> ConflictError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> ConflictError: ...
 
 class DatabaseError(GnomonError):
     """
     The error with the code `Database`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> DatabaseError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> DatabaseError: ...
 
 class EpisodeIdReusedError(GnomonError):
     """
     The error with the code `EpisodeIdReused`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> EpisodeIdReusedError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> EpisodeIdReusedError: ...
 
 class ForbiddenError(GnomonError):
     """
     The error with the code `Forbidden`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> ForbiddenError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> ForbiddenError: ...
 
 @disjoint_base
 class GnomonError(Exception):
     """
-    An error gnomon reports. `code` is the stable string, and `message` the
-    text the error was raised with.
+    An error gnomon reports. `code` is the stable string. `message` is the
+    public detail, which is safe to show to a user of the consumer, and
+    `private_detail` is the full text of the error, which can name a host, a
+    table or a value from a request, so a consumer logs it and does not show
+    it. A `private_detail` left out is the `message`.
     """
-    def __new__(cls, /, message: str = ...) -> GnomonError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> GnomonError: ...
     def __repr__(self, /) -> str: ...
     def __str__(self, /) -> str: ...
     @property
@@ -289,49 +292,58 @@ class GnomonError(Exception):
         subclass could not override it.
         """
     @property
-    def message(self, /) -> str: ...
+    def message(self, /) -> str:
+        """
+        The public detail: the text a consumer may show to its own users.
+        """
+    @property
+    def private_detail(self, /) -> str:
+        """
+        The full text of the error. It can name a host, a table, a function
+        or a value from a request, so log it and do not show it.
+        """
 
 class InvalidConnectionError(GnomonError):
     """
     The error with the code `InvalidConnection`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> InvalidConnectionError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> InvalidConnectionError: ...
 
 class InvalidEmbeddingDimensionError(GnomonError):
     """
     The error with the code `InvalidEmbeddingDimension`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> InvalidEmbeddingDimensionError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> InvalidEmbeddingDimensionError: ...
 
 class InvalidKindError(GnomonError):
     """
     The error with the code `InvalidKind`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> InvalidKindError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> InvalidKindError: ...
 
 class InvalidRequestError(GnomonError):
     """
     The error with the code `InvalidRequest`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> InvalidRequestError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> InvalidRequestError: ...
 
 class InvalidWriteError(GnomonError):
     """
     The error with the code `InvalidWrite`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> InvalidWriteError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> InvalidWriteError: ...
 
 class KindConflictError(GnomonError):
     """
     The error with the code `KindConflict`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> KindConflictError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> KindConflictError: ...
 
 @disjoint_base
 class ModelRefused(Exception):
@@ -347,65 +359,73 @@ class ModelRefused(Exception):
 class RateLimitedError(GnomonError):
     """
     The error with the code `RateLimited`.
+    Only the server's surfaces, HTTP and MCP, raise this code. The
+    Python binding runs in the caller's process, has no rate limiter and
+    never raises it. The class stays so that a consumer which maps HTTP
+    errors onto these classes has one for every code.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> RateLimitedError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> RateLimitedError: ...
 
 class RolledBackError(GnomonError):
     """
     The error with the code `RolledBack`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> RolledBackError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> RolledBackError: ...
 
 class SchemaVersionError(GnomonError):
     """
     The error with the code `SchemaVersion`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> SchemaVersionError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> SchemaVersionError: ...
 
 class StageClaimLostError(GnomonError):
     """
     The error with the code `StageClaimLost`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> StageClaimLostError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> StageClaimLostError: ...
 
 class TenantMismatchError(GnomonError):
     """
     The error with the code `TenantMismatch`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> TenantMismatchError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> TenantMismatchError: ...
 
 class TenantRequiredError(GnomonError):
     """
     The error with the code `TenantRequired`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> TenantRequiredError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> TenantRequiredError: ...
 
 class TooMuchBackgroundError(GnomonError):
     """
     The error with the code `TooMuchBackground`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> TooMuchBackgroundError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> TooMuchBackgroundError: ...
 
 class UnauthenticatedError(GnomonError):
     """
     The error with the code `Unauthenticated`.
+    Only the server's surfaces, HTTP and MCP, raise this code. The Python
+    binding runs in the caller's process, verifies no token and never
+    raises it. The class stays so that a consumer which maps HTTP errors
+    onto these classes has one for every code.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> UnauthenticatedError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> UnauthenticatedError: ...
 
 class UnavailableError(GnomonError):
     """
     The error with the code `Unavailable`.
     """
     code: Final[str]
-    def __new__(cls, /, message: str = ...) -> UnavailableError: ...
+    def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> UnavailableError: ...
 
 def error_codes() -> list[str]:
     """

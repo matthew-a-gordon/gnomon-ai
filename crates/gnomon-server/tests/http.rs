@@ -220,6 +220,28 @@ async fn a_database_that_cannot_be_reached_is_unavailable() {
     assert_eq!(reply.body["code"], "unavailable");
 }
 
+/// Postgres refuses a Kind registration that no grant allows, and its
+/// message names what it refused. The response says only that the caller may
+/// not make the call (ADR-0030), with the same code and status as before.
+#[tokio::test]
+async fn a_forbidden_call_carries_the_public_detail() {
+    let db = TestDb::migrated().await;
+    db.switch_to_multi_tenant().await;
+    let server = Running::start(&db.login_url(), Components::all()).await;
+    let tenant = support::tenant().to_string();
+    let token = server.token(&tenant, &["support"]);
+    let reply = server
+        .post(
+            "register_kind",
+            Some(&token),
+            &json!({"name": "person", "of": {"type": "node"}}).to_string(),
+        )
+        .await;
+    assert_eq!(reply.status, 403, "{}", reply.body);
+    assert_eq!(reply.body["code"], "forbidden");
+    assert_eq!(reply.body["detail"], "the caller may not make this call");
+}
+
 fn episode(tenant: Option<&str>) -> String {
     let mut body = json!({
         "scope": "support",

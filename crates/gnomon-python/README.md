@@ -67,7 +67,7 @@ Each call is a method of a `Caller`, with an async form and a sync form whose na
 - The Store calls beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls, Kind registration, and `kind_schemas` for generating your own types from the Kinds.
 - The queue: `client.as_worker(tenant, scope)` gives a caller for `run_queue` and `count_due`.
 
-The arguments are the fields of the matching HTTP request body, and the result is the response body as a dict, typed by its TypedDict in `gnomon.api` (`gnomon.api.AddEpisodeResponse`, for example). `gnomon.OPERATIONS` lists every call. A failed call raises a subclass of `gnomon.GnomonError` whose `code` is the stable error code.
+The arguments are the fields of the matching HTTP request body, and the result is the response body as a dict, typed by its TypedDict in `gnomon.api` (`gnomon.api.AddEpisodeResponse`, for example). `gnomon.OPERATIONS` lists every call. A failed call raises a subclass of `gnomon.GnomonError` whose `code` is the stable error code. Its `message`, and so its `str`, is a public detail that is safe to show to your own users: for the codes `database`, `invalid_connection`, `forbidden` and `conflict` it is a fixed text, and the full text, which can name a host, a table or a value from a request, is on `private_detail` for you to log. Only the server's surfaces raise `unauthenticated` and `rate_limited`, so this binding never raises them.
 
 ## Before you deploy
 

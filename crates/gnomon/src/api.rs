@@ -274,6 +274,18 @@ pub struct RetractedView {
 /// The stable string code of every [`ApiError`]. HTTP puts it in the `code`
 /// member of the problem details, and a binding puts it on its exception.
 /// A code is never renamed or reused: a new error adds one.
+///
+/// # What a surface shows
+///
+/// [`ApiError::public_detail`] decides the text any surface may show for an
+/// error. Four codes get a fixed text, because the text of the error can
+/// name a host, a table, a function, a policy or a value from a request:
+/// `database` and `invalid_connection` ("the call could not be completed"),
+/// `forbidden` (the caller may not make this call) and `conflict` (a
+/// concurrent transaction conflicted, nothing was saved and the call can run
+/// again). Every other code keeps the text of its error. A surface that
+/// wants the full text of a redacted error keeps it apart from the public
+/// one, as the bindings do on `private_detail`, and logs it on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -300,13 +312,16 @@ pub enum ErrorCode {
     BackgroundOtherScope,
     TooMuchBackground,
     InvalidRequest,
-    /// Reserved for a rate limiter; HTTP maps it to 429 (ADR-0017).
+    /// Reserved for a rate limiter; HTTP maps it to 429 (ADR-0017). Only
+    /// the server's surfaces, HTTP and MCP, raise it: the bindings run in
+    /// the caller's process and have no limiter.
     RateLimited,
     /// The token is missing or refused: expired, for another audience, signed
     /// with a key or algorithm the issuer does not allow, or from an issuer
     /// that is not configured. HTTP maps it to 401 (ADR-0018). One code
     /// covers every reason, so the response does not tell a caller which
-    /// check to get around.
+    /// check to get around. Only the server's surfaces, HTTP and MCP, raise
+    /// it: the bindings verify no token.
     Unauthenticated,
 }
 
@@ -335,6 +350,40 @@ impl ErrorCode {
         ErrorCode::RateLimited,
         ErrorCode::Unauthenticated,
     ];
+
+    /// The fixed text that stands for every error of this code on every
+    /// surface, or `None` where the error shows its own text. The match has
+    /// no wildcard, so a new code cannot ship without a decision about what
+    /// it shows.
+    pub fn fixed_detail(self) -> Option<&'static str> {
+        match self {
+            ErrorCode::Database | ErrorCode::InvalidConnection => {
+                Some("the call could not be completed")
+            }
+            ErrorCode::Forbidden => Some("the caller may not make this call"),
+            ErrorCode::Conflict => Some(
+                "a concurrent transaction conflicted and nothing was saved; \
+                 the call can run again",
+            ),
+            ErrorCode::SchemaVersion
+            | ErrorCode::InvalidEmbeddingDimension
+            | ErrorCode::InvalidKind
+            | ErrorCode::KindConflict
+            | ErrorCode::InvalidWrite
+            | ErrorCode::TenantRequired
+            | ErrorCode::TenantMismatch
+            | ErrorCode::StageClaimLost
+            | ErrorCode::Unavailable
+            | ErrorCode::RolledBack
+            | ErrorCode::EpisodeIdReused
+            | ErrorCode::BackgroundUnreadable
+            | ErrorCode::BackgroundOtherScope
+            | ErrorCode::TooMuchBackground
+            | ErrorCode::InvalidRequest
+            | ErrorCode::RateLimited
+            | ErrorCode::Unauthenticated => None,
+        }
+    }
 
     /// The code as it travels.
     pub fn as_str(self) -> &'static str {
@@ -416,6 +465,18 @@ impl From<PipelineError> for ApiError {
 }
 
 impl ApiError {
+    /// The text any surface may show for this error: the fixed text of its
+    /// code where [`ErrorCode::fixed_detail`] has one, and the error's own
+    /// text otherwise. The error's own text, from `to_string`, is the
+    /// private detail and may name a host, a table or a value from a
+    /// request.
+    pub fn public_detail(&self) -> String {
+        match self.code().fixed_detail() {
+            Some(fixed) => fixed.to_owned(),
+            None => self.to_string(),
+        }
+    }
+
     /// The stable code of this error. The matches have no wildcard, so a
     /// new variant cannot ship without one.
     pub fn code(&self) -> ErrorCode {
@@ -840,6 +901,78 @@ mod tests {
         assert_eq!(reused.code().as_str(), "episode_id_reused");
         let store: ApiError = Error::RolledBack.into();
         assert_eq!(store.code().as_str(), "rolled_back");
+    }
+
+    /// A database error with no text a test cares about: the configuration
+    /// error of a connection string that does not parse. Its text is
+    /// Postgres client text, which is what a surface must not show.
+    fn a_postgres_error() -> tokio_postgres::Error {
+        "not a setting"
+            .parse::<tokio_postgres::Config>()
+            .unwrap_err()
+    }
+
+    /// The code decides what a surface may show. The table is the literal:
+    /// four codes get a fixed text, and each other code gets none, so its
+    /// error shows its own text.
+    #[test]
+    fn four_codes_have_a_fixed_public_detail() {
+        let fixed: Vec<(&str, Option<&str>)> = ErrorCode::ALL
+            .iter()
+            .map(|c| (c.as_str(), c.fixed_detail()))
+            .filter(|(_, detail)| detail.is_some())
+            .collect();
+        assert_eq!(
+            fixed,
+            [
+                (
+                    "invalid_connection",
+                    Some("the call could not be completed")
+                ),
+                ("forbidden", Some("the caller may not make this call")),
+                (
+                    "conflict",
+                    Some(
+                        "a concurrent transaction conflicted and nothing was saved; \
+                         the call can run again"
+                    )
+                ),
+                ("database", Some("the call could not be completed")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_redacted_error_shows_its_fixed_detail_and_keeps_its_text_private() {
+        for error in [
+            ApiError::Store(Error::Database(a_postgres_error())),
+            ApiError::Store(Error::Forbidden(a_postgres_error())),
+            ApiError::Store(Error::Conflict(a_postgres_error())),
+            ApiError::Store(Error::InvalidConnection(
+                "postgres://gnomon:hunter2@db.internal".into(),
+            )),
+        ] {
+            let detail = error.public_detail();
+            assert_eq!(Some(detail.as_str()), error.code().fixed_detail());
+            assert_ne!(detail, error.to_string());
+            assert!(!detail.contains("hunter2") && !detail.contains("db.internal"));
+        }
+    }
+
+    /// Every other code keeps the text it has, so a message that names the
+    /// caller's own Episode ID, a limit or a field stays useful.
+    #[test]
+    fn every_other_error_keeps_its_text() {
+        let id = EpisodeId(Uuid::from_u128(7));
+        for error in [
+            ApiError::EpisodeIdReused(id),
+            ApiError::InvalidRequest("a time is not RFC 3339".into()),
+            ApiError::TooMuchBackground { limit: 2, given: 3 },
+            ApiError::Store(Error::InvalidKind("no such Kind".into())),
+            ApiError::Auth(AuthError::Expired),
+        ] {
+            assert_eq!(error.public_detail(), error.to_string());
+        }
     }
 
     /// Every refusal of a token is `unauthenticated`, so a caller learns

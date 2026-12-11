@@ -1097,7 +1097,7 @@
         "type": "object"
       },
       "ErrorCode": {
-        "description": "The stable string code of every [`ApiError`]. HTTP puts it in the `code`\nmember of the problem details, and a binding puts it on its exception.\nA code is never renamed or reused: a new error adds one.",
+        "description": "The stable string code of every [`ApiError`]. HTTP puts it in the `code`\nmember of the problem details, and a binding puts it on its exception.\nA code is never renamed or reused: a new error adds one.\n\n# What a surface shows\n\n[`ApiError::public_detail`] decides the text any surface may show for an\nerror. Four codes get a fixed text, because the text of the error can\nname a host, a table, a function, a policy or a value from a request:\n`database` and `invalid_connection` (\"the call could not be completed\"),\n`forbidden` (the caller may not make this call) and `conflict` (a\nconcurrent transaction conflicted, nothing was saved and the call can run\nagain). Every other code keeps the text of its error. A surface that\nwants the full text of a redacted error keeps it apart from the public\none, as the bindings do on `private_detail`, and logs it on purpose.",
         "oneOf": [
           {
             "enum": [
@@ -1133,12 +1133,12 @@
           },
           {
             "const": "rate_limited",
-            "description": "Reserved for a rate limiter; HTTP maps it to 429 (ADR-0017).",
+            "description": "Reserved for a rate limiter; HTTP maps it to 429 (ADR-0017). Only\nthe server's surfaces, HTTP and MCP, raise it: the bindings run in\nthe caller's process and have no limiter.",
             "type": "string"
           },
           {
             "const": "unauthenticated",
-            "description": "The token is missing or refused: expired, for another audience, signed\nwith a key or algorithm the issuer does not allow, or from an issuer\nthat is not configured. HTTP maps it to 401 (ADR-0018). One code\ncovers every reason, so the response does not tell a caller which\ncheck to get around.",
+            "description": "The token is missing or refused: expired, for another audience, signed\nwith a key or algorithm the issuer does not allow, or from an issuer\nthat is not configured. HTTP maps it to 401 (ADR-0018). One code\ncovers every reason, so the response does not tell a caller which\ncheck to get around. Only the server's surfaces, HTTP and MCP, raise\nit: the bindings verify no token.",
             "type": "string"
           }
         ]

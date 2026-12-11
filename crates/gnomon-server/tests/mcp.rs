@@ -571,6 +571,45 @@ async fn a_tool_error_carries_the_shared_code() {
     }
 }
 
+/// Postgres refuses an Erasure that no grant allows, and its message names
+/// what it refused. The tool error says only that the caller may not make
+/// the call (ADR-0030), with the same code.
+#[tokio::test]
+async fn a_forbidden_tool_error_carries_the_public_detail() {
+    let db = support::TestDb::migrated().await;
+    db.switch_to_multi_tenant().await;
+    let server = Running::start_with_mcp(
+        &db.login_url(),
+        McpConfig {
+            erasure: true,
+            ..McpConfig::default()
+        },
+    )
+    .await;
+    let tenant = support::tenant().to_string();
+    let client = connect(
+        &server.mcp_url(),
+        Some(&server.mcp_token(&tenant, &["support"])),
+        None,
+    )
+    .await
+    .unwrap();
+    let result = call(
+        &client,
+        "erase_episode",
+        json!({"episode_id": "0192e5a0-0000-7000-8000-000000000001"}),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    let error = result.structured_content.clone().unwrap();
+    assert_eq!(error["code"], "forbidden");
+    assert_eq!(error["detail"], "the caller may not make this call");
+    assert_eq!(
+        text(&result),
+        "forbidden: the caller may not make this call"
+    );
+}
+
 /// With MCP off, neither the endpoint nor its metadata is served.
 #[tokio::test]
 async fn mcp_can_be_turned_off() {
