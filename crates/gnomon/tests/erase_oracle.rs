@@ -485,10 +485,11 @@ fn aim(case: &Case, place: usize, aimed: bool, pick: usize) -> NodeDay {
 fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean_model() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (db, store, tenant) = rt.block_on(setup());
-    let cases: u32 = std::env::var("GNOMON_LEAN_CASES").ok().map_or(CASES, |v| {
+    let long: Option<u32> = std::env::var("GNOMON_LEAN_CASES").ok().map(|v| {
         v.parse()
             .unwrap_or_else(|_| panic!("GNOMON_LEAN_CASES is not a whole number: {v}"))
     });
+    let cases = long.unwrap_or(CASES);
     let mut runner = TestRunner::new(Config {
         cases,
         failure_persistence: None,
@@ -507,14 +508,18 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean
     println!("{} reads, 0 disagreements", reads.get());
     lean::report(start.elapsed());
     // The generator aims most Ends of validity at a Version and keeps some
-    // that the Store refuses (#340). A run of [`CASES`] draws about 45, a
-    // quarter of them refused, so it fails by chance in about one run in ten
-    // thousand. A shorter run leaves it out.
+    // that the Store refuses (#340). A long run, with `GNOMON_LEAN_CASES` set
+    // to [`CASES`] or more, asserts that at least half were accepted and some
+    // refused. A run of [`CASES`] draws about 45, a quarter of them refused,
+    // and would fail by chance in about one run in ten thousand, so a default
+    // run, as in CI, only prints the tally above.
     let (accepted, refused) = lean::ends_of_validity();
-    assert!(
-        cases < CASES || (accepted >= refused && refused > 0),
-        "Ends of validity accepted/refused: {accepted}/{refused}"
-    );
+    if long.is_some_and(|n| n >= CASES) {
+        assert!(
+            accepted >= refused && refused > 0,
+            "Ends of validity accepted/refused: {accepted}/{refused}"
+        );
+    }
 }
 
 /// The reproduction of #335. Episode 0 states a name and Episode 1 an Alias

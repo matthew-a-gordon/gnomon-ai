@@ -98,8 +98,9 @@ some are refused. Where there is no Node and day of the kind wanted, it takes on
 An aimed statement cites an Episode not yet retracted, where its Node's Scope has one. An End of
 validity never comes first in the sequence, so there is always a read to aim at. The generator
 needs nothing beyond the output described above. Its runs are left out of the time in Lean that the
-test prints. The test fails unless at least half of the Ends of validity were accepted and some
-were refused, in a run of at least the default 32 cases.
+test prints. A run with `GNOMON_LEAN_CASES` set to 32 or more fails unless at least half of the
+Ends of validity were accepted and some were refused. A default run, as in CI, only prints the
+tally, since at 32 cases the share would fall short by chance in about one run in ten thousand.
 
 ## Changing the model
 
