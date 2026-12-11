@@ -2,18 +2,22 @@
 //! verifier.
 
 use std::future::Future;
+use std::num::NonZeroUsize;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
+use futures_util::FutureExt;
 use gnomon::api::{self, ApiError, ErrorCode};
 use gnomon::auth::{AuthError, Route, Verified, Verifier};
 use gnomon::config::{Config, ConfigError, McpConfig, ServerConfig, WorkerConfig};
 use gnomon::pipeline::{Callbacks, Pipeline, Roles};
 use gnomon::{Caller, Store, TenantId};
 use serde_json::Value;
+use tokio::sync::Semaphore;
 
 use crate::cap::CallCap;
 use crate::health::{DatabaseState, Readiness, ReadyCache};
@@ -36,6 +40,9 @@ pub struct App {
     limiter: Arc<dyn RateLimiter>,
     /// The last readiness result, kept for one second (ADR-0030).
     ready: ReadyCache,
+    /// One permit for each request the server may run at once, over the API
+    /// routes and MCP (ADR-0030).
+    pub(crate) in_flight: Arc<Semaphore>,
 }
 
 /// Why the server did not start. It repeats no secret: a configuration
@@ -81,6 +88,7 @@ impl App {
             request_deadline: Duration::from_secs(ServerConfig::DEFAULT_REQUEST_DEADLINE_SECONDS),
             limiter: Arc::new(Unlimited),
             ready: ReadyCache::default(),
+            in_flight: Arc::new(Semaphore::new(ServerConfig::DEFAULT_MAX_REQUESTS_IN_FLIGHT)),
         }
     }
 
@@ -95,6 +103,14 @@ impl App {
     /// on MCP.
     pub fn with_max_body_bytes(mut self, bytes: usize) -> App {
         self.max_body_bytes = bytes;
+        self
+    }
+
+    /// Sets how many requests the server runs at once, over the HTTP API and
+    /// MCP together. A request over it is refused with 503 at once. The
+    /// probes do not count.
+    pub fn with_max_requests_in_flight(mut self, requests: NonZeroUsize) -> App {
+        self.in_flight = Arc::new(Semaphore::new(requests.get()));
         self
     }
 
@@ -238,10 +254,16 @@ impl App {
             Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
             Route::Api | Route::Mcp => self.store.as_user(verified.into_claims()),
         };
-        handler
-            .run(self, &caller, body)
+        // A panic in the call ends this call and no other. MCP runs a tool
+        // in a task of rmcp's own, where no layer of the router sees a
+        // panic and the request would never be answered.
+        match AssertUnwindSafe(handler.run(self, &caller, body))
+            .catch_unwind()
             .await
-            .map_err(Problem::from)
+        {
+            Ok(result) => result.map_err(Problem::from),
+            Err(panic) => Err(Problem::from_panic(panic.as_ref())),
+        }
     }
 
     /// Verifies `token` for `route`: the gate's first step, and the check
@@ -334,6 +356,7 @@ impl App {
             .with_mcp(config.mcp.clone())
             .with_shutdown_grace(Duration::from_secs(server.shutdown_grace_seconds))
             .with_max_body_bytes(server.max_body_bytes.get())
+            .with_max_requests_in_flight(server.max_requests_in_flight)
             .with_request_deadline(Duration::from_secs(server.request_deadline_seconds.get())))
     }
 }

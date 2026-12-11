@@ -99,6 +99,39 @@ impl Problem {
         }
     }
 
+    /// `503`: the server already runs `server.max_requests_in_flight`
+    /// requests, so this one is refused at once and not queued (ADR-0030). It
+    /// is `unavailable`, so a client knows it can call again, and
+    /// `Retry-After` is one second.
+    pub fn at_capacity() -> Problem {
+        Problem {
+            retry_after: Some(1),
+            ..Problem::new(
+                ErrorCode::Unavailable,
+                "the server is running as many requests as it allows; call again shortly",
+            )
+        }
+    }
+
+    /// `500`: a handler panicked, with `panic` as the payload of the panic.
+    /// The server logs the panic's message at `error`, and the response
+    /// carries the fixed detail of `database`, the code of the server's own
+    /// failures, which names nothing about the panic (ADR-0030).
+    pub fn from_panic(panic: &(dyn std::any::Any + Send)) -> Problem {
+        let message = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("the panic carried no text");
+        tracing::error!(panic = message, "a handler panicked");
+        let code = ErrorCode::Database;
+        Problem::new(
+            code,
+            code.fixed_detail()
+                .expect("the code of the server's own failures has a fixed detail"),
+        )
+    }
+
     /// `401`: the request carries no bearer token (ADR-0030).
     pub fn no_bearer_token() -> Problem {
         Problem::new(
@@ -377,6 +410,33 @@ mod tests {
         let problem = Problem::from(ApiError::Store(error));
         assert_eq!(problem.code, ErrorCode::InvalidConnection);
         assert_eq!(problem.detail, "the call could not be completed");
+    }
+
+    /// A request over the cap is `unavailable` with `Retry-After: 1`, so a
+    /// client backs off and calls again.
+    #[test]
+    fn a_request_over_the_cap_is_a_503_that_says_to_retry_in_a_second() {
+        let response = Problem::at_capacity().into_response();
+        assert_eq!(response.status(), 503);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
+        assert_eq!(Problem::at_capacity().code, ErrorCode::Unavailable);
+        // Only `unavailable` and `rate_limited` ask a client to wait.
+        assert_eq!(response.headers().get(header::WWW_AUTHENTICATE), None);
+    }
+
+    /// A panic is a 500 with the fixed detail of the server's own failures.
+    #[test]
+    fn a_panic_is_a_500_with_a_fixed_detail() {
+        let problem = Problem::from_panic(&"a value from the request: hunter2");
+        assert_eq!(problem.status, 500);
+        assert_eq!(problem.code, ErrorCode::Database);
+        assert_eq!(problem.detail, "the call could not be completed");
+        assert_eq!(problem.retry_after, None);
+        let problem = Problem::from_panic(&String::from("another"));
+        assert_eq!(problem.detail, "the call could not be completed");
+        let problem = Problem::from_panic(&42_u32);
+        assert_eq!(problem.status, 500);
     }
 
     /// Only a 405 says which method the route takes.

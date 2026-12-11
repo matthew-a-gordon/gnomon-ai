@@ -75,6 +75,14 @@
 //! - A body over `server.max_body_bytes` (2 MiB) is refused with 413, on the
 //!   HTTP API and on MCP. At most `server.max_model_calls` (16) model,
 //!   embedder and reranker calls run at once; the rest wait.
+//! - A client that sends no complete request header within 30 seconds is
+//!   disconnected (hyper's header read timeout, fixed). At most
+//!   `server.max_requests_in_flight` (256) requests run at once over the
+//!   HTTP API and MCP together; a request over it is refused at once with
+//!   503, `unavailable` and `Retry-After: 1`. `/healthz` and `/readyz` do not
+//!   count. A panic in a handler is logged and answered with a 500 problem
+//!   details response, and the process and the other requests go on
+//!   (ADR-0030).
 //! - An Operation with no bound of its own ends after
 //!   `server.request_deadline_seconds` (60) and answers `unavailable`, with
 //!   503, on the HTTP API, each MCP tool and `gnomon mcp`. What the call had
