@@ -290,7 +290,7 @@ A serialization failure (40001) or a deadlock (40P01) rolls the whole transactio
 
 ## Development
 
-`docs/testing.md` explains how to run the test suites. They need Docker and start their own Postgres containers.
+`docs/testing.md` explains how to run the test suites. They need Docker and start their own Postgres containers. They also need elan and the built Lean oracle: run `lake build --wfail` in `lean/`, as `docs/testing/lean-model.md` describes.
 
 ## Security
 

@@ -102,7 +102,8 @@ GNOMON_TEST_CONTAINER_PREFIX=gnomon-map scripts/coverage-map.sh
 ```
 
 The script runs the suite of the two crates once under `cargo llvm-cov nextest`, on the default
-image, so it needs Docker. nextest runs every test binary through `scripts/coverage-runner.sh`,
+image, so it needs Docker, elan and the built Lean oracle (`lake build --wfail` in `lean/`, see
+[The Lean reference model](lean-model.md)). nextest runs every test binary through `scripts/coverage-runner.sh`,
 which keeps a coverage profile for each binary. The script exports each profile with `llvm-cov` in
 lcov format, which lists the lines that ran. It names each export after the binary's source file
 and passes the exports to `scripts/coverage-map.py`, which writes the map. A test that starts the server binary adds that
