@@ -275,6 +275,14 @@ async fn a_body_that_cannot_be_read_is_refused_with_400() {
 /// probe runs a new check.
 const AFTER_THE_CACHE: Duration = Duration::from_millis(1100);
 
+impl Running {
+    /// `GET <path>` once the last readiness result has gone stale.
+    async fn get_after_the_cache(&self, path: &str) -> running::Reply {
+        tokio::time::sleep(AFTER_THE_CACHE).await;
+        self.get(path).await
+    }
+}
+
 #[tokio::test]
 async fn healthz_reports_liveness_without_a_database() {
     let server = Running::without_database().await;
@@ -304,8 +312,9 @@ async fn readyz_needs_the_database_the_schema_version_and_each_issuers_keys() {
     server.issuer.rotate();
     let reply = server.get("/readyz").await;
     assert_eq!(reply.status, 503, "{}", reply.body);
-    tokio::time::sleep(AFTER_THE_CACHE).await;
-    let reply = server.get("/readyz").await;
+    assert_eq!(reply.body["keys"], "not_loaded");
+    assert_eq!(reply.body["database"], "ok");
+    let reply = server.get_after_the_cache("/readyz").await;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(reply.body["status"], "ready");
 
@@ -321,8 +330,7 @@ async fn readyz_needs_the_database_the_schema_version_and_each_issuers_keys() {
     ));
     let reply = server.post("get_as_of", Some(&unknown_kid), "{}").await;
     assert_eq!(reply.status, 401, "{}", reply.body);
-    tokio::time::sleep(AFTER_THE_CACHE).await;
-    let reply = server.get("/readyz").await;
+    let reply = server.get_after_the_cache("/readyz").await;
     assert_eq!(reply.status, 200, "{}", reply.body);
 
     // A schema from a later release is not one this binary accepts.
@@ -334,8 +342,7 @@ async fn readyz_needs_the_database_the_schema_version_and_each_issuers_keys() {
         ))
         .await
         .unwrap();
-    tokio::time::sleep(AFTER_THE_CACHE).await;
-    let reply = server.get("/readyz").await;
+    let reply = server.get_after_the_cache("/readyz").await;
     assert_eq!(reply.status, 503, "{}", reply.body);
     assert_eq!(reply.body["database"], "schema_version");
 }

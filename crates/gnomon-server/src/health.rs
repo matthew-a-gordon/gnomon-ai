@@ -81,7 +81,7 @@ impl DatabaseState {
 /// How long a readiness result is kept, counted from the end of the check
 /// that found it (ADR-0030). It is fixed: a flood of probes costs at most one
 /// check a second, and the probe still follows the database closely.
-pub(crate) const READY_KEEP: Duration = Duration::from_secs(1);
+const READY_KEEP: Duration = Duration::from_secs(1);
 
 /// The last readiness result and the one check at a time that makes it
 /// (ADR-0030).

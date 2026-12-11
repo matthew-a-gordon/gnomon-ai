@@ -134,10 +134,10 @@ impl Running {
         let pool = ConnectOptions::default()
             .max_connections(1)
             .wait_timeout(wait);
-        let (model, configure) = (Arc::new(Scripted), |app: App| app);
-        let pending = std::future::pending();
+        let model = Arc::new(Scripted);
+        let shutdown = std::future::pending();
         let all = Components::all();
-        Running::start_pooled(url, all, model, None, pool, configure, pending).await
+        Running::start_pooled(url, all, model, None, pool, |app| app, shutdown).await
     }
 
     /// As [`start_with_embedder`](Running::start_with_embedder), with the
