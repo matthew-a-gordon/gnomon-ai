@@ -8,11 +8,27 @@ use tokio_postgres::types::{ToSql, Type};
 use super::erasure::World;
 pub use super::texts::RunAs;
 
+/// The tables the `PlanScope` tests assert reads of.
+const ASSERTED_TABLES: [&str; 4] = [
+    "gnomon.node",
+    "gnomon.edge",
+    "gnomon.version",
+    "gnomon.sentence",
+];
+
 /// One Scope of 60 Nodes and 120 Edges: each of 30 accounts owns 4 of 30
 /// companies, account `i` the companies `i` to `i + 3`, modulo 30. Each Node
-/// and Edge has one Version and no Edge has a Sentence. The tables have no
-/// statistics, so under RLS the planner estimates one row for every scan
-/// (ADR-0010).
+/// and Edge has one Version and no Edge has a Sentence.
+///
+/// The tables have no statistics, so under RLS the planner estimates one row
+/// for every scan (ADR-0010). The load passes autovacuum's analyze threshold
+/// of `node`, `edge` and `version`, and an autovacuum worker can visit the
+/// test's database while the test runs (#228). With statistics, a sequential
+/// scan of these few pages costs less than the keyed reads the tests assert.
+/// So [`PlanScope::load`] turns autovacuum off for each table the tests
+/// assert reads of, in this database alone, before it inserts any row. Their
+/// `pg_class.reltuples` then stays -1, unless the test itself analyzes them,
+/// as [`super::texts::load`] does.
 pub struct PlanScope {
     pub accounts: Vec<NodeId>,
     pub companies: Vec<NodeId>,
@@ -24,6 +40,11 @@ pub struct PlanScope {
 impl PlanScope {
     pub async fn load() -> (World, PlanScope) {
         let w = World::new().await;
+        let off: String = ASSERTED_TABLES
+            .iter()
+            .map(|t| format!("alter table {t} set (autovacuum_enabled = off);"))
+            .collect();
+        w.db.admin().await.batch_execute(&off).await.unwrap();
         let episode = w.episode(super::utc(2024, 1, 1), None).await;
         let mut accounts = vec![];
         let mut companies = vec![];
@@ -87,18 +108,46 @@ pub async fn assert_reads_as(
     expected: (i64, i64, i64, i64),
     what: &str,
 ) {
+    assert!(
+        ASSERTED_TABLES.contains(&table),
+        "PlanScope::load keeps autovacuum off {ASSERTED_TABLES:?} alone, not {table}"
+    );
     for (setting, r, count) in super::texts::reads_of_call_as(w, who, table, call, params).await {
         assert_eq!(count, found, "with {setting:?}, {what}");
-        assert_eq!(
-            (
-                r.sequential_scans,
-                r.index_scans,
-                r.index_entries,
-                r.rows_fetched
-            ),
-            expected,
-            "with {setting:?}, {what} read {table} by {r:?}; the Scope holds 60 Nodes and \
-             120 Edges"
+        let read = (
+            r.sequential_scans,
+            r.index_scans,
+            r.index_entries,
+            r.rows_fetched,
         );
+        if read != expected {
+            let reltuples = reltuples(w).await;
+            assert_eq!(
+                read, expected,
+                "with {setting:?}, {what} read {table} by {r:?}; the Scope holds 60 Nodes and \
+                 120 Edges, and the tables have reltuples {reltuples:?}, where -1 means no \
+                 statistics"
+            );
+        }
     }
+}
+
+/// Each of [`ASSERTED_TABLES`] with its `pg_class.reltuples`, which is -1
+/// until the table is first analyzed or vacuumed. Statistics on any of them
+/// can change the plan of a read of another.
+async fn reltuples(w: &World) -> Vec<(&'static str, f32)> {
+    let admin = w.db.admin().await;
+    let mut out = vec![];
+    for table in ASSERTED_TABLES {
+        let n: f32 = admin
+            .query_typed(
+                "select reltuples from pg_class where oid = $1::regclass",
+                &[(&table, Type::TEXT)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        out.push((table, n));
+    }
+    out
 }
