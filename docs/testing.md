@@ -10,13 +10,14 @@ only on demand: see [The performance suite](testing/performance.md).
 |---|---|
 | [What CI runs](testing/ci.md) | The CI jobs, the required checks, the dependency checks and the pinned versions. |
 | [Mutation testing](testing/mutation.md) | The terms survivor, killed, unviable, equivalent and accepted mutant, the coverage map and how to regenerate it, running a sweep, accepting a survivor, the build setup sweeps use, and the SQL mutation script: its lanes, resuming a sweep, the time each sweep takes, and its accepted SQL mutants (ADR-0027). |
-| [Running the database suites](testing/running.md) | Docker, the commands, the test container and the shared harness. |
+| [Running the database suites](testing/running.md) | Docker, elan and the built Lean oracle (`lake build --wfail` in `lean/`, see [The Lean reference model](testing/lean-model.md)), the commands, the test container and the shared harness. |
 | [Lane 3: the Supabase CLI stack](testing/lane-3.md) | The script, its ports and what the lane covers. |
 | [Lane 4: the poolers](testing/lane-4.md) | PgBouncer and Supavisor at their defaults, every surface behind them, and the Tenant isolation runs. |
 | [The conformance suite](testing/conformance.md) | The cases as data, the shared types and error codes, and the runner for each surface. |
 | [Applying the migration files](testing/migrations.md) | `alembic.rs`, `supabase_cli.rs`, `install.rs` and `upgrade.rs`. |
 | [The Store API and its connections](testing/store.md) | `store_api.rs`, `times.rs`, `connect.rs`, `pool.rs`, `read_committed.rs` and `concurrency.rs`. |
-| [Kinds, Nodes, Edges and statements](testing/graph.md) | `kinds.rs`, `nodes.rs`, `precision.rs`, `ranked_merge.rs`, `edges.rs`, `reserved_edge_kinds.rs`, `statements.rs`, `retract_episode.rs` and `node_oracle.rs`. |
+| [Kinds, Nodes, Edges and statements](testing/graph.md) | `kinds.rs`, `nodes.rs`, `precision.rs`, `ranked_merge.rs`, `edges.rs`, `reserved_edge_kinds.rs`, `statements.rs` and `retract_episode.rs`. |
+| [The Lean reference model](testing/lean-model.md) | Installing elan, building the model in `lean/`, running the oracle test, raising its case count with `GNOMON_LEAN_CASES`, and changing the model and its theorems (ADR-0031). |
 | [Erasure](testing/erasure.md) | `erase_episode.rs`, `erase_graph.rs`, `erase_oracle.rs`, Erasure's locks and `max_locks_per_transaction`. |
 | [Stage records, derived text and the gap listing](testing/stages-and-derived-text.md) | `stages.rs`, `summaries.rs`, `sentences.rs` and `gaps.rs`. |
 | [Communities](testing/stages-and-derived-text.md) | `communities.rs`, the Pipeline's Community refresh against a scripted model (#38), including a regeneration over a retracted Episode that cites it nowhere (#258). |

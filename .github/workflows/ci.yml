@@ -3,13 +3,16 @@
 # so renaming one also means changing the ruleset. The advisories job is not
 # required, because the RustSec database it reads changes daily. The binding
 # jobs test-python and test-node are not required yet either: adding them to
-# the ruleset is the owner's step (#69). The mutants job is advisory, until the
-# conditions of ADR-0027 are met.
+# the ruleset is the owner's step (#69), as is adding the lean job (#339). The
+# mutants job is advisory, until the conditions of ADR-0027 are met.
 #
 # The workflow does not run on pushes to main, because the ruleset requires an
 # up-to-date branch and so the pull request run tests what lands there. It caches
-# no build, so each run builds from nothing. The one cache is the Bun runtime that
-# Supabase's action saves for itself.
+# no Rust build, so each run builds that from nothing. The caches are the Bun
+# runtime that Supabase's action saves for itself, and the Lean toolchain archive
+# and Lake build that every job that runs the Erasure property test restores
+# (ADR-0020, ADR-0031). The lean job saves that cache when it finds none, and
+# lean-cache.yml seeds it on main.
 #
 # This repository is public. The token only reads, the workflow uses no secret,
 # the trigger is pull_request and never pull_request_target, and every
@@ -61,6 +64,23 @@ jobs:
       - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
           version: ${{ steps.supabase-cli.outputs.version }}
+
+      # The Erasure property test runs the Lean oracle (ADR-0031). The lean job
+      # and lean-cache.yml save this cache, and restoring it means the script
+      # downloads no toolchain.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/gnomon-lean
+            lean/.lake
+          key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
+
+      - name: Install elan and the pinned Lean toolchain
+        run: scripts/install-elan.sh
+
+      - name: Build the Lean oracle
+        working-directory: lean
+        run: lake build --wfail
 
       # The harness would pull this inside the first tests that need it, and
       # that time would count against those tests' limits. A refused pull is
@@ -229,6 +249,25 @@ jobs:
         with:
           version: ${{ steps.supabase-cli.outputs.version }}
 
+      # The Erasure property test runs the Lean oracle (ADR-0031), and a
+      # mutant's test files can include it.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.diff.outputs.run
+        with:
+          path: |
+            ~/.cache/gnomon-lean
+            lean/.lake
+          key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
+
+      - name: Install elan and the pinned Lean toolchain
+        if: steps.diff.outputs.run
+        run: scripts/install-elan.sh
+
+      - name: Build the Lean oracle
+        if: steps.diff.outputs.run
+        working-directory: lean
+        run: lake build --wfail
+
       - name: Pull the test database image
         if: steps.diff.outputs.run
         run: scripts/pull-test-image.sh
@@ -243,6 +282,73 @@ jobs:
       - name: Write the survivors to the job summary
         if: always() && steps.diff.outputs.run
         run: python3 scripts/mutants.py --report >> "$GITHUB_STEP_SUMMARY"
+
+  # The Lean reference model (ADR-0031). The build checks every proof, and
+  # --wfail fails it on a `sorry`, which lake build otherwise only warns about.
+  # The axiom check fails on any axiom beyond Lean's standard three. Then the
+  # Erasure property test compares the database with the model.
+  #
+  # The toolchain is a 580 MiB download, so this job caches its archive with the
+  # Lake build, keyed on the toolchain pin and the Lake manifest: the one
+  # exception to ADR-0020's rule that no run caches. The cache holds the
+  # archive, which the script checks against its pinned SHA-256 and unpacks on
+  # every run, and not elan or the unpacked toolchain. The job saves the cache
+  # once the model builds, when it found none. lean-cache.yml seeds it on main,
+  # and the other jobs that run the Erasure property test only restore it.
+  lean:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GNOMON_TEST_IMAGE: pgvector
+      TEST_IMAGE_REF: pgvector/pgvector:pg17
+      TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: lean-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/gnomon-lean
+            lean/.lake
+          key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
+
+      # The script pins the elan version and checks its checksum, then checks
+      # the archive of the toolchain lean/lean-toolchain names against its
+      # checksum, downloading it unless the cache holds it, and unpacks it.
+      - name: Install elan and the pinned Lean toolchain
+        run: scripts/install-elan.sh
+
+      - name: Build the Lean model, which checks every proof
+        working-directory: lean
+        run: lake build --wfail
+
+      - name: Check the axioms the theorems rest on
+        run: scripts/check-lean-axioms.sh
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.lean-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/gnomon-lean
+            lean/.lake
+          key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: nextest@0.9.152
+          fallback: none
+
+      - name: Pull the test database image
+        run: scripts/pull-test-image.sh
+
+      - name: Run the Erasure property test against the Lean model
+        run: cargo nextest run -p gnomon --test erase_oracle
 
   lint:
     runs-on: ubuntu-24.04

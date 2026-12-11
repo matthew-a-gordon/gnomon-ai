@@ -1,0 +1,62 @@
+# Seeds the Lean cache on main (ADR-0020, ADR-0031). A pull request run can
+# restore a cache that a run on main saved, but ci.yml never runs on main, so
+# without this workflow each new pull request would download the toolchain
+# again. The steps are the lean job's cache steps in ci.yml: the same paths and
+# key, the checksum-verified install, the build, and a save only on a miss.
+#
+# It runs weekly, so the cache is read at least once in every 7 days and GitHub
+# does not evict it, when a push to main changes the toolchain pin or the Lake
+# manifest, so the new key is seeded at once, and on demand. GitHub disables the
+# schedules of a public repository that has had no activity for 60 days. After
+# such a gap, run it once with `gh workflow run lean-cache.yml --ref main`.
+name: Lean cache
+
+on:
+  schedule:
+    - cron: "41 4 * * 0" # Sundays, 04:41 UTC
+  push:
+    branches: [main]
+    paths:
+      - lean/lean-toolchain
+      - lean/lake-manifest.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-cache
+
+jobs:
+  lean-cache:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: lean-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/gnomon-lean
+            lean/.lake
+          key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
+
+      # The script checks elan and the toolchain archive against their pinned
+      # SHA-256 before it extracts or runs anything (ADR-0020).
+      - name: Install elan and the pinned Lean toolchain
+        run: scripts/install-elan.sh
+
+      - name: Build the Lean model, which checks every proof
+        working-directory: lean
+        run: lake build --wfail
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.lean-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/gnomon-lean
+            lean/.lake
+          key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}

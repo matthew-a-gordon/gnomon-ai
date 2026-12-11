@@ -127,9 +127,6 @@
   the caller retries: where the Retract Episode closed a Version through an Episode that had only a
   bound statement there, and where it closed none but the write would have let the retracted value
   back.
-- `crates/gnomon/tests/node_oracle.rs` is the oracle test (ADR-0020). An oracle picks each
-  property's winner straight from the Contributions, and `proptest` compares it with As-of reads
-  after random sequences of writes, some batched in one transaction. Each write states each bound as
-  an instant or as its day, and `support/bounds.rs` gives the precision each returned Version's
-  bounds must have and its `uncertain` marker, from the Contributions alone. A failing sequence
-  shrinks to a short one.
+- The Erasure oracle test checks how the merge rules combine Node writes, before its first Erasure
+  and after each. On a case of writes alone it also checks the precision and `uncertain` marker of
+  each Version's bounds at every step ([Erasure](erasure.md)).
