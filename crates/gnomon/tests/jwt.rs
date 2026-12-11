@@ -731,8 +731,12 @@ async fn a_key_rotation_takes_effect_without_a_restart() {
     verify(&v, &new.sign(&access_token())).await.unwrap();
 }
 
+/// Past the cache time a cached key still verifies at once, and its lookup
+/// refreshes the set on a task of its own (ADR-0030). A key the issuer
+/// withdrew stops working once that refresh lands, though no token named an
+/// unknown `kid`.
 #[tokio::test]
-async fn a_withdrawn_key_stops_working_when_the_cache_time_ends() {
+async fn a_withdrawn_key_stops_working_once_the_refresh_after_the_cache_time_lands() {
     let old = SigningKey::es256("old");
     let new = SigningKey::es256("new");
     let server = JwksServer::start(&[&old]).await;
@@ -743,8 +747,16 @@ async fn a_withdrawn_key_stops_working_when_the_cache_time_ends() {
 
     server.serve_keys(&[&new]);
 
-    // No token named an unknown `kid`: the old key's own token meets the
-    // end of the cache time.
+    verify(&v, &old.sign(&access_token()))
+        .await
+        .expect("the cached key verifies while its refresh runs");
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while verify(&v, &old.sign(&access_token())).await.is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the withdrawn key stops working once the refresh lands");
     assert_eq!(
         verify(&v, &old.sign(&access_token())).await.unwrap_err(),
         AuthError::UnknownKey
