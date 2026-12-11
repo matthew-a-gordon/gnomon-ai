@@ -404,7 +404,10 @@ async fn an_unknown_kid_waits_for_a_fetch_within_the_cooldown() {
         "an unknown kid waits for the fetch"
     );
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!rotated.is_finished(), "an unknown kid waits for the fetch");
+    assert!(
+        !rotated.is_finished(),
+        "a lookup of an unknown kid is still waiting while the fetch hangs"
+    );
 
     server.serve(vec![ec("k1"), ec("k2")]);
     server.answer();
@@ -424,6 +427,8 @@ async fn an_unknown_kid_waits_for_a_fetch_within_the_cooldown() {
     );
     assert_eq!(server.hits(), 2, "no fetch within the cooldown");
 
+    // With no refresh in flight, an unknown kid past the cooldown starts a
+    // fetch of its own and waits for it.
     clock.advance(cooldown);
     assert_eq!(
         jwks.key("k3", SigningAlgorithm::ES256).await.err(),

@@ -308,7 +308,7 @@ impl Jwks {
     }
 
     /// Whether the cooldown has passed since the fetch `seen` last started.
-    fn allowed_now(&self, seen: &State) -> bool {
+    fn cooldown_has_passed(&self, seen: &State) -> bool {
         seen.attempted
             .is_none_or(|at| self.age(at) >= self.cooldown)
     }
@@ -317,7 +317,7 @@ impl Jwks {
     /// passed or a fetch is running. The task holds the turn from here, so
     /// the lookups that come while its fetch hangs start no other.
     fn refresh_in_background(self: &Arc<Self>, seen: &Arc<State>) {
-        if !self.allowed_now(seen) {
+        if !self.cooldown_has_passed(seen) {
             return;
         }
         let Ok(turn) = self.refreshing.clone().try_lock_owned() else {
@@ -333,7 +333,7 @@ impl Jwks {
     /// Fetches, unless the cooldown has not passed since a fetch started, or
     /// another task fetched while this one waited its turn.
     async fn refresh_if_allowed(&self, seen: &State) {
-        if !self.allowed_now(seen) {
+        if !self.cooldown_has_passed(seen) {
             return;
         }
         let _turn = self.refreshing.lock().await;
@@ -344,7 +344,7 @@ impl Jwks {
     /// not passed. The caller holds the turn.
     async fn refresh_in_turn(&self, seen: &State) {
         let current = self.snapshot();
-        if current.attempted != seen.attempted || !self.allowed_now(&current) {
+        if current.attempted != seen.attempted || !self.cooldown_has_passed(&current) {
             return;
         }
         let started = self.clock.now();
