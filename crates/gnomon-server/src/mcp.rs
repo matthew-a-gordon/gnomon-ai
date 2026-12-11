@@ -35,10 +35,12 @@
 //!    (`mcp.allowed_origins`) is refused with 403, before its token is read.
 //! 2. The bearer token is verified for the MCP route, so its `aud` must be
 //!    an issuer's `mcp_audience`. A token issued for the HTTP API is not
-//!    accepted here, and neither is a worker token. A missing or refused token gets 401 with the challenge
+//!    accepted here, and neither is a worker token. A missing or refused
+//!    token gets 401 with the challenge
 //!    `WWW-Authenticate: Bearer resource_metadata="..."`, which names the
-//!    protected resource metadata (RFC 9728 section 5.1). Keys that cannot be
-//!    fetched get 503 and no challenge.
+//!    protected resource metadata (RFC 9728 section 5.1), and the same fixed
+//!    detail and log line as the gate's (`App::authenticate`, ADR-0030).
+//!    Keys that cannot be fetched get 503 and no challenge.
 //! 3. The `Authorization` header is removed and the verified claims go with
 //!    the request, so no handler can read the token or pass it on.
 //! 4. rmcp checks the `Host`, the protocol headers and the JSON-RPC message,
@@ -82,7 +84,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::app::{Body, Handler, Token};
+use crate::app::{Body, DeadlineClass, Handler, Token};
 use crate::http::{OPERATIONS, Operation, bearer, read};
 use crate::problem::Problem;
 use crate::{App, StartError};
@@ -207,28 +209,30 @@ async fn guard_request(
                 .into_response();
         }
     }
-    let Some(token) = bearer(request.headers()) else {
-        return challenge(
-            &guard.challenge,
-            "the request has no bearer token in Authorization",
-        );
-    };
-    match verify(&guard.app, token).await {
+    let token = bearer(request.headers());
+    let carries_token = token.is_some();
+    // The same check, details and log as the gate's (`App::authenticate`).
+    match guard.app.authenticate(Route::Mcp, token, None).await {
         Ok(verified) => {
             request.headers_mut().remove(header::AUTHORIZATION);
             request.extensions_mut().insert(verified);
             next.run(request).await
         }
-        Err(refusal) if refusal.code() == ErrorCode::Unauthenticated => {
-            challenge(&guard.refused, &refusal.to_string())
+        Err(problem) if problem.code == ErrorCode::Unauthenticated => {
+            let value = if carries_token {
+                &guard.refused
+            } else {
+                &guard.challenge
+            };
+            challenge(value, problem)
         }
-        Err(refusal) => Problem::from(ApiError::Auth(refusal)).into_response(),
+        Err(problem) => problem.into_response(),
     }
 }
 
 /// A 401 whose `WWW-Authenticate` names the metadata.
-fn challenge(value: &str, detail: &str) -> Response {
-    let mut response = Problem::new(ErrorCode::Unauthenticated, detail).into_response();
+fn challenge(value: &str, problem: Problem) -> Response {
+    let mut response = problem.into_response();
     response.headers_mut().insert(
         header::WWW_AUTHENTICATE,
         HeaderValue::from_str(value).expect("a URL is a header value"),
@@ -236,13 +240,13 @@ fn challenge(value: &str, detail: &str) -> Response {
     response
 }
 
-/// The check of an MCP caller's token before any request is read: the guard
-/// in front of `/mcp` calls it, and `gnomon mcp` calls it once at start, so
-/// a refused token stops it with the reason. Over standard input and output
-/// each call then passes the gate (`App::invoke`), which verifies the token
-/// again for the same [`Route::Mcp`]. The verifier takes only a token whose
-/// `aud` is an issuer's `mcp_audience`, and refuses a worker token on that
-/// route (ADR-0018, ADR-0019).
+/// The check of `gnomon mcp`'s token before any message is read. It runs
+/// once at start and returns the reason, so a refused token stops it with
+/// that reason for the operator (ADR-0030). Each call then passes the gate
+/// (`App::invoke`), which verifies the token again for the same
+/// [`Route::Mcp`] and answers a refusal with the fixed detail. The verifier
+/// takes only a token whose `aud` is an issuer's `mcp_audience`, and refuses
+/// a worker token on that route (ADR-0018, ADR-0019).
 pub(crate) async fn verify(app: &App, token: &str) -> Result<Verified, AuthError> {
     app.verifier.verify(token, Route::Mcp).await
 }
@@ -464,6 +468,11 @@ impl Handler for ToolCall<'_> {
 
     fn name(&self) -> &'static str {
         self.operation.name
+    }
+
+    /// The class of the Operation the tool runs.
+    fn deadline(&self) -> DeadlineClass {
+        self.operation.deadline
     }
 
     /// Runs the operation and returns its answer as structured content.

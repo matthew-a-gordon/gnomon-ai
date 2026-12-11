@@ -424,6 +424,13 @@ pub struct ServerConfig {
     /// refused at once with 503, the code `unavailable` and
     /// `Retry-After: 1`, and is not queued (ADR-0030). The default is 256.
     pub max_requests_in_flight: std::num::NonZeroUsize,
+    /// How long, in seconds, an Operation with no bound of its own runs
+    /// before the server ends it and answers `unavailable` (ADR-0030). A
+    /// call it cuts off rolls back what it had not committed. `maintain` and
+    /// `run_queue` keep their own deadlines, and `add_episode` and the four
+    /// Erasures have no request deadline. The default is 60, and it is at
+    /// least 1.
+    pub request_deadline_seconds: std::num::NonZeroU64,
     /// OpenTelemetry export over OTLP/HTTP. Left out, nothing is exported.
     /// A binary built without the `otlp` feature refuses to start with it
     /// set (ADR-0016).
@@ -439,6 +446,8 @@ impl ServerConfig {
     pub const DEFAULT_MAX_MODEL_CALLS: usize = 16;
     /// The default of [`max_requests_in_flight`](Self::max_requests_in_flight).
     pub const DEFAULT_MAX_REQUESTS_IN_FLIGHT: usize = 256;
+    /// The default of [`request_deadline_seconds`](Self::request_deadline_seconds).
+    pub const DEFAULT_REQUEST_DEADLINE_SECONDS: u64 = 60;
 }
 
 impl Default for ServerConfig {
@@ -452,6 +461,10 @@ impl Default for ServerConfig {
             max_body_bytes: nonzero(Self::DEFAULT_MAX_BODY_BYTES),
             max_model_calls: nonzero(Self::DEFAULT_MAX_MODEL_CALLS),
             max_requests_in_flight: nonzero(Self::DEFAULT_MAX_REQUESTS_IN_FLIGHT),
+            request_deadline_seconds: std::num::NonZeroU64::new(
+                Self::DEFAULT_REQUEST_DEADLINE_SECONDS,
+            )
+            .expect("not zero"),
             otlp: None,
         }
     }

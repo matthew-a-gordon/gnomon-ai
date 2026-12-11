@@ -367,18 +367,21 @@ fn the_overlay_leaves_the_credential_variables_alone() {
 /// The operator's settings of #67: the drain after SIGTERM, the body size
 /// limit, the cap on concurrent model calls and OTLP export.
 #[test]
-fn the_server_has_a_grace_period_a_body_limit_a_model_call_cap_and_no_export_by_default() {
+fn the_server_has_a_grace_period_a_body_limit_a_model_call_cap_a_request_deadline_and_no_export_by_default()
+ {
     let config = Config::from_value(dict(), env([])).unwrap();
     assert_eq!(config.server.shutdown_grace_seconds, 20);
     assert_eq!(config.server.max_body_bytes.get(), 2 * 1024 * 1024);
     assert_eq!(config.server.max_model_calls.get(), 16);
     assert_eq!(config.server.max_requests_in_flight.get(), 256);
+    assert_eq!(config.server.request_deadline_seconds.get(), 60);
     assert_eq!(config.server.otlp, None);
 
     let config = Config::from_toml(
         &format!(
             "{TOML}\n[server]\nshutdown_grace_seconds = 5\nmax_model_calls = 4\n\
              max_requests_in_flight = 7\n\
+             request_deadline_seconds = 7\n\
              [server.otlp]\nendpoint = \"http://collector:4318\"\n"
         ),
         env([("GNOMON_SERVER__MAX_BODY_BYTES", "1024")]),
@@ -387,6 +390,7 @@ fn the_server_has_a_grace_period_a_body_limit_a_model_call_cap_and_no_export_by_
     assert_eq!(config.server.shutdown_grace_seconds, 5);
     assert_eq!(config.server.max_model_calls.get(), 4);
     assert_eq!(config.server.max_requests_in_flight.get(), 7);
+    assert_eq!(config.server.request_deadline_seconds.get(), 7);
     assert_eq!(config.server.max_body_bytes.get(), 1024);
     assert_eq!(
         config.server.otlp.unwrap().traces_url(),
@@ -397,6 +401,7 @@ fn the_server_has_a_grace_period_a_body_limit_a_model_call_cap_and_no_export_by_
         "max_body_bytes",
         "max_model_calls",
         "max_requests_in_flight",
+        "request_deadline_seconds",
     ] {
         let mut d = dict();
         d["server"] = json!({ zero: 0 });

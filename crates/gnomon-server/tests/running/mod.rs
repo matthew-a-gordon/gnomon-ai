@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use gnomon::auth::{IssuerConfig, Verifier};
 use gnomon::config::{McpConfig, WorkerConfig};
+use gnomon::embed::Embedder;
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
@@ -111,6 +112,19 @@ impl Running {
         configure: impl FnOnce(App) -> App,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> Running {
+        Running::start_with_embedder(url, components, model, None, configure, shutdown).await
+    }
+
+    /// As [`start_custom`](Running::start_custom), with `embedder` as the
+    /// Pipeline's embedder when there is one.
+    pub async fn start_with_embedder(
+        url: &str,
+        components: Components,
+        model: Arc<dyn ModelClient>,
+        embedder: Option<Arc<dyn Embedder>>,
+        configure: impl FnOnce(App) -> App,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Running {
         let issuer = TestIssuer::start().await;
         // The user issuer and the worker issuer.
         let issuers: Vec<IssuerConfig> = serde_json::from_value(issuer.entries()).unwrap();
@@ -120,6 +134,10 @@ impl Running {
             .unwrap();
         let models = Models::new(model.clone(), model);
         let pipeline = Pipeline::new(models, Ontology::default());
+        let pipeline = match embedder {
+            Some(embedder) => pipeline.with_embedder(embedder),
+            None => pipeline,
+        };
         let app = Arc::new(configure(App::new(store, pipeline, verifier)));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());

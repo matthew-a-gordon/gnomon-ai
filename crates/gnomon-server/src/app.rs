@@ -35,6 +35,8 @@ pub struct App {
     pub(crate) grace: Duration,
     /// The largest request body the server reads.
     pub(crate) max_body_bytes: usize,
+    /// How long a call of a [`DeadlineClass::Bounded`] Operation runs.
+    request_deadline: Duration,
     limiter: Arc<dyn RateLimiter>,
     /// One permit for each request the server may run at once, over the API
     /// routes and MCP (ADR-0030).
@@ -81,6 +83,7 @@ impl App {
             mcp: McpConfig::default(),
             grace: Duration::from_secs(ServerConfig::DEFAULT_SHUTDOWN_GRACE_SECONDS),
             max_body_bytes: ServerConfig::DEFAULT_MAX_BODY_BYTES,
+            request_deadline: Duration::from_secs(ServerConfig::DEFAULT_REQUEST_DEADLINE_SECONDS),
             limiter: Arc::new(Unlimited),
             in_flight: Arc::new(Semaphore::new(ServerConfig::DEFAULT_MAX_REQUESTS_IN_FLIGHT)),
         }
@@ -105,6 +108,13 @@ impl App {
     /// probes do not count.
     pub fn with_max_requests_in_flight(mut self, requests: NonZeroUsize) -> App {
         self.in_flight = Arc::new(Semaphore::new(requests.get()));
+        self
+    }
+
+    /// Sets how long a call of an Operation with no bound of its own runs
+    /// before the gate ends it with `unavailable` (ADR-0030).
+    pub fn with_request_deadline(mut self, deadline: Duration) -> App {
+        self.request_deadline = deadline;
         self
     }
 
@@ -158,6 +168,15 @@ impl App {
     ///
     /// A call whose token is missing or refused never has its body read, and
     /// neither does one the rate limiter refuses.
+    ///
+    /// A call of an Operation in [`DeadlineClass::Bounded`] ends after the
+    /// request deadline (`server.request_deadline_seconds`) with
+    /// `unavailable`, wherever it is in the steps above. Dropping what it was
+    /// running closes the connection of a Store call that was in a
+    /// transaction, so what the call had not committed rolls back (the
+    /// Store's cancellation tests, `tests/pool.rs`). A COMMIT already sent
+    /// when the deadline falls may still land, as it may when a connection is
+    /// lost during commit (`UnavailableReason::LostDuringCommit`).
     pub(crate) async fn invoke<H: Handler>(
         &self,
         route: Route,
@@ -165,19 +184,38 @@ impl App {
         handler: &H,
         body: Body,
     ) -> Result<H::Output, Problem> {
+        let call = self.pass(route, token, handler, body);
+        match handler.deadline() {
+            DeadlineClass::Bounded => match tokio::time::timeout(self.request_deadline, call).await
+            {
+                Ok(done) => done,
+                Err(_) => {
+                    tracing::warn!(
+                        operation = handler.name(),
+                        deadline = ?self.request_deadline,
+                        "a call ended at the request deadline"
+                    );
+                    Err(deadline_passed(self.request_deadline))
+                }
+            },
+            DeadlineClass::ExemptOwnDeadline | DeadlineClass::ExemptForNow => call.await,
+        }
+    }
+
+    /// The steps of the gate, with no deadline of the request's.
+    async fn pass<H: Handler>(
+        &self,
+        route: Route,
+        token: Token<'_>,
+        handler: &H,
+        body: Body,
+    ) -> Result<H::Output, Problem> {
+        let operation = handler.name();
         let verified = match token {
             Token::Verified(verified) => verified,
-            Token::Bearer(None) => {
-                return Err(Problem::new(
-                    ErrorCode::Unauthenticated,
-                    "the request has no bearer token in Authorization",
-                ));
-            }
-            Token::Bearer(Some(token)) => {
-                self.verifier.verify(token, route).await.map_err(refused)?
-            }
+            Token::Bearer(token) => self.authenticate(route, token, Some(operation)).await?,
         };
-        self.admit(&verified, handler.name()).await?;
+        self.admit(&verified, operation).await?;
         let mut body = self.read_body(body).await?;
         // A `tenant` that is not a UUID string names no Tenant here, and the
         // handler's reading of the body refuses it next.
@@ -186,7 +224,9 @@ impl App {
             .and_then(Value::as_str)
             .and_then(|t| t.parse().ok())
             .map(TenantId);
-        let tenant = verified.call_tenant(named).map_err(refused)?;
+        let tenant = verified
+            .call_tenant(named)
+            .map_err(|error| refusal(error, route, Some(operation)))?;
         api::fill_tenant(&mut body, tenant);
         let caller = match route {
             Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
@@ -202,6 +242,30 @@ impl App {
             Ok(result) => result.map_err(Problem::from),
             Err(panic) => Err(Problem::from_panic(panic.as_ref())),
         }
+    }
+
+    /// Verifies `token` for `route`: the gate's first step, and the check
+    /// MCP's guard makes before rmcp reads a request. A missing token gets
+    /// [`Problem::no_bearer_token`] and every token whose code is
+    /// `unauthenticated` gets [`Problem::token_refused`], so the response
+    /// never names the check that failed. Each refusal is logged at `info`
+    /// with its reason, `route` and `operation` (ADR-0030). `operation` is
+    /// `None` at MCP's guard, which refuses before the request, and so the
+    /// Operation it names, is read.
+    pub(crate) async fn authenticate(
+        &self,
+        route: Route,
+        token: Option<&str>,
+        operation: Option<&str>,
+    ) -> Result<Verified, Problem> {
+        let Some(token) = token else {
+            tracing::info!(reason = %"NoBearerToken", ?route, operation, "a call was refused");
+            return Err(Problem::no_bearer_token());
+        };
+        self.verifier
+            .verify(token, route)
+            .await
+            .map_err(|error| refusal(error, route, operation))
     }
 
     /// Asks the rate limiter whether `verified` may run `operation` now:
@@ -270,7 +334,8 @@ impl App {
             .with_mcp(config.mcp.clone())
             .with_shutdown_grace(Duration::from_secs(server.shutdown_grace_seconds))
             .with_max_body_bytes(server.max_body_bytes.get())
-            .with_max_requests_in_flight(server.max_requests_in_flight))
+            .with_max_requests_in_flight(server.max_requests_in_flight)
+            .with_request_deadline(Duration::from_secs(server.request_deadline_seconds.get())))
     }
 }
 
@@ -294,6 +359,23 @@ pub(crate) enum Body {
     Json(Value),
 }
 
+/// How the server bounds an Operation in time (ADR-0030). Each entry of
+/// [`OPERATIONS`](crate::OPERATIONS) names one, and the type has no default,
+/// so an Operation cannot be added without a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadlineClass {
+    /// The Operation has no bound of its own, so the call ends after
+    /// `server.request_deadline_seconds` and answers `unavailable`.
+    Bounded,
+    /// The Operation carries its own deadline, as `maintain` and `run_queue`
+    /// do, and a second clock would cut it short.
+    ExemptOwnDeadline,
+    /// The Operation has no bound yet, and a request deadline would roll
+    /// back a long `add_episode` or Erasure every time. Bounding it in time
+    /// is the work of the later spec on timeouts and resource bounds (#281).
+    ExemptForNow,
+}
+
 /// The Operation the gate runs once it has a caller and a body, as one
 /// Surface serves it: an entry of the HTTP API's table, or the MCP tool of
 /// an Operation. [`App::invoke`] takes it as an argument, so an operation
@@ -305,6 +387,10 @@ pub(crate) trait Handler: Sync {
     /// The operation's name, which the rate limiter is asked about.
     fn name(&self) -> &'static str;
 
+    /// The Operation's deadline class. It has no default, so a new Handler
+    /// states one.
+    fn deadline(&self) -> DeadlineClass;
+
     /// Runs the call as `caller`, with a body whose Tenant the gate has
     /// checked or filled.
     fn run<'a>(
@@ -315,8 +401,31 @@ pub(crate) trait Handler: Sync {
     ) -> impl Future<Output = Result<Self::Output, ApiError>> + Send + 'a;
 }
 
-fn refused(error: AuthError) -> Problem {
-    Problem::from(ApiError::Auth(error))
+/// The answer to a call the gate refuses for `error`, logged at `info` with
+/// the [`AuthError`] variant, `route` and `operation`, and never the token or
+/// a claim from it. A refusal whose code is `unauthenticated` gets one fixed
+/// detail. `tenant_mismatch` and `unavailable` keep theirs: the first names
+/// the caller's own Tenant check, and the second is the server's trouble,
+/// which the caller should retry rather than re-authenticate.
+fn refusal(error: AuthError, route: Route, operation: Option<&str>) -> Problem {
+    tracing::info!(reason = ?error, ?route, operation, "a call was refused");
+    let error = ApiError::Auth(error);
+    match error.code() {
+        ErrorCode::Unauthenticated => Problem::token_refused(),
+        _ => Problem::from(error),
+    }
+}
+
+/// The answer to a call the request deadline ended: `unavailable`, which the
+/// caller can retry. It names the deadline and no part of the request.
+fn deadline_passed(deadline: Duration) -> Problem {
+    Problem::new(
+        ErrorCode::Unavailable,
+        format!(
+            "the call did not end within the server's request deadline of {deadline:?}; \
+             what it had not committed was rolled back"
+        ),
+    )
 }
 
 /// How long a readiness probe waits for the database.
