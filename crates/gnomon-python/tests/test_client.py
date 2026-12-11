@@ -144,6 +144,8 @@ def test_an_exception_keeps_a_private_detail_apart_from_its_message():
     # The text a consumer shows to its own users, in str and in repr, is the
     # public one.
     assert "episodes" not in repr(error)
+    # Nor do the arguments, which a logger or a pickle reads.
+    assert "episodes" not in repr(error.args)
     # Raised with a message alone, the private detail is that message.
     assert gnomon.DatabaseError("boom").private_detail == "boom"
     assert gnomon.GnomonError().private_detail == ""

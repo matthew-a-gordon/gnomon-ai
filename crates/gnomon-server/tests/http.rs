@@ -222,7 +222,7 @@ async fn a_database_that_cannot_be_reached_is_unavailable() {
 
 /// Postgres refuses a Kind registration that no grant allows, and its
 /// message names what it refused. The response says only that the caller may
-/// not make the call (ADR-0030), with the same code and status as before.
+/// not make the call (spec #281), with the same code and status as before.
 #[tokio::test]
 async fn a_forbidden_call_carries_the_public_detail() {
     let db = TestDb::migrated().await;

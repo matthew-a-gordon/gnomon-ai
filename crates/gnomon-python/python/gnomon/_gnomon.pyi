@@ -1,3 +1,4 @@
+from _typeshed import SupportsGetItem
 from collections.abc import Awaitable, Callable, Coroutine
 from gnomon.api import AddEpisodeResponse, CitationsResponse, ContextResponse, DueView, EraseEpisodeResponse, GetAsOfResponse, GraphErasureResponse, KindSchemasResponse, KindView, ListNodeEpisodesResponse, MaintainResponse, ReadKindResponse, RetractEpisodeResponse, RunQueueResponse, SearchResponse, TraverseResponse
 from os import PathLike
@@ -280,6 +281,19 @@ class GnomonError(Exception):
     def __new__(cls, /, message: str = ..., private_detail: str | None = None) -> GnomonError: ...
     def __repr__(self, /) -> str: ...
     def __str__(self, /) -> str: ...
+    @property
+    def args(self, /) -> tuple[str]:
+        """
+        The public detail alone. Python sets `args` to the arguments the
+        error was built with, and a logger, `repr(error.args)` or a consumer
+        that shows them would show the private detail too.
+        """
+    @args.setter
+    def args(self, /, args: SupportsGetItem[int, str]) -> None:
+        """
+        Setting `args`, as `BaseException` allows, sets the message to the
+        first of them, or to nothing for none. The private detail stays.
+        """
     @property
     def code(self, /) -> str:
         """

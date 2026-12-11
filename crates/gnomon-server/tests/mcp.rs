@@ -573,7 +573,7 @@ async fn a_tool_error_carries_the_shared_code() {
 
 /// Postgres refuses an Erasure that no grant allows, and its message names
 /// what it refused. The tool error says only that the caller may not make
-/// the call (ADR-0030), with the same code.
+/// the call (spec #281), with the same code.
 #[tokio::test]
 async fn a_forbidden_tool_error_carries_the_public_detail() {
     let db = support::TestDb::migrated().await;

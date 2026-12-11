@@ -51,6 +51,9 @@ test('an error keeps a private detail apart from its message', () => {
   assert.equal(error.private_detail, 'permission denied for table episodes')
   // The stack, which a consumer may log or show, starts with the public message.
   assert.ok(!String(error.stack).includes('episodes'))
+  // Nor does serializing the error, which a consumer may send to its users.
+  assert.ok(!JSON.stringify(error).includes('episodes'))
+  assert.ok(!JSON.stringify({ ...error }).includes('episodes'))
   // Built with a message alone, the private detail is that message.
   assert.equal(new GnomonError('database', 'boom').private_detail, 'boom')
 })
@@ -243,6 +246,7 @@ test('a database-class error has the public detail as its message and the full t
   assert.throws(
     () => new Client(NO_MODEL, { databaseUrl: 'postgres://a b c:x/' }),
     (e) => {
+      assert.equal(e.code, 'invalid_connection')
       assert.equal(e.message, 'the call could not be completed')
       assert.match(e.private_detail, /^invalid connection settings: /)
       return true

@@ -113,7 +113,7 @@ impl From<ApiError> for Problem {
         let code = error.code();
         // The error's own text can name a host, a table, a function, a policy
         // or a value from a request, so the response gets the public detail
-        // (ADR-0030) and the log gets the code and the SQLSTATE, and no text
+        // (spec #281) and the log gets the code and the SQLSTATE, and no text
         // that could hold a value from a request.
         if code.fixed_detail().is_some() {
             let sqlstate = match &error {
@@ -226,24 +226,33 @@ mod tests {
                 .unwrap_err()
         };
         let private = postgres().to_string();
-        for (error, fixed) in [
+        for (error, code, fixed) in [
             (
                 gnomon::Error::Database(postgres()),
+                ErrorCode::Database,
+                "the call could not be completed",
+            ),
+            (
+                gnomon::Error::InvalidConnection("postgres://u:hunter2@db".into()),
+                ErrorCode::InvalidConnection,
                 "the call could not be completed",
             ),
             (
                 gnomon::Error::Forbidden(postgres()),
+                ErrorCode::Forbidden,
                 "the caller may not make this call",
             ),
             (
                 gnomon::Error::Conflict(postgres()),
+                ErrorCode::Conflict,
                 "a concurrent transaction conflicted and nothing was saved; \
                  the call can run again",
             ),
         ] {
             let problem = Problem::from(ApiError::Store(error));
+            assert_eq!(problem.code, code);
             assert_eq!(problem.detail, fixed);
-            assert!(!problem.detail.contains(&private));
+            assert!(!problem.detail.contains(&private) && !problem.detail.contains("hunter2"));
         }
     }
 
@@ -305,12 +314,15 @@ mod tests {
             "{line}"
         );
         assert!(!line.contains("hunter2"), "{line}");
-        for error in [
-            gnomon::Error::Forbidden(postgres()),
-            gnomon::Error::Conflict(postgres()),
+        for (error, code) in [
+            (gnomon::Error::Forbidden(postgres()), "forbidden"),
+            (gnomon::Error::Conflict(postgres()), "conflict"),
         ] {
             let line = logged(error);
-            assert!(line.contains("WARN"), "{line}");
+            assert!(
+                line.contains("WARN") && line.contains(&format!("code=\"{code}\"")),
+                "{line}"
+            );
             assert!(
                 !line.contains(&private) && !line.contains("secret_table"),
                 "{line}"

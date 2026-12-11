@@ -5,7 +5,7 @@
 //! `code`, the string the HTTP API puts in the `code` of its problem details.
 //!
 //! An error's `message`, and so its `str`, is the public detail that the core
-//! decides (`ApiError::public_detail`, ADR-0030), so a consumer that shows
+//! decides (`ApiError::public_detail`, spec #281), so a consumer that shows
 //! the message to its own users shows no database or connection text. The
 //! full text is on `private_detail`, for a consumer that logs the cause on
 //! purpose.
@@ -65,6 +65,21 @@ impl GnomonError {
     #[getter]
     fn code(&self) -> &'static str {
         "unknown"
+    }
+
+    /// The public detail alone. Python sets `args` to the arguments the
+    /// error was built with, and a logger, `repr(error.args)` or a consumer
+    /// that shows them would show the private detail too.
+    #[getter]
+    fn args(&self) -> (String,) {
+        (self.message.clone(),)
+    }
+
+    /// Setting `args`, as `BaseException` allows, sets the message to the
+    /// first of them, or to nothing for none. The private detail stays.
+    #[setter]
+    fn set_args(&mut self, args: Vec<String>) {
+        self.message = args.into_iter().next().unwrap_or_default();
     }
 
     fn __str__(&self) -> String {

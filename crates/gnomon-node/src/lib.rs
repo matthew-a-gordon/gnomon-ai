@@ -76,7 +76,7 @@ pub fn schema_versions() -> SchemaVersions {
 /// native error whose `code` is a stable code as one. A native error has a
 /// code and one reason, so the reason is a JSON object of the public detail
 /// (`message`) and the full text (`privateDetail`), which `index.js` reads
-/// back (ADR-0030).
+/// back (spec #281).
 fn gnomon_error(error: &ApiError) -> Error<String> {
     let reason = json!({
         "message": error.public_detail(),

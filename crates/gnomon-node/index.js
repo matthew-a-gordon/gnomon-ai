@@ -77,7 +77,9 @@ class GnomonError extends Error {
     super(message)
     this.name = 'GnomonError'
     this.code = code
-    this.private_detail = privateDetail
+    // Not enumerable, so that JSON.stringify(error) and a spread of the
+    // error, which a consumer may send to its own users, leave it out.
+    Object.defineProperty(this, 'private_detail', { value: privateDetail })
   }
 }
 GnomonError.CODES = CODES
