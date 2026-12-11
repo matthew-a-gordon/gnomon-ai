@@ -39,3 +39,41 @@ fn a_worker_token_may_expire_on_the_longest_second_and_not_one_later() {
         Err(AuthError::TooLong)
     );
 }
+
+/// No binding builds a [`Verifier`], so none reaches the JWKS refresh that a
+/// lookup past the cache time starts on a task of its own: the bindings
+/// start no background task (ADR-0016, ADR-0030). A `Jwks` is crate-private,
+/// and a `Verifier` is the only way to one, so a binding's Rust that names
+/// neither `Verifier` nor `gnomon::auth` cannot start that task.
+#[test]
+fn no_binding_builds_a_verifier() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut read = 0;
+    for binding in ["gnomon-python", "gnomon-node"] {
+        let mut directories = vec![crates.join(binding).join("src")];
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                read += 1;
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in source.lines().enumerate() {
+                    let code = line.split("//").next().unwrap_or_default();
+                    assert!(
+                        !code.contains("Verifier") && !code.contains("auth::"),
+                        "{}:{}: a binding names the verifier: {line}",
+                        path.display(),
+                        n + 1
+                    );
+                }
+            }
+        }
+    }
+    assert!(read > 2, "the bindings' sources were found");
+}
