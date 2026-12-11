@@ -34,3 +34,7 @@ A worker token is a token from one more issuer entry, with its own key that no u
 - A `tenant_claim` whose first key is `user_metadata` is refused when the configuration loads, so the documented rule above is also enforced.
 - `jwks_cache_seconds` is at most 3600 (`MAX_JWKS_CACHE_SECONDS`), so a key the issuer withdraws stops working within an hour. The default stays 600.
 - `jwks_refresh_cooldown_seconds` of 0 lets every invented `kid` make the server fetch the JWKS. It is refused unless `jwks_url` is on a loopback host, the case of a test's local JWKS, where a fetch costs the issuer nothing. The default stays 30, and any other value is at least 1.
+
+## Amendment: a cached key is used while its refresh runs (#287, ADR-0030)
+
+- ADR-0030 changes when a withdrawn key stops working. The sentence above, "within an hour", held while the first request after the cache time waited for the refresh. The server now verifies that request with the cached key at once and refreshes on a task of its own, so a withdrawn key stops working once that refresh lands: after `jwks_cache_seconds`, at most an hour, plus one fetch, which `FETCH_TIMEOUT` bounds at 10 seconds, while the issuer answers. While the issuer is down the window is unchanged, up to `MAX_STALE` (an hour) past the cache time. An unknown `kid`, the first load and a set past `MAX_STALE` still wait for a fetch.

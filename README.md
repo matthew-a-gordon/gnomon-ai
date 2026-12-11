@@ -288,6 +288,27 @@ Every Store call and every `Transaction` opens at READ COMMITTED, whatever `defa
 
 A serialization failure (40001) or a deadlock (40P01) rolls the whole transaction back. So does a write whose stored embedding another transaction deleted meanwhile, which fails a foreign key (23503). The Store runs a single call again, up to 8 times, before it returns `Error::Conflict`. A `Transaction` returns `Error::Conflict` at once, and raw SQL gets the Postgres error. Either way, run the whole transaction again.
 
+## Running the server
+
+`gnomon serve` answers the HTTP API and MCP over plain HTTP/1 and builds no inbound TLS (ADR-0021, ADR-0030). It listens on `server.listen`, which defaults to `127.0.0.1:8080`, and the container image sets `GNOMON_SERVER__LISTEN=0.0.0.0:8080` so that a published port reaches it. Any deployment that takes traffic from outside its host must put a TLS-terminating proxy in front of it. Do not expose the server's port to the internet.
+
+The proxy must:
+
+- terminate TLS, so that tokens and request bodies never cross a network in clear text;
+- limit requests per client and per address, because the server's cap on requests in flight is shared by every client, so one client can use every slot and a flood of requests with no token still reaches the server;
+- limit slow clients: connections that send their header or their body slowly, spread over many connections, which the server's 30-second header timeout alone does not stop;
+- keep `/healthz` and `/readyz` private unless you mean to expose them. They take no token, and `/readyz` reports whether the database and the issuers' keys are usable, so route them only from the orchestrator's probes.
+
+The server bounds its own work where a proxy cannot see it:
+
+- A client that sends no complete request header within 30 seconds is disconnected. The time is fixed.
+- A request with no valid token is refused before the server reads its body, so an unauthenticated client cannot make it read 2 MiB a request (`server.max_body_bytes`).
+- An operation with no bound of its own ends after `server.request_deadline_seconds`, 60 by default and at least 1, and answers `unavailable` (HTTP 503), rolling back what it had not committed. `maintain` and `run_queue` keep their own deadlines. `add_episode` and the four Erasures have no request deadline for now.
+- At most `server.max_requests_in_flight` requests run at once over the HTTP API and MCP together, 256 by default and at least 1. A request over the cap is refused at once with `unavailable`, HTTP 503 and `Retry-After: 1`, and is not queued. `/healthz` and `/readyz` do not count.
+- A panic in a handler is logged and answered with a 500, and the process goes on. A worker loop that panics is logged with its Scope, and the server then drains as it does on SIGTERM and exits with a non-zero status, so the orchestrator restarts it.
+
+ADR-0030 gives the reasons and the options it rejected. `docs/consumer-guide.md` says what a caller sees when a bound refuses its request.
+
 ## Development
 
 `docs/testing.md` explains how to run the test suites. They need Docker and start their own Postgres containers. They also need elan and the built Lean oracle: run `lake build --wfail` in `lean/`, as `docs/testing/lean-model.md` describes.

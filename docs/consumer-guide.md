@@ -26,7 +26,8 @@ Beyond the calls, the bindings and the server differ in what they trust and what
 - A binding runs each call with the claims you give it and checks no token. The server verifies a bearer token against the issuers in its configuration before any call.
 - A binding's worker caller (`as_worker` in Python, `asWorker` in Node) needs no token. The server's queue routes, `run_queue` and `count_due`, accept only a worker token from a worker issuer (`gnomon token mint-worker`), and refuse a user token. A worker issuer lists its public keys in `public_keys`, each under a `kid`. To rotate a key, list the new one beside the old, mint with `--kid <new>`, and remove the old one once the last token it signed has expired, at most an hour later.
 - The server's MCP endpoint takes a token whose `aud` is its issuer's `mcp_audience`. MCP clients ask for a token for the URL in `mcp.resource`, so when it is set, the server refuses to start unless each user issuer's `mcp_audience` is that URL.
-- The server can refuse calls with a rate limiter, refuses a body over `server.max_body_bytes`, and runs at most `server.max_model_calls` model calls at once. A binding has none of these, so your application sets its own limits.
+- The server can refuse calls with a rate limiter, refuses a body over `server.max_body_bytes`, and runs at most `server.max_model_calls` model calls at once. It also runs at most `server.max_requests_in_flight` requests at once, 256 by default, and refuses one over the cap at once with 503, `unavailable` and `Retry-After: 1`. It ends a call of an operation with no bound of its own after `server.request_deadline_seconds`, 60 by default, with `unavailable`, and rolls back what the call had not committed. A binding has none of these, so your application sets its own limits.
+- The server sits behind a TLS-terminating proxy that you run, which owns TLS and the limits per client (README, Running the server).
 
 ## Where each interface runs
 
@@ -159,6 +160,8 @@ Each long call has a deadline of its own, and these hold whatever the language d
 - Each stage of `add_episode` fails at `[pipeline] stage_deadline` and is retried later after a backoff. `stage_deadline` defaults to 300 seconds and `lease_margin` to 60.
 - Each request to a model, embedder or reranker gives up after 600 seconds.
 
+The server ends the other calls, which are the reads, `search`, `context`, Kind registration, `retract_episode` and `count_due`, after `server.request_deadline_seconds` (60 by default). The caller gets `unavailable` and can call again, and what the call had not committed is rolled back. The server applies no such deadline to `maintain`, `run_queue`, `add_episode` or the four Erasures.
+
 `add_episode` has no deadline of its own beyond its stages. In Node, to bound it, pass `wait: false` and run the stages with `runQueue` and a `deadline_ms`.
 
 A stage that stops part way, because its call was cancelled or its process froze, keeps its lease until `stage_deadline` plus `lease_margin` has passed, 360 seconds with the defaults. Until then no other call takes it: `add_episode` again with the same `episode_id` waits for it, and `run_queue` skips it. The work is not lost. It runs again once the lease ends.
@@ -228,6 +231,6 @@ What Retract Episode leaves current:
 
 ## Errors
 
-Every failed call carries one of the stable error codes, such as `forbidden`, `tenant_mismatch` or `unavailable`. The Python package raises a subclass of `gnomon.GnomonError` for each code (`gnomon.BY_CODE` maps a code to its class). The npm package throws a `GnomonError` whose `code` is the code. The HTTP API returns RFC 9457 problem details with the same `code`.
+Every failed call carries one of the stable error codes, such as `forbidden`, `tenant_mismatch` or `unavailable`. The Python package raises a subclass of `gnomon.GnomonError` for each code (`gnomon.BY_CODE` maps a code to its class). The npm package throws a `GnomonError` whose `code` is the code. The HTTP API returns RFC 9457 problem details with the same `code`. The message is the error's public detail. For `database` and `invalid_connection` it is "the call could not be completed", and `forbidden` and `conflict` get a fixed text too, because the full text can name a host, a table or a value. Every other code keeps its own text. In Python and Node the full text is on the error's `private_detail`, for you to log on purpose and not to show to your own users. `UnauthenticatedError` and `RateLimitedError` exist so that every code has a class, and only the server's surfaces raise those two codes: an in-process client never does.
 
 A call that conflicts with a concurrent transaction fails with `conflict` (HTTP 409). The Store runs a single call again, up to 8 times, before it returns `conflict`, so a call that returns it has lost each time. Run the call again. Two Erasures, or an Erasure and a write that share a stored text, can deadlock on its full vector and cause this, and PostgreSQL rolls one back in full (ADR-0007, #131). By reading, no erased value is left. A Rust caller that holds a Store transaction gets `conflict` from the transaction and must run the whole transaction again. A caller of raw SQL gets the deadlock error, SQLSTATE 40P01, and must do the same.
