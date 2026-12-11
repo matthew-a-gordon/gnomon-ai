@@ -1,8 +1,5 @@
 {
   "enabledPlugins": {
-    "rust-analyzer-lsp@claude-plugins-official": true,
-    "typescript-lsp@claude-plugins-official": true,
-    "pyright-lsp@claude-plugins-official": true,
     "lean@leanprover": true,
     "playwright@claude-plugins-official": false
   },
