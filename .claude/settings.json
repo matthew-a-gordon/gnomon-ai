@@ -1,0 +1,16 @@
+{
+  "enabledPlugins": {
+    "rust-analyzer-lsp@claude-plugins-official": true,
+    "typescript-lsp@claude-plugins-official": true,
+    "pyright-lsp@claude-plugins-official": true,
+    "lean@leanprover": true
+  },
+  "extraKnownMarketplaces": {
+    "leanprover": {
+      "source": {
+        "source": "git",
+        "url": "https://github.com/leanprover/skills.git"
+      }
+    }
+  }
+}
