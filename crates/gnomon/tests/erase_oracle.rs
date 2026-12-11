@@ -1040,8 +1040,8 @@ async fn check(
 }
 
 /// The number of cases of each property test, and the default of
-/// `GNOMON_LEAN_CASES`. It keeps a run inside the binary's eight minutes in
-/// `.config/nextest.toml`.
+/// `GNOMON_LEAN_CASES`. It keeps each property test well inside the eight
+/// minutes `.config/nextest.toml` gives each test of this binary.
 const CASES: u32 = 32;
 
 /// The last day of the Valid-time axis the reads cover.

@@ -112,7 +112,7 @@
   find no statement row still naming the deleted Version. Without the oracle executable the tests
   fail with a message that names `lake build`, before any write, and never skip; a test asserts
   that message.
-  The suite gives this binary eight minutes in `.config/nextest.toml` instead of three.
+  `.config/nextest.toml` gives each test of this binary eight minutes instead of three.
 
 ## Erasure's locks and `max_locks_per_transaction`
 

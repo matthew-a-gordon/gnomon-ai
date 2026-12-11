@@ -8,9 +8,10 @@
 slow-timeout = { period = "60s", terminate-after = 3 }
 fail-fast = false
 
-# The Erasure oracle reads every table after each of about 120 Erasures, and
-# a passing run takes 80 to 105 s alone. Under a full run's load that can pass
-# 180 s, and a failing run shrinks for longer still.
+# Both property tests of the Erasure oracle read every table after each
+# Erasure, about 120 in each test, and the binary took about 110 to 130 s
+# alone. Under a full run's load a test can pass 180 s, and a failing one
+# shrinks for longer still. The limit is per test, not per binary.
 [[profile.default.overrides]]
 filter = 'binary_id(gnomon::erase_oracle)'
 slow-timeout = { period = "60s", terminate-after = 8 }
