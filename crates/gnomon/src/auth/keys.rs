@@ -22,10 +22,10 @@ const MAX_JWKS_BYTES: usize = 1024 * 1024;
 /// How long a fetch of a JWKS may take, from connecting to the last byte.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long after its cache time a key set that cannot be refreshed is still
-/// used. A refresh that fails, because the issuer is down for a while, does
-/// not stop sign-in. The bound is here so that a key the issuer withdrew is
-/// not trusted for ever when the server cannot learn that it did.
+/// How long after its cache time a key set is still used while it cannot be
+/// refreshed. A refresh that fails or hangs, because the issuer is down for a
+/// while, does not stop sign-in. The bound is here so that a key the issuer
+/// withdrew is not trusted for ever when the server cannot learn that it did.
 const MAX_STALE: Duration = Duration::from_secs(3600);
 
 /// What a public key is, as far as an algorithm cares.
@@ -198,6 +198,11 @@ struct State {
 }
 
 /// One issuer's JWKS, fetched by URL, cached, and looked up by `kid`.
+///
+/// A lookup of a cached `kid` past the cache time starts its refresh on a
+/// task of its own (ADR-0030). Only the server builds a
+/// [`Verifier`](super::Verifier), and so a `Jwks`, so that task runs on the
+/// server's runtime and never in a binding (ADR-0016).
 pub(crate) struct Jwks {
     url: String,
     allowed: Vec<SigningAlgorithm>,
@@ -207,7 +212,9 @@ pub(crate) struct Jwks {
     clock: Clock,
     state: RwLock<Arc<State>>,
     /// Held while a fetch runs, so a burst of lookups that miss makes one.
-    refreshing: tokio::sync::Mutex<()>,
+    /// A refresh in the background holds it from the lookup that starts it
+    /// to its end, so lookups that come meanwhile start no other.
+    refreshing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Jwks {
@@ -230,7 +237,7 @@ impl Jwks {
                 fetched: None,
                 attempted: None,
             })),
-            refreshing: tokio::sync::Mutex::new(()),
+            refreshing: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -256,31 +263,34 @@ impl Jwks {
 
     /// The key for a token's `kid` and algorithm.
     ///
-    /// A cached key is used while the set is younger than its cache time. A
-    /// `kid` the set lacks, or a set past its cache time, fetches again, but
-    /// at most once for each cooldown, and after a fetch that fails the old
-    /// set is used until [`MAX_STALE`] past its cache time. A key rotation is
-    /// found the first time a token with the new `kid` arrives once the
-    /// cooldown allows it, and no restart is needed.
+    /// A cached key is used at once while the set is younger than
+    /// [`MAX_STALE`] past its cache time. Past the cache time, that lookup
+    /// also starts a refresh on a task of its own, so a JWKS host that hangs
+    /// stalls no request. A `kid` the set lacks, the first load, and a set
+    /// past `MAX_STALE` wait for a fetch instead. Every fetch, in the
+    /// background or not, is one at a time and at most one for each cooldown.
+    /// A key rotation is found the first time a token with the new `kid`
+    /// arrives once the cooldown allows it, and no restart is needed.
     pub(crate) async fn key(
-        &self,
+        self: &Arc<Self>,
         kid: &str,
         alg: SigningAlgorithm,
     ) -> Result<DecodingKey, AuthError> {
         let first = self.snapshot();
-        let fresh = first.fetched.is_some_and(|at| self.age(at) < self.ttl);
-        if fresh && let Some(key) = first.keys.get(kid, alg) {
+        if let Some(at) = first.fetched
+            && !self.past_max_stale(at)
+            && let Some(key) = first.keys.get(kid, alg)
+        {
+            if self.age(at) >= self.ttl {
+                self.refresh_in_background(&first);
+            }
             return Ok(key.clone());
         }
         self.refresh_if_allowed(&first).await;
         let state = self.snapshot();
         match state.fetched {
             None => Err(AuthError::KeysUnavailable),
-            // The configuration takes any cache time, so the sum saturates
-            // rather than panic on a token with an invented `kid`.
-            Some(at) if self.age(at) > self.ttl.saturating_add(MAX_STALE) => {
-                Err(AuthError::KeysUnavailable)
-            }
+            Some(at) if self.past_max_stale(at) => Err(AuthError::KeysUnavailable),
             Some(_) => state
                 .keys
                 .get(kid, alg)
@@ -289,16 +299,52 @@ impl Jwks {
         }
     }
 
+    /// Whether a set fetched at `at` is more than [`MAX_STALE`] past its
+    /// cache time, and so no longer used.
+    fn past_max_stale(&self, at: Instant) -> bool {
+        // The configuration takes any cache time, so the sum saturates
+        // rather than panic on a token with an invented `kid`.
+        self.age(at) > self.ttl.saturating_add(MAX_STALE)
+    }
+
+    /// Whether the cooldown has passed since the fetch `seen` last started.
+    fn allowed_now(&self, seen: &State) -> bool {
+        seen.attempted
+            .is_none_or(|at| self.age(at) >= self.cooldown)
+    }
+
+    /// Starts a refresh on a task of its own, unless the cooldown has not
+    /// passed or a fetch is running. The task holds the turn from here, so
+    /// the lookups that come while its fetch hangs start no other.
+    fn refresh_in_background(self: &Arc<Self>, seen: &Arc<State>) {
+        if !self.allowed_now(seen) {
+            return;
+        }
+        let Ok(turn) = self.refreshing.clone().try_lock_owned() else {
+            return;
+        };
+        let (jwks, seen) = (Arc::clone(self), Arc::clone(seen));
+        tokio::spawn(async move {
+            let _turn = turn;
+            jwks.refresh_in_turn(&seen).await;
+        });
+    }
+
     /// Fetches, unless the cooldown has not passed since a fetch started, or
     /// another task fetched while this one waited its turn.
     async fn refresh_if_allowed(&self, seen: &State) {
-        let allowed_now = |s: &State| s.attempted.is_none_or(|at| self.age(at) >= self.cooldown);
-        if !allowed_now(seen) {
+        if !self.allowed_now(seen) {
             return;
         }
         let _turn = self.refreshing.lock().await;
+        self.refresh_in_turn(seen).await;
+    }
+
+    /// Fetches, unless another task fetched since `seen` or the cooldown has
+    /// not passed. The caller holds the turn.
+    async fn refresh_in_turn(&self, seen: &State) {
         let current = self.snapshot();
-        if current.attempted != seen.attempted || !allowed_now(&current) {
+        if current.attempted != seen.attempted || !self.allowed_now(&current) {
             return;
         }
         let started = self.clock.now();

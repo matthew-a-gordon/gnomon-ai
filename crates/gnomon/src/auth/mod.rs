@@ -65,6 +65,7 @@ mod tests;
 mod worker;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -258,7 +259,7 @@ fn now() -> u64 {
 }
 
 enum Source {
-    Jwks(Jwks),
+    Jwks(Arc<Jwks>),
     Secret(DecodingKey),
     /// A worker issuer's keys, by `kid`, each with its one algorithm.
     PublicKeys(HashMap<String, (SigningAlgorithm, DecodingKey)>),
@@ -271,6 +272,11 @@ struct Issuer {
 
 /// The verifier: every issuer of the configuration and their keys. It is
 /// built once and shared, and makes no connection until a token needs a key.
+///
+/// Only the server builds one. A lookup of a JWKS key past its cache time
+/// refreshes the set on a task of its own (ADR-0030), and a binding starts
+/// no task that outlives the call it serves (ADR-0016). The bindings take
+/// claims the application verified.
 pub struct Verifier {
     issuers: HashMap<String, Issuer>,
 }
@@ -327,13 +333,13 @@ impl Verifier {
                         .map(|k| (k.kid.clone(), (k.pem.algorithm(), k.pem.decoding_key())))
                         .collect(),
                 ),
-                (Some(url), _) => Source::Jwks(Jwks::new(
+                (Some(url), _) => Source::Jwks(Arc::new(Jwks::new(
                     url.as_str().to_owned(),
                     config.algorithms.clone(),
                     config.cache_ttl(),
                     config.cooldown(),
                     http.clone(),
-                )),
+                ))),
                 (None, Some(variable)) => {
                     let secret = env(variable.as_str()).ok_or_else(|| {
                         ConfigError::new(format_args!(
