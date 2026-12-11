@@ -28,9 +28,10 @@
   failing the Erasure; another Episode's Retraction of a Version only the erased Episode supplied
   erased with it, so the remaining value holds over that Valid time again; another Episode's End of
   validity or Retraction of a Version the replay deletes naming no Version afterwards, while it
-  still takes effect (#335); the same Erasure removing the same rows in two runs on the same data
-  and when the Store commits it; a write and an Edge creation on an affected Node waiting for the
-  Erasure to commit while a write to an unaffected Node does not; the Sentence of every Edge Version the Erasure deletes or recomputes gone; a Version
+  still takes effect (#335); the same Erasure removing
+  the same rows in two runs on the same data and when the Store commits it; a write and an Edge
+  creation on an affected Node waiting for the Erasure to commit while a write to an unaffected Node
+  does not; the Sentence of every Edge Version the Erasure deletes or recomputes gone; a Version
   that a retracted Episode and the erased Episode both cite no longer current, because the replay
   applies the Episode Retraction at its step; an Erasure of 500 Nodes holding 501 advisory locks;
   and Erasure refused without the grant and for an Episode already erased. The lock tests show the
