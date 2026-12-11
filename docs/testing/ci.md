@@ -1,7 +1,8 @@
 # What CI runs
 
 `.github/workflows/ci.yml` runs on each pull request, and on demand through `workflow_dispatch`. It
-does not run on pushes to `main`, and it caches no build. `.github/workflows/advisories.yml` runs
+does not run on pushes to `main`, and it caches no Rust build. Its one cache of its own is the Lean
+toolchain and Lake build ([The lean job](#the-lean-job)). `.github/workflows/advisories.yml` runs
 weekly. ADR-0020 records why.
 
 | Job | Runs |
@@ -13,14 +14,51 @@ weekly. ADR-0020 records why.
 | `lint` | the migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, the release notes script's tests, the migration freeze check's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, `scripts/notices/generate.sh --check`, which fails when `THIRD-PARTY-NOTICES` no longer matches `Cargo.lock`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
 | `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`; advisory, see below |
+| `lean` | `lake build --wfail` in `lean/`, which checks every proof of the Lean reference model, `scripts/check-lean-axioms.sh`, and the Erasure property test (`--test erase_oracle`) on `pgvector/pgvector:pg17`; see below |
 
 The names `test-pg17`, `test-supabase` and `lint` are the required status checks of the ruleset on
-`main`. A change to one of them changes the ruleset too. `advisories`, `test-python`, `test-node` and
-`mutants` are not required; the owner adds the binding jobs to the ruleset.
+`main`. A change to one of them changes the ruleset too. `advisories`, `test-python`, `test-node`,
+`mutants` and `lean` are not required; the owner adds the binding jobs and `lean` to the ruleset.
 
 The `lint` job checks out the whole history and its tags (`fetch-depth: 0`, `fetch-tags: true`). A
 shallow clone sees no `v*` tag, and the freeze check would pass. `crates/gnomon/tests/release.rs`
 fails when the job loses either setting or the check.
+
+## The lean job
+
+`lean` checks the Lean reference model and compares the database with it (ADR-0031,
+[The Lean reference model](lean-model.md)). Its steps, in order:
+
+1. Restore the cache of `~/.elan/toolchains` and `lean/.lake`, keyed on `lean/lean-toolchain` and
+   `lean/lake-manifest.json`.
+2. `scripts/install-elan.sh`: download the pinned elan release, check it against the SHA-256 in
+   `.github/elan.sha256` with `sha256sum --check --strict` before anything in it runs, install
+   it, and install the toolchain `lean/lean-toolchain` names. A wrong checksum fails the step. When
+   the cache held the toolchain, elan downloads nothing.
+3. `lake build --wfail` in `lean/`. It checks every proof, and `--wfail` fails it on a `sorry`,
+   which `lake build` alone only warns about.
+4. `scripts/check-lean-axioms.sh`, which fails when T1 to T4 or T1b rests on an axiom beyond
+   `propext`, `Classical.choice` and `Quot.sound`.
+5. Save the cache, when step 1 found none for the key.
+6. Pull the test database image, and run `cargo nextest run -p gnomon --test erase_oracle`.
+
+Unpacked, the toolchain is 3.1 GiB, so this cache is the one exception to ADR-0020's rule that no
+run caches. It holds the toolchains and not elan, which always comes from the checksum-verified
+script. A new toolchain pin or Lake manifest gives a new key, and the first run under it downloads
+the toolchain, about 580 MiB. GitHub scopes a cache that a pull request run saves to that pull
+request, and a run on `main` saves one that every pull request can restore. This workflow does not
+run on pushes to `main`, so a new pull request starts without the cache unless someone runs the
+workflow on `main` through `workflow_dispatch` after a new pin lands.
+
+Every other job that runs the Erasure property test gets the oracle the same way: `test-pg17` and
+`test-supabase`, which run the whole suite, and `mutants`, since a mutant's test files can include
+it. Each restores the same cache, without saving it, runs `scripts/install-elan.sh` and builds the
+model with `lake build --wfail` before its tests. The build takes a few seconds once the toolchain is
+there, so the jobs build the executable themselves and do not wait for the `lean` job to share it.
+
+`crates/gnomon/tests/release.rs` fails when the install script checks the checksum after it runs
+anything, when a job installs elan another way, when the cache key loses either file, or when a job
+that runs the Erasure property test does not build the oracle first.
 
 ## The mutants job
 
@@ -34,7 +72,7 @@ and never that there are no survivors. The mutation step has 30 minutes and the 
 stopped for time still reports what it found. SQL is not mutated by this job.
 
 The job sets up what the test jobs do, since a mutant's test files can be any of the suite's: the
-Supabase CLI, uv and the database image. Its `install-action` step installs cargo-nextest and
+Supabase CLI, uv, the Lean oracle and the database image. Its `install-action` step installs cargo-nextest and
 cargo-mutants, each from its maker's release and checked against the SHA-256 that the action's
 pinned commit records. A new cargo-mutants version also changes
 [Mutation testing](mutation.md).
@@ -73,7 +111,8 @@ CI. It is also the minimum supported Rust version: change `rust-version` in `Car
 `scripts/install-cargo-deny.sh` pins the version of cargo-deny and checks the release archive against
 `.github/cargo-deny.sha256`, so a new version changes `VERSION` in the script, the checksum file, and
 the command above. `scripts/install-cargo-about.sh` and `.github/cargo-about.sha256` pin cargo-about
-the same way.
+the same way. `scripts/install-elan.sh` and `.github/elan.sha256` pin elan the same way; the Lean
+toolchain itself is pinned by `lean/lean-toolchain`.
 
 Lanes 3 and 4 and the performance suite run on demand. Only the performance suite asserts a time
 budget.
