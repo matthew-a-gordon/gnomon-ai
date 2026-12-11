@@ -2753,7 +2753,6 @@
     ],
     "gnomon.end_community": [
       "crates/gnomon/tests/communities.rs",
-      "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/summaries.rs"
     ],
     "gnomon.end_validity": [
@@ -2762,6 +2761,7 @@
       "crates/gnomon/tests/edges.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/precision.rs",
       "crates/gnomon/tests/ranked_merge.rs",
       "crates/gnomon/tests/retract_episode.rs",
@@ -2779,6 +2779,7 @@
       "crates/gnomon/tests/conformance.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/node_summaries.rs",
       "crates/gnomon/tests/precision.rs",
       "crates/gnomon/tests/ranked_merge.rs",
@@ -5376,6 +5377,7 @@
       "crates/gnomon/tests/conformance.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/node_summaries.rs",
       "crates/gnomon/tests/precision.rs",
       "crates/gnomon/tests/ranked_merge.rs",
@@ -6510,6 +6512,7 @@
       "crates/gnomon/tests/edges.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/gaps.rs",
       "crates/gnomon/tests/precision.rs",
       "crates/gnomon/tests/ranked_merge.rs",

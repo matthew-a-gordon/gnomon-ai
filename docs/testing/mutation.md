@@ -7,6 +7,11 @@ the decisions. `cargo-mutants` mutates the Rust of `gnomon` and `gnomon-server`.
 the conformance tooling are not mutated. The SQL mutation script, `scripts/sql-mutants.py`, mutates
 the SQL functions of the migration files ([SQL mutants](#sql-mutants)).
 
+The Lean reference model in `lean/` is out of scope too (ADR-0031). A mutant of it either breaks a
+proof, which `lake build` reports, or disagrees with the database, which the Erasure oracle test
+reports. One that does neither is a gap in the theorems, and the fix is another theorem. The SQL and
+the Rust stay in scope, with the model as their oracle ([The Lean reference model](lean-model.md)).
+
 ## Terms
 
 - **Mutant**: one small change to the code. `cargo-mutants` names each by file, line, function and

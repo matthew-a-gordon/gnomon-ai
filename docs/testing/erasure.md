@@ -84,23 +84,28 @@
   cites, one behind a neighbour's own values and an unrelated one. A worker of the Node's Scope
   lists none of another Scope's, a worker of that Scope lists only its own though it cannot read the
   Node, and a user of both lists each once.
-- `crates/gnomon/tests/erase_oracle.rs` is the oracle test for Erasure. Random sequences of writes
-  from up to four Episodes in two Scopes, some batched in one transaction, go to three Nodes whose
-  Kind ranks or does not. Three Edges join the Nodes, two of them across the Scopes. Then every
-  Episode is erased in turn, with up to three Erasures of a Node, an Edge or a Scope among them.
-  After each Erasure an oracle that picks each property's winner from the remaining Contributions is
-  compared with batch As-of reads of every Node at every known-at instant and with current reads. Each
-  write states each bound as an instant or as its day, and the reads' bound precisions and
-  `uncertain` markers are compared with those `support/bounds.rs` gives from the remaining
-  Contributions.
-  Which Edges exist is compared too, and the no-residue check of `erase_episode.rs` reads every
-  table for the Episodes, Nodes, Edges and Versions the Erasure removed and the token and name rows
-  of the Versions it recomputed. The stored BM25 counts must equal the counts the token rows give. A
-  failing sequence shrinks to a short one; `PROPTEST_RNG_SEED` fixes the sequences. A second test
-  replays the case the sequences once shrank to, where Erase Episode left a current Version it never
-  closed without its token and name rows. A third replays a case in which an Erasure adds texts to a
-  Scope's totals and removes words from them. The suite gives this binary eight minutes in
-  `.config/nextest.toml` instead of three.
+- `crates/gnomon/tests/erase_oracle.rs` is the oracle test for Erasure, and its oracle is the Lean
+  reference model alone ([The Lean reference model](lean-model.md), ADR-0031). Random sequences of
+  writes from up to four Episodes in two Scopes, some batched in one transaction, go to three Nodes
+  whose Kind ranks or does not. Three Edges join the Nodes, two of them across the Scopes. Then
+  every Episode is erased in turn, with up to three Erasures of a Node, an Edge or a Scope among
+  them. Before the first Erasure and after each, the model's reads are compared with batch As-of
+  reads of every Node at every known-at instant and with current reads, and so are which Edges
+  exist and which transactions the Store accepted. Each write states each bound as an instant or
+  as its day. Precision is outside the model, so on a case of writes alone the reads' bound
+  precisions and `uncertain` markers are compared with those `support/bounds.rs` gives from the
+  remaining Contributions. After each Erasure the no-residue check of `erase_episode.rs` reads
+  every table for the Episodes, Nodes, Edges and Versions the Erasure removed and the token and
+  name rows of the Versions it recomputed, and the stored BM25 counts must equal the counts the
+  token rows give. A failing sequence shrinks to a short one; `PROPTEST_RNG_SEED` fixes the
+  sequences. A second test runs the extended cases, which add Ends of validity and Episode
+  Retractions to the sequence, 32 by default or `GNOMON_LEAN_CASES`, against the model with the
+  no-residue checks off until #341. Two tests replay cases the sequences once shrank to: one where
+  Erase Episode left a current Version it never closed without its token and name rows, and one in
+  which an Erasure adds texts to a Scope's totals and removes words from them. The reproduction of
+  #335 is ignored until #341 runs it again. Without the oracle executable the tests fail with a
+  message that names `lake build`, before any write, and never skip; a test asserts that message.
+  The suite gives this binary eight minutes in `.config/nextest.toml` instead of three.
 
 ## Erasure's locks and `max_locks_per_transaction`
 

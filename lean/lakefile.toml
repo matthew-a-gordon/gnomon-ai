@@ -1,0 +1,13 @@
+# The Lean reference model of the merge rules and the gnomon-oracle executable
+# that crates/gnomon/tests/erase_oracle.rs runs (ADR-0031,
+# docs/testing/lean-model.md). `lake build` checks every proof and builds the
+# executable.
+name = "gnomon_model"
+defaultTargets = ["gnomon-oracle", "GnomonModel"]
+
+[[lean_lib]]
+name = "GnomonModel"
+
+[[lean_exe]]
+name = "gnomon-oracle"
+root = "Main"

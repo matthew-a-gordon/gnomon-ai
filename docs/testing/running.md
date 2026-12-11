@@ -2,6 +2,10 @@
 
 You need Docker. The harness starts the server itself with testcontainers.
 
+You also need elan, Lean's toolchain manager, and the Lean model built with `lake build` in `lean/`.
+The Erasure oracle test runs the model's executable and fails without it
+([The Lean reference model](lean-model.md), ADR-0031).
+
 ```sh
 cargo nextest run                            # pgvector/pgvector:pg17
 GNOMON_TEST_IMAGE=supabase cargo nextest run # supabase/postgres 17.x
