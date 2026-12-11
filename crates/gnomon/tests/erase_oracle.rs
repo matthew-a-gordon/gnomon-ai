@@ -139,19 +139,19 @@ impl Write {
 #[derive(Debug, Clone)]
 enum Tx {
     Writes(Vec<Write>),
-    EndValidity {
+    EndOfValidity {
         node: usize,
         episode: usize,
         at: u32,
     },
-    RetractEpisode(usize),
+    EpisodeRetraction(usize),
 }
 
 impl Tx {
     fn writes(&self) -> &[Write] {
         match self {
             Tx::Writes(ws) => ws,
-            _ => &[],
+            Tx::EndOfValidity { .. } | Tx::EpisodeRetraction(_) => &[],
         }
     }
 }
@@ -382,8 +382,8 @@ fn extended_case() -> impl Strategy<Value = Case> {
             let len = case.sequence.len();
             let statement = prop_oneof![
                 3 => (1..=len, proptest::bool::weighted(AIMED), any::<(usize, usize)>())
-                    .prop_map(|(i, aimed, (node_day, episode))| {
-                        (i, Statement::EndOfValidity { aimed, node_day, episode })
+                    .prop_map(|(i, aimed, (pick, episode))| {
+                        (i, Statement::EndOfValidity { aimed, pick, episode })
                     }),
                 1 => (0..=len, 0..n).prop_map(|(i, e)| (i, Statement::EpisodeRetraction(e))),
             ];
@@ -398,14 +398,14 @@ fn extended_case() -> impl Strategy<Value = Case> {
                 let tx = match statement {
                     Statement::EndOfValidity {
                         aimed,
-                        node_day,
+                        pick,
                         episode,
                     } => {
-                        let (node, at) = aim(&case, place, aimed, node_day);
+                        let (node, at) = aim(&case, place, aimed, pick);
                         let retracted = |e: &usize| {
                             case.sequence[..place]
                                 .iter()
-                                .any(|tx| matches!(tx, Tx::RetractEpisode(r) if r == e))
+                                .any(|tx| matches!(tx, Tx::EpisodeRetraction(r) if r == e))
                         };
                         let mine: Vec<usize> = (0..case.episodes.len())
                             .filter(|&e| case.episodes[e].scope == NODE_SCOPES[node])
@@ -417,13 +417,13 @@ fn extended_case() -> impl Strategy<Value = Case> {
                         } else {
                             mine
                         };
-                        Tx::EndValidity {
+                        Tx::EndOfValidity {
                             node,
                             episode: cite[episode % cite.len()],
                             at,
                         }
                     }
-                    Statement::EpisodeRetraction(e) => Tx::RetractEpisode(e),
+                    Statement::EpisodeRetraction(e) => Tx::EpisodeRetraction(e),
                 };
                 case.sequence.insert(place, tx);
             }
@@ -438,7 +438,7 @@ fn extended_case() -> impl Strategy<Value = Case> {
 enum Statement {
     EndOfValidity {
         aimed: bool,
-        node_day: usize,
+        pick: usize,
         episode: usize,
     },
     EpisodeRetraction(usize),
@@ -546,7 +546,7 @@ async fn an_end_of_validity_names_no_version_an_erasure_deleted() {
         sequence: vec![
             Tx::Writes(vec![write(0, Some(Some("a")), None)]),
             Tx::Writes(vec![write(1, None, Some(Some("x")))]),
-            Tx::EndValidity {
+            Tx::EndOfValidity {
                 node: 0,
                 episode: 0,
                 at: 5,
@@ -864,7 +864,7 @@ async fn check(
                     .await
                     .map(|o| o[0].recorded_at)
             }
-            Tx::EndValidity {
+            Tx::EndOfValidity {
                 node,
                 episode,
                 at: d,
@@ -879,7 +879,7 @@ async fn check(
                 )
                 .await
                 .map(|o| o.recorded_at),
-            Tx::RetractEpisode(e) => writer
+            Tx::EpisodeRetraction(e) => writer
                 .retract_episode(tenant, episodes[*e])
                 .await
                 .map(|r| r.recorded_at),
@@ -1090,22 +1090,21 @@ mod lean {
         )
     }
 
-    fn token(v: Option<Option<&'static str>>) -> Option<Value> {
-        v.map(|v| v.map_or(Value::Null, |s| json!(s)))
-    }
-
+    /// A write as the model takes it: an Alias is its token `x`, where the
+    /// Store takes `["x"]`.
     fn write(w: &Write) -> Value {
-        let mut values = Map::new();
-        if let Some(v) = token(w.name) {
-            values.insert("name".into(), v);
-        }
-        if let Some(v) = token(w.aliases) {
-            values.insert("aliases".into(), v);
+        let mut values = w.values();
+        if let Some(Value::Array(tokens)) = values.get_mut("aliases") {
+            let token = tokens.remove(0);
+            values.insert("aliases".into(), token);
         }
         json!({ "node": w.node, "episode": w.episode, "from": w.from, "to": w.to,
                 "values": values })
     }
 
+    /// The case as the model takes it. The keys, `end_validity` and
+    /// `retract_episode` among them, are the contract of
+    /// `lean/GnomonModel/Json.lean`, so they keep the spike's names.
     pub fn input(case: &Case) -> Value {
         json!({
             "ranked": case.ranked,
@@ -1118,10 +1117,10 @@ mod lean {
             })).collect::<Vec<_>>(),
             "sequence": case.sequence.iter().map(|tx| match tx {
                 Tx::Writes(ws) => json!({ "writes": ws.iter().map(write).collect::<Vec<_>>() }),
-                Tx::EndValidity { node, episode, at } => json!({
+                Tx::EndOfValidity { node, episode, at } => json!({
                     "end_validity": { "node": node, "episode": episode, "at": at },
                 }),
-                Tx::RetractEpisode(e) => json!({ "retract_episode": e }),
+                Tx::EpisodeRetraction(e) => json!({ "retract_episode": e }),
             }).collect::<Vec<_>>(),
             "erasures": case.erasures.iter().map(|e| match e {
                 Erasure::Episode(n) => json!({ "episode": n }),
@@ -1155,7 +1154,7 @@ mod lean {
     /// executable fails and never skips (ADR-0031).
     pub fn expect(case: &Case) -> Expected {
         let start = Instant::now();
-        let expected = expect_from(&exe(), case).unwrap_or_else(|e| panic!("{e}"));
+        let expected = run(case);
         NANOS.fetch_add(
             u64::try_from(start.elapsed().as_nanos()).unwrap(),
             Ordering::Relaxed,
@@ -1168,11 +1167,13 @@ mod lean {
     /// [day]` after `k` transactions, for the generator to aim at. These runs
     /// are left out of the time [`report`] gives per case.
     pub fn reads(case: &Case) -> Vec<Vec<Vec<Read>>> {
-        expect_from(&exe(), case)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .steps
-            .swap_remove(0)
-            .reads
+        run(case).steps.swap_remove(0).reads
+    }
+
+    /// What the model expects of the case, or a panic with the reason
+    /// [`expect_from`] gives when the oracle cannot run.
+    fn run(case: &Case) -> Expected {
+        expect_from(&exe(), case).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// What the model at `exe` expects of the case, or why it could not run.
@@ -1237,34 +1238,39 @@ mod lean {
     /// batches of writes, Ends of validity and Episode Retractions.
     pub static TALLY: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
-    /// The place in [`TALLY`] of the accepted Ends of validity. The refused
-    /// ones follow it.
+    /// The places in [`TALLY`] of the accepted batches of writes, Ends of
+    /// validity and Episode Retractions. The refused ones of each kind follow.
+    const WRITES: usize = 0;
     const END_OF_VALIDITY: usize = 2;
+    const EPISODE_RETRACTION: usize = 4;
 
     pub fn tally(tx: &Tx, ok: bool) {
         let kind = match tx {
-            Tx::Writes(_) => 0,
-            Tx::EndValidity { .. } => END_OF_VALIDITY,
-            Tx::RetractEpisode(_) => 4,
+            Tx::Writes(_) => WRITES,
+            Tx::EndOfValidity { .. } => END_OF_VALIDITY,
+            Tx::EpisodeRetraction(_) => EPISODE_RETRACTION,
         };
         TALLY[kind + usize::from(!ok)].fetch_add(1, Ordering::Relaxed);
     }
 
     /// The Ends of validity the Store accepted and refused so far.
     pub fn ends_of_validity() -> (u64, u64) {
-        (
-            TALLY[END_OF_VALIDITY].load(Ordering::Relaxed),
-            TALLY[END_OF_VALIDITY + 1].load(Ordering::Relaxed),
-        )
+        let [accepted, refused] =
+            [END_OF_VALIDITY, END_OF_VALIDITY + 1].map(|i| TALLY[i].load(Ordering::Relaxed));
+        (accepted, refused)
     }
 
     /// Prints the time spent in Lean beside the time of the whole run.
     pub fn report(total: std::time::Duration) {
-        let t: Vec<u64> = TALLY.iter().map(|a| a.load(Ordering::Relaxed)).collect();
+        let t = |kind: usize| {
+            let [accepted, refused] = [kind, kind + 1].map(|i| TALLY[i].load(Ordering::Relaxed));
+            format!("{accepted}/{refused}")
+        };
         println!(
-            "Transactions accepted/refused: writes {}/{}, Ends of validity {}/{}, \
-             Episode Retractions {}/{}",
-            t[0], t[1], t[2], t[3], t[4], t[5]
+            "Transactions accepted/refused: writes {}, Ends of validity {}, Episode Retractions {}",
+            t(WRITES),
+            t(END_OF_VALIDITY),
+            t(EPISODE_RETRACTION)
         );
         let runs = RUNS.load(Ordering::Relaxed).max(1);
         let lean = NANOS.load(Ordering::Relaxed);
