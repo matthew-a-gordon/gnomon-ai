@@ -236,11 +236,13 @@ fn challenge(value: &str, detail: &str) -> Response {
     response
 }
 
-/// The one check of an MCP caller's token, for both transports: the guard
-/// in front of `/mcp` and `gnomon mcp` over standard input and output both
-/// call it, so a rule about who may use MCP goes here and nowhere else. The
-/// verifier takes only a token whose `aud` is an issuer's `mcp_audience`,
-/// and refuses a worker token on [`Route::Mcp`] (ADR-0018, ADR-0019).
+/// The check of an MCP caller's token before any request is read: the guard
+/// in front of `/mcp` calls it, and `gnomon mcp` calls it once at start, so
+/// a refused token stops it with the reason. Over standard input and output
+/// each call then passes the gate (`App::invoke`), which verifies the token
+/// again for the same [`Route::Mcp`]. The verifier takes only a token whose
+/// `aud` is an issuer's `mcp_audience`, and refuses a worker token on that
+/// route (ADR-0018, ADR-0019).
 pub(crate) async fn verify(app: &App, token: &str) -> Result<Verified, AuthError> {
     app.verifier.verify(token, Route::Mcp).await
 }
@@ -450,8 +452,8 @@ impl Tools {
     }
 }
 
-/// One tool call: the operation of the HTTP API's table it runs, as the
-/// gate's [`Handler`].
+/// One call of an MCP tool: the Operation of the HTTP API's table it
+/// runs, as the gate's [`Handler`].
 struct ToolCall<'t> {
     tools: &'t Tools,
     operation: &'static Operation,

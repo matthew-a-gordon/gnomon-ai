@@ -162,7 +162,7 @@ impl App {
             }
         };
         self.admit(&verified, handler.name()).await?;
-        let mut body = self.read(body).await?;
+        let mut body = self.read_body(body).await?;
         // A `tenant` that is not a UUID string names no Tenant here, and the
         // handler's reading of the body refuses it next.
         let named = body
@@ -192,9 +192,10 @@ impl App {
     }
 
     /// The body as JSON. An HTTP body is read here, at most
-    /// `server.max_body_bytes` of it, the limit `DefaultBodyLimit` on the
-    /// router carries.
-    async fn read(&self, body: Body) -> Result<Value, Problem> {
+    /// `server.max_body_bytes` of it: the limit is the one `DefaultBodyLimit`
+    /// on the router puts on the request, so a request that did not pass the
+    /// router would get axum's default limit instead.
+    async fn read_body(&self, body: Body) -> Result<Value, Problem> {
         let bytes = match body {
             Body::Json(value) => return Ok(value),
             Body::Unread(request) => match Bytes::from_request(*request, &()).await {
@@ -270,9 +271,10 @@ pub(crate) enum Body {
     Json(Value),
 }
 
-/// What the gate runs once it has a caller and a body: an entry of the
-/// HTTP API's table, or an MCP tool. [`App::invoke`] takes it as an
-/// argument, so an operation registry can take the table's place here.
+/// The Operation the gate runs once it has a caller and a body, as one
+/// Surface serves it: an entry of the HTTP API's table, or the MCP tool of
+/// an Operation. [`App::invoke`] takes it as an argument, so an operation
+/// registry can take the table's place here.
 pub(crate) trait Handler: Sync {
     /// What a call returns when it succeeds.
     type Output;

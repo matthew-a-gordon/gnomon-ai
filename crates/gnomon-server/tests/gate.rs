@@ -77,7 +77,9 @@ async fn a_refused_token_with_a_body_that_is_not_json_gets_401() {
         .await;
 
     assert_eq!(missing.status, 401, "{}", missing.body);
+    assert_eq!(missing.body["code"], "unauthenticated");
     assert_eq!(forged.status, 401, "{}", forged.body);
+    assert_eq!(forged.body["code"], "unauthenticated");
 }
 
 #[tokio::test]
@@ -119,7 +121,9 @@ async fn the_rate_limiter_answers_before_the_body_is_read() {
     let not_json = server.post("search", Some(&token), "{not json").await;
 
     assert_eq!(too_large.status, 429, "{}", too_large.body);
+    assert_eq!(too_large.body["code"], "rate_limited");
     assert_eq!(not_json.status, 429, "{}", not_json.body);
+    assert_eq!(not_json.body["code"], "rate_limited");
 }
 
 /// Over MCP the limiter answers before a tool reads its arguments, so a
