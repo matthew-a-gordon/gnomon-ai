@@ -205,10 +205,9 @@ async fn gnomon_serve_runs_the_worker_by_default() {
     }
 }
 
-/// A string that only a panic's message holds, because it names a Postgres
-/// type that the tests below create. `Row::get` panics with the name of the
-/// type it cannot convert, so the marker reaches the message of the panic and
-/// no other text of the process.
+/// A string that only a panic's message holds. The tests below make the
+/// Store return it where the Store expects one of a few fixed words, and the
+/// Store panics with a message that quotes what it got.
 const MARKER: &str = "zq_marker_7f3a";
 
 /// The log of `gnomon serve` and how it ended, read to its end.
@@ -288,16 +287,8 @@ async fn read_to_the_end(mut child: Child, within: Duration) -> Ended {
 }
 
 /// Replaces the function `name` of the gnomon schema, which takes
-/// `parameters`, with one that returns `columns` and the row `row`. One of
-/// the columns has the type named by [`MARKER`], which the Store's `Row::get`
-/// cannot convert, so it panics with the type's name.
-async fn replace_with_a_panicking_function(
-    db: &TestDb,
-    name: &str,
-    parameters: &str,
-    columns: &str,
-    row: &str,
-) {
+/// `parameters`, with one that returns `columns` and the row `row`.
+async fn replace_function(db: &TestDb, name: &str, parameters: &str, columns: &str, row: &str) {
     let types: Vec<&str> = parameters
         .split(',')
         .map(|p| p.split_whitespace().last().unwrap())
@@ -305,8 +296,7 @@ async fn replace_with_a_panicking_function(
     db.admin()
         .await
         .batch_execute(&format!(
-            "create type gnomon.{MARKER} as enum ('a');
-             alter function gnomon.{name}({types}) rename to {name}_real;
+            "alter function gnomon.{name}({types}) rename to {name}_real;
              create function gnomon.{name}({parameters})
                returns table ({columns}) language sql as $$ select {row} $$;",
             types = types.join(", "),
@@ -320,25 +310,22 @@ async fn replace_with_a_panicking_function(
 /// (#288, ADR-0030).
 ///
 /// The binary's models are real adapters, which do not panic, so the panic
-/// comes from the database: the stage claim answers with a column of a type
-/// the worker does not expect, which the driver's `get` refuses by panicking.
-/// The panic's message names that type, and the log must not.
+/// comes from the database: the stage claim answers with a status that no
+/// stage has, and the Store panics with a message that quotes it.
 #[tokio::test]
 async fn gnomon_serve_exits_non_zero_after_a_worker_panic() {
     let db = TestDb::migrated().await;
-    replace_with_a_panicking_function(
+    replace_function(
         &db,
         "claim_stage",
         "p_tenant_id uuid, p_episode_id uuid, p_lease interval",
+        "tenant_id uuid, scope text, episode_id uuid, stage text,
+         status text, attempts integer, last_error_code text,
+         last_error_status integer, retry_at timestamptz,
+         lease_until timestamptz, created_at timestamptz,
+         updated_at timestamptz",
         &format!(
-            "tenant_id uuid, scope text, episode_id gnomon.{MARKER}, stage text,
-             status text, attempts integer, last_error_code text,
-             last_error_status integer, retry_at timestamptz,
-             lease_until timestamptz, created_at timestamptz,
-             updated_at timestamptz"
-        ),
-        &format!(
-            "gen_random_uuid(), 'support', 'a'::gnomon.{MARKER}, 'extract', 'pending', 0,
+            "gen_random_uuid(), 'support', gen_random_uuid(), 'extract', '{MARKER}', 0,
              null::text, null::integer, null::timestamptz, null::timestamptz,
              now(), now()"
         ),
@@ -365,11 +352,24 @@ async fn gnomon_serve_exits_non_zero_after_a_worker_panic() {
 /// A panic in a handler is a 500 with the fixed detail, and the log names the
 /// panic's file and line and holds none of its text (ADR-0030, SECURITY.md).
 ///
-/// The read of an Episode answers with a column of a type `Row::get` cannot
-/// convert, so the handler panics with a message that names the type.
+/// The read of a Kind answers with a kind that no Kind has, and the Store
+/// panics with a message that quotes it.
 #[tokio::test]
 async fn a_handler_panic_leaves_none_of_its_text_in_the_log() {
     let db = TestDb::migrated().await;
+    replace_function(
+        &db,
+        "read_kind",
+        "p_tenant_id uuid, p_name text",
+        "name text, kind_of text, parent text, ancestors text[], properties jsonb,
+         rules jsonb, search text[], source_kinds text[], target_kinds text[],
+         is_symmetric boolean",
+        &format!(
+            "'thing', '{MARKER}', null::text, '{{}}'::text[], '{{}}'::jsonb, '{{}}'::jsonb,
+             '{{}}'::text[], '{{}}'::text[], '{{}}'::text[], false"
+        ),
+    )
+    .await;
     let issuer = TestIssuer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let file = write_config(&dir, &issuer, "");
@@ -399,42 +399,7 @@ async fn a_handler_panic_leaves_none_of_its_text_in_the_log() {
 
     let tenant = db.default_tenant().await.to_string();
     let token = issuer.token("valid", &tenant, &["support".to_owned()]);
-    let (status, added) = post(
-        &base,
-        "add_episode",
-        &token,
-        &json!({
-            "scope": "support",
-            "content": "Jo reported a billing problem.",
-            "reference_time": "2026-03-01T09:00:00Z",
-            "wait": false
-        }),
-    )
-    .await;
-    assert_eq!(status, 200, "{added}");
-
-    replace_with_a_panicking_function(
-        &db,
-        "read_episode",
-        "p_tenant_id uuid, p_episode_id uuid",
-        &format!(
-            "tenant_id uuid, scope text, id uuid, content gnomon.{MARKER},
-             reference_time timestamptz, authority integer, recorded_at timestamptz,
-             recorded_by text, retracted_at timestamptz, retracted_by text"
-        ),
-        &format!(
-            "gen_random_uuid(), 'support', gen_random_uuid(), 'a'::gnomon.{MARKER},
-             now(), 0, now(), 'x', null::timestamptz, null::text"
-        ),
-    )
-    .await;
-    let (status, problem) = post(
-        &base,
-        "get_as_of",
-        &token,
-        &json!({"target": {"type": "episode", "id": added["episode_id"]}}),
-    )
-    .await;
+    let (status, problem) = post(&base, "read_kind", &token, &json!({"name": "thing"})).await;
     assert_eq!(status, 500, "{problem}");
     assert_eq!(problem["code"], "database");
     assert!(!problem.to_string().contains(MARKER), "{problem}");
