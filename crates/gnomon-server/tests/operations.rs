@@ -241,16 +241,20 @@ async fn a_body_over_the_limit_is_refused_with_413() {
 
 /// A body that cannot be read is `invalid_request` with a 400, not the 413
 /// of a body over the limit: only the limit says the body is too large.
-/// The chunk size here is not hexadecimal, so the body cannot be read.
+/// The chunk size here is not hexadecimal, so the body cannot be read. The
+/// token is valid, because the gate reads no body before it has verified
+/// one (#283).
 #[tokio::test]
 async fn a_body_that_cannot_be_read_is_refused_with_400() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let server = Running::without_database().await;
+    let token = server.token(&support::tenant().to_string(), &["support"]);
     let address = server.base.trim_start_matches("http://");
     let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
     let request = format!(
         "POST /v1/add_episode HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
+         Authorization: Bearer {token}\r\n\
          Transfer-Encoding: chunked\r\nConnection: close\r\n\r\nzz\r\n{{}}\r\n0\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await.unwrap();

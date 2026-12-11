@@ -1,18 +1,24 @@
 //! What every request and the worker share: the Store, the Pipeline and the
 //! verifier.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gnomon::Store;
-use gnomon::api::ApiError;
-use gnomon::auth::{Verified, Verifier};
+use axum::body::Bytes;
+use axum::extract::{FromRequest, Request};
+use axum::http::StatusCode;
+use gnomon::api::{self, ApiError, ErrorCode};
+use gnomon::auth::{AuthError, Route, Verified, Verifier};
 use gnomon::config::{Config, ConfigError, McpConfig, ServerConfig, WorkerConfig};
 use gnomon::pipeline::{Callbacks, Pipeline, Roles};
+use gnomon::{Caller, Store, TenantId};
+use serde_json::Value;
 
 use crate::cap::CallCap;
 use crate::health::{DatabaseState, Readiness};
 use crate::limits::{Identity, RateLimiter, Unlimited, Verdict};
+use crate::problem::Problem;
 
 /// The server's state, built once at start.
 pub struct App {
@@ -126,14 +132,87 @@ impl App {
         self
     }
 
-    /// Asks the rate limiter whether `verified` may run `operation` now. HTTP
-    /// and MCP both call this after verification and before the handler
-    /// reads the request (ADR-0017).
-    pub(crate) async fn admit(&self, verified: &Verified, operation: &str) -> Result<(), ApiError> {
+    /// The gate every call passes, the same for the HTTP API, each MCP tool
+    /// and `gnomon mcp` over standard input and output (ADR-0030). In this
+    /// order, it verifies `token` for `route`, asks the rate limiter, reads
+    /// `body` as JSON, checks a Tenant the body names against the token or
+    /// fills a left-out one with the token's (ADR-0005), builds the caller
+    /// and runs `handler` as that caller. A queue route runs as the worker
+    /// its token describes, and every other route as the user (ADR-0018).
+    ///
+    /// A call whose token is missing or refused never has its body read, and
+    /// neither does one the rate limiter refuses.
+    pub(crate) async fn invoke<H: Handler>(
+        &self,
+        route: Route,
+        token: Token<'_>,
+        handler: &H,
+        body: Body,
+    ) -> Result<H::Output, Problem> {
+        let verified = match token {
+            Token::Verified(verified) => verified,
+            Token::Bearer(None) => {
+                return Err(Problem::new(
+                    ErrorCode::Unauthenticated,
+                    "the request has no bearer token in Authorization",
+                ));
+            }
+            Token::Bearer(Some(token)) => {
+                self.verifier.verify(token, route).await.map_err(refused)?
+            }
+        };
+        self.admit(&verified, handler.name()).await?;
+        let mut body = self.read(body).await?;
+        // A `tenant` that is not a UUID string names no Tenant here, and the
+        // handler's reading of the body refuses it next.
+        let named = body
+            .get("tenant")
+            .and_then(Value::as_str)
+            .and_then(|t| t.parse().ok())
+            .map(TenantId);
+        let tenant = verified.call_tenant(named).map_err(refused)?;
+        api::fill_tenant(&mut body, tenant);
+        let caller = match route {
+            Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
+            Route::Api | Route::Mcp => self.store.as_user(verified.into_claims()),
+        };
+        handler
+            .run(self, &caller, body)
+            .await
+            .map_err(Problem::from)
+    }
+
+    /// Asks the rate limiter whether `verified` may run `operation` now:
+    /// after verification and before the body is read (ADR-0017).
+    async fn admit(&self, verified: &Verified, operation: &str) -> Result<(), ApiError> {
         match self.limiter.check(&Identity::of(verified), operation).await {
             Verdict::Allow => Ok(()),
             Verdict::Deny { retry_after } => Err(ApiError::RateLimited { retry_after }),
         }
+    }
+
+    /// The body as JSON. An HTTP body is read here, at most
+    /// `server.max_body_bytes` of it, the limit `DefaultBodyLimit` on the
+    /// router carries.
+    async fn read(&self, body: Body) -> Result<Value, Problem> {
+        let bytes = match body {
+            Body::Json(value) => return Ok(value),
+            Body::Unread(request) => match Bytes::from_request(*request, &()).await {
+                Ok(bytes) => bytes,
+                Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                    return Err(Problem::too_large(self.max_body_bytes));
+                }
+                Err(_) => {
+                    let error = ApiError::InvalidRequest("the body could not be read".into());
+                    return Err(Problem::from(error));
+                }
+            },
+        };
+        serde_json::from_slice(&bytes).map_err(|e| {
+            Problem::from(ApiError::InvalidRequest(format!(
+                "the body is not JSON: {e}"
+            )))
+        })
     }
 
     /// Connects and checks the database's schema version and embedding
@@ -169,6 +248,50 @@ impl App {
             .with_shutdown_grace(Duration::from_secs(server.shutdown_grace_seconds))
             .with_max_body_bytes(server.max_body_bytes.get()))
     }
+}
+
+/// The token a call presents to the gate ([`App::invoke`]).
+pub(crate) enum Token<'a> {
+    /// A bearer token the gate verifies for the route, or `None` when the
+    /// request carries none.
+    Bearer(Option<&'a str>),
+    /// A token MCP's guard verified for [`Route::Mcp`] before rmcp read the
+    /// request, so the token itself never reaches a tool.
+    Verified(Verified),
+}
+
+/// A call's body, which the gate reads only after it has verified and
+/// admitted the caller.
+pub(crate) enum Body {
+    /// An HTTP request whose body is not read yet.
+    Unread(Box<Request>),
+    /// An MCP tool's arguments, which rmcp read once MCP's guard had
+    /// verified the token.
+    Json(Value),
+}
+
+/// What the gate runs once it has a caller and a body: an entry of the
+/// HTTP API's table, or an MCP tool. [`App::invoke`] takes it as an
+/// argument, so an operation registry can take the table's place here.
+pub(crate) trait Handler: Sync {
+    /// What a call returns when it succeeds.
+    type Output;
+
+    /// The operation's name, which the rate limiter is asked about.
+    fn name(&self) -> &'static str;
+
+    /// Runs the call as `caller`, with a body whose Tenant the gate has
+    /// checked or filled.
+    fn run<'a>(
+        &'a self,
+        app: &'a App,
+        caller: &'a Caller<'a>,
+        body: Value,
+    ) -> impl Future<Output = Result<Self::Output, ApiError>> + Send + 'a;
+}
+
+fn refused(error: AuthError) -> Problem {
+    Problem::from(ApiError::Auth(error))
 }
 
 /// How long a readiness probe waits for the database.
