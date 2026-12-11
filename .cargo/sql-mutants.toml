@@ -1596,23 +1596,18 @@ original = "r.tenant_id = e.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
 
-[[accepted]]
-function = "gnomon.read_node"
-operator = "drop term"
-original = "n.tenant_id = v.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-# gnomon.read_edge, gnomon.read_edge_version and gnomon.read_nodes
-# (0003_reads_and_writes.sql) find the Edge or Node by its key first, with
-# `x.tenant_id = p_tenant_id`, then each row that hangs off it in a lateral
-# subquery by its key (#224). Every role the Store calls them as reads under
+# gnomon.read_edge, gnomon.read_edge_version, gnomon.read_nodes and
+# gnomon.read_node (0003_reads_and_writes.sql) find the Edge or Node by its
+# key first, with `x.tenant_id = p_tenant_id`, then each row that hangs off it
+# in a lateral subquery by its key (#224, #264). Every role the Store calls them as reads under
 # a policy that holds each table to its own Tenant, `tenant_id = (select
 # gnomon.tenant_id())`, so the later Tenant terms are repeated. The policy's
 # term also gives the planner the Tenant of each `(tenant_id, id)` key:
-# reading_an_edge_reads_its_endpoints_by_key and
-# reading_many_nodes_reads_each_one_by_key (crates/gnomon/tests/edges.rs)
-# still count one probe per row on these mutants. Only a superuser bypasses
+# reading_an_edge_reads_its_endpoints_by_key,
+# reading_many_nodes_reads_each_one_by_key and
+# reading_one_node_reads_it_and_its_version_by_key
+# (crates/gnomon/tests/edges.rs) still count one probe per row on these
+# mutants. Only a superuser bypasses
 # the policies, and no Store role is one.
 [[accepted]]
 function = "gnomon.read_edge"
@@ -1679,6 +1674,27 @@ reason = "Equivalent: the Versions are read by the Node's ID, unique in the Tena
 
 [[accepted]]
 function = "gnomon.read_nodes"
+operator = "drop term"
+original = "x.node_id = n.id"
+replacement = "true"
+reason = "Equivalent: versioned_id is coalesce(node_id, edge_id), and no Node shares an ID with an Edge, since every ID comes from gnomon.uuid_v7(), so the versioned_id term beside it picks the same Versions."
+
+[[accepted]]
+function = "gnomon.read_node"
+operator = "drop term"
+original = "x.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security holds every table to the caller's Tenant for every role the Store uses, so the two rows this predicate joins are always of the same Tenant, and the policy's Tenant term still lets the planner probe the key."
+
+[[accepted]]
+function = "gnomon.read_node"
+operator = "drop term"
+original = "x.scope = n.scope"
+replacement = "true"
+reason = "Equivalent: the Versions are read by the Node's ID, unique in the Tenant, and their foreign key carries the Node's Scope."
+
+[[accepted]]
+function = "gnomon.read_node"
 operator = "drop term"
 original = "x.node_id = n.id"
 replacement = "true"

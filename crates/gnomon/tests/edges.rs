@@ -1514,6 +1514,34 @@ async fn reading_many_nodes_reads_each_one_by_key() {
 }
 
 #[tokio::test]
+async fn reading_one_node_reads_it_and_its_version_by_key() {
+    // A read of one Node among the Scope's 60 finds the Node by key, then its
+    // Version by `(tenant_id, scope, versioned_id)` with the Node's Scope: one
+    // index entry of `node` and one of `version`, and no other row, at the
+    // default settings and with nested loops off. A plain join that filtered
+    // `version` by `node_id` read every Version of the Tenant, 60 of Nodes and
+    // 120 of Edges: 180 index entries for 1 row (#264).
+    use tokio_postgres::types::Type;
+    let (w, scope) = support::graph_plans::PlanScope::load().await;
+    let node = scope.companies[11];
+    for (table, expected) in [
+        ("gnomon.node", (0, 1, 1, 1)),
+        ("gnomon.version", (0, 1, 1, 1)),
+    ] {
+        support::graph_plans::assert_reads(
+            &w,
+            table,
+            "select count(*) from gnomon.read_node($1, $2, now(), null)",
+            &[(&w.tenant.0, Type::UUID), (&node.0, Type::UUID)],
+            1,
+            expected,
+            "a read of one Node",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn reading_an_edge_reads_its_endpoints_by_key() {
     // A read of one Edge among the Scope's 120 finds it by key, then its
     // source and its target, to check the caller sees both, its Version and

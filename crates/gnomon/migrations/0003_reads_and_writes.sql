@@ -738,6 +738,15 @@ create function gnomon.period_end(p_start timestamptz, p_precision gnomon.time_p
     end
   $$;
 
+-- Reads a Node As-of a valid-at and a known-at instant: the Version that
+-- held then, with the Node's Kind, or no row when the caller cannot see the
+-- Node or it held no Version then. A null known-at reads the current belief.
+-- It finds the Node by its key, then its Version by `(tenant_id, scope,
+-- versioned_id)` with the Node's Scope, each in a lateral subquery with
+-- `offset 0`, as `read_nodes` does. A plain join that filtered `version` by
+-- `node_id` let the planner, on tables with no statistics, read every Version
+-- of the Tenant: 180 index entries for one Node among 60 Nodes and 120 Edges
+-- (#264).
 create function gnomon.read_node(
   p_tenant_id uuid,
   p_node_id uuid,
@@ -765,14 +774,22 @@ create function gnomon.read_node(
            v.recorded_from, v.recorded_to, v.merge_rule,
            v.valid_from_precision in ('year', 'month', 'day')
              and p_valid_at < gnomon.period_end(v.valid_from, v.valid_from_precision)
-    from gnomon.version v
-    join gnomon.node n on n.tenant_id = v.tenant_id and n.id = v.node_id
-    where v.tenant_id = p_tenant_id and v.node_id = p_node_id
-      and v.valid_from <= p_valid_at and v.valid_to > p_valid_at
-      and case
-            when p_known_at is null then v.recorded_to = 'infinity'
-            else v.recorded_from <= p_known_at and v.recorded_to > p_known_at
-          end
+    from (
+      select x.tenant_id, x.scope, x.id, x.kind from gnomon.node x
+      where x.tenant_id = p_tenant_id and x.id = p_node_id
+      offset 0
+    ) n
+    cross join lateral (
+      select x.* from gnomon.version x
+      where x.tenant_id = n.tenant_id and x.scope = n.scope and x.node_id = n.id
+        and x.versioned_id = n.id
+        and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
+        and case
+              when p_known_at is null then x.recorded_to = 'infinity'
+              else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
+            end
+      offset 0
+    ) v
   $$;
 
 -- Whether stating a bound is a Refinement, a Correction, or no change.
