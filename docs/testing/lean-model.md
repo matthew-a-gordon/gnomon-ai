@@ -66,8 +66,9 @@ expected reads, Edge existence and accepted transactions come out on stdout.
 `lean/GnomonModel/Json.lean` gives the format. Days are integers, a null `from` is the unknown start
 and a null `to` the open end. Lean takes under 2% of each case.
 
-The extended cases, which add Ends of validity and Episode Retractions to the sequence, run 32 cases
-by default. `GNOMON_LEAN_CASES` sets that number:
+The extended cases add Ends of validity and Episode Retractions to the sequence. After each Erasure
+they run the same no-residue checks as the cases of writes alone ([Erasure](erasure.md)). They run
+32 cases by default, and `GNOMON_LEAN_CASES` sets that number:
 
 ```sh
 GNOMON_LEAN_CASES=300 cargo test -p gnomon --test erase_oracle \

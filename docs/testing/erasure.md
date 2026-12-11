@@ -100,15 +100,17 @@
   token rows give. A failing sequence shrinks to a short one; `PROPTEST_RNG_SEED` fixes the
   sequences. A second test runs the extended cases, which add Ends of validity and Episode
   Retractions to the sequence, 32 by default or `GNOMON_LEAN_CASES`, against the model with the
-  no-residue checks off until #341. Its generator runs the model on the sequence before each End of
-  validity and aims four in five at a Node and day where a Version holds across the day before;
-  the rest go where none does, so the Store refuses them. The test fails unless at least half of
-  its Ends of validity were accepted and some were refused, from 32 cases up. Two tests replay
-  cases the sequences once shrank to: one where Erase Episode left a current Version it never
-  closed without its token and name rows, and one in which an Erasure adds texts to a Scope's
-  totals and removes words from them. The reproduction of #335 is ignored until #341 runs it
-  again. Without the oracle executable the tests fail with a message that names `lake build`,
-  before any write, and never skip; a test asserts that message.
+  same no-residue checks after each Erasure. Its generator runs the model on the sequence before
+  each End of validity and aims four in five at a Node and day where a Version holds across the
+  day before; the rest go where none does, so the Store refuses them. The test fails unless at
+  least half of its Ends of validity were accepted and some were refused, from 32 cases up. Two
+  tests replay cases the sequences once shrank to: one where Erase Episode left a current Version
+  it never closed without its token and name rows, and one in which an Erasure adds texts to a
+  Scope's totals and removes words from them. The reproduction of #335 erases an Episode that
+  supplied part of a Version another Episode's End of validity names, and the no-residue checks
+  find no statement row still naming the deleted Version. Without the oracle executable the tests
+  fail with a message that names `lake build`, before any write, and never skip; a test asserts
+  that message.
   The suite gives this binary eight minutes in `.config/nextest.toml` instead of three.
 
 ## Erasure's locks and `max_locks_per_transaction`

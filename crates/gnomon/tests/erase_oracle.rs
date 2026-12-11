@@ -479,7 +479,8 @@ fn aim(case: &Case, place: usize, aimed: bool, pick: usize) -> NodeDay {
 }
 
 /// The extended cases, checked against the model before every Erasure and
-/// after each. `GNOMON_LEAN_CASES` sets their number, by default [`CASES`].
+/// after each, with the no-residue checks. `GNOMON_LEAN_CASES` sets their
+/// number, by default [`CASES`].
 #[test]
 fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean_model() {
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -496,7 +497,7 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean
     let start = std::time::Instant::now();
     let reads = std::cell::Cell::new(0);
     let result = runner.run(&extended_case(), |case| {
-        let (wrong, n, _) = rt.block_on(check_with(&db, &store, tenant, &case, false));
+        let (wrong, n, _) = rt.block_on(check(&db, &store, tenant, &case));
         reads.set(reads.get() + n);
         prop_assert!(wrong.is_empty(), "{:#?}", wrong);
         Ok(())
@@ -520,8 +521,7 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean
 /// over the same days, so one Version holds both. Episode 0 ends it at day 5,
 /// and its statement row names that Version. Erasing Episode 1 replays the
 /// Node and deletes the Version, and the statement row must no longer name
-/// it. #341 runs it again, with the extended cases' no-residue checks.
-#[ignore = "#335: an End of validity kept naming a Version an Erasure deleted; #341 runs it again"]
+/// it, so the no-residue checks pass.
 #[tokio::test]
 async fn an_end_of_validity_names_no_version_an_erasure_deleted() {
     let (db, store, tenant) = setup().await;
@@ -741,27 +741,14 @@ async fn assert_erasure_left_no_residue(
 }
 
 /// Writes the case, runs its Erasures in turn and compares the reads before
-/// the first and after each with the model. Returns the disagreements, the
-/// number of reads made and the number of Erasures of Episodes, Nodes, Edges
-/// and Scopes that ran.
+/// the first and after each with the model. After each Erasure it runs the
+/// no-residue checks. Returns the disagreements, the number of reads made and
+/// the number of Erasures of Episodes, Nodes, Edges and Scopes that ran.
 async fn check(
     db: &TestDb,
     store: &Store,
     tenant: TenantId,
     case: &Case,
-) -> (Vec<String>, usize, [usize; 4]) {
-    check_with(db, store, tenant, case, true).await
-}
-
-/// As [`check`], with the no-residue checks after each Erasure only when
-/// `residue` is set. The extended cases leave them out until #341, because of
-/// #335 (see `an_end_of_validity_names_no_version_an_erasure_deleted`).
-async fn check_with(
-    db: &TestDb,
-    store: &Store,
-    tenant: TenantId,
-    case: &Case,
-    residue: bool,
 ) -> (Vec<String>, usize, [usize; 4]) {
     // The model runs first, so a missing executable fails the case before
     // any write.
@@ -977,10 +964,8 @@ async fn check_with(
                     ran[3] += 1;
                 }
             }
-            if residue {
-                assert_erasure_left_no_residue(db, tenant, &before, &recomputed_of).await;
-                assert_search_counts_match_the_token_rows(&db.admin().await).await;
-            }
+            assert_erasure_left_no_residue(db, tenant, &before, &recomputed_of).await;
+            assert_search_counts_match_the_token_rows(&db.admin().await).await;
         }
         for (k, edge) in edges.iter().enumerate() {
             let got = exists(db, "edge", edge.0).await;
