@@ -72,6 +72,11 @@
 //!   new stage. Requests in flight and the running stage get
 //!   `server.shutdown_grace_seconds` (20) to finish. A stage still running
 //!   then is abandoned to its lease (ADR-0011).
+//! - A worker loop that panics is logged at `error` with its Scope and the
+//!   panic's message, and the server shuts down as on SIGTERM. [`serve`]
+//!   then returns [`ServeError::WorkerPanicked`] and `gnomon serve` exits
+//!   non-zero, so the orchestrator restarts it (ADR-0030). `/readyz` does
+//!   not change.
 //! - A body over `server.max_body_bytes` (2 MiB) is refused with 413, on the
 //!   HTTP API and on MCP. At most `server.max_model_calls` (16) model,
 //!   embedder and reranker calls run at once; the rest wait.
@@ -113,4 +118,4 @@ pub use health::{DatabaseState, Readiness};
 pub use http::{OPERATIONS, Operation, router};
 pub use limits::{Identity, RateLimiter, Unlimited, Verdict, VerdictFuture};
 pub use mcp::serve_stdio;
-pub use serve::{Components, serve};
+pub use serve::{Components, ServeError, serve};

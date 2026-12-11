@@ -205,6 +205,81 @@ async fn gnomon_serve_runs_the_worker_by_default() {
     }
 }
 
+/// A worker loop that panics stops `gnomon serve` with a non-zero exit code,
+/// and the log names the loop's Scope (#288, ADR-0030).
+///
+/// The binary's models are real adapters, which do not panic, so the panic
+/// comes from the database: the stage claim answers with a column of a type
+/// the worker does not expect, which the driver's `get` refuses by panicking.
+#[tokio::test]
+async fn gnomon_serve_exits_non_zero_after_a_worker_panic() {
+    let db = TestDb::migrated().await;
+    db.admin()
+        .await
+        .batch_execute(
+            "alter function gnomon.claim_stage(uuid, uuid, interval) rename to claim_stage_real;
+             create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease interval)
+               returns table (tenant_id uuid, scope text, episode_id text, stage text,
+                              status text, attempts integer, last_error_code text,
+                              last_error_status integer, retry_at timestamptz,
+                              lease_until timestamptz, created_at timestamptz,
+                              updated_at timestamptz)
+               language sql as $$
+                 select gen_random_uuid(), 'support', 'not a uuid', 'extract', 'pending', 0,
+                        null::text, null::integer, null::timestamptz, null::timestamptz,
+                        now(), now()
+               $$;",
+        )
+        .await
+        .unwrap();
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    let config = format!(
+        "{}\n[server.worker]\nscopes = [\"support\"]\n",
+        config(&issuer)
+    );
+    std::fs::write(&file, config).unwrap();
+    let mut child = Command::new(BINARY)
+        .arg("serve")
+        .arg("--config")
+        .arg(&file)
+        .env("GNOMON_DATABASE_URL", db.login_url())
+        .env("RUST_LOG", "info")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+
+    let mut log = Vec::new();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            log.push(line);
+        }
+    })
+    .await
+    .expect("the server did not stop within 60 s of its worker panicking");
+    let exit = child.wait().await.unwrap();
+
+    assert!(!exit.success(), "{exit}\n{}", log.join("\n"));
+    let error: Vec<&String> = log.iter().filter(|l| l.contains("ERROR")).collect();
+    assert!(
+        error
+            .iter()
+            .any(|l| l.contains("a worker loop panicked") && l.contains("scope=support")),
+        "no error line names the Scope:\n{}",
+        log.join("\n")
+    );
+    assert!(
+        log.iter().any(|l| l.contains("shutting down")),
+        "the server did not drain:\n{}",
+        log.join("\n")
+    );
+}
+
 #[tokio::test]
 async fn the_flags_turn_the_http_api_off() {
     let db = TestDb::migrated().await;

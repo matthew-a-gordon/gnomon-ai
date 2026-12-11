@@ -11,7 +11,7 @@ use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
 use gnomon_conformance::script::scripted_reply;
-use gnomon_server::{App, Components, RateLimiter};
+use gnomon_server::{App, Components, RateLimiter, ServeError};
 use serde_json::Value;
 
 use crate::issuer::TestIssuer;
@@ -33,7 +33,7 @@ pub struct Running {
     pub base: String,
     pub issuer: TestIssuer,
     pub http: reqwest::Client,
-    server: tokio::task::JoinHandle<()>,
+    server: tokio::task::JoinHandle<Result<(), ServeError>>,
 }
 
 impl Drop for Running {
@@ -141,11 +141,10 @@ impl Running {
         let app = Arc::new(configure(App::new(store, pipeline, verifier)));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            gnomon_server::serve(listener, app, components, shutdown)
-                .await
-                .unwrap();
-        });
+        let server =
+            tokio::spawn(
+                async move { gnomon_server::serve(listener, app, components, shutdown).await },
+            );
         Running {
             base,
             issuer,
@@ -157,6 +156,15 @@ impl Running {
     /// Whether `serve` returned within `limit`.
     pub async fn stops_within(&mut self, limit: std::time::Duration) -> bool {
         tokio::time::timeout(limit, &mut self.server).await.is_ok()
+    }
+
+    /// What `serve` returned, if it returned within `limit`.
+    pub async fn result_within(
+        &mut self,
+        limit: std::time::Duration,
+    ) -> Option<Result<(), ServeError>> {
+        let joined = tokio::time::timeout(limit, &mut self.server).await.ok()?;
+        Some(joined.expect("serve did not panic"))
     }
 
     /// `GET <path>`: its status and body.

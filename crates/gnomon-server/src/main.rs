@@ -42,7 +42,9 @@ use gnomon::config::{
     Config, DATABASE_URL_VARIABLE, MCP_TOKEN_VARIABLE, WORKER_SIGNING_KEY_VARIABLE, process_env,
 };
 use gnomon::{Scope, TenantId};
-use gnomon_server::{App, Components, StartError, kinds, serve, serve_stdio, telemetry};
+use gnomon_server::{
+    App, Components, ServeError, StartError, kinds, serve, serve_stdio, telemetry,
+};
 
 /// What `gnomon --version` prints after the name: the release, and the
 /// range of `gnomon.schema_version` it runs against (#69), so an operator
@@ -300,7 +302,7 @@ fn serve_command(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     let served = runtime.block_on(run_serve(args, config));
     drop(runtime);
     telemetry.shutdown();
-    Ok(served?)
+    served
 }
 
 /// `gnomon mcp`, with the log on standard error and no export.
@@ -326,7 +328,12 @@ async fn run_mcp(config: Config) -> Result<(), StartError> {
     serve_stdio(app, token).await
 }
 
-async fn run_serve(args: ServeArgs, config: Config) -> Result<(), StartError> {
+/// `gnomon serve`, from the checks at start-up to the end of the drain.
+///
+/// A worker loop that panics ends the serve, after its drain, with an error,
+/// so the process exits non-zero and the orchestrator restarts it (#288,
+/// ADR-0030).
+async fn run_serve(args: ServeArgs, config: Config) -> Result<(), Box<dyn Error>> {
     let app = load(&config).await?;
     // A database that cannot be reached, or answers with a schema this
     // build does not accept, stops the start (#49, story 50).
@@ -355,7 +362,10 @@ async fn run_serve(args: ServeArgs, config: Config) -> Result<(), StartError> {
     );
     serve(listener, app, components, shutdown())
         .await
-        .map_err(|source| StartError::Listen { address, source })?;
+        .map_err(|error| match error {
+            ServeError::Io(source) => StartError::Listen { address, source }.into(),
+            panicked => Box::<dyn Error>::from(panicked),
+        })?;
     tracing::info!("stopped");
     Ok(())
 }
