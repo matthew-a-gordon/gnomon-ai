@@ -271,6 +271,10 @@ async fn a_body_that_cannot_be_read_is_refused_with_400() {
     );
 }
 
+/// Longer than the second a readiness result is kept (ADR-0030), so the next
+/// probe runs a new check.
+const AFTER_THE_CACHE: Duration = Duration::from_millis(1100);
+
 #[tokio::test]
 async fn healthz_reports_liveness_without_a_database() {
     let server = Running::without_database().await;
@@ -295,7 +299,12 @@ async fn readyz_needs_the_database_the_schema_version_and_each_issuers_keys() {
     assert_eq!(reply.body["database"], "ok");
     assert_eq!(reply.body["keys"], "not_loaded");
 
+    // The keys come back, and a probe within the second still has the
+    // answer of the last check.
     server.issuer.rotate();
+    let reply = server.get("/readyz").await;
+    assert_eq!(reply.status, 503, "{}", reply.body);
+    tokio::time::sleep(AFTER_THE_CACHE).await;
     let reply = server.get("/readyz").await;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(reply.body["status"], "ready");
@@ -312,6 +321,7 @@ async fn readyz_needs_the_database_the_schema_version_and_each_issuers_keys() {
     ));
     let reply = server.post("get_as_of", Some(&unknown_kid), "{}").await;
     assert_eq!(reply.status, 401, "{}", reply.body);
+    tokio::time::sleep(AFTER_THE_CACHE).await;
     let reply = server.get("/readyz").await;
     assert_eq!(reply.status, 200, "{}", reply.body);
 
@@ -324,6 +334,7 @@ async fn readyz_needs_the_database_the_schema_version_and_each_issuers_keys() {
         ))
         .await
         .unwrap();
+    tokio::time::sleep(AFTER_THE_CACHE).await;
     let reply = server.get("/readyz").await;
     assert_eq!(reply.status, 503, "{}", reply.body);
     assert_eq!(reply.body["database"], "schema_version");

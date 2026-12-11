@@ -16,7 +16,7 @@ use gnomon::{Caller, Store, TenantId};
 use serde_json::Value;
 
 use crate::cap::CallCap;
-use crate::health::{DatabaseState, Readiness};
+use crate::health::{DatabaseState, Readiness, ReadyCache};
 use crate::limits::{Identity, RateLimiter, Unlimited, Verdict};
 use crate::problem::Problem;
 
@@ -34,6 +34,8 @@ pub struct App {
     /// How long a call of a [`DeadlineClass::Bounded`] Operation runs.
     request_deadline: Duration,
     limiter: Arc<dyn RateLimiter>,
+    /// The last readiness result, kept for one second (ADR-0030).
+    ready: ReadyCache,
 }
 
 /// Why the server did not start. It repeats no secret: a configuration
@@ -78,6 +80,7 @@ impl App {
             max_body_bytes: ServerConfig::DEFAULT_MAX_BODY_BYTES,
             request_deadline: Duration::from_secs(ServerConfig::DEFAULT_REQUEST_DEADLINE_SECONDS),
             limiter: Arc::new(Unlimited),
+            ready: ReadyCache::default(),
         }
     }
 
@@ -104,20 +107,39 @@ impl App {
 
     /// Whether the server can take traffic: the database answers with a
     /// schema version this build accepts, and every JWKS issuer has loaded
-    /// its keys at least once. An issuer whose keys never loaded is asked
-    /// for them again here, within its refresh cooldown.
+    /// its keys at least once.
+    ///
+    /// The answer is the result of one check that ended no more than a second
+    /// ago. A probe that arrives while a check runs waits for that check
+    /// rather than start another or take the one before it, so a flood of
+    /// probes holds at most one pool connection (ADR-0030).
     pub async fn readiness(&self) -> Readiness {
-        if !self.verifier.is_loaded() {
-            self.verifier.warm().await;
-        }
-        // The check `gnomon serve` runs at start, bounded so a probe answers.
-        let database = match tokio::time::timeout(READY_CHECK_TIMEOUT, self.check()).await {
-            Ok(Ok(())) => DatabaseState::Ok,
-            Ok(Err(StartError::Check(
-                gnomon::Error::SchemaVersion { .. } | gnomon::Error::InvalidEmbeddingDimension(_),
-            ))) => DatabaseState::SchemaVersion,
-            Ok(Err(_)) | Err(_) => DatabaseState::Unavailable,
+        self.ready.get(|| self.ready_check()).await
+    }
+
+    /// One readiness check. An issuer whose keys never loaded is asked for
+    /// them again here, within its refresh cooldown, beside the database
+    /// check, so the warm-up of a probe flood is this one too. Both end
+    /// within [`READY_CHECK_TIMEOUT`], and a JWKS host that hangs never shows
+    /// as a database that does.
+    async fn ready_check(&self) -> Readiness {
+        let warm = async {
+            if !self.verifier.is_loaded() {
+                let _ = tokio::time::timeout(READY_CHECK_TIMEOUT, self.verifier.warm()).await;
+            }
         };
+        // The check `gnomon serve` runs at start.
+        let database = async {
+            match tokio::time::timeout(READY_CHECK_TIMEOUT, self.check()).await {
+                Ok(Ok(())) => DatabaseState::Ok,
+                Ok(Err(StartError::Check(
+                    gnomon::Error::SchemaVersion { .. }
+                    | gnomon::Error::InvalidEmbeddingDimension(_),
+                ))) => DatabaseState::SchemaVersion,
+                Ok(Err(_)) | Err(_) => DatabaseState::Unavailable,
+            }
+        };
+        let ((), database) = tokio::join!(warm, database);
         Readiness {
             database,
             keys_loaded: self.verifier.is_loaded(),
@@ -405,7 +427,7 @@ fn deadline_passed(deadline: Duration) -> Problem {
     )
 }
 
-/// How long a readiness probe waits for the database.
+/// How long one readiness check waits for the database, and for the keys.
 const READY_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The Pipeline `config` describes: its models, and the embedder and
