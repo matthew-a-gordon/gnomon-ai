@@ -365,7 +365,9 @@ pub struct Statement {
     /// The Episode that made the statement.
     pub episode: EpisodeId,
     /// The Version an End of validity ended or a Retraction retracted, as it
-    /// stood. A Correction names none.
+    /// stood. A Correction names none, and neither does a statement whose
+    /// Version an Erasure of another Episode deleted: the statement still
+    /// takes effect, but that Version no longer exists (ADR-0003).
     pub version: Option<VersionId>,
     /// The Valid time the statement is about: the span a Correction states,
     /// from the stated instant to the end of the Version for an End of

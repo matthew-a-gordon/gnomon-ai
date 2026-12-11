@@ -245,6 +245,9 @@ grant insert (tenant_id, scope, id, kind, source_id, target_id) on gnomon.edge t
 
 grant select on gnomon.statement to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.statement to gnomon_eraser;
+-- An Erasure clears the Version a statement names when its replay deletes
+-- that Version (see 0005).
+grant update (version_id) on gnomon.statement to gnomon_eraser;
 grant insert (tenant_id, scope, node_id, edge_id, episode_id, kind, version_id, valid_from, valid_from_precision, valid_to, valid_to_precision, episode_reference_time, episode_recorded_at) on gnomon.statement to gnomon_writer;
 
 grant select on gnomon.contribution to authenticated, gnomon_worker, gnomon_writer;

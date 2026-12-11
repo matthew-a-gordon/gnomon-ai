@@ -2146,7 +2146,8 @@ create function gnomon.correct_edge(
 
 -- Lists the statements about a Node or an Edge, in the order they were
 -- recorded, with the Episode that made each. A statement that lost on
--- Authority is listed too: it is held.
+-- Authority is listed too: it is held. One whose Version an Erasure deleted
+-- names no Version (see 0005).
 create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
   returns table (
     kind text,
