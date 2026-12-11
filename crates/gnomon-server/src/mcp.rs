@@ -12,8 +12,8 @@
 //! Each tool takes and returns the HTTP route's types from `gnomon::api`, as
 //! structured content with the same JSON as text, except that:
 //!
-//! - a Tenant left out is the token's ([`tenant`]), since a model has no way
-//!   to know a Tenant's ID;
+//! - a Tenant left out is the token's, as the gate fills it over HTTP
+//!   (`App::invoke`), since a model has no way to know a Tenant's ID;
 //! - `add_episode` takes no `wait`: it returns at once when a worker will
 //!   run its stages, this process's worker or one elsewhere
 //!   (`server.worker.elsewhere`), and waits for them otherwise;
@@ -42,8 +42,9 @@
 //! 3. The `Authorization` header is removed and the verified claims go with
 //!    the request, so no handler can read the token or pass it on.
 //! 4. rmcp checks the `Host`, the protocol headers and the JSON-RPC message,
-//!    and calls the tool, which runs as `Store::as_user` with the claims,
-//!    under row-level security.
+//!    and calls the tool. The tool passes the gate every surface shares
+//!    (`App::invoke`) with the verified claims: the rate limiter, the Tenant
+//!    check, and a run as `Store::as_user` under row-level security.
 //!
 //! `GET /.well-known/oauth-protected-resource/mcp` serves the metadata: the
 //! resource, which is `mcp.resource`, and the configured user issuers as its
@@ -63,7 +64,7 @@ use axum::http::{HeaderValue, header, request::Parts};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use gnomon::TenantId;
+use gnomon::Caller;
 use gnomon::api::{self, ApiError, ErrorCode};
 use gnomon::auth::{AuthError, Route, Verified};
 use gnomon::config::AllowedOrigin;
@@ -81,7 +82,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::http::{bearer, read};
+use crate::app::{Body, Handler, Token};
+use crate::http::{OPERATIONS, Operation, bearer, read};
 use crate::problem::Problem;
 use crate::{App, StartError};
 
@@ -234,11 +236,13 @@ fn challenge(value: &str, detail: &str) -> Response {
     response
 }
 
-/// The one check of an MCP caller's token, for both transports: the guard
-/// in front of `/mcp` and `gnomon mcp` over standard input and output both
-/// call it, so a rule about who may use MCP goes here and nowhere else. The
-/// verifier takes only a token whose `aud` is an issuer's `mcp_audience`,
-/// and refuses a worker token on [`Route::Mcp`] (ADR-0018, ADR-0019).
+/// The check of an MCP caller's token before any request is read: the guard
+/// in front of `/mcp` calls it, and `gnomon mcp` calls it once at start, so
+/// a refused token stops it with the reason. Over standard input and output
+/// each call then passes the gate (`App::invoke`), which verifies the token
+/// again for the same [`Route::Mcp`]. The verifier takes only a token whose
+/// `aud` is an issuer's `mcp_audience`, and refuses a worker token on that
+/// route (ADR-0018, ADR-0019).
 pub(crate) async fn verify(app: &App, token: &str) -> Result<Verified, AuthError> {
     app.verifier.verify(token, Route::Mcp).await
 }
@@ -323,7 +327,8 @@ const ERASE_EPISODE_DESCRIPTION: &str = "Returns what an Erasure of an Episode r
     other Episodes. It cannot be undone; to record that an Episode was wrong and keep the \
     history, use `retract_episode`.";
 
-/// What a tool's `tenant` argument means over MCP ([`tenant`]).
+/// What a tool's `tenant` argument means over MCP: the gate fills a
+/// left-out Tenant with the token's (`App::invoke`).
 const TENANT_DESCRIPTION: &str =
     "The Tenant, by ID. Left out, it is the Tenant of the signed-in caller's token.";
 
@@ -429,11 +434,8 @@ impl Tools {
                 && worker.tenant.is_none_or(|t| Some(t) == tenant))
     }
 
-    /// The caller of this call, or why its token is refused.
-    async fn caller(
-        &self,
-        context: &RequestContext<RoleServer>,
-    ) -> Result<Result<Verified, AuthError>, ErrorData> {
+    /// The token of this call, for the gate ([`App::invoke`]).
+    fn token(&self, context: &RequestContext<RoleServer>) -> Result<Token<'_>, ErrorData> {
         match &self.credentials {
             // The guard put the claims on every request it let through.
             Credentials::Request => context
@@ -441,69 +443,60 @@ impl Tools {
                 .get::<Parts>()
                 .and_then(|parts| parts.extensions.get::<Verified>())
                 .cloned()
-                .map(Ok)
+                .map(Token::Verified)
                 .ok_or_else(|| {
                     ErrorData::internal_error("the request has no verified caller", None)
                 }),
-            Credentials::Token(token) => Ok(verify(&self.app, token).await),
+            Credentials::Token(token) => Ok(Token::Bearer(Some(token))),
         }
     }
+}
 
-    /// Runs the tool `name` as `verified`. Each asks the rate limiter first,
-    /// then reads its arguments (ADR-0017).
+/// One call of an MCP tool: the Operation of the HTTP API's table it
+/// runs, as the gate's [`Handler`].
+struct ToolCall<'t> {
+    tools: &'t Tools,
+    operation: &'static Operation,
+}
+
+impl Handler for ToolCall<'_> {
+    type Output = CallToolResult;
+
+    fn name(&self) -> &'static str {
+        self.operation.name
+    }
+
+    /// Runs the operation and returns its answer as structured content.
+    /// `context` returns only its text, and `add_episode` refuses `wait` and
+    /// decides it from the deployment (the module docs).
     async fn run(
         &self,
-        name: &str,
-        verified: &Verified,
-        arguments: Value,
+        app: &App,
+        caller: &Caller<'_>,
+        body: Value,
     ) -> Result<CallToolResult, ApiError> {
-        /// A Store read or write: the operation's request from `gnomon::api`,
-        /// in the Tenant [`tenant`] gives, as the caller.
-        macro_rules! store_tool {
-            ($name:ident, $request:ident, $function:ident) => {{
-                self.app.admit(verified, api::$name).await?;
-                let mut request: api::$request = read(arguments)?;
-                request.tenant = tenant(verified, request.tenant)?;
-                let caller = self.app.store.as_user(verified.claims().clone());
-                structured(api::$function(&caller, &request).await?)
-            }};
-        }
-        Ok(match name {
+        Ok(match self.operation.name {
             api::CONTEXT => {
-                self.app.admit(verified, api::CONTEXT).await?;
-                let mut request: api::ContextRequest = read(arguments)?;
-                request.tenant = tenant(verified, request.tenant)?;
-                let caller = self.app.store.as_user(verified.claims().clone());
+                let request: api::ContextRequest = read(body)?;
                 // Context's text only: MCP returns no rows (ADR-0016).
-                let context = api::context(&self.app.pipeline, &caller, &request).await?;
+                let context = api::context(&app.pipeline, caller, &request).await?;
                 CallToolResult::success(vec![ContentBlock::text(context.text)])
             }
-            api::SEARCH => store_tool!(SEARCH, SearchRequest, search),
-            api::GET_AS_OF => store_tool!(GET_AS_OF, GetAsOfRequest, get_as_of),
-            api::TRAVERSE => store_tool!(TRAVERSE, TraverseRequest, traverse),
-            api::CITATIONS => store_tool!(CITATIONS, CitationsRequest, citations),
-            api::RETRACT_EPISODE => {
-                store_tool!(RETRACT_EPISODE, RetractEpisodeRequest, retract_episode)
-            }
-            api::ERASE_EPISODE => store_tool!(ERASE_EPISODE, EraseEpisodeRequest, erase_episode),
             api::ADD_EPISODE => {
-                self.app.admit(verified, api::ADD_EPISODE).await?;
-                if arguments.get("wait").is_some() {
+                if body.get("wait").is_some() {
                     return Err(ApiError::InvalidRequest(
-                        "`wait` is not an argument of the MCP tool: whether add_episode waits \
-                         is the deployment's choice"
+                        "`wait` is not an argument of the MCP tool: whether add_episode \
+                             waits is the deployment's choice"
                             .into(),
                     ));
                 }
-                let mut request: api::AddEpisodeRequest = read(arguments)?;
-                request.tenant = tenant(verified, request.tenant)?;
-                // ADR-0019: a model-driven client does not wait on stages a
-                // worker will run, and with no worker the call runs them.
-                request.wait = !self.worker_claims(request.tenant, &request.scope);
-                let caller = self.app.store.as_user(verified.claims().clone());
-                structured(api::add_episode(&self.app.pipeline, &caller, &request).await?)
+                let mut request: api::AddEpisodeRequest = read(body)?;
+                // ADR-0019: a model-driven client does not wait on stages
+                // a worker will run, and with no worker the call runs them.
+                request.wait = !self.tools.worker_claims(request.tenant, &request.scope);
+                structured(api::add_episode(&app.pipeline, caller, &request).await?)
             }
-            _ => unreachable!("call_tool checked that {name} is a tool"),
+            _ => structured(self.operation.run(app, caller, body).await?),
         })
     }
 }
@@ -533,36 +526,31 @@ impl ServerHandler for Tools {
     ) -> Result<CallToolResponse, ErrorData> {
         // A tool the list leaves out, `erase_episode` with the switch off
         // among them, is refused as one that does not exist.
-        if !self.list.iter().any(|tool| tool.name == request.name) {
+        let operation = OPERATIONS
+            .iter()
+            .find(|operation| operation.name == request.name)
+            .filter(|_| self.list.iter().any(|tool| tool.name == request.name));
+        let Some(operation) = operation else {
             return Err(ErrorData::invalid_params(
                 format!("there is no tool {}", request.name),
                 None,
             ));
-        }
-        let verified = match self.caller(&context).await? {
-            Ok(verified) => verified,
-            // Over stdio a token that has expired since the start, with the
-            // code HTTP's 401 carries.
-            Err(refusal) => return Ok(tool_error(ApiError::Auth(refusal)).into()),
+        };
+        let token = self.token(&context)?;
+        let call = ToolCall {
+            tools: self,
+            operation,
         };
         let arguments = Value::Object(request.arguments.unwrap_or_default());
+        // Over stdio a token that has expired since the start is refused
+        // here, with the code HTTP's 401 carries.
         Ok(self
-            .run(&request.name, &verified, arguments)
+            .app
+            .invoke(Route::Mcp, token, &call, Body::Json(arguments))
             .await
             .unwrap_or_else(tool_error)
             .into())
     }
-}
-
-/// The Tenant a tool call runs in: the one its arguments name, which must
-/// be the token's, or else the token's own, as over HTTP
-/// ([`Verified::call_tenant`]). A model has no way to know a Tenant's ID,
-/// so it leaves the Tenant out. This never falls back to the default Tenant
-/// for a caller of another (ADR-0005): a token with no Tenant leaves it
-/// out, and the Store takes the default Tenant of a single-tenant
-/// deployment or refuses with `tenant_required`.
-fn tenant(verified: &Verified, named: Option<Uuid>) -> Result<Option<Uuid>, ApiError> {
-    Ok(verified.call_tenant(named.map(TenantId))?.map(|t| t.0))
 }
 
 /// A result as structured content, and the same JSON as text for a client
@@ -575,8 +563,7 @@ fn structured<T: Serialize>(response: T) -> CallToolResult {
 /// Error Handling): `isError`, the shared code and detail as structured
 /// content, and the same as text. The detail is the one HTTP's problem
 /// details carry, so a database error says no more here than there.
-fn tool_error(error: ApiError) -> CallToolResult {
-    let problem = Problem::from(error);
+fn tool_error(problem: Problem) -> CallToolResult {
     let code = problem.code.as_str();
     let mut result = CallToolResult::error(vec![ContentBlock::text(format!(
         "{code}: {}",

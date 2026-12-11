@@ -7,18 +7,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use gnomon::Caller;
 use gnomon::api::{
-    self, AddEpisodeRequest, AddEpisodeResponse, ApiError, ErrorCode, GetAsOfRequest,
-    GetAsOfResponse,
+    self, AddEpisodeRequest, AddEpisodeResponse, ApiError, GetAsOfRequest, GetAsOfResponse,
 };
-use gnomon::auth::{AuthError, Route};
-use gnomon::{Caller, TenantId};
+use gnomon::auth::Route;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -26,6 +23,7 @@ use serde_json::Value;
 use tracing::Instrument;
 
 use crate::App;
+use crate::app::{Body, Handler, Token};
 use crate::problem::Problem;
 use crate::serve::Components;
 
@@ -48,6 +46,23 @@ pub struct Operation {
     pub route: Route,
     /// Reads the body and runs the call as the verified caller.
     run: for<'a> fn(&'a App, &'a Caller<'a>, Value) -> Answer<'a>,
+}
+
+impl Handler for Operation {
+    type Output = Value;
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn run<'a>(
+        &'a self,
+        app: &'a App,
+        caller: &'a Caller<'a>,
+        body: Value,
+    ) -> impl Future<Output = Result<Value, ApiError>> + Send + 'a {
+        (self.run)(app, caller, body)
+    }
 }
 
 fn schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
@@ -207,25 +222,21 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
     if components.api {
         for operation in OPERATIONS {
             let route = post(
-                move |State(app): State<Arc<App>>,
-                      headers: HeaderMap,
-                      body: Result<Bytes, BytesRejection>| async move {
-                    // `DefaultBodyLimit` below sets the size limit.
-                    let body = match body {
-                        Ok(body) => body,
-                        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                            return Problem::too_large(app.max_body_bytes).into_response();
-                        }
-                        Err(_) => {
-                            let problem =
-                                ApiError::InvalidRequest("the body could not be read".into());
-                            return Problem::from(problem).into_response();
-                        }
-                    };
+                move |State(app): State<Arc<App>>, request: Request| async move {
+                    let token = bearer(request.headers()).map(str::to_owned);
+                    let token = Token::Bearer(token.as_deref());
                     // The span carries the operation's name and nothing from
                     // the request, so a trace holds no token and no text.
                     let span = tracing::info_span!("request", operation = operation.name);
-                    match call(&app, operation, &headers, &body)
+                    // The gate reads the body only once it has verified the
+                    // token and the rate limiter has admitted the call.
+                    match app
+                        .invoke(
+                            operation.route,
+                            token,
+                            operation,
+                            Body::Unread(Box::new(request)),
+                        )
                         .instrument(span)
                         .await
                     {
@@ -251,6 +262,7 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
     }
     router
         .fallback(|uri: Uri| async move { Problem::no_route(uri.path()) })
+        // The size limit of the body the gate reads (`App::invoke`).
         .layer(DefaultBodyLimit::max(app.max_body_bytes))
         .with_state(app)
 }
@@ -262,60 +274,6 @@ fn json(body: Value) -> Response {
         HeaderValue::from_static("application/json"),
     );
     response
-}
-
-/// Verifies the token for the operation's route, asks the rate limiter,
-/// checks a named Tenant against the token or fills a left-out one with the
-/// token's, reads the body and runs the call
-/// as the verified caller, in that order (ADR-0017, ADR-0018). A queue route
-/// runs as the worker its token describes, and every other route as the
-/// user.
-async fn call(
-    app: &App,
-    operation: &Operation,
-    headers: &HeaderMap,
-    body: &[u8],
-) -> Result<Value, Problem> {
-    let token = bearer(headers).ok_or_else(|| {
-        Problem::new(
-            ErrorCode::Unauthenticated,
-            "the request has no bearer token in Authorization",
-        )
-    })?;
-    let verified = app
-        .verifier
-        .verify(token, operation.route)
-        .await
-        .map_err(refused)?;
-    app.admit(&verified, operation.name)
-        .await
-        .map_err(Problem::from)?;
-    let mut body: Value = serde_json::from_slice(body).map_err(|e| {
-        Problem::from(ApiError::InvalidRequest(format!(
-            "the body is not JSON: {e}"
-        )))
-    })?;
-    // A `tenant` that is not a UUID string names no Tenant here, and reading
-    // the body refuses it next. A Tenant left out is the token's, as over
-    // MCP (ADR-0005).
-    let named = body
-        .get("tenant")
-        .and_then(Value::as_str)
-        .and_then(|t| t.parse().ok())
-        .map(TenantId);
-    let tenant = verified.call_tenant(named).map_err(refused)?;
-    api::fill_tenant(&mut body, tenant);
-    let caller = match operation.route {
-        Route::Queue => app.store.as_worker_with_claims(verified.into_claims()),
-        Route::Api | Route::Mcp => app.store.as_user(verified.into_claims()),
-    };
-    (operation.run)(app, &caller, body)
-        .await
-        .map_err(Problem::from)
-}
-
-fn refused(error: AuthError) -> Problem {
-    Problem::from(ApiError::Auth(error))
 }
 
 /// The token of an `Authorization: Bearer <token>` header. The scheme is
