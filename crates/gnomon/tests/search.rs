@@ -1879,10 +1879,19 @@ async fn the_neighbourhood_branch_reads_each_node_edge_and_version_it_reaches_by
 #[tokio::test]
 async fn connectedness_reads_each_edge_s_endpoints_by_key() {
     // The connectedness of account 3 and companies 7 and 20 counts the 4
-    // Edges of each, 12 in all, and checks the caller sees both endpoints of
-    // each by one probe of `node` by key: 24 index entries, and no other
-    // Node, at the default settings and with nested loops off. With plain
-    // checks it read 317 (#224).
+    // Edges of each, 12 in all, at the default settings and with nested loops
+    // off:
+    // - `edge`: one probe of `edge_source` and one of `edge_target` for each
+    //   of the 3 Nodes, 6 index scans, reading one index entry for each Edge
+    //   from the end it is reached from: account 3 is the source of 4 and
+    //   each company the target of 4, so 12. With plain joins it read all 120
+    //   Edges of the Scope once from each end, 240 (#263).
+    // - `version`: one probe by the Edge's key for each of the 12 Edges,
+    //   reading its one Version: 12. With the check as a semi-join it read
+    //   all 180 Versions of the Scope, once for each Edge at the default
+    //   settings (2,160) and once with nested loops off (180) (#263).
+    // - `node`: one probe by key for each endpoint of each Edge, 24, and no
+    //   other Node. With plain checks it read 317 (#224).
     use support::graph_plans::{PlanScope, assert_reads};
     use tokio_postgres::types::Type;
     let (w, scope) = PlanScope::load().await;
@@ -1892,18 +1901,24 @@ async fn connectedness_reads_each_edge_s_endpoints_by_key() {
         scope.companies[20].0,
     ];
     let skips: Vec<Option<uuid::Uuid>> = vec![None; 3];
-    assert_reads(
-        &w,
-        "gnomon.node",
-        "select count(*) from gnomon.search_connectedness($1, $2, $2, $3, now(), null)",
-        &[
-            (&w.tenant.0, Type::UUID),
-            (&nodes, Type::UUID_ARRAY),
-            (&skips, Type::UUID_ARRAY),
-        ],
-        3,
-        (0, 24, 24, 24),
-        "the connectedness of 3 Nodes",
-    )
-    .await;
+    for (table, expected) in [
+        ("gnomon.edge", (0, 6, 12, 12)),
+        ("gnomon.version", (0, 12, 12, 12)),
+        ("gnomon.node", (0, 24, 24, 24)),
+    ] {
+        assert_reads(
+            &w,
+            table,
+            "select count(*) from gnomon.search_connectedness($1, $2, $2, $3, now(), null)",
+            &[
+                (&w.tenant.0, Type::UUID),
+                (&nodes, Type::UUID_ARRAY),
+                (&skips, Type::UUID_ARRAY),
+            ],
+            3,
+            expected,
+            "the connectedness of 3 Nodes",
+        )
+        .await;
+    }
 }
