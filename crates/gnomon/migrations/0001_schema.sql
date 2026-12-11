@@ -829,7 +829,7 @@ create index citation_tenant_scope on gnomon.citation (tenant_id, scope, version
 -- are modelled on Citation's. No write deletes them, so they carry no
 -- transaction mark: they go with their statement, or when an Erasure erases
 -- their Episode.
-create table gnomon.retraction_source (
+create table gnomon.retracted_version_episode (
   tenant_id uuid not null,
   scope text not null,
   statement_id bigint not null,
@@ -844,7 +844,8 @@ create table gnomon.retraction_source (
     references gnomon.episode (tenant_id, scope, id, reference_time, recorded_at)
 );
 
-create index retraction_source_episode on gnomon.retraction_source (tenant_id, episode_id);
+create index retracted_version_episode_by_episode
+  on gnomon.retracted_version_episode (tenant_id, episode_id);
 
 -- RLS: the Tenant and the Scopes of the call, exactly as on Episodes
 -- (ADR-0005). The policies are at the end of this file.
@@ -856,7 +857,7 @@ alter table gnomon.version enable row level security;
 
 alter table gnomon.citation enable row level security;
 
-alter table gnomon.retraction_source enable row level security;
+alter table gnomon.retracted_version_episode enable row level security;
 
 -- A bound statement: an Episode's statement of one Valid-time bound of one
 -- Contribution.
@@ -1590,8 +1591,8 @@ begin
          ' or (recorded_to = ''infinity'' and closed_in is null)',
          true, 'select'),
       ('citation',             true,  true,  null, null, true,  null),
-      ('retraction_source',    true,  true,  null, null, false, null),
-      ('bound_statement',     true,  true,  null, null, false, null),
+      ('retracted_version_episode', true,  true,  null, null, false, null),
+      ('bound_statement',      true,  true,  null, null, false, null),
       ('sentence',             true,  true,  'true', 'true', false, 'select'),
       ('episode_retraction',   true,  true,  null, null, false, null),
       ('stage_record',         true,  true,  'true', 'true', false, null),

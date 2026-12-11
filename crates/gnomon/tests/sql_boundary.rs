@@ -2832,7 +2832,7 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "bound_statement",
         "edge",
         "episode_retraction",
-        "retraction_source",
+        "retracted_version_episode",
         "sentence",
         "stage_record",
         "stage_usage",

@@ -28,7 +28,11 @@
   failing the Erasure; another Episode's Retraction of a Version only the erased Episode supplied
   erased with it, so the remaining value holds over that Valid time again; another Episode's End of
   validity or Retraction of a Version the replay deletes naming no Version afterwards, while it
-  still takes effect (#335); the same Erasure removing
+  still takes effect (#335); a Retraction of a Node Version and of an Edge Version that two Episodes
+  supplied staying through the Erasure of one and still blanking its Valid time, and erased with the
+  other though the first Erasure's replay deleted the Version, so the Node or Edge, left with
+  nothing, is erased, and a Retraction of a Version another Episode supplied stays (#346); the same
+  Erasure removing
   the same rows in two runs on the same data and when the Store commits it; a write and an Edge
   creation on an affected Node waiting for the Erasure to commit while a write to an unaffected Node
   does not; the Sentence of every Edge Version the Erasure deletes or recomputes gone; a Version
@@ -61,7 +65,8 @@
   Scope leaves no row in any table with a `scope` column, the stage records and usage counts of its
   Episodes among them, while another Scope's stay. Erasing a Node keeps the stage records of the
   Episodes that wrote it. It also removes every Edge of another Scope that joins one of its Nodes,
-  and the bare endpoints they leave. Each test runs the shared no-residue check,
+  and the bare endpoints they leave. Erasing a Node, an Edge or a Scope removes each Retraction of
+  what it erases, with the rows that record the Episodes behind the retracted Version (#346). Each test runs the shared no-residue check,
   `assert_no_residue` in `crates/gnomon/tests/support/erasure.rs`, for the Nodes, Edges, Versions
   and Episodes it erased. It also compares every row of every table before and after, and finds
   that the only rows gone are those naming what was erased. The BM25 counts are left out of that

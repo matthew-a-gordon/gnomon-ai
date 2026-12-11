@@ -2336,7 +2336,7 @@ create function gnomon.write_ending(
     -- under the lock above, so an Erasure can tell when the last of them is
     -- gone, after a replay has deleted the Version (see 0005, #346).
     if p_kind = 'retraction' then
-      insert into gnomon.retraction_source (
+      insert into gnomon.retracted_version_episode (
         tenant_id, scope, statement_id, episode_id,
         episode_reference_time, episode_recorded_at
       )

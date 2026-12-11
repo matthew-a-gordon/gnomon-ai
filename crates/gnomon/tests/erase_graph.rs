@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gnomon::{
     Bound, BoundSide, BoundStatement, EndOfValidity, EpisodeId, NewEdge, NodeId, Patch, Precision,
-    Scope, ValidTime,
+    Retraction, Scope, ValidTime,
 };
 use serde_json::json;
 use support::erasure::{
@@ -319,6 +319,82 @@ async fn erasing_a_node_removes_its_bound_statements_and_keeps_other_nodes_state
         w.current_values(kept, at(2031, 1, 1)).await,
         Some(json!({ "aliases": ["a"] }))
     );
+}
+
+/// The rows of `gnomon.retracted_version_episode`, read past RLS.
+async fn episodes_behind_retractions(w: &World) -> i64 {
+    w.db.admin()
+        .await
+        .query_typed("select count(*) from gnomon.retracted_version_episode", &[])
+        .await
+        .unwrap()[0]
+        .get(0)
+}
+
+#[tokio::test]
+async fn erasing_a_node_an_edge_or_a_scope_removes_the_episodes_recorded_behind_their_retractions()
+{
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let g = w.episode(at(2024, 2, 1), None).await;
+    let year = ValidTime::between(at(2024, 1, 1), at(2025, 1, 1));
+    let erased = w.node("account", e, year, json!({ "plan": "basic" })).await;
+    let kept = w.node("account", e, year, json!({ "plan": "pro" })).await;
+    let acme = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let owns = w.edge(kept, acme, e, year, json!({ "share": 10 })).await;
+    // G retracts a Version of each account and of the Edge. Each Retraction
+    // records E, the one Episode behind its Version.
+    for node in [erased, kept] {
+        let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+        w.caller()
+            .retract_node_version(
+                w.tenant,
+                node,
+                &Retraction {
+                    episode: g,
+                    version,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let version = w.current_edge_version(owns, at(2024, 3, 1)).await;
+    w.caller()
+        .retract_edge_version(
+            w.tenant,
+            owns,
+            &Retraction {
+                episode: g,
+                version,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(episodes_behind_retractions(&w).await, 3);
+
+    // Each Erasure deletes the Retraction's statement, and the rows behind it
+    // go with it.
+    w.erase_node(erased).await;
+    assert_eq!(episodes_behind_retractions(&w).await, 2);
+    w.erase_edge(owns).await;
+    assert_eq!(episodes_behind_retractions(&w).await, 1);
+    let erasure = w.erase_scope(SCOPE).await;
+    assert_eq!(episodes_behind_retractions(&w).await, 0);
+    let mut episodes = vec![e, g];
+    episodes.sort_by_key(|x| x.0);
+    assert_eq!(erasure.erased_episodes, episodes);
+    assert_no_residue(
+        &w.db.admin().await,
+        &Residue {
+            episodes: &[e.0, g.0],
+            nodes: &[erased.0, kept.0, acme.0],
+            edges: &[owns.0],
+            ..Residue::default()
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -2030,7 +2030,7 @@ function = "gnomon.erase_episode_rows"
 operator = "drop term"
 original = "r.tenant_id = s.tenant_id"
 replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the snapshot row and the statement this predicate joins are always of the same Tenant, and a statement's ID is unique on its own."
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the row and the statement this predicate joins are always of the same Tenant, and a statement's ID is unique on its own."
 
 [[accepted]]
 function = "gnomon.erase_episode_rows"
@@ -2756,13 +2756,6 @@ operator = "drop term"
 original = "c.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on citation repeats the predicate."
-
-[[accepted]]
-function = "gnomon.write_ending"
-operator = "and"
-original = "c.tenant_id = p_tenant_id and c.scope = v_scope"
-replacement = "c.tenant_id = p_tenant_id or c.scope = v_scope"
-reason = "Equivalent: row-level security on citation shows only the caller's Tenant, so the Tenant term is true for every row and the disjunction is too; the Version ID after it does the selecting."
 
 [[accepted]]
 function = "gnomon.write_ending"

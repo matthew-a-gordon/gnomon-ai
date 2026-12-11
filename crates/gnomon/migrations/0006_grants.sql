@@ -265,11 +265,12 @@ grant select, delete on gnomon.citation to gnomon_writer;
 grant select, insert, delete on gnomon.citation to gnomon_eraser;
 grant insert (tenant_id, scope, version_id, episode_id, property, place, episode_reference_time, episode_recorded_at) on gnomon.citation to gnomon_writer;
 
--- As Citation's, except that the writer deletes none: no write replaces a
--- statement, and a snapshot row goes with its statement (see 0001).
-grant select on gnomon.retraction_source to authenticated, gnomon_worker, gnomon_writer;
-grant select, delete on gnomon.retraction_source to gnomon_eraser;
-grant insert (tenant_id, scope, statement_id, episode_id, episode_reference_time, episode_recorded_at) on gnomon.retraction_source to gnomon_writer;
+-- As Citation's, except that the writer only inserts and the eraser only
+-- deletes. No write replaces a statement, so the writer never deletes a row,
+-- and no replay writes one, so the eraser never inserts one (see 0001).
+grant select on gnomon.retracted_version_episode to authenticated, gnomon_worker, gnomon_writer;
+grant select, delete on gnomon.retracted_version_episode to gnomon_eraser;
+grant insert (tenant_id, scope, statement_id, episode_id, episode_reference_time, episode_recorded_at) on gnomon.retracted_version_episode to gnomon_writer;
 
 grant select on gnomon.bound_statement to authenticated, gnomon_worker, gnomon_writer;
 grant select, delete on gnomon.bound_statement to gnomon_eraser;

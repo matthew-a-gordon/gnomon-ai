@@ -346,7 +346,7 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         "community_citation",
         "contribution",
         "episode_retraction",
-        "retraction_source",
+        "retracted_version_episode",
         "stage_record",
         "stage_usage",
         "statement",
@@ -1795,8 +1795,8 @@ async fn a_retraction_goes_with_the_erasure_of_the_last_episode_behind_the_node_
     // E states an Alias over the same Valid time, so one Version cites F and E.
     w.write(acct, e, year, json!({ "aliases": ["x"] })).await;
     let shared = w.read(acct, at(2024, 3, 1)).await.unwrap().id;
-    // G also retracts a Version of another Node that only H supplied, so the
-    // Tenant holds a Retraction no Erasure here leaves without its Episode.
+    // G also retracts a Version of another Node that only H supplied. No
+    // Erasure here erases H, so that Retraction must stay.
     let other = w.node("account", h, year, json!({ "plan": "pro" })).await;
     let only_h = w.read(other, at(2024, 3, 1)).await.unwrap().id;
     for (node, version) in [(acct, shared), (other, only_h)] {
@@ -1934,6 +1934,15 @@ async fn a_retraction_goes_with_the_erasure_of_the_last_episode_behind_the_edge_
     assert_eq!(statements.len(), 1);
     assert_eq!(statements[0].kind, StatementKind::Retraction);
     assert_eq!(statements[0].episode, g);
+    // F remains behind the Version G retracted, so the Edge still holds over
+    // none of the year.
+    assert_eq!(
+        w.caller()
+            .read_edge(w.tenant, owns, AsOf::current(at(2024, 3, 1)))
+            .await
+            .unwrap(),
+        None
+    );
     let before = w.versions_of(&[acct.0, owns.0]).await;
 
     let erasure = w.erase(f).await;
