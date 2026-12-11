@@ -14,14 +14,25 @@ says (<https://github.com/leanprover/elan>):
 curl https://elan.lean-lang.org/elan-init.sh -sSf | sh
 ```
 
-CI installs it with `scripts/install-elan.sh` instead, which checks the release archive against the
-SHA-256 in `.github/elan.sha256` before it runs anything, and then installs the pinned toolchain
-(ADR-0031, [What CI runs](ci.md)).
+CI installs it with `scripts/install-elan.sh` instead. The script checks elan's release archive
+against the SHA-256 in `.github/elan.sha256` and the pinned toolchain's archive against the one in
+`.github/lean-toolchain.sha256`, before it extracts or runs anything, and then unpacks the toolchain
+where elan looks for it (ADR-0031, [What CI runs](ci.md)).
 
 `lean/lean-toolchain` pins the Lean version, `leanprover/lean4:v4.36.0`. elan downloads that
 toolchain the first time a command runs in `lean/`. It is about 580 MiB to download and 3.1 GiB
 unpacked in `~/.elan`, and every checkout on the machine shares it. The pin is bumped by hand, in a
-pull request of its own (ADR-0031).
+pull request of its own (ADR-0031). A bump also changes `.github/lean-toolchain.sha256` to the
+SHA-256 digest GitHub records for the new release's `lean-<version>-linux.tar.zst` asset, which
+this prints:
+
+```sh
+gh api repos/leanprover/lean4/releases/tags/v<version> \
+  --jq '.assets[] | select(.name == "lean-<version>-linux.tar.zst") | .digest'
+```
+
+The script refuses an archive that does not match the file, and a file that names another
+version's archive than the pin.
 
 ## Building the model
 

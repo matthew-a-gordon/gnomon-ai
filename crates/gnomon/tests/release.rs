@@ -178,17 +178,18 @@ fn the_lint_job_checks_out_the_tags_and_their_history() {
 }
 
 // The lean job checks every proof of the Lean reference model and runs the
-// Erasure property test against it (ADR-0031, #339). elan reaches CI only
-// through scripts/install-elan.sh, which checks a pinned SHA-256 before it runs
-// anything, as scripts/install-cargo-deny.sh does (ADR-0020). The toolchain and
-// the Lake build come from a cache keyed on the toolchain pin and the Lake
-// manifest. Every job that runs the Erasure property test builds the oracle the
-// same way, the mutants job included.
+// Erasure property test against it (ADR-0031, #339). elan and the Lean
+// toolchain reach CI only through scripts/install-elan.sh, which checks each
+// archive against a pinned SHA-256 before it extracts or runs anything, as
+// scripts/install-cargo-deny.sh does (ADR-0020). The toolchain archive and the
+// Lake build come from a cache keyed on the toolchain pin and the Lake
+// manifest, which lean-cache.yml seeds on main. Every job that runs the Erasure
+// property test builds the oracle the same way, the mutants job included.
 
-/// The paths and key of the Lean cache, one line each as `ci.yml` writes them.
-/// A restore finds only what a save with the same paths and key stored.
+/// The paths and key of the Lean cache, one line each as the workflows write
+/// them. A restore finds only what a save with the same paths and key stored.
 const LEAN_CACHE: [&str; 3] = [
-    "~/.elan/toolchains",
+    "~/.cache/gnomon-lean",
     "lean/.lake",
     "key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}",
 ];
@@ -207,16 +208,29 @@ fn the_elan_install_script_checks_the_pinned_checksum_before_it_runs_anything() 
             .position(|l| l.contains(needle))
             .unwrap_or_else(|| panic!("scripts/install-elan.sh has no line with {needle}"))
     };
-    let check = line(r#"sha256sum --check --strict "$OLDPWD/.github/elan.sha256""#);
-    for later in ["tar --extract", "elan-init\" -y", "toolchain install"] {
+    // Both archives are checked before anything in either is extracted or runs.
+    let checks = [
+        line(r#"sha256sum --check --strict "$OLDPWD/.github/elan.sha256""#),
+        line(r#"sha256sum --check --strict "$OLDPWD/.github/lean-toolchain.sha256""#),
+    ];
+    for later in [
+        "tar --extract --gzip",
+        "elan-init\" -y",
+        "tar --extract --zstd",
+    ] {
         assert!(
-            check < line(later),
-            "scripts/install-elan.sh runs {later} before it checks the checksum"
+            checks.iter().all(|&check| check < line(later)),
+            "scripts/install-elan.sh runs {later} before it checks both checksums"
         );
     }
     assert!(
         script.starts_with("#!/usr/bin/env bash") && script.contains("set -euo pipefail"),
         "a failed checksum must stop scripts/install-elan.sh"
+    );
+    // elan would download the toolchain with no pinned checksum.
+    assert!(
+        !script.contains("toolchain install"),
+        "scripts/install-elan.sh lets elan download the toolchain"
     );
 
     // The checksum file names the archive the script downloads.
@@ -232,6 +246,35 @@ fn the_elan_install_script_checks_the_pinned_checksum_before_it_runs_anything() 
             && lines.contains(&r#"NAME="elan-$TARGET""#)
             && script.contains(r#"/$NAME.tar.gz""#),
         "scripts/install-elan.sh downloads another archive than {archive}"
+    );
+
+    // The toolchain's checksum file names the release archive of the version
+    // lean/lean-toolchain pins, so a new pin changes the checksum with it.
+    let pin = read("lean/lean-toolchain");
+    let version = pin
+        .trim()
+        .strip_prefix("leanprover/lean4:v")
+        .expect("lean/lean-toolchain pins a leanprover/lean4 release");
+    let sums = read(".github/lean-toolchain.sha256");
+    let [digest, archive] = sums.split_whitespace().collect::<Vec<_>>()[..] else {
+        panic!(".github/lean-toolchain.sha256 is not one digest and one archive: {sums:?}");
+    };
+    assert_eq!(
+        archive,
+        format!("lean-{version}-linux.tar.zst"),
+        ".github/lean-toolchain.sha256 names another archive than the pinned toolchain's"
+    );
+    assert!(
+        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+        ".github/lean-toolchain.sha256 holds no SHA-256: {digest}"
+    );
+    assert!(
+        script.contains(r#"LEAN="lean-${BASH_REMATCH[1]}-linux""#)
+            && script.contains(
+                "https://github.com/leanprover/lean4/releases/download/v${BASH_REMATCH[1]}/\
+                 $LEAN.tar.zst"
+            ),
+        "scripts/install-elan.sh downloads another toolchain archive than {archive}"
     );
 }
 
@@ -319,6 +362,84 @@ fn every_job_that_runs_the_erasure_property_test_builds_the_lean_oracle() {
             "the {name} job no longer runs the Erasure property test: {runners:?}"
         );
     }
+}
+
+#[test]
+fn the_lean_cache_workflow_seeds_the_lean_jobs_cache_on_main() {
+    let ci = job(&read(".github/workflows/ci.yml"), "lean");
+    let ci: Vec<&str> = ci.lines().map(str::trim).collect();
+    let workflow = read(".github/workflows/lean-cache.yml");
+    let seed = job(&workflow, "lean-cache");
+    let lines: Vec<&str> = seed.lines().map(str::trim).collect();
+    // The same restore and save steps, paths, key and condition included, so
+    // a pull request restores what this saves. Comments may differ.
+    let settings = |lines: &[&str], uses: &str| -> Vec<String> {
+        step(lines, uses)
+            .into_iter()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_string)
+            .collect()
+    };
+    for uses in [LEAN_RESTORE, LEAN_SAVE] {
+        assert_lean_cache(&lines, uses, "lean-cache");
+        assert_eq!(
+            settings(&lines, uses),
+            settings(&ci, uses),
+            "lean-cache.yml's {uses} step differs from the lean job's"
+        );
+    }
+    let commands = commands(&seed);
+    let at = |needle: &str| {
+        commands
+            .iter()
+            .position(|c| c.contains(needle))
+            .unwrap_or_else(|| panic!("lean-cache.yml does not {needle}"))
+    };
+    let order = [
+        at(LEAN_RESTORE),
+        at(INSTALL_ELAN),
+        at(BUILD_LEAN),
+        at(LEAN_SAVE),
+    ];
+    assert!(
+        order.is_sorted(),
+        "lean-cache.yml does not restore, {INSTALL_ELAN}, {BUILD_LEAN} and save in that \
+         order: {order:?}"
+    );
+    assert!(
+        !seed.contains("elan-init.sh") && !seed.contains("curl"),
+        "lean-cache.yml installs elan around the checksum script"
+    );
+
+    // Weekly, on a push to main that changes the key's files, and on demand,
+    // with a token that only reads.
+    let top: Vec<&str> = workflow
+        .lines()
+        .take_while(|l| *l != "jobs:")
+        .map(str::trim)
+        .collect();
+    for line in [
+        "schedule:",
+        "push:",
+        "branches: [main]",
+        "- lean/lean-toolchain",
+        "- lean/lake-manifest.json",
+        "workflow_dispatch:",
+        "contents: read",
+    ] {
+        assert!(
+            top.contains(&line),
+            "lean-cache.yml's triggers or permissions lack {line}: {top:?}"
+        );
+    }
+    assert!(
+        top.iter().any(|l| l.starts_with("- cron: ")),
+        "lean-cache.yml has no schedule"
+    );
+    assert!(
+        !workflow.contains("write"),
+        "lean-cache.yml's token can write"
+    );
 }
 
 /// Asserts that the step of a job's `lines` that `uses` the cache action has

@@ -9,9 +9,10 @@
 # The workflow does not run on pushes to main, because the ruleset requires an
 # up-to-date branch and so the pull request run tests what lands there. It caches
 # no Rust build, so each run builds that from nothing. The caches are the Bun
-# runtime that Supabase's action saves for itself, and the Lean toolchain and
-# Lake build that the lean job saves and every job that runs the Erasure
-# property test restores (ADR-0031).
+# runtime that Supabase's action saves for itself, and the Lean toolchain archive
+# and Lake build that every job that runs the Erasure property test restores
+# (ADR-0020, ADR-0031). The lean job saves that cache when it finds none, and
+# lean-cache.yml seeds it on main.
 #
 # This repository is public. The token only reads, the workflow uses no secret,
 # the trigger is pull_request and never pull_request_target, and every
@@ -65,11 +66,12 @@ jobs:
           version: ${{ steps.supabase-cli.outputs.version }}
 
       # The Erasure property test runs the Lean oracle (ADR-0031). The lean job
-      # saves this cache, and restoring it means elan downloads no toolchain.
+      # and lean-cache.yml save this cache, and restoring it means the script
+      # downloads no toolchain.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.elan/toolchains
+            ~/.cache/gnomon-lean
             lean/.lake
           key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
 
@@ -253,7 +255,7 @@ jobs:
         if: steps.diff.outputs.run
         with:
           path: |
-            ~/.elan/toolchains
+            ~/.cache/gnomon-lean
             lean/.lake
           key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
 
@@ -286,12 +288,13 @@ jobs:
   # The axiom check fails on any axiom beyond Lean's standard three. Then the
   # Erasure property test compares the database with the model.
   #
-  # Unpacked, the toolchain is 3.1 GiB, so this job caches it with the Lake
-  # build, keyed on the toolchain pin and the Lake manifest: the one exception
-  # to ADR-0020's rule that no run caches. The cache holds ~/.elan/toolchains,
-  # not elan itself, which always comes from the checksum-verified script. The
-  # job saves the cache once the model builds, and the other jobs that run the
-  # Erasure property test only restore it.
+  # The toolchain is a 580 MiB download, so this job caches its archive with the
+  # Lake build, keyed on the toolchain pin and the Lake manifest: the one
+  # exception to ADR-0020's rule that no run caches. The cache holds the
+  # archive, which the script checks against its pinned SHA-256 and unpacks on
+  # every run, and not elan or the unpacked toolchain. The job saves the cache
+  # once the model builds, when it found none. lean-cache.yml seeds it on main,
+  # and the other jobs that run the Erasure property test only restore it.
   lean:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -308,12 +311,13 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.elan/toolchains
+            ~/.cache/gnomon-lean
             lean/.lake
           key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
 
-      # The script pins the elan version and checks its checksum, then installs
-      # the toolchain lean/lean-toolchain names, unless the cache holds it.
+      # The script pins the elan version and checks its checksum, then checks
+      # the archive of the toolchain lean/lean-toolchain names against its
+      # checksum, downloading it unless the cache holds it, and unpacks it.
       - name: Install elan and the pinned Lean toolchain
         run: scripts/install-elan.sh
 
@@ -328,7 +332,7 @@ jobs:
         if: steps.lean-cache.outputs.cache-hit != 'true'
         with:
           path: |
-            ~/.elan/toolchains
+            ~/.cache/gnomon-lean
             lean/.lake
           key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
 
