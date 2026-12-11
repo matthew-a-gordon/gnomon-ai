@@ -53,10 +53,10 @@ pub enum ServeError {
     Io(#[from] std::io::Error),
     /// A worker loop panicked. The server drained as on SIGTERM and then
     /// stopped, so the orchestrator restarts it (ADR-0030).
-    #[error("the worker loop for Scope {scope:?} panicked: {message}")]
+    #[error("the worker loop for Scope {scope} panicked: {message}")]
     WorkerPanicked {
         /// The Scope that loop worked.
-        scope: String,
+        scope: Scope,
         /// The panic's message.
         message: String,
     },
@@ -86,17 +86,17 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
     let grace = app.grace;
-    let (started, drain_started) = tokio::sync::oneshot::channel::<()>();
+    let (drain_began, drain_started) = tokio::sync::oneshot::channel::<()>();
     // The first worker loop to panic, kept outside the drain so that the
     // grace period, which drops the drain, still reports it.
-    let panicked = Arc::new(Mutex::new(None));
+    let first_panic = Arc::new(Mutex::new(None));
     let drained = drain(
         listener,
         app,
         components,
         shutdown,
-        started,
-        panicked.clone(),
+        drain_began,
+        first_panic.clone(),
     );
     let grace_ended = async move {
         match drain_started.await {
@@ -115,7 +115,7 @@ pub async fn serve(
         }
     };
     served?;
-    match panicked.lock().unwrap_or_else(|p| p.into_inner()).take() {
+    match first_panic.lock().unwrap_or_else(|p| p.into_inner()).take() {
         Some(panic) => Err(panic),
         None => Ok(()),
     }
@@ -123,21 +123,22 @@ pub async fn serve(
 
 /// Serves until `shutdown` resolves or a worker loop panics, then waits, with
 /// no time limit, for the requests in flight and the worker's running stage.
-/// It sends on `started` when the drain begins, for whatever reason.
+/// It sends on `drain_began` when the drain begins, for whatever reason, and
+/// keeps the first panic of a loop in `first_panic`.
 async fn drain(
     listener: TcpListener,
     app: Arc<App>,
     components: Components,
     shutdown: impl Future<Output = ()> + Send + 'static,
-    started: tokio::sync::oneshot::Sender<()>,
-    panicked: Arc<Mutex<Option<ServeError>>>,
+    drain_began: tokio::sync::oneshot::Sender<()>,
+    first_panic: Arc<Mutex<Option<ServeError>>>,
 ) -> Result<(), ServeError> {
     let grace = app.grace;
     let stop = Stop::new();
     let mut workers = Workers {
         loops: JoinSet::new(),
         scopes: HashMap::new(),
-        first_panic: panicked,
+        first_panic,
     };
     if components.worker {
         if app.worker.scopes.is_empty() {
@@ -147,9 +148,10 @@ async fn drain(
         }
         let tenant = app.worker.tenant.map(TenantId);
         for scope in app.worker.scopes.clone() {
-            let (app, stop, name) = (app.clone(), stop.clone(), scope.clone());
+            let scope = Scope::new(scope);
+            let (app, stop, worked) = (app.clone(), stop.clone(), scope.clone());
             let handle = workers.loops.spawn(async move {
-                let caller = app.store.as_worker(tenant, Scope::new(name), None);
+                let caller = app.store.as_worker(tenant, worked, None);
                 app.pipeline
                     .work(&caller, tenant, &WorkerSettings::default(), &stop)
                     .await
@@ -173,10 +175,10 @@ async fn drain(
     let served = serve_connections(listener, routes, async {
         tokio::select! {
             () = shutdown => {}
-            () = workers.panicked() => {}
+            () = workers.until_one_panics() => {}
         }
         tracing::info!("shutting down: draining for at most {grace:?}");
-        let _ = started.send(());
+        let _ = drain_began.send(());
         draining.stop();
     })
     .await;
@@ -190,20 +192,24 @@ async fn drain(
 /// The worker loops, and the Scope each one works.
 struct Workers {
     loops: JoinSet<WorkerReport>,
-    scopes: HashMap<tokio::task::Id, String>,
+    scopes: HashMap<tokio::task::Id, Scope>,
     /// The first loop to panic, which [`serve`] returns.
     first_panic: Arc<Mutex<Option<ServeError>>>,
 }
 
 impl Workers {
-    /// Notes a loop that ended: one that panicked is logged at `error` with
-    /// its Scope and the panic's message, and kept if it is the first.
-    /// It returns whether the loop panicked.
-    fn note(&self, ended: Result<(tokio::task::Id, WorkerReport), JoinError>) -> bool {
-        // A loop is cancelled only when its JoinSet is dropped, which ends
-        // the whole drain, so an error is a panic.
+    /// Records a loop that ended. One that panicked is logged at `error` with
+    /// its Scope and the panic's message, and kept if it is the first. It
+    /// returns whether the loop panicked.
+    fn record(&self, ended: Result<(tokio::task::Id, WorkerReport), JoinError>) -> bool {
         let Err(error) = ended else { return false };
-        let scope = self.scopes.get(&error.id()).cloned().unwrap_or_default();
+        if !error.is_panic() {
+            // A loop is cancelled only when its JoinSet is dropped, and that
+            // ends the whole drain, so this is not news.
+            return false;
+        }
+        // Every loop's Scope is stored when it is spawned.
+        let scope = self.scopes[&error.id()].clone();
         let message = panic_message(error);
         tracing::error!(scope = %scope, panic = %message, "a worker loop panicked");
         self.first_panic
@@ -215,9 +221,9 @@ impl Workers {
 
     /// Resolves when a loop panics. A loop that ends without one is no news,
     /// and with no loop left it never resolves.
-    async fn panicked(&mut self) {
+    async fn until_one_panics(&mut self) {
         while let Some(ended) = self.loops.join_next_with_id().await {
-            if self.note(ended) {
+            if self.record(ended) {
                 return;
             }
         }
@@ -227,22 +233,20 @@ impl Workers {
     /// Waits for every loop to end.
     async fn finished(&mut self) {
         while let Some(ended) = self.loops.join_next_with_id().await {
-            self.note(ended);
+            self.record(ended);
         }
     }
 }
 
 /// The text a panic carried, or a fixed one when it carried none.
-fn panic_message(error: tokio::task::JoinError) -> String {
-    match error.try_into_panic() {
-        Ok(payload) => match payload.downcast::<String>() {
-            Ok(text) => *text,
-            Err(payload) => match payload.downcast::<&'static str>() {
-                Ok(text) => (*text).to_owned(),
-                Err(_) => "the panic carried no text".to_owned(),
-            },
-        },
-        Err(_) => "the loop was cancelled".to_owned(),
+fn panic_message(error: JoinError) -> String {
+    let payload = error.into_panic();
+    if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else if let Some(text) = payload.downcast_ref::<&'static str>() {
+        (*text).to_owned()
+    } else {
+        "the panic carried no text".to_owned()
     }
 }
 

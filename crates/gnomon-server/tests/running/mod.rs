@@ -155,7 +155,7 @@ impl Running {
 
     /// Whether `serve` returned within `limit`.
     pub async fn stops_within(&mut self, limit: std::time::Duration) -> bool {
-        tokio::time::timeout(limit, &mut self.server).await.is_ok()
+        self.result_within(limit).await.is_some()
     }
 
     /// What `serve` returned, if it returned within `limit`.

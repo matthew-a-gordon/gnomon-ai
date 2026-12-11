@@ -364,7 +364,7 @@ async fn run_serve(args: ServeArgs, config: Config) -> Result<(), Box<dyn Error>
         .await
         .map_err(|error| match error {
             ServeError::Io(source) => StartError::Listen { address, source }.into(),
-            panicked => Box::<dyn Error>::from(panicked),
+            panicked @ ServeError::WorkerPanicked { .. } => Box::<dyn Error>::from(panicked),
         })?;
     tracing::info!("stopped");
     Ok(())
