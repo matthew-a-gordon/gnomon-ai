@@ -37,4 +37,7 @@ A worker token is a token from one more issuer entry, with its own key that no u
 
 ## Amendment: a cached key is used while its refresh runs (#287, ADR-0030)
 
-- ADR-0030 changes when a withdrawn key stops working. The sentence above, "within an hour", held while the first request after the cache time waited for the refresh. The server now verifies that request with the cached key at once and refreshes on a task of its own, so a withdrawn key stops working once that refresh lands: after `jwks_cache_seconds`, at most an hour, plus one fetch, which `FETCH_TIMEOUT` bounds at 10 seconds, while the issuer answers. While the issuer is down the window is unchanged, up to `MAX_STALE` (an hour) past the cache time. An unknown `kid`, the first load and a set past `MAX_STALE` still wait for a fetch.
+- ADR-0030 changes when a withdrawn key stops working. The sentence above, "within an hour", held while the first request after the cache time waited for the refresh.
+- The server now verifies that request with the cached key at once and refreshes on a task of its own. A withdrawn key stops working once that refresh lands. That is after `jwks_cache_seconds`, at most an hour, plus one fetch, which `FETCH_TIMEOUT` bounds at 10 seconds, while the issuer answers. The refresh also waits out the refresh cooldown (30 seconds by default) after an earlier attempt.
+- While the issuer is down the window is unchanged: up to `MAX_STALE` past the cache time.
+- An unknown `kid`, the first load and a set past `MAX_STALE` still wait for a fetch.
