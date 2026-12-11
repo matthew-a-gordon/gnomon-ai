@@ -84,7 +84,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::app::{Body, Handler, Token};
+use crate::app::{Body, DeadlineClass, Handler, Token};
 use crate::http::{OPERATIONS, Operation, bearer, read};
 use crate::problem::Problem;
 use crate::{App, StartError};
@@ -468,6 +468,11 @@ impl Handler for ToolCall<'_> {
 
     fn name(&self) -> &'static str {
         self.operation.name
+    }
+
+    /// The class of the Operation the tool runs.
+    fn deadline(&self) -> DeadlineClass {
+        self.operation.deadline
     }
 
     /// Runs the operation and returns its answer as structured content.

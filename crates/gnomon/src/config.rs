@@ -419,6 +419,13 @@ pub struct ServerConfig {
     /// The most model, embedder and reranker calls the process makes at
     /// once. A call over it waits for one to end. The default is 16.
     pub max_model_calls: std::num::NonZeroUsize,
+    /// How long, in seconds, an Operation with no bound of its own runs
+    /// before the server ends it and answers `unavailable` (ADR-0030). A
+    /// call it cuts off rolls back what it had not committed. `maintain` and
+    /// `run_queue` keep their own deadlines, and `add_episode` and the four
+    /// Erasures have no request deadline. The default is 60, and it is at
+    /// least 1.
+    pub request_deadline_seconds: std::num::NonZeroU64,
     /// OpenTelemetry export over OTLP/HTTP. Left out, nothing is exported.
     /// A binary built without the `otlp` feature refuses to start with it
     /// set (ADR-0016).
@@ -432,6 +439,8 @@ impl ServerConfig {
     pub const DEFAULT_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
     /// The default of [`max_model_calls`](Self::max_model_calls).
     pub const DEFAULT_MAX_MODEL_CALLS: usize = 16;
+    /// The default of [`request_deadline_seconds`](Self::request_deadline_seconds).
+    pub const DEFAULT_REQUEST_DEADLINE_SECONDS: u64 = 60;
 }
 
 impl Default for ServerConfig {
@@ -444,6 +453,10 @@ impl Default for ServerConfig {
             shutdown_grace_seconds: Self::DEFAULT_SHUTDOWN_GRACE_SECONDS,
             max_body_bytes: nonzero(Self::DEFAULT_MAX_BODY_BYTES),
             max_model_calls: nonzero(Self::DEFAULT_MAX_MODEL_CALLS),
+            request_deadline_seconds: std::num::NonZeroU64::new(
+                Self::DEFAULT_REQUEST_DEADLINE_SECONDS,
+            )
+            .expect("not zero"),
             otlp: None,
         }
     }

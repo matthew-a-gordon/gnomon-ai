@@ -75,6 +75,14 @@
 //! - A body over `server.max_body_bytes` (2 MiB) is refused with 413, on the
 //!   HTTP API and on MCP. At most `server.max_model_calls` (16) model,
 //!   embedder and reranker calls run at once; the rest wait.
+//! - An Operation with no bound of its own ends after
+//!   `server.request_deadline_seconds` (60) and answers `unavailable`, with
+//!   503, on the HTTP API, each MCP tool and `gnomon mcp`. What the call had
+//!   not committed is rolled back. Each entry of [`OPERATIONS`] names its
+//!   [`DeadlineClass`]: `maintain` and `run_queue` keep their own deadlines,
+//!   `add_episode` and the four Erasures have none for now, and every other
+//!   Operation is bounded. An MCP tool takes the class of the Operation it
+//!   runs.
 //! - `maintain` refuses a caller that cannot write the Scope before any
 //!   model call, and ends with `unavailable` at its deadline (`deadline_ms`,
 //!   25000 by default, at most 120000).
@@ -92,7 +100,7 @@ pub mod problem;
 mod serve;
 pub mod telemetry;
 
-pub use app::{App, StartError};
+pub use app::{App, DeadlineClass, StartError};
 pub use health::{DatabaseState, Readiness};
 pub use http::{OPERATIONS, Operation, router};
 pub use limits::{Identity, RateLimiter, Unlimited, Verdict, VerdictFuture};

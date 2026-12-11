@@ -31,6 +31,8 @@ pub struct App {
     pub(crate) grace: Duration,
     /// The largest request body the server reads.
     pub(crate) max_body_bytes: usize,
+    /// How long a call of a [`DeadlineClass::Bounded`] Operation runs.
+    request_deadline: Duration,
     limiter: Arc<dyn RateLimiter>,
 }
 
@@ -74,6 +76,7 @@ impl App {
             mcp: McpConfig::default(),
             grace: Duration::from_secs(ServerConfig::DEFAULT_SHUTDOWN_GRACE_SECONDS),
             max_body_bytes: ServerConfig::DEFAULT_MAX_BODY_BYTES,
+            request_deadline: Duration::from_secs(ServerConfig::DEFAULT_REQUEST_DEADLINE_SECONDS),
             limiter: Arc::new(Unlimited),
         }
     }
@@ -89,6 +92,13 @@ impl App {
     /// on MCP.
     pub fn with_max_body_bytes(mut self, bytes: usize) -> App {
         self.max_body_bytes = bytes;
+        self
+    }
+
+    /// Sets how long a call of an Operation with no bound of its own runs
+    /// before the gate ends it with `unavailable` (ADR-0030).
+    pub fn with_request_deadline(mut self, deadline: Duration) -> App {
+        self.request_deadline = deadline;
         self
     }
 
@@ -142,7 +152,40 @@ impl App {
     ///
     /// A call whose token is missing or refused never has its body read, and
     /// neither does one the rate limiter refuses.
+    ///
+    /// A call of an Operation in [`DeadlineClass::Bounded`] ends after the
+    /// request deadline (`server.request_deadline_seconds`) with
+    /// `unavailable`, wherever it is in the steps above. Dropping what it was
+    /// running closes the connection of a Store call that was in a
+    /// transaction, so what the call had not committed rolls back
+    /// (`Transaction::commit`).
     pub(crate) async fn invoke<H: Handler>(
+        &self,
+        route: Route,
+        token: Token<'_>,
+        handler: &H,
+        body: Body,
+    ) -> Result<H::Output, Problem> {
+        let call = self.pass(route, token, handler, body);
+        match handler.deadline() {
+            DeadlineClass::Bounded => match tokio::time::timeout(self.request_deadline, call).await
+            {
+                Ok(done) => done,
+                Err(_) => {
+                    tracing::warn!(
+                        operation = handler.name(),
+                        deadline = ?self.request_deadline,
+                        "a call ended at the request deadline"
+                    );
+                    Err(deadline_passed(self.request_deadline))
+                }
+            },
+            DeadlineClass::ExemptOwnDeadline | DeadlineClass::ExemptForNow => call.await,
+        }
+    }
+
+    /// The steps of the gate, with no deadline of the request's.
+    async fn pass<H: Handler>(
         &self,
         route: Route,
         token: Token<'_>,
@@ -266,7 +309,8 @@ impl App {
             .with_worker(server.worker.clone())
             .with_mcp(config.mcp.clone())
             .with_shutdown_grace(Duration::from_secs(server.shutdown_grace_seconds))
-            .with_max_body_bytes(server.max_body_bytes.get()))
+            .with_max_body_bytes(server.max_body_bytes.get())
+            .with_request_deadline(Duration::from_secs(server.request_deadline_seconds.get())))
     }
 }
 
@@ -290,6 +334,23 @@ pub(crate) enum Body {
     Json(Value),
 }
 
+/// How the server bounds an Operation in time (ADR-0030). Each entry of
+/// [`OPERATIONS`](crate::OPERATIONS) names one, and the type has no default,
+/// so an Operation cannot be added without a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadlineClass {
+    /// The Operation has no bound of its own, so the call ends after
+    /// `server.request_deadline_seconds` and answers `unavailable`.
+    Bounded,
+    /// The Operation carries its own deadline, as `maintain` and `run_queue`
+    /// do, and a second clock would cut it short.
+    ExemptOwnDeadline,
+    /// The Operation has no bound yet, and a request deadline would roll
+    /// back a long `add_episode` or Erasure every time. Bounding it in time
+    /// is spec C's work (#281).
+    ExemptForNow,
+}
+
 /// The Operation the gate runs once it has a caller and a body, as one
 /// Surface serves it: an entry of the HTTP API's table, or the MCP tool of
 /// an Operation. [`App::invoke`] takes it as an argument, so an operation
@@ -300,6 +361,10 @@ pub(crate) trait Handler: Sync {
 
     /// The operation's name, which the rate limiter is asked about.
     fn name(&self) -> &'static str;
+
+    /// The Operation's deadline class. It has no default, so a new Handler
+    /// states one.
+    fn deadline(&self) -> DeadlineClass;
 
     /// Runs the call as `caller`, with a body whose Tenant the gate has
     /// checked or filled.
@@ -324,6 +389,18 @@ fn refusal(error: AuthError, route: Route, operation: Option<&str>) -> Problem {
         ErrorCode::Unauthenticated => Problem::token_refused(),
         _ => Problem::from(error),
     }
+}
+
+/// The answer to a call the request deadline ended: `unavailable`, which the
+/// caller can retry. It names the deadline and no part of the request.
+fn deadline_passed(deadline: Duration) -> Problem {
+    Problem::new(
+        ErrorCode::Unavailable,
+        format!(
+            "the call did not end within the server's request deadline of {deadline:?}; \
+             what it had not committed was rolled back, and the call can run again"
+        ),
+    )
 }
 
 /// How long a readiness probe waits for the database.
