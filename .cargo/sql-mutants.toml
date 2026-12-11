@@ -744,6 +744,20 @@ original = "y.scope = e.scope"
 replacement = "true"
 reason = "Equivalent: an Edge's Versions are read by its ID, which is unique, and their foreign key carries its Scope."
 
+# The Version probe of gnomon.search_connectedness names the Edge's ID twice,
+# as `edge_id` and as `versioned_id`, so that `version_no_overlap` can serve
+# it by key (#263). `versioned_id` is `coalesce(node_id, edge_id)`, and Node
+# and Edge IDs come only from `gnomon.uuid_v7()`, the one space
+# `version_no_overlap` already keys both by. Dropping `y.versioned_id = e.id`
+# is killed by `connectedness_reads_each_edge_s_endpoints_by_key`, through
+# its reads.
+[[accepted]]
+function = "gnomon.search_connectedness"
+operator = "drop term"
+original = "y.edge_id = e.id"
+replacement = "true"
+reason = "Equivalent: `y.versioned_id = e.id` stays, and only a Node whose ID equals the Edge's could match it with no `edge_id`, which `gnomon.uuid_v7()` never makes."
+
 # The checks in gnomon.search_connectedness that the caller sees both Nodes
 # of an Edge read each Node by its ID under the caller's policy on node,
 # which holds rows to the caller's Tenant and allowed Scopes.
