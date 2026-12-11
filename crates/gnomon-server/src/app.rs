@@ -149,19 +149,12 @@ impl App {
         handler: &H,
         body: Body,
     ) -> Result<H::Output, Problem> {
+        let operation = handler.name();
         let verified = match token {
             Token::Verified(verified) => verified,
-            Token::Bearer(None) => {
-                return Err(Problem::new(
-                    ErrorCode::Unauthenticated,
-                    "the request has no bearer token in Authorization",
-                ));
-            }
-            Token::Bearer(Some(token)) => {
-                self.verifier.verify(token, route).await.map_err(refused)?
-            }
+            Token::Bearer(token) => self.authenticate(route, token, Some(operation)).await?,
         };
-        self.admit(&verified, handler.name()).await?;
+        self.admit(&verified, operation).await?;
         let mut body = self.read_body(body).await?;
         // A `tenant` that is not a UUID string names no Tenant here, and the
         // handler's reading of the body refuses it next.
@@ -170,7 +163,9 @@ impl App {
             .and_then(Value::as_str)
             .and_then(|t| t.parse().ok())
             .map(TenantId);
-        let tenant = verified.call_tenant(named).map_err(refused)?;
+        let tenant = verified
+            .call_tenant(named)
+            .map_err(|error| refusal(error, route, Some(operation)))?;
         api::fill_tenant(&mut body, tenant);
         let caller = match route {
             Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
@@ -180,6 +175,30 @@ impl App {
             .run(self, &caller, body)
             .await
             .map_err(Problem::from)
+    }
+
+    /// Verifies `token` for `route`: the gate's first step, and the check
+    /// MCP's guard makes before rmcp reads a request. A missing token gets
+    /// [`Problem::no_bearer_token`] and every token whose code is
+    /// `unauthenticated` gets [`Problem::token_refused`], so the response
+    /// never names the check that failed. Each refusal is logged at `info`
+    /// with its reason, `route` and `operation` (ADR-0030). `operation` is
+    /// `None` at MCP's guard, which refuses before the request, and so the
+    /// tool, is read.
+    pub(crate) async fn authenticate(
+        &self,
+        route: Route,
+        token: Option<&str>,
+        operation: Option<&str>,
+    ) -> Result<Verified, Problem> {
+        let Some(token) = token else {
+            tracing::info!(reason = %"NoBearerToken", ?route, operation, "a call was refused");
+            return Err(Problem::no_bearer_token());
+        };
+        self.verifier
+            .verify(token, route)
+            .await
+            .map_err(|error| refusal(error, route, operation))
     }
 
     /// Asks the rate limiter whether `verified` may run `operation` now:
@@ -292,8 +311,19 @@ pub(crate) trait Handler: Sync {
     ) -> impl Future<Output = Result<Self::Output, ApiError>> + Send + 'a;
 }
 
-fn refused(error: AuthError) -> Problem {
-    Problem::from(ApiError::Auth(error))
+/// The answer to a call the gate refuses for `error`, logged at `info` with
+/// the [`AuthError`] variant, `route` and `operation`, and never the token or
+/// a claim from it. A refusal whose code is `unauthenticated` gets one fixed
+/// detail. `tenant_mismatch` and `unavailable` keep theirs: the first names
+/// the caller's own Tenant check, and the second is the server's trouble,
+/// which the caller should retry rather than re-authenticate.
+fn refusal(error: AuthError, route: Route, operation: Option<&str>) -> Problem {
+    tracing::info!(reason = ?error, ?route, operation, "a call was refused");
+    let error = ApiError::Auth(error);
+    match error.code() {
+        ErrorCode::Unauthenticated => Problem::token_refused(),
+        _ => Problem::from(error),
+    }
 }
 
 /// How long a readiness probe waits for the database.

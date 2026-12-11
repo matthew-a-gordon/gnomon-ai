@@ -99,6 +99,20 @@ impl Problem {
         }
     }
 
+    /// `401`: the request carries no bearer token (ADR-0030).
+    pub fn no_bearer_token() -> Problem {
+        Problem::new(
+            ErrorCode::Unauthenticated,
+            "the request has no bearer token",
+        )
+    }
+
+    /// `401`: the token was refused. The detail is the same whichever check
+    /// failed, so a caller cannot tell which one to get around (ADR-0030).
+    pub fn token_refused() -> Problem {
+        Problem::new(ErrorCode::Unauthenticated, "the token was refused")
+    }
+
     /// `405`: every route takes `POST` only.
     pub fn method_not_allowed() -> Problem {
         Problem {

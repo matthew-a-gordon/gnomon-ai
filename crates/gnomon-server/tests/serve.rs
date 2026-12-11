@@ -258,7 +258,9 @@ async fn it_refuses_to_start_against_a_schema_version_it_does_not_accept() {
 }
 
 /// The log holds no key, no token and no Episode text, even with every
-/// target at `trace` (#49, story 49).
+/// target at `trace` (#49, story 49). Each refused token is logged once at
+/// `info` with its reason, route and operation, and with no claim of the
+/// token (#289, ADR-0030).
 #[tokio::test]
 async fn the_log_holds_no_key_token_or_episode_text_at_trace() {
     let db = TestDb::migrated().await;
@@ -361,6 +363,24 @@ async fn the_log_holds_no_key_token_or_episode_text_at_trace() {
             .unwrap();
     }
 
+    // Three refusals: two on the HTTP API and one at MCP's guard.
+    let scopes = ["support".to_owned()];
+    let expired = issuer.token("expired", &tenant, &scopes);
+    let (status, _) = post(&base, "get_as_of", &expired, &json!({})).await;
+    assert_eq!(status, 401);
+    let elsewhere = issuer.token("unknown_issuer", &tenant, &scopes);
+    let (status, _) = post(&base, "search", &elsewhere, &json!({"query": query})).await;
+    assert_eq!(status, 401);
+    let mcp_expired = issuer.mcp_token("expired", &tenant, &scopes);
+    let refused = reqwest::Client::new()
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&mcp_expired)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 401);
+
     let pid = child.id().unwrap().to_string();
     std::process::Command::new("kill")
         .args(["-TERM", &pid])
@@ -373,8 +393,45 @@ async fn the_log_holds_no_key_token_or_episode_text_at_trace() {
     let log = reader.await.unwrap().join("\n");
     assert!(log.contains("listening on"), "{log}");
     let signature = token.rsplit('.').next().unwrap();
-    for secret in [key, text, query, &token, signature, &mcp_token] {
+    let secrets = [
+        key,
+        text,
+        query,
+        &token,
+        signature,
+        &mcp_token,
+        &expired,
+        &elsewhere,
+        &mcp_expired,
+    ];
+    for secret in secrets {
         assert!(!log.contains(secret), "the log holds {secret:?}:\n{log}");
+    }
+
+    let refusals: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("a call was refused"))
+        .collect();
+    let expected = [
+        r#"reason=Expired route=Api operation="get_as_of""#,
+        r#"reason=UnknownIssuer route=Api operation="search""#,
+        "reason=Expired route=Mcp",
+    ];
+    assert_eq!(refusals.len(), expected.len(), "{refusals:#?}");
+    for (line, fields) in refusals.iter().zip(expected) {
+        assert!(line.contains(" INFO "), "{line}");
+        assert!(line.ends_with(fields), "{line}");
+    }
+    // No claim of a refused token: its subject, or its issuer, whether
+    // configured or not.
+    let subject = issuer::claims(&issuer.iss, "", &tenant, &[])["sub"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for line in &refusals {
+        for claim in [subject.as_str(), &issuer.iss, "elsewhere.test"] {
+            assert!(!line.contains(claim), "{line}");
+        }
     }
 }
 
