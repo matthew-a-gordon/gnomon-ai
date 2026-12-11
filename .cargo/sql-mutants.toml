@@ -2006,31 +2006,10 @@ reason = "Equivalent at the delete from gnomon.episode_retraction, the occurrenc
 
 [[accepted]]
 function = "gnomon.erase_episode_rows"
-operator = "and"
-original = "c.tenant_id = s.tenant_id and c.version_id = s.version_id"
-replacement = "c.tenant_id = s.tenant_id or c.version_id = s.version_id"
-reason = "Equivalent at the exists in the first delete, the occurrence that survives (the others are killed): every Version has a Citation (merge_versions checks it), so the not-exists after it, which allows no Citation but the erased Episode's, already implies one of its."
-
-[[accepted]]
-function = "gnomon.erase_episode_rows"
-operator = "and"
-original = "c.version_id = s.version_id and c.episode_id = p_episode_id"
-replacement = "c.version_id = s.version_id or c.episode_id = p_episode_id"
-reason = "Equivalent at the exists in the first delete, the occurrence that survives (the others are killed): every Version has a Citation (merge_versions checks it), so the not-exists after it, which allows no Citation but the erased Episode's, already implies one of its."
-
-[[accepted]]
-function = "gnomon.erase_episode_rows"
 operator = "drop term"
 original = "b.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
-
-[[accepted]]
-function = "gnomon.erase_episode_rows"
-operator = "drop term"
-original = "c.episode_id = p_episode_id"
-replacement = "true"
-reason = "Equivalent at the exists in the first delete, the occurrence that survives (the others are killed): every Version has a Citation (merge_versions checks it), so the not-exists after it, which allows no Citation but the erased Episode's, already implies one of its."
 
 [[accepted]]
 function = "gnomon.erase_episode_rows"
@@ -2042,20 +2021,6 @@ reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant
 [[accepted]]
 function = "gnomon.erase_episode_rows"
 operator = "drop term"
-original = "c.tenant_id = s.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.erase_episode_rows"
-operator = "drop term"
-original = "c.version_id = s.version_id"
-replacement = "true"
-reason = "Equivalent at the exists in the first delete, the occurrence that survives (the others are killed): every Version has a Citation (merge_versions checks it), so the not-exists after it, which allows no Citation but the erased Episode's, already implies one of its."
-
-[[accepted]]
-function = "gnomon.erase_episode_rows"
-operator = "drop term"
 original = "e.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
@@ -2063,9 +2028,9 @@ reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant
 [[accepted]]
 function = "gnomon.erase_episode_rows"
 operator = "drop term"
-original = "exists (select from gnomon.citation c where c.tenant_id = s.tenant_id and c.version_id = s.version_id and c.episode_id = p_episode_id)"
+original = "r.tenant_id = s.tenant_id"
 replacement = "true"
-reason = "Equivalent at the exists in the first delete, the occurrence that survives (the others are killed): every Version has a Citation (merge_versions checks it), so the not-exists after it, which allows no Citation but the erased Episode's, already implies one of its."
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the row and the statement this predicate joins are always of the same Tenant, and a statement's ID is unique on its own."
 
 [[accepted]]
 function = "gnomon.erase_episode_rows"
@@ -2073,13 +2038,6 @@ operator = "drop term"
 original = "r.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
-
-[[accepted]]
-function = "gnomon.erase_episode_rows"
-operator = "drop term"
-original = "s.episode_id <> p_episode_id"
-replacement = "true"
-reason = "Equivalent: the Episode's own statements are all deleted by the delete from gnomon.statement after the Contributions' delete, so deleting its Retractions in the first delete as well changes nothing."
 
 [[accepted]]
 function = "gnomon.erase_episode_rows"
@@ -2791,6 +2749,20 @@ operator = "drop term"
 original = "x.scope = v_scope"
 replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it picks Versions of its Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.write_ending"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on citation repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_ending"
+operator = "drop term"
+original = "c.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the Version ID beside it picks Citations of its Scope only, because the foreign key from a Citation to its Version includes the Scope."
 
 [[accepted]]
 function = "gnomon.retract_episode"

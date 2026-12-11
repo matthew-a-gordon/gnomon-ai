@@ -2679,6 +2679,34 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         )
         .await
         .unwrap();
+    // Retract Version writes a statement and records the Episodes behind the
+    // Version it retracts (#346).
+    let (other, other_written) = single
+        .create_node(
+            &gnomon::NewNode {
+                tenant: None,
+                scope: Scope::new("support"),
+                kind: "person".into(),
+            },
+            &gnomon::Patch::new(
+                episode,
+                gnomon::ValidTime::UNKNOWN,
+                serde_json::from_value(json!({ "name": "Bob" })).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    single
+        .retract_node_version(
+            None,
+            other,
+            &gnomon::Retraction {
+                episode,
+                version: other_written.opened[0],
+            },
+        )
+        .await
+        .unwrap();
     // Retract Episode writes a mark. An Episode nothing cites needs no
     // Retraction.
     let spare = single
@@ -2804,6 +2832,7 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "bound_statement",
         "edge",
         "episode_retraction",
+        "retracted_version_episode",
         "sentence",
         "stage_record",
         "stage_usage",

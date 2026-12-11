@@ -76,13 +76,21 @@
 -- past known-at instant are stable except across an Erasure, which rewrites
 -- Recorded-time history (ADR-0007).
 --
--- Another Episode's Retraction of a Version that only the erased Episode
--- cites is deleted with it. Its Valid time is that Version's, so it would
--- keep a value of the erased Episode's and blank other values over it.
--- Nothing that remains supplied the Version it retracts. A bound statement of
--- another Episode about the erased Episode's Contributions goes too. Another
--- Episode's End of validity stays, because the instant it states is its own,
--- and it takes effect once the values it lost to are gone.
+-- Retract Version records the Episodes behind the Version it retracts, in
+-- `gnomon.retracted_version_episode`: each Episode with a Citation of that
+-- Version when the Retraction was written. An Erasure deletes the erased
+-- Episode's rows there. Another Episode's Retraction that has no row left
+-- there is deleted with it, with its Contributions. Nothing that remains
+-- supplied the Version it retracted, and its Valid time is that Version's,
+-- so it would only blank other values over it. The rule reads those rows and
+-- not the Version's Citations, because a replay may have deleted the
+-- Version. So a Retraction stays while any Episode behind it remains,
+-- whether or not the Version still exists (#346). An Episode that cited the
+-- Version only after the Retraction was written does not keep it. A bound
+-- statement of another Episode about the erased Episode's Contributions goes
+-- too. Another Episode's End of validity stays, because the instant it
+-- states is its own, and it takes effect once the values it lost to are
+-- gone.
 --
 -- A Citation of a retracted Episode counts as a Citation of another Episode.
 -- The replay applies an Episode Retraction at the step that recorded it: from
@@ -367,8 +375,9 @@ create function gnomon.erase_version_text(p_tenant_id uuid, p_versions uuid[])
   end
   $$;
 
--- Deletes the Episode and every row that names it: another Episode's
--- Retraction of a Version only it cites, the bound statements about its
+-- Deletes the Episode and every row that names it: its rows among the
+-- Episodes behind a Retraction, another Episode's Retraction that has none
+-- of those left (see the header), the bound statements about its
 -- Contributions, its Contributions, statements, Citations and retraction
 -- mark, its stage records and usage counts, and the Summaries and
 -- Communities that cite it.
@@ -378,16 +387,18 @@ create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
   as $$
   declare
     v_texts gnomon.scoped_hash[];
+    v_retractions bigint[];
   begin
+    with gone as (
+      delete from gnomon.retracted_version_episode r
+        where r.tenant_id = p_tenant_id and r.episode_id = p_episode_id
+        returning r.statement_id
+    )
+    select array_agg(g.statement_id) into v_retractions from gone g;
     delete from gnomon.statement s
-      where s.tenant_id = p_tenant_id and s.episode_id <> p_episode_id
-        and s.kind = 'retraction'
-        and exists (select from gnomon.citation c
-                    where c.tenant_id = s.tenant_id and c.version_id = s.version_id
-                      and c.episode_id = p_episode_id)
-        and not exists (select from gnomon.citation c
-                        where c.tenant_id = s.tenant_id and c.version_id = s.version_id
-                          and c.episode_id <> p_episode_id);
+      where s.tenant_id = p_tenant_id and s.id = any(v_retractions)
+        and not exists (select from gnomon.retracted_version_episode r
+                        where r.tenant_id = s.tenant_id and r.statement_id = s.id);
     delete from gnomon.bound_statement b
       where b.tenant_id = p_tenant_id
         and (b.episode_id = p_episode_id
