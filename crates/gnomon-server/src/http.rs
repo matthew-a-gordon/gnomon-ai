@@ -131,7 +131,7 @@ macro_rules! pipeline_operation {
 /// - [`DeadlineClass::Bounded`], every operation with no bound of its own.
 /// - [`DeadlineClass::ExemptOwnDeadline`], `maintain` and `run_queue`.
 /// - [`DeadlineClass::ExemptForNow`], `add_episode` and the four Erasures,
-///   which spec C bounds.
+///   which the later spec on timeouts and resource bounds bounds.
 pub static OPERATIONS: &[Operation] = &[
     Operation {
         name: api::ADD_EPISODE,
@@ -395,16 +395,21 @@ mod tests {
                 api::ERASE_SCOPE
             ]
         );
-        let bounded = in_class(DeadlineClass::Bounded);
-        assert_eq!(bounded.len(), OPERATIONS.len() - 7, "{bounded:?}");
-        for name in [
-            api::CONTEXT,
-            api::SEARCH,
-            api::REGISTER_KIND,
-            api::RETRACT_EPISODE,
-            api::COUNT_DUE,
-        ] {
-            assert!(bounded.contains(&name), "{name} is bounded");
-        }
+        assert_eq!(
+            in_class(DeadlineClass::Bounded),
+            [
+                api::CITATIONS,
+                api::CONTEXT,
+                api::COUNT_DUE,
+                api::GET_AS_OF,
+                api::KIND_SCHEMAS,
+                api::LIST_NODE_EPISODES,
+                api::READ_KIND,
+                api::REGISTER_KIND,
+                api::RETRACT_EPISODE,
+                api::SEARCH,
+                api::TRAVERSE
+            ]
+        );
     }
 }

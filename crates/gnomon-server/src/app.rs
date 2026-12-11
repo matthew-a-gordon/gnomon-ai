@@ -157,8 +157,10 @@ impl App {
     /// request deadline (`server.request_deadline_seconds`) with
     /// `unavailable`, wherever it is in the steps above. Dropping what it was
     /// running closes the connection of a Store call that was in a
-    /// transaction, so what the call had not committed rolls back
-    /// (`Transaction::commit`).
+    /// transaction, so what the call had not committed rolls back (the
+    /// Store's cancellation tests, `tests/pool.rs`). A COMMIT already sent
+    /// when the deadline falls may still land, as it may when a connection is
+    /// lost during commit (`UnavailableReason::LostDuringCommit`).
     pub(crate) async fn invoke<H: Handler>(
         &self,
         route: Route,
@@ -347,7 +349,7 @@ pub enum DeadlineClass {
     ExemptOwnDeadline,
     /// The Operation has no bound yet, and a request deadline would roll
     /// back a long `add_episode` or Erasure every time. Bounding it in time
-    /// is spec C's work (#281).
+    /// is the work of the later spec on timeouts and resource bounds (#281).
     ExemptForNow,
 }
 
@@ -398,7 +400,7 @@ fn deadline_passed(deadline: Duration) -> Problem {
         ErrorCode::Unavailable,
         format!(
             "the call did not end within the server's request deadline of {deadline:?}; \
-             what it had not committed was rolled back, and the call can run again"
+             what it had not committed was rolled back"
         ),
     )
 }

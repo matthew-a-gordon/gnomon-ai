@@ -224,3 +224,43 @@ async fn maintain_ends_at_its_own_deadline_and_not_at_the_request_deadline() {
     let detail = reply.body["detail"].as_str().unwrap();
     assert!(detail.contains("deadline of 2.5s"), "{detail}");
 }
+
+/// An MCP tool takes the class of the Operation it runs: `add_episode` runs
+/// its stages inline there, as no worker claims the Scope, and has no
+/// request deadline.
+#[tokio::test]
+async fn an_exempt_tool_whose_model_sleeps_past_the_deadline_still_succeeds_over_mcp() {
+    let db = TestDb::migrated().await;
+    let model = Model::after(DEADLINE + Duration::from_millis(500));
+    let server = server(&db, model).await;
+    let tenant = db.default_tenant().await.to_string();
+    let token = server.mcp_token(&tenant, &["support"]);
+    let config = StreamableHttpClientTransportConfig::with_uri(server.mcp_url()).auth_header(token);
+    let client = ()
+        .serve_with_lifecycle(
+            StreamableHttpClientTransport::from_config(config),
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        )
+        .await
+        .unwrap();
+    let Value::Object(arguments) = json!({
+        "tenant": tenant,
+        "scope": "support",
+        "content": "[Jo] reported a billing problem with [Acme].",
+        "reference_time": "2026-03-01T09:00:00Z",
+    }) else {
+        unreachable!("an object");
+    };
+
+    let started = Instant::now();
+    let result = client
+        .call_tool(CallToolRequestParams::new("add_episode").with_arguments(arguments))
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    assert!(elapsed > DEADLINE, "{elapsed:?}");
+}
