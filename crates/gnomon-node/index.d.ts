@@ -85,7 +85,7 @@ type Res<Name extends keyof Operations> = Promise<Operations[Name]['response']>
  * full text of the error, which can name a host, a table or a value from a
  * request, so log it and do not show it.
  *
- * Only the server's surfaces, HTTP and MCP, raise the codes `unauthenticated`
+ * Only the server's Surfaces, HTTP and MCP, raise the codes `unauthenticated`
  * and `rate_limited`: this binding verifies no token and has no rate limiter.
  * They stay in `ErrorCode` so that every code has a class.
  */

@@ -53,12 +53,13 @@ pub enum ServeError {
     Io(#[from] std::io::Error),
     /// A worker loop panicked. The server drained as on SIGTERM and then
     /// stopped, so the orchestrator restarts it (ADR-0030).
-    #[error("the worker loop for Scope {scope} panicked: {message}")]
+    ///
+    /// The error carries no message from the panic, because a message can
+    /// hold a stored value and the error reaches the log.
+    #[error("the worker loop for Scope {scope} panicked")]
     WorkerPanicked {
         /// The Scope that loop worked.
         scope: Scope,
-        /// The panic's message.
-        message: String,
     },
 }
 
@@ -70,8 +71,8 @@ pub enum ServeError {
 /// running until its lease runs out, and another worker claims it again
 /// (ADR-0011).
 ///
-/// A worker loop that ends with a panic is logged at `error` with its Scope
-/// and the panic's message, and starts the same drain. Once the drain ends,
+/// A worker loop that ends with a panic is logged at `error` with its Scope,
+/// and with none of the panic's message, and starts the same drain. Once the drain ends,
 /// or its grace period has, `serve` returns [`ServeError::WorkerPanicked`]
 /// where a signal makes it return `Ok`, so the process can exit non-zero and
 /// its orchestrator restart it (ADR-0030). Readiness does not change.
@@ -199,8 +200,9 @@ struct Workers {
 
 impl Workers {
     /// Records a loop that ended. One that panicked is logged at `error` with
-    /// its Scope and the panic's message, and kept if it is the first. It
-    /// returns whether the loop panicked.
+    /// its Scope, and kept if it is the first. The panic's message is not
+    /// logged, because it can hold a stored value. It returns whether the loop
+    /// panicked.
     fn record(&self, ended: Result<(tokio::task::Id, WorkerReport), JoinError>) -> bool {
         let Err(error) = ended else { return false };
         if !error.is_panic() {
@@ -210,12 +212,11 @@ impl Workers {
         }
         // Every loop's Scope is stored when it is spawned.
         let scope = self.scopes[&error.id()].clone();
-        let message = panic_message(error);
-        tracing::error!(scope = %scope, panic = %message, "a worker loop panicked");
+        tracing::error!(scope = %scope, "a worker loop panicked");
         self.first_panic
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get_or_insert(ServeError::WorkerPanicked { scope, message });
+            .get_or_insert(ServeError::WorkerPanicked { scope });
         true
     }
 
@@ -235,18 +236,6 @@ impl Workers {
         while let Some(ended) = self.loops.join_next_with_id().await {
             self.record(ended);
         }
-    }
-}
-
-/// The text a panic carried, or a fixed one when it carried none.
-fn panic_message(error: JoinError) -> String {
-    let payload = error.into_panic();
-    if let Some(text) = payload.downcast_ref::<String>() {
-        text.clone()
-    } else if let Some(text) = payload.downcast_ref::<&'static str>() {
-        (*text).to_owned()
-    } else {
-        "the panic carried no text".to_owned()
     }
 }
 

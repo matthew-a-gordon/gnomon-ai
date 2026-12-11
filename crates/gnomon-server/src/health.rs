@@ -14,9 +14,12 @@
 //!
 //! `/readyz` answers from the last check when it ended no more than one
 //! second ago, and runs one check at a time (#286, ADR-0030). A probe that
-//! arrives while a check runs waits for that check's result, bounded by the
-//! check's own 5 second timeout, so a flood of probes holds at most one pool
-//! connection and fetches the keys once.
+//! arrives while a check runs waits for that check's result, so a flood of
+//! probes holds at most one pool connection and fetches the keys once. Each
+//! check ends within its own 5 second timeout. A waiting probe can still wait
+//! up to about two of them: when the probe that ran the check in flight stops
+//! waiting, the check is dropped and leaves no result, and the next probe runs
+//! its own.
 //!
 //! Both routes take no token and are served whichever components run, so a
 //! worker-only replica is probed like any other.

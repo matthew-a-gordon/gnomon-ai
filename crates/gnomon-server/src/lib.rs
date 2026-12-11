@@ -67,16 +67,19 @@
 //!   Both take no token and are served whichever components run.
 //! - `gnomon serve` refuses to start when the database cannot be reached or
 //!   answers with a schema version this build does not accept
-//!   ([`App::check`]). `/readyz` runs the same check on each probe.
+//!   ([`App::check`]). `/readyz` runs that check too, but answers from a
+//!   result that ended no more than one second ago and runs one check at a
+//!   time, so a flood of probes holds one pool connection at most.
 //! - On SIGTERM the server takes no new connection and the worker claims no
 //!   new stage. Requests in flight and the running stage get
 //!   `server.shutdown_grace_seconds` (20) to finish. A stage still running
 //!   then is abandoned to its lease (ADR-0011).
-//! - A worker loop that panics is logged at `error` with its Scope and the
-//!   panic's message, and the server shuts down as on SIGTERM. [`serve`]
-//!   then returns [`ServeError::WorkerPanicked`] and `gnomon serve` exits
-//!   non-zero, so the orchestrator restarts it (ADR-0030). `/readyz` does
-//!   not change.
+//! - A worker loop that panics is logged at `error` with its Scope, and the
+//!   server shuts down as on SIGTERM. No log line or error holds the panic's
+//!   message, which could hold a stored value: the panic hook in `main`
+//!   logs its file and line only. [`serve`] then returns
+//!   [`ServeError::WorkerPanicked`] and `gnomon serve` exits non-zero, so the
+//!   orchestrator restarts it (ADR-0030). `/readyz` does not change.
 //! - A body over `server.max_body_bytes` (2 MiB) is refused with 413, on the
 //!   HTTP API and on MCP. At most `server.max_model_calls` (16) model,
 //!   embedder and reranker calls run at once; the rest wait.
@@ -85,9 +88,9 @@
 //!   `server.max_requests_in_flight` (256) requests run at once over the
 //!   HTTP API and MCP together; a request over it is refused at once with
 //!   503, `unavailable` and `Retry-After: 1`. `/healthz` and `/readyz` do not
-//!   count. A panic in a handler is logged and answered with a 500 problem
-//!   details response, and the process and the other requests go on
-//!   (ADR-0030).
+//!   count. A panic in a handler is logged, with its file and line and not its
+//!   message, and answered with a 500 problem details response. The process
+//!   and the other requests go on (ADR-0030).
 //! - An Operation with no bound of its own ends after
 //!   `server.request_deadline_seconds` (60) and answers `unavailable`, with
 //!   503, on the HTTP API, each MCP tool and `gnomon mcp`. What the call had

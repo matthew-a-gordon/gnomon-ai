@@ -113,17 +113,14 @@ impl Problem {
         }
     }
 
-    /// `500`: a handler panicked, with `panic` as the payload of the panic.
-    /// The server logs the panic's message at `error`, and the response
-    /// carries the fixed detail of `database`, the code of the server's own
-    /// failures, which names nothing about the panic (ADR-0030).
-    pub fn from_panic(panic: &(dyn std::any::Any + Send)) -> Problem {
-        let message = panic
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("the panic carried no text");
-        tracing::error!(panic = message, "a handler panicked");
+    /// `500`: a handler panicked. The server logs that it did at `error`,
+    /// with none of the panic's message, which could hold a stored value or a
+    /// value from the request. The panic hook logs where it happened. The
+    /// response carries the fixed detail of `database`, the code of the
+    /// server's own failures, which names nothing about the panic
+    /// (ADR-0030).
+    pub fn from_panic() -> Problem {
+        tracing::error!("a handler panicked");
         let code = ErrorCode::Database;
         Problem::new(
             code,
@@ -162,19 +159,40 @@ impl From<ApiError> for Problem {
         // or a value from a request, so the response gets the public detail
         // (spec #281) and the log gets the code and the SQLSTATE, and no text
         // that could hold a value from a request.
-        if code.fixed_detail().is_some() {
-            let sqlstate = match &error {
-                ApiError::Store(e) => e.sqlstate().map(|s| s.code().to_owned()),
-                _ => None,
-            };
-            match code {
-                // The server's own trouble.
-                ErrorCode::Database | ErrorCode::InvalidConnection => {
-                    tracing::error!(code = code.as_str(), sqlstate, "a call failed");
-                }
-                // A caller's refusal or a race the caller can run again.
-                _ => tracing::warn!(code = code.as_str(), sqlstate, "a call failed"),
+        let sqlstate = match &error {
+            ApiError::Store(e) => e.sqlstate().map(|s| s.code().to_owned()),
+            _ => None,
+        };
+        // Every code is named, so a new code needs a decision about whether
+        // its text is redacted, as `ErrorCode::fixed_detail` does.
+        match code {
+            // The server's own trouble.
+            ErrorCode::Database | ErrorCode::InvalidConnection => {
+                tracing::error!(code = code.as_str(), sqlstate, "a call failed");
             }
+            // A caller's refusal or a race the caller can run again.
+            ErrorCode::Forbidden | ErrorCode::Conflict => {
+                tracing::warn!(code = code.as_str(), sqlstate, "a call failed");
+            }
+            // These show their own text, so none of it is redacted and
+            // there is no private part to log.
+            ErrorCode::SchemaVersion
+            | ErrorCode::InvalidEmbeddingDimension
+            | ErrorCode::InvalidKind
+            | ErrorCode::KindConflict
+            | ErrorCode::InvalidWrite
+            | ErrorCode::TenantRequired
+            | ErrorCode::TenantMismatch
+            | ErrorCode::StageClaimLost
+            | ErrorCode::Unavailable
+            | ErrorCode::RolledBack
+            | ErrorCode::EpisodeIdReused
+            | ErrorCode::BackgroundUnreadable
+            | ErrorCode::BackgroundOtherScope
+            | ErrorCode::TooMuchBackground
+            | ErrorCode::InvalidRequest
+            | ErrorCode::RateLimited
+            | ErrorCode::Unauthenticated => {}
         }
         let detail = error.public_detail();
         let mut problem = Problem::new(code, detail);
@@ -428,15 +446,11 @@ mod tests {
     /// A panic is a 500 with the fixed detail of the server's own failures.
     #[test]
     fn a_panic_is_a_500_with_a_fixed_detail() {
-        let problem = Problem::from_panic(&"a value from the request: hunter2");
+        let problem = Problem::from_panic();
         assert_eq!(problem.status, 500);
         assert_eq!(problem.code, ErrorCode::Database);
         assert_eq!(problem.detail, "the call could not be completed");
         assert_eq!(problem.retry_after, None);
-        let problem = Problem::from_panic(&String::from("another"));
-        assert_eq!(problem.detail, "the call could not be completed");
-        let problem = Problem::from_panic(&42_u32);
-        assert_eq!(problem.status, 500);
     }
 
     /// Only a 405 says which method the route takes.

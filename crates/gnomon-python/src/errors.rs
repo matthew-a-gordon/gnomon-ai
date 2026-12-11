@@ -147,12 +147,12 @@ exceptions! {
     BackgroundOtherScope => BackgroundOtherScopeError,
     TooMuchBackground => TooMuchBackgroundError,
     InvalidRequest => InvalidRequestError,
-    /// Only the server's surfaces, HTTP and MCP, raise this code. The
+    /// Only the server's Surfaces, HTTP and MCP, raise this code. The
     /// Python binding runs in the caller's process, has no rate limiter and
     /// never raises it. The class stays so that a consumer which maps HTTP
     /// errors onto these classes has one for every code.
     RateLimited => RateLimitedError,
-    /// Only the server's surfaces, HTTP and MCP, raise this code. The Python
+    /// Only the server's Surfaces, HTTP and MCP, raise this code. The Python
     /// binding runs in the caller's process, verifies no token and never
     /// raises it. The class stays so that a consumer which maps HTTP errors
     /// onto these classes has one for every code.

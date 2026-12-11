@@ -44,7 +44,7 @@
 //! 3. The `Authorization` header is removed and the verified claims go with
 //!    the request, so no handler can read the token or pass it on.
 //! 4. rmcp checks the `Host`, the protocol headers and the JSON-RPC message,
-//!    and calls the tool. The tool passes the gate every surface shares
+//!    and calls the tool. The tool passes the gate every Surface shares
 //!    (`App::invoke`) with the verified claims: the rate limiter, the Tenant
 //!    check, and a run as `Store::as_user` under row-level security.
 //!

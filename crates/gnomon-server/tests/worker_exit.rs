@@ -166,10 +166,13 @@ async fn a_worker_whose_model_panics_drains_the_server_and_serve_returns_an_erro
         .result_within(Duration::from_secs(20))
         .await
         .expect("serve did not return after the drain");
-    match served {
-        Err(ServeError::WorkerPanicked { scope, message }) => {
+    match &served {
+        Err(error @ ServeError::WorkerPanicked { scope }) => {
             assert_eq!(scope.as_str(), "support");
-            assert!(message.contains("the model panicked"), "{message}");
+            // The error names the Scope and carries nothing the panic said.
+            let text = error.to_string();
+            assert!(text.contains("support"), "{text}");
+            assert!(!text.contains("the model panicked"), "{text}");
         }
         other => panic!("serve returned {other:?}, not a worker panic"),
     }

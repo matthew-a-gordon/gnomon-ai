@@ -305,7 +305,7 @@ The server bounds its own work where a proxy cannot see it:
 - A request with no valid token is refused before the server reads its body, so an unauthenticated client cannot make it read a body of up to `server.max_body_bytes` on every request.
 - An Operation with no bound of its own ends after `server.request_deadline_seconds`, 60 by default and at least 1, and answers `unavailable` (HTTP 503), rolling back what it had not committed. `maintain` and `run_queue` keep their own deadlines. `add_episode` and the four Erasures have no request deadline for now.
 - At most `server.max_requests_in_flight` requests run at once over the HTTP API and MCP together, 256 by default and at least 1. A request over the cap is refused at once with `unavailable`, HTTP 503 and `Retry-After: 1`, and is not queued. `/healthz` and `/readyz` do not count.
-- A panic in a handler is logged and answered with a 500, and the process goes on. A worker loop that panics is logged with its Scope, and the server then drains as it does on SIGTERM and exits with a non-zero status, so the orchestrator restarts it.
+- A panic in a handler is logged and answered with a 500, and the process goes on. The log holds the panic's file and line and not its message, which could hold a stored value, and the same holds for `gnomon mcp`. A worker loop that panics is logged with its Scope, and the server then drains as it does on SIGTERM and exits with a non-zero status, so the orchestrator restarts it.
 
 ADR-0030 gives the reasons and the options it rejected. `docs/consumer-guide.md` says what a caller sees when a bound refuses its request.
 

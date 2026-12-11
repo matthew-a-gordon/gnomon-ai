@@ -375,8 +375,8 @@ pub(crate) fn limit_in_flight(routes: Router, app: &App) -> Router {
 /// unwinds.
 pub(crate) fn catch_panics(routes: Router) -> Router {
     routes.layer(CatchPanicLayer::custom(
-        |panic: Box<dyn std::any::Any + Send>| -> Response<AxumBody> {
-            Problem::from_panic(panic.as_ref()).into_response()
+        |_panic: Box<dyn std::any::Any + Send>| -> Response<AxumBody> {
+            Problem::from_panic().into_response()
         },
     ))
 }

@@ -205,79 +205,258 @@ async fn gnomon_serve_runs_the_worker_by_default() {
     }
 }
 
-/// A worker loop that panics stops `gnomon serve` with a non-zero exit code,
-/// and the log names the loop's Scope (#288, ADR-0030).
-///
-/// The binary's models are real adapters, which do not panic, so the panic
-/// comes from the database: the stage claim answers with a column of a type
-/// the worker does not expect, which the driver's `get` refuses by panicking.
-#[tokio::test]
-async fn gnomon_serve_exits_non_zero_after_a_worker_panic() {
-    let db = TestDb::migrated().await;
-    db.admin()
-        .await
-        .batch_execute(
-            "alter function gnomon.claim_stage(uuid, uuid, interval) rename to claim_stage_real;
-             create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease interval)
-               returns table (tenant_id uuid, scope text, episode_id text, stage text,
-                              status text, attempts integer, last_error_code text,
-                              last_error_status integer, retry_at timestamptz,
-                              lease_until timestamptz, created_at timestamptz,
-                              updated_at timestamptz)
-               language sql as $$
-                 select gen_random_uuid(), 'support', 'not a uuid', 'extract', 'pending', 0,
-                        null::text, null::integer, null::timestamptz, null::timestamptz,
-                        now(), now()
-               $$;",
-        )
-        .await
-        .unwrap();
-    let issuer = TestIssuer::start().await;
-    let dir = tempfile::tempdir().unwrap();
+/// A string that only a panic's message holds, because it names a Postgres
+/// type that the tests below create. `Row::get` panics with the name of the
+/// type it cannot convert, so the marker reaches the message of the panic and
+/// no other text of the process.
+const MARKER: &str = "zq_marker_7f3a";
+
+/// The log of `gnomon serve` and how it ended, read to its end.
+struct Ended {
+    exit: std::process::ExitStatus,
+    log: Vec<String>,
+}
+
+impl Ended {
+    fn text(&self) -> String {
+        self.log.join("\n")
+    }
+
+    /// The marker is nowhere in the log, and no line is the default panic
+    /// hook's, which prints the message and the thread.
+    fn assert_no_panic_text(&self) {
+        let log = self.text();
+        assert!(
+            !log.contains(MARKER),
+            "the panic's message reached the log:\n{log}"
+        );
+        assert!(
+            !log.contains("thread '"),
+            "the default panic hook printed to standard error:\n{log}"
+        );
+    }
+
+    /// An `ERROR` line holds `message` and every one of `fields`.
+    fn assert_error(&self, message: &str, fields: &[&str]) {
+        assert!(
+            self.log.iter().any(|line| line.contains("ERROR")
+                && line.contains(message)
+                && fields.iter().all(|field| line.contains(field))),
+            "no error line has {message:?} with {fields:?}:\n{}",
+            self.text()
+        );
+    }
+}
+
+/// A configuration file for `issuer`, with `extra` after it.
+fn write_config(dir: &tempfile::TempDir, issuer: &TestIssuer, extra: &str) -> std::path::PathBuf {
     let file = dir.path().join("gnomon.toml");
-    let config = format!(
-        "{}\n[server.worker]\nscopes = [\"support\"]\n",
-        config(&issuer)
-    );
-    std::fs::write(&file, config).unwrap();
-    let mut child = Command::new(BINARY)
+    std::fs::write(&file, format!("{}\n{extra}", config(issuer))).unwrap();
+    file
+}
+
+/// Spawns `gnomon serve` with `args` and the info log on standard error.
+fn spawn_serve(file: &std::path::Path, url: &str, args: &[&str]) -> Child {
+    Command::new(BINARY)
         .arg("serve")
         .arg("--config")
-        .arg(&file)
-        .env("GNOMON_DATABASE_URL", db.login_url())
+        .arg(file)
+        .args(args)
+        .env("GNOMON_DATABASE_URL", url)
         .env("RUST_LOG", "info")
         .env("NO_COLOR", "1")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        .unwrap()
+}
 
+/// Reads the log of `child` to its end, which comes when the process exits.
+async fn read_to_the_end(mut child: Child, within: Duration) -> Ended {
+    let mut reader = BufReader::new(child.stderr.take().unwrap()).lines();
     let mut log = Vec::new();
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while let Some(line) = lines.next_line().await.unwrap() {
+    tokio::time::timeout(within, async {
+        while let Some(line) = reader.next_line().await.unwrap() {
             log.push(line);
         }
     })
     .await
-    .expect("the server did not stop within 60 s of its worker panicking");
+    .expect("the server did not stop in time");
     let exit = child.wait().await.unwrap();
+    Ended { exit, log }
+}
 
-    assert!(!exit.success(), "{exit}\n{}", log.join("\n"));
-    let error: Vec<&String> = log.iter().filter(|l| l.contains("ERROR")).collect();
+/// Replaces the function `name` of the gnomon schema, which takes
+/// `parameters`, with one that returns `columns` and the row `row`. One of
+/// the columns has the type named by [`MARKER`], which the Store's `Row::get`
+/// cannot convert, so it panics with the type's name.
+async fn replace_with_a_panicking_function(
+    db: &TestDb,
+    name: &str,
+    parameters: &str,
+    columns: &str,
+    row: &str,
+) {
+    let types: Vec<&str> = parameters
+        .split(',')
+        .map(|p| p.split_whitespace().last().unwrap())
+        .collect();
+    db.admin()
+        .await
+        .batch_execute(&format!(
+            "create type gnomon.{MARKER} as enum ('a');
+             alter function gnomon.{name}({types}) rename to {name}_real;
+             create function gnomon.{name}({parameters})
+               returns table ({columns}) language sql as $$ select {row} $$;",
+            types = types.join(", "),
+        ))
+        .await
+        .unwrap();
+}
+
+/// A worker loop that panics stops `gnomon serve` with a non-zero exit code,
+/// and the log names the loop's Scope and holds none of the panic's text
+/// (#288, ADR-0030).
+///
+/// The binary's models are real adapters, which do not panic, so the panic
+/// comes from the database: the stage claim answers with a column of a type
+/// the worker does not expect, which the driver's `get` refuses by panicking.
+/// The panic's message names that type, and the log must not.
+#[tokio::test]
+async fn gnomon_serve_exits_non_zero_after_a_worker_panic() {
+    let db = TestDb::migrated().await;
+    replace_with_a_panicking_function(
+        &db,
+        "claim_stage",
+        "p_tenant_id uuid, p_episode_id uuid, p_lease interval",
+        &format!(
+            "tenant_id uuid, scope text, episode_id gnomon.{MARKER}, stage text,
+             status text, attempts integer, last_error_code text,
+             last_error_status integer, retry_at timestamptz,
+             lease_until timestamptz, created_at timestamptz,
+             updated_at timestamptz"
+        ),
+        &format!(
+            "gen_random_uuid(), 'support', 'a'::gnomon.{MARKER}, 'extract', 'pending', 0,
+             null::text, null::integer, null::timestamptz, null::timestamptz,
+             now(), now()"
+        ),
+    )
+    .await;
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = write_config(&dir, &issuer, "[server.worker]\nscopes = [\"support\"]\n");
+    let child = spawn_serve(&file, &db.login_url(), &[]);
+
+    let ended = read_to_the_end(child, Duration::from_secs(60)).await;
+
+    assert!(!ended.exit.success(), "{}\n{}", ended.exit, ended.text());
+    ended.assert_error("a worker loop panicked", &["scope=support"]);
+    ended.assert_error("a thread panicked", &["file=", "line="]);
     assert!(
-        error
-            .iter()
-            .any(|l| l.contains("a worker loop panicked") && l.contains("scope=support")),
-        "no error line names the Scope:\n{}",
-        log.join("\n")
-    );
-    assert!(
-        log.iter().any(|l| l.contains("shutting down")),
+        ended.log.iter().any(|l| l.contains("shutting down")),
         "the server did not drain:\n{}",
-        log.join("\n")
+        ended.text()
     );
+    ended.assert_no_panic_text();
+}
+
+/// A panic in a handler is a 500 with the fixed detail, and the log names the
+/// panic's file and line and holds none of its text (ADR-0030, SECURITY.md).
+///
+/// The read of an Episode answers with a column of a type `Row::get` cannot
+/// convert, so the handler panics with a message that names the type.
+#[tokio::test]
+async fn a_handler_panic_leaves_none_of_its_text_in_the_log() {
+    let db = TestDb::migrated().await;
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = write_config(&dir, &issuer, "");
+    let mut child = spawn_serve(&file, &db.login_url(), &["--no-worker"]);
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut log = Vec::new();
+    let base = loop {
+        let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
+            .await
+            .expect("the server listens within 30 s")
+            .unwrap()
+            .expect("the server ended before it listened");
+        let address = line
+            .split_once("listening on ")
+            .map(|(_, rest)| rest.split_whitespace().next().unwrap().to_owned());
+        log.push(line);
+        if let Some(address) = address {
+            break address;
+        }
+    };
+    let reader = tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            log.push(line);
+        }
+        log
+    });
+
+    let tenant = db.default_tenant().await.to_string();
+    let token = issuer.token("valid", &tenant, &["support".to_owned()]);
+    let (status, added) = post(
+        &base,
+        "add_episode",
+        &token,
+        &json!({
+            "scope": "support",
+            "content": "Jo reported a billing problem.",
+            "reference_time": "2026-03-01T09:00:00Z",
+            "wait": false
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{added}");
+
+    replace_with_a_panicking_function(
+        &db,
+        "read_episode",
+        "p_tenant_id uuid, p_episode_id uuid",
+        &format!(
+            "tenant_id uuid, scope text, id uuid, content gnomon.{MARKER},
+             reference_time timestamptz, authority integer, recorded_at timestamptz,
+             recorded_by text, retracted_at timestamptz, retracted_by text"
+        ),
+        &format!(
+            "gen_random_uuid(), 'support', gen_random_uuid(), 'a'::gnomon.{MARKER},
+             now(), 0, now(), 'x', null::timestamptz, null::text"
+        ),
+    )
+    .await;
+    let (status, problem) = post(
+        &base,
+        "get_as_of",
+        &token,
+        &json!({"target": {"type": "episode", "id": added["episode_id"]}}),
+    )
+    .await;
+    assert_eq!(status, 500, "{problem}");
+    assert_eq!(problem["code"], "database");
+    assert!(!problem.to_string().contains(MARKER), "{problem}");
+
+    let pid = child.id().unwrap().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let exit = tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .expect("the server stops within 30 s of SIGTERM")
+        .unwrap();
+    let ended = Ended {
+        exit,
+        log: reader.await.unwrap(),
+    };
+    assert!(ended.exit.success(), "{}\n{}", ended.exit, ended.text());
+    ended.assert_error("a handler panicked", &[]);
+    ended.assert_error("a thread panicked", &["file=", "line="]);
+    ended.assert_no_panic_text();
 }
 
 #[tokio::test]

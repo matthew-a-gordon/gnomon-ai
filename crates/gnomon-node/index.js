@@ -69,7 +69,7 @@ const KNOWN = new Set(CODES)
 // `message` is the public detail, safe to show to a user of the consumer.
 // `private_detail` is the full text of the error, which can name a host, a
 // table or a value from a request, so a consumer logs it and does not show
-// it. Left out, it is the message. Only the server's surfaces raise
+// it. Left out, it is the message. Only the server's Surfaces raise
 // 'unauthenticated' and 'rate_limited'; this binding verifies no token and has
 // no rate limiter.
 class GnomonError extends Error {

@@ -17,7 +17,9 @@
 //! or the variables alone when no file is named (`gnomon::config`). The
 //! database's connection string is in `GNOMON_DATABASE_URL`, never in the
 //! file or on the command line, because it holds a password. Logs go to
-//! standard error, filtered by `RUST_LOG` (default `info`).
+//! standard error, filtered by `RUST_LOG` (default `info`). A panic is logged
+//! with its file and line and with no message, because a message can hold a
+//! stored value or a value from a request ([`log_panic_location`]).
 //!
 //! `kinds export` reads the Kinds a Tenant registered and prints one JSON
 //! object on standard output that holds the flattened JSON Schema of each
@@ -171,7 +173,27 @@ struct ServeArgs {
     no_worker: bool,
 }
 
+/// Replaces the default panic hook, which prints the panic's message to
+/// standard error. A message can hold a stored value, such as an Episode's
+/// text, and a log must hold none (SECURITY.md, ADR-0030). The new hook logs
+/// the panic's file and line at `error` and nothing it carried. Every
+/// command runs through `main`, so it covers `gnomon mcp` over stdio too.
+fn log_panic_location() {
+    std::panic::set_hook(Box::new(|info| {
+        let (file, line) = info
+            .location()
+            .map_or(("unknown", 0), |at| (at.file(), at.line()));
+        if tracing::dispatcher::has_been_set() {
+            tracing::error!(file, line, "a thread panicked");
+        } else {
+            // Before the subscriber exists there is no log to write to.
+            eprintln!("gnomon: a thread panicked at {file}:{line}");
+        }
+    }));
+}
+
 fn main() -> ExitCode {
+    log_panic_location();
     // ADR-0021: aws-lc-rs is the one crypto provider. The library never
     // installs a process default, so the binary does, before any client or
     // verifier is built. Each call fails only if a default is already set,

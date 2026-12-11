@@ -275,15 +275,15 @@ pub struct RetractedView {
 /// member of the problem details, and a binding puts it on its exception.
 /// A code is never renamed or reused: a new error adds one.
 ///
-/// # What a surface shows
+/// # What a Surface shows
 ///
-/// [`ApiError::public_detail`] decides the text any surface may show for an
+/// [`ApiError::public_detail`] decides the text any Surface may show for an
 /// error. Four codes get a fixed text, because the text of the error can
 /// name a host, a table, a function, a policy or a value from a request:
 /// `database` and `invalid_connection` ("the call could not be completed"),
 /// `forbidden` (the caller may not make this call) and `conflict` (a
 /// concurrent transaction conflicted, nothing was saved and the call can run
-/// again). Every other code keeps the text of its error. A surface that
+/// again). Every other code keeps the text of its error. A Surface that
 /// wants the full text of a redacted error keeps it apart from the public
 /// one, as the bindings do on `private_detail`, and logs it on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -313,14 +313,14 @@ pub enum ErrorCode {
     TooMuchBackground,
     InvalidRequest,
     /// Reserved for a rate limiter; HTTP maps it to 429 (ADR-0017). Only
-    /// the server's surfaces, HTTP and MCP, raise it: the bindings run in
+    /// the server's Surfaces, HTTP and MCP, raise it: the bindings run in
     /// the caller's process and have no limiter.
     RateLimited,
     /// The token is missing or refused: expired, for another audience, signed
     /// with a key or algorithm the issuer does not allow, or from an issuer
     /// that is not configured. HTTP maps it to 401 (ADR-0018). One code
     /// covers every reason, so the response does not tell a caller which
-    /// check to get around. Only the server's surfaces, HTTP and MCP, raise
+    /// check to get around. Only the server's Surfaces, HTTP and MCP, raise
     /// it: the bindings verify no token.
     Unauthenticated,
 }
@@ -352,7 +352,7 @@ impl ErrorCode {
     ];
 
     /// The fixed text that stands for every error of this code on every
-    /// surface, or `None` where the error shows its own text. The match has
+    /// Surface, or `None` where the error shows its own text. The match has
     /// no wildcard, so a new code cannot ship without a decision about what
     /// it shows.
     pub fn fixed_detail(self) -> Option<&'static str> {
@@ -465,11 +465,17 @@ impl From<PipelineError> for ApiError {
 }
 
 impl ApiError {
-    /// The text any surface may show for this error: the fixed text of its
+    /// The text any Surface may show for this error: the fixed text of its
     /// code where [`ErrorCode::fixed_detail`] has one, and the error's own
     /// text otherwise. The error's own text, from `to_string`, is the
     /// private detail and may name a host, a table or a value from a
     /// request.
+    ///
+    /// The text of the `unauthenticated` codes is not the server's to keep:
+    /// this method keeps the reason, such as which check refused a token,
+    /// and the server's gate replaces it with one of two fixed refusal
+    /// details before it answers, so a response never names the check that
+    /// failed (ADR-0030).
     pub fn public_detail(&self) -> String {
         match self.code().fixed_detail() {
             Some(fixed) => fixed.to_owned(),
@@ -905,14 +911,14 @@ mod tests {
 
     /// A database error with no text a test cares about: the configuration
     /// error of a connection string that does not parse. Its text is
-    /// Postgres client text, which is what a surface must not show.
+    /// Postgres client text, which is what a Surface must not show.
     fn a_postgres_error() -> tokio_postgres::Error {
         "not a setting"
             .parse::<tokio_postgres::Config>()
             .unwrap_err()
     }
 
-    /// The code decides what a surface may show. The table is the literal:
+    /// The code decides what a Surface may show. The table is the literal:
     /// four codes get a fixed text, and each other code gets none, so its
     /// error shows its own text.
     #[test]

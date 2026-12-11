@@ -30,10 +30,11 @@ We chose this because a proxy cannot check a gnomon token, cannot know which ope
   - The probes are merged in outside the cap and are not counted, so a busy replica is not killed by its liveness probe.
   - A request holds its slot from the cap until its answer is ready. A slow body therefore holds one until the body ends or, over HTTP on a bounded Operation, the request deadline falls.
 - A panic in a handler is logged at `error` and answered with a 500 problem details response with the code `database` and its fixed text, because no code names an internal error and the text of a panic could hold anything. The other requests and the process go on.
+  - The log holds the panic's file and line and never its message, because a message can hold a stored value, such as the text of an Episode, and SECURITY.md counts that in a log as a vulnerability. A panic hook that `main` installs writes the file and line, replaces the default hook's text on standard error, and covers every command, `gnomon mcp` over stdio included.
   - The gate catches a panic in the call it runs, which MCP needs because rmcp runs each call in a task of its own. A layer on the router catches one that reaches it. Over MCP the error carries the same code and text.
 - `/readyz` keeps its result for one second, and probes that arrive while a check runs wait for that check. A flood of probes holds at most one pool connection.
 - After a JWKS's cache time, a request whose `kid` the cached set holds is verified with the cached key at once, up to `MAX_STALE` past the cache time, and the refresh runs in a task of its own. An unknown `kid` and the first load still wait for a fetch, within the cooldown. The bindings never verify tokens, so ADR-0016's rule against background tasks does not reach this.
-- A worker loop that panics is logged at `error` with its Scope. The server then shuts down as on SIGTERM, draining within its grace period, and exits non-zero, so the orchestrator restarts it. Readiness would not: a worker-only replica takes no traffic to stop.
+- A worker loop that panics is logged at `error` with its Scope and, as for a handler, with the panic's location and not its message. The server then shuts down as on SIGTERM, draining within its grace period, and exits non-zero, so the orchestrator restarts it. Readiness would not: a worker-only replica takes no traffic to stop.
 
 ## Considered options
 

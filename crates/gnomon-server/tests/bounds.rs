@@ -202,6 +202,7 @@ async fn the_cap_allows_as_many_requests_as_it_names() {
 
     let third = server.post("search", Some(&token), "{}").await;
     assert_eq!(third.status, 503, "{}", third.body);
+    assert_eq!(third.body["code"], "unavailable", "{}", third.body);
 
     model.hold.store(false, Ordering::SeqCst);
     model.release.add_permits(2);
@@ -304,10 +305,12 @@ async fn a_panic_outside_the_call_gets_a_500_and_the_server_goes_on() {
     let panicked = server.post("search", Some(&token), "{}").await;
 
     assert_eq!(panicked.status, 500, "{}", panicked.body);
+    assert_eq!(panicked.body["code"], "database", "{}", panicked.body);
     assert_eq!(panicked.content_type, "application/problem+json");
     assert_eq!(panicked.body["detail"], "the call could not be completed");
     // The same server, on a new request, answers.
     assert_eq!(server.get("/healthz").await.status, 200);
     let refused = server.post("search", None, "{}").await;
     assert_eq!(refused.status, 401, "{}", refused.body);
+    assert_eq!(refused.body["code"], "unauthenticated", "{}", refused.body);
 }

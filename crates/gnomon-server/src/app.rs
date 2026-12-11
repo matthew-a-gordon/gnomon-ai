@@ -262,7 +262,7 @@ impl App {
             .await
         {
             Ok(result) => result.map_err(Problem::from),
-            Err(panic) => Err(Problem::from_panic(panic.as_ref())),
+            Err(_panic) => Err(Problem::from_panic()),
         }
     }
 
