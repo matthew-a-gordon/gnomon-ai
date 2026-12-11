@@ -1782,31 +1782,98 @@ async fn search_texts_read_by_key(who: support::graph_plans::RunAs) {
 }
 
 #[tokio::test]
-async fn the_neighbourhood_branch_reads_each_node_it_reaches_by_key() {
+async fn the_neighbourhood_branch_reads_each_node_edge_and_version_it_reaches_by_key() {
     // From account 3 to depth 2 the branch follows its 4 Edges to companies 3
     // to 6, then the 12 other Edges to those companies, from accounts 0 to 6.
-    // It probes `node` by key once for the seed, once for each Edge's
-    // neighbour at each depth, 4 and 16, and once for each of the 10 Nodes it
-    // reaches, to read its Version: 31 probes of one index entry each, and no
-    // other Node, at the default settings and with nested loops off. With
-    // plain joins and checks it read 190 (#224). It returns the 16 Edge
-    // Versions and the 10 Node Versions. `version` is not counted: the
-    // branch's reads of the Edges' Versions still read more than their keys,
-    // which #224 leaves alone.
-    use support::graph_plans::{PlanScope, assert_reads};
+    // It returns the 16 Edge Versions and the 10 Node Versions, and reads by
+    // key at the default settings and with nested loops off:
+    //
+    // - `node`: once for the seed, once for each Edge's neighbour at each
+    //   depth, 4 and 16, and once for each of the 10 Nodes it reaches, to
+    //   read its Version: 31 probes of one index entry each. With plain joins
+    //   and checks it read 190 (#224).
+    // - `edge`: a probe of `edge_source` and one of `edge_target` for each
+    //   Node it expands from, the seed and then the 4 companies: 10 probes,
+    //   finding the 4 Edges of account 3 and then the 16 Edges of the
+    //   companies, 20 index entries. With plain joins it read every Edge of
+    //   the Scope at each depth, 480 index entries at the default settings
+    //   and 88 with nested loops off (#262).
+    // - `version`: one probe for each Edge's Version at each depth, 4 and 16,
+    //   and one for each of the 10 Nodes' Versions: 30 probes of one index
+    //   entry each. The rest are `search_mentions`, which the branch calls at
+    //   each depth to rank the Edges. At each call it reads the Version of
+    //   each of the Tenant's 180 Citations, in its Node part and in its Edge
+    //   part: at the default settings by a probe of the primary key each, 720
+    //   in all, and with nested loops off by one scan of 180 index entries in
+    //   the Edge part, 2 scans and 360 entries in all. So 750 probes of one
+    //   index entry at the default settings, and 32 scans and 390 index
+    //   entries with nested loops off. With each Edge's Version read by the
+    //   Tenant alone it read 4,330 and 3,970 index entries (#262).
+    //
+    // The plans hold only while the tables have no statistics, as
+    // `PlanScope` says. Autovacuum may analyze them once the load has
+    // written them: with statistics the planner scans the 120 Edges
+    // sequentially at each probe instead. So the test turns it off for these
+    // tables, and reads all three tables in one call at each setting.
+    use support::graph_plans::PlanScope;
+    use support::texts::{PLAN_SETTINGS, reads};
     use tokio_postgres::types::Type;
     let (w, scope) = PlanScope::load().await;
+    let tables = ["gnomon.node", "gnomon.edge", "gnomon.version"];
+    for table in tables {
+        w.db.admin()
+            .await
+            .batch_execute(&format!(
+                "alter table {table} set (autovacuum_enabled = false)"
+            ))
+            .await
+            .unwrap();
+    }
     let seeds = vec![scope.accounts[3].0];
-    assert_reads(
-        &w,
-        "gnomon.node",
-        "select count(*) from gnomon.search_neighbourhood($1, $2, 2, now(), null, 50)",
-        &[(&w.tenant.0, Type::UUID), (&seeds, Type::UUID_ARRAY)],
-        26,
-        (0, 31, 31, 31),
-        "the neighbourhood of account 3 to depth 2",
-    )
-    .await;
+    // For each table, as (sequential scans, index scans, index entries, rows
+    // fetched): at the default settings, then with nested loops off.
+    let expected = [
+        [(0, 31, 31, 31), (0, 10, 20, 20), (0, 750, 750, 750)],
+        [(0, 31, 31, 31), (0, 10, 20, 20), (0, 32, 390, 390)],
+    ];
+    let mut client = w.db.login().await;
+    for (setting, expected) in PLAN_SETTINGS.into_iter().zip(expected) {
+        let tx = w.raw(&mut client).await;
+        if !setting.is_empty() {
+            tx.batch_execute(setting).await.unwrap();
+        }
+        let mut before = vec![];
+        for table in tables {
+            before.push(reads(&tx, table).await);
+        }
+        let count: i64 = tx
+            .query_typed(
+                "select count(*) from gnomon.search_neighbourhood($1, $2, 2, now(), null, 50)",
+                &[(&w.tenant.0, Type::UUID), (&seeds, Type::UUID_ARRAY)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(
+            count, 26,
+            "with {setting:?}, the neighbourhood of account 3 to depth 2"
+        );
+        for ((table, before), expected) in tables.into_iter().zip(before).zip(expected) {
+            let r = reads(&tx, table).await - before;
+            assert_eq!(
+                (
+                    r.sequential_scans,
+                    r.index_scans,
+                    r.index_entries,
+                    r.rows_fetched
+                ),
+                expected,
+                "with {setting:?}, the neighbourhood of account 3 to depth 2 read {table} by \
+                 {r:?}; the Scope holds 60 Nodes, 120 Edges and 180 Versions"
+            );
+        }
+        tx.rollback().await.unwrap();
+    }
 }
 
 #[tokio::test]
