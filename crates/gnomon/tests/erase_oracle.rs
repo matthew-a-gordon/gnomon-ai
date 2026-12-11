@@ -382,7 +382,9 @@ fn extended_case() -> impl Strategy<Value = Case> {
             let len = case.sequence.len();
             let statement = prop_oneof![
                 3 => (1..=len, proptest::bool::weighted(AIMED), any::<(usize, usize)>())
-                    .prop_map(|(i, aimed, picks)| (i, Statement::EndOfValidity { aimed, picks })),
+                    .prop_map(|(i, aimed, (node_day, episode))| {
+                        (i, Statement::EndOfValidity { aimed, node_day, episode })
+                    }),
                 1 => (0..=len, 0..n).prop_map(|(i, e)| (i, Statement::EpisodeRetraction(e))),
             ];
             (Just(case), proptest::collection::vec(statement, 1..4))
@@ -396,9 +398,10 @@ fn extended_case() -> impl Strategy<Value = Case> {
                 let tx = match statement {
                     Statement::EndOfValidity {
                         aimed,
-                        picks: (version, episode),
+                        node_day,
+                        episode,
                     } => {
-                        let (node, at) = aim(&case, place, aimed, version);
+                        let (node, at) = aim(&case, place, aimed, node_day);
                         let retracted = |e: &usize| {
                             case.sequence[..place]
                                 .iter()
@@ -429,11 +432,15 @@ fn extended_case() -> impl Strategy<Value = Case> {
 }
 
 /// A statement the extended generator puts among the transactions: an End of
-/// validity, aimed or not, with the picks that choose its Version and its
+/// validity, aimed or not, with the picks that choose its Node and day and
 /// Episode, or an Episode Retraction.
 #[derive(Debug, Clone)]
 enum Statement {
-    EndOfValidity { aimed: bool, picks: (usize, usize) },
+    EndOfValidity {
+        aimed: bool,
+        node_day: usize,
+        episode: usize,
+    },
     EpisodeRetraction(usize),
 }
 
@@ -464,11 +471,11 @@ fn aim(case: &Case, place: usize, aimed: bool, pick: usize) -> NodeDay {
             let (before, here) = (&reads[n][d as usize - 1], &reads[n][d as usize]);
             here.is_some() && here == before
         });
-    let picks = match (aimed, hit.is_empty(), miss.is_empty()) {
+    let candidates = match (aimed, hit.is_empty(), miss.is_empty()) {
         (true, false, _) | (false, _, true) => hit,
         _ => miss,
     };
-    picks[pick % picks.len()]
+    candidates[pick % candidates.len()]
 }
 
 /// The extended cases, checked against the model before every Erasure and
@@ -500,8 +507,8 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean
     lean::report(start.elapsed());
     // The generator aims most Ends of validity at a Version and keeps some
     // that the Store refuses (#340). A run of [`CASES`] draws about 45, a
-    // quarter of them refused, so this cannot fail by chance there; a shorter
-    // run leaves it out.
+    // quarter of them refused, so it fails by chance in about one run in ten
+    // thousand. A shorter run leaves it out.
     let (accepted, refused) = lean::ends_of_validity();
     assert!(
         cases < CASES || (accepted >= refused && refused > 0),
@@ -1240,10 +1247,14 @@ mod lean {
     /// batches of writes, Ends of validity and Episode Retractions.
     pub static TALLY: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
+    /// The place in [`TALLY`] of the accepted Ends of validity. The refused
+    /// ones follow it.
+    const END_OF_VALIDITY: usize = 2;
+
     pub fn tally(tx: &Tx, ok: bool) {
         let kind = match tx {
             Tx::Writes(_) => 0,
-            Tx::EndValidity { .. } => 2,
+            Tx::EndValidity { .. } => END_OF_VALIDITY,
             Tx::RetractEpisode(_) => 4,
         };
         TALLY[kind + usize::from(!ok)].fetch_add(1, Ordering::Relaxed);
@@ -1252,8 +1263,8 @@ mod lean {
     /// The Ends of validity the Store accepted and refused so far.
     pub fn ends_of_validity() -> (u64, u64) {
         (
-            TALLY[2].load(Ordering::Relaxed),
-            TALLY[3].load(Ordering::Relaxed),
+            TALLY[END_OF_VALIDITY].load(Ordering::Relaxed),
+            TALLY[END_OF_VALIDITY + 1].load(Ordering::Relaxed),
         )
     }
 
