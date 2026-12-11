@@ -656,6 +656,8 @@ create table gnomon.statement (
   kind text not null check (kind in ('correction', 'end_of_validity', 'retraction')),
   -- The Version an End of validity ended or a Retraction retracted, as it
   -- stood. No foreign key: a Version its own transaction replaces is deleted.
+  -- Null once an Erasure deleted that Version, so no Erasure leaves a row
+  -- naming it (#335).
   version_id uuid,
   valid_from timestamptz not null,
   valid_from_precision gnomon.time_precision not null,
@@ -671,7 +673,7 @@ create table gnomon.statement (
   foreign key (tenant_id, scope, episode_id, episode_reference_time, episode_recorded_at)
     references gnomon.episode (tenant_id, scope, id, reference_time, recorded_at),
   check (num_nonnulls(node_id, edge_id) = 1),
-  check ((kind = 'correction') = (version_id is null)),
+  check (kind <> 'correction' or version_id is null),
   check (valid_from < valid_to),
   check ((valid_from = '-infinity') = (valid_from_precision = 'unknown')),
   check ((valid_to = 'infinity') = (valid_to_precision = 'unknown'))

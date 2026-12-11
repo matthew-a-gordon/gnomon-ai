@@ -12,7 +12,7 @@ use std::time::Duration;
 use gnomon::{
     AsOf, Bound, BoundSide, BoundStatement, DerivedCitation, EndOfValidity, EpisodeId, MergeRule,
     NewCommunity, NewEdge, NewEpisode, NewNode, NewSummary, Patch, Precision, Retraction, Scope,
-    ValidTime,
+    StatementKind, ValidTime,
 };
 use serde_json::{Value, json};
 use support::erasure::{
@@ -1666,6 +1666,112 @@ async fn another_episodes_retraction_of_a_version_only_the_erased_episode_suppli
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn an_end_of_validity_names_no_version_an_erasure_of_another_episode_deleted() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let year = ValidTime::between(at(2024, 1, 1), at(2025, 1, 1));
+    let acct = w.node("account", f, year, json!({ "plan": "basic" })).await;
+    // E states an Alias over the same Valid time, so one Version holds both.
+    w.write(acct, e, year, json!({ "aliases": ["x"] })).await;
+    let shared = w.read(acct, at(2024, 3, 1)).await.unwrap().id;
+    // F ends that Version, and its statement names it.
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            acct,
+            &EndOfValidity {
+                episode: f,
+                at: Bound::At(at(2024, 6, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    let before = w.versions_of(&[acct.0]).await;
+
+    w.erase(e).await;
+
+    // The replay deleted the Version F ended, so F's statement names none,
+    // and it still ends F's plan.
+    let after = w.versions_of(&[acct.0]).await;
+    let erased: Vec<Uuid> = before.into_iter().filter(|v| !after.contains(v)).collect();
+    assert!(erased.contains(&shared.0));
+    assert_no_residue(
+        &w.db.admin().await,
+        &Residue {
+            episodes: &[e.0],
+            versions: &erased,
+            ..Residue::default()
+        },
+    )
+    .await;
+    let statements = w
+        .caller()
+        .list_node_statements(w.tenant, acct)
+        .await
+        .unwrap();
+    assert_eq!(statements.len(), 1);
+    assert_eq!(statements[0].kind, StatementKind::EndOfValidity);
+    assert_eq!(statements[0].episode, f);
+    assert_eq!(statements[0].version, None);
+    assert_eq!(
+        w.current_values(acct, at(2024, 3, 1)).await,
+        Some(json!({ "plan": "basic" }))
+    );
+    assert_eq!(w.current_values(acct, at(2024, 7, 1)).await, None);
+}
+
+#[tokio::test]
+async fn a_retraction_names_no_version_an_erasure_of_another_episode_deleted() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let g = w.episode(at(2024, 2, 1), None).await;
+    let year = ValidTime::between(at(2024, 1, 1), at(2025, 1, 1));
+    let acct = w.node("account", f, year, json!({ "plan": "basic" })).await;
+    w.write(acct, e, year, json!({ "aliases": ["x"] })).await;
+    let shared = w.read(acct, at(2024, 3, 1)).await.unwrap().id;
+    // F cites the Version too, so G's Retraction stays when E is erased.
+    w.caller()
+        .retract_node_version(
+            w.tenant,
+            acct,
+            &Retraction {
+                episode: g,
+                version: shared,
+            },
+        )
+        .await
+        .unwrap();
+    let before = w.versions_of(&[acct.0]).await;
+
+    w.erase(e).await;
+
+    let after = w.versions_of(&[acct.0]).await;
+    let erased: Vec<Uuid> = before.into_iter().filter(|v| !after.contains(v)).collect();
+    assert!(erased.contains(&shared.0));
+    assert_no_residue(
+        &w.db.admin().await,
+        &Residue {
+            episodes: &[e.0],
+            versions: &erased,
+            ..Residue::default()
+        },
+    )
+    .await;
+    let statements = w
+        .caller()
+        .list_node_statements(w.tenant, acct)
+        .await
+        .unwrap();
+    assert_eq!(statements.len(), 1);
+    assert_eq!(statements[0].kind, StatementKind::Retraction);
+    assert_eq!(statements[0].episode, g);
+    assert_eq!(statements[0].version, None);
+    assert_eq!(w.current_values(acct, at(2024, 3, 1)).await, None);
 }
 
 #[tokio::test]

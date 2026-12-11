@@ -41,6 +41,10 @@
 --      History before T0 owes nothing to the Episode and stays as it is.
 --   2. The Episode's rows are deleted (`gnomon.erase_episode_rows`).
 --   3. Every Version recorded from T0 on is deleted, with its Citations.
+--      A statement of another Episode that names one of them, the Version
+--      an End of validity ended or a Retraction retracted, names none from
+--      then on, so no row names a Version the Erasure deleted (#335). The
+--      statement's Contributions stay, so it still takes effect.
 --      Every Version current at T0 is reopened and loses the Citations added
 --      from T0 on. The Node or Edge now stands as it stood just before T0.
 --   4. Every Recorded time from T0 on at which something that remains was
@@ -734,6 +738,11 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
         where c.tenant_id = p_tenant_id and v.tenant_id = p_tenant_id and v.id = c.version_id
           and v.versioned_id = it.id
           and (v.recorded_from >= it.t0 or (v.recorded_to >= it.t0 and c.recorded_at >= it.t0));
+      update gnomon.statement s set version_id = null
+        where s.tenant_id = p_tenant_id and s.versioned_id = it.id
+          and s.version_id in (select v.id from gnomon.version v
+                               where v.tenant_id = p_tenant_id and v.versioned_id = it.id
+                                 and v.recorded_from >= it.t0);
       delete from gnomon.version v
         where v.tenant_id = p_tenant_id and v.versioned_id = it.id and v.recorded_from >= it.t0;
       update gnomon.version v set recorded_to = 'infinity'
