@@ -57,9 +57,19 @@
 --      that opened no Version takes the rule the Kind had at that Recorded
 --      time.
 --
--- The result is the history as if the Episode had never existed. A statement
--- that lost to a value the erased Episode alone supplied, such as a
--- lower-Authority End of validity, takes effect at the step that recorded
+-- An Erasure deletes the Episode's rows and merges again from what remains,
+-- and another Episode's End of validity keeps the end it was stored with. So
+-- the result is not always the history as if the Episode had never existed.
+-- When another Episode's End of validity ended a Version the erased Episode
+-- contributed to, its end still applies to what remains. Without the Episode,
+-- that instant can fall where no Version held, and the Store would then have
+-- refused the End of validity. ADR-0031's T1b states when the two readings
+-- agree. The checked `example` beside T1b in
+-- `lean/GnomonModel/Theorems.lean`, first written at the
+-- `prototype/lean-merge-model` tag, shows a case where they differ.
+--
+-- A statement that lost to a value the erased Episode alone supplied, such as
+-- a lower-Authority End of validity, takes effect at the step that recorded
 -- it, because the merge no longer finds the value it lost to. Erasing the
 -- Episode behind a Retraction makes the retracted Version current again,
 -- because the Retraction's null Contributions are gone. As-of reads at a
@@ -68,11 +78,11 @@
 --
 -- Another Episode's Retraction of a Version that only the erased Episode
 -- cites is deleted with it. Its Valid time is that Version's, so it would
--- keep a value of the erased Episode's and blank other values over it. As if
--- the Episode never existed, the Version it retracts was never there. A bound
--- statement of another Episode about the erased Episode's Contributions goes
--- too. Another Episode's End of validity stays, because the instant it states
--- is its own, and it takes effect once the values it lost to are gone.
+-- keep a value of the erased Episode's and blank other values over it.
+-- Nothing that remains supplied the Version it retracts. A bound statement of
+-- another Episode about the erased Episode's Contributions goes too. Another
+-- Episode's End of validity stays, because the instant it states is its own,
+-- and it takes effect once the values it lost to are gone.
 --
 -- A Citation of a retracted Episode counts as a Citation of another Episode.
 -- The replay applies an Episode Retraction at the step that recorded it: from

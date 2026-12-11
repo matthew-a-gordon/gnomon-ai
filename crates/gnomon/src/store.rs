@@ -825,11 +825,12 @@ impl Caller<'_> {
     /// the Episode, its Contributions, its statements, its Citations and
     /// every Version derived from it alone. It recomputes every Version the
     /// Episode touched, current and closed, from the Contributions that
-    /// remain, each under the merge rule it recorded. As-of reads afterwards
-    /// return the history as if the Episode had never existed. A Node or
-    /// Edge left with nothing is erased too, and a Node only once no Edge
-    /// joins it, in whichever Scope it is. The result names only the Nodes
-    /// and Edges the caller can read.
+    /// remain, each under the merge rule it recorded. Another Episode's End
+    /// of validity keeps the end it was stored with, so As-of reads afterwards
+    /// do not always return the history as if the Episode had never existed
+    /// (ADR-0031). A Node or Edge left with nothing is erased too, and a Node
+    /// only once no Edge joins it, in whichever Scope it is. The result names
+    /// only the Nodes and Edges the caller can read.
     ///
     /// Erasure is a definer function that the migrations grant to no caller
     /// role, so a call fails with [`Error::Forbidden`] until the deployment
