@@ -19,7 +19,7 @@ TARGET=x86_64-unknown-linux-gnu
 NAME="elan-$TARGET"
 URL="https://github.com/leanprover/elan/releases/download/v$VERSION/$NAME.tar.gz"
 
-elan_home="${ELAN_HOME:-$HOME/.elan}"
+export ELAN_HOME="${ELAN_HOME:-$HOME/.elan}"
 toolchain="$(cat lean/lean-toolchain)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -29,9 +29,9 @@ curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
 (cd "$work" && sha256sum --check --strict "$OLDPWD/.github/elan.sha256")
 
 tar --extract --gzip --file "$work/$NAME.tar.gz" --directory "$work" elan-init
-ELAN_HOME="$elan_home" "$work/elan-init" -y --no-modify-path --default-toolchain none
-echo "$elan_home/bin" >>"${GITHUB_PATH:-/dev/null}"
+"$work/elan-init" -y --no-modify-path --default-toolchain none
+echo "$ELAN_HOME/bin" >>"${GITHUB_PATH:-/dev/null}"
 
-ELAN_HOME="$elan_home" "$elan_home/bin/elan" toolchain install "$toolchain"
-ELAN_HOME="$elan_home" "$elan_home/bin/elan" --version
-(cd lean && ELAN_HOME="$elan_home" "$elan_home/bin/lean" --version)
+"$ELAN_HOME/bin/elan" toolchain install "$toolchain"
+"$ELAN_HOME/bin/elan" --version
+(cd lean && "$ELAN_HOME/bin/lean" --version)

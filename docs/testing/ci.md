@@ -40,7 +40,8 @@ fails when the job loses either setting or the check.
 4. `scripts/check-lean-axioms.sh`, which fails when T1 to T4 or T1b rests on an axiom beyond
    `propext`, `Classical.choice` and `Quot.sound`.
 5. Save the cache, when step 1 found none for the key.
-6. Pull the test database image, and run `cargo nextest run -p gnomon --test erase_oracle`.
+6. Install the pinned Rust toolchain and cargo-nextest, pull the test database image, and run
+   `cargo nextest run -p gnomon --test erase_oracle`.
 
 Unpacked, the toolchain is 3.1 GiB, so this cache is the one exception to ADR-0020's rule that no
 run caches. It holds the toolchains and not elan, which always comes from the checksum-verified
@@ -72,9 +73,9 @@ and never that there are no survivors. The mutation step has 30 minutes and the 
 stopped for time still reports what it found. SQL is not mutated by this job.
 
 The job sets up what the test jobs do, since a mutant's test files can be any of the suite's: the
-Supabase CLI, uv, the Lean oracle and the database image. Its `install-action` step installs cargo-nextest and
-cargo-mutants, each from its maker's release and checked against the SHA-256 that the action's
-pinned commit records. A new cargo-mutants version also changes
+Supabase CLI, uv, the Lean oracle and the database image. Its `install-action` step installs
+cargo-nextest and cargo-mutants, each from its maker's release and checked against the SHA-256 that
+the action's pinned commit records. A new cargo-mutants version also changes
 [Mutation testing](mutation.md).
 
 ADR-0027 says when it becomes a required check: every module sweep is done, and over 15 pull requests

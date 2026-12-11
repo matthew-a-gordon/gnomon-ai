@@ -168,16 +168,7 @@ fn the_lint_job_refuses_a_change_to_a_released_migration_file() {
 fn the_lint_job_checks_out_the_tags_and_their_history() {
     let lint = job(&read(".github/workflows/ci.yml"), "lint");
     let lines: Vec<&str> = lint.lines().map(str::trim).collect();
-    let step = lines
-        .iter()
-        .position(|l| l.starts_with("- uses: actions/checkout@"))
-        .expect("the lint job checks nothing out");
-    // The checkout step's lines, up to the next step.
-    let checkout: Vec<&str> = lines[step + 1..]
-        .iter()
-        .copied()
-        .take_while(|l| !l.starts_with("- "))
-        .collect();
+    let checkout = step(&lines, "uses: actions/checkout@");
     for option in ["fetch-depth: 0", "fetch-tags: true"] {
         assert!(
             checkout.contains(&option),
@@ -195,15 +186,16 @@ fn the_lint_job_checks_out_the_tags_and_their_history() {
 // same way, the mutants job included.
 
 /// The paths and key of the Lean cache, one line each as `ci.yml` writes them.
-const LEAN_CACHE: [&str; 4] = [
+/// A restore finds only what a save with the same paths and key stored.
+const LEAN_CACHE: [&str; 3] = [
     "~/.elan/toolchains",
     "lean/.lake",
     "key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}",
-    "uses: actions/cache/restore@",
 ];
-
-/// The commands that build the Lean oracle, in the order a job runs them.
-const LEAN_BUILD: [&str; 2] = ["run: scripts/install-elan.sh", "run: lake build --wfail"];
+const LEAN_RESTORE: &str = "uses: actions/cache/restore@";
+const LEAN_SAVE: &str = "uses: actions/cache/save@";
+const INSTALL_ELAN: &str = "run: scripts/install-elan.sh";
+const BUILD_LEAN: &str = "run: lake build --wfail";
 
 #[test]
 fn the_elan_install_script_checks_the_pinned_checksum_before_it_runs_anything() {
@@ -256,8 +248,8 @@ fn the_lean_job_installs_elan_through_the_checksum_script_and_fails_on_a_sorry()
     // lake build only warns on a `sorry`, so --wfail makes it fail. The axiom
     // check fails on one too, as sorryAx.
     let order = [
-        LEAN_BUILD[0],
-        LEAN_BUILD[1],
+        INSTALL_ELAN,
+        BUILD_LEAN,
         "run: scripts/check-lean-axioms.sh",
         "run: cargo nextest run -p gnomon --test erase_oracle",
     ];
@@ -279,79 +271,64 @@ fn the_lean_job_installs_elan_through_the_checksum_script_and_fails_on_a_sorry()
 fn the_lean_job_caches_the_toolchain_keyed_on_the_pin_and_the_manifest() {
     let lean = job(&read(".github/workflows/ci.yml"), "lean");
     let lines: Vec<&str> = lean.lines().map(str::trim).collect();
-    let restore = step(&lines, LEAN_CACHE[3]);
-    for line in &LEAN_CACHE[..3] {
-        assert!(
-            restore.contains(line),
-            "the lean job's cache restore lacks {line}: {restore:?}"
-        );
-    }
-    let save = step(&lines, "uses: actions/cache/save@");
-    for line in &LEAN_CACHE[..3] {
-        assert!(
-            save.contains(line),
-            "the lean job's cache save lacks {line}: {save:?}"
-        );
-    }
+    assert_lean_cache(&lines, LEAN_RESTORE, "lean");
+    assert_lean_cache(&lines, LEAN_SAVE, "lean");
     let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap();
     assert!(
-        at(LEAN_CACHE[3]) < at(LEAN_BUILD[0]),
-        "the lean job installs the toolchain before it restores the cache"
-    );
-    assert!(
-        at(LEAN_BUILD[1]) < at("uses: actions/cache/save@"),
+        at(BUILD_LEAN) < at(LEAN_SAVE),
         "the lean job saves the cache before it has built the model"
     );
 }
 
 #[test]
 fn every_job_that_runs_the_erasure_property_test_builds_the_lean_oracle() {
+    // The whole suite, the test binary alone, or cargo-mutants on any test file.
+    let runs_the_test = |c: &String| {
+        c.contains("cargo nextest run --workspace")
+            || c.contains("cargo nextest run -p gnomon --test erase_oracle")
+            || c.contains("scripts/mutants.py --in-diff") && c.contains(" -- ")
+    };
     let workflow = read(".github/workflows/ci.yml");
     let mut runners = Vec::new();
     for name in jobs(&workflow) {
         let body = steps_of(&workflow, &name);
         let commands = commands(&body);
-        let runs_it = commands.iter().any(|c| {
-            c.contains("cargo nextest run --workspace")
-                || c.contains("--test erase_oracle")
-                || c.contains("scripts/mutants.py --in-diff") && c.contains(" -- ")
-        });
-        if !runs_it {
+        let Some(test) = commands.iter().position(runs_the_test) else {
             continue;
-        }
-        runners.push(name.clone());
+        };
         let lines: Vec<&str> = body.lines().map(str::trim).collect();
-        let restore = step(&lines, LEAN_CACHE[3]);
-        for line in &LEAN_CACHE[..3] {
-            assert!(
-                restore.contains(line),
-                "the {name} job's Lean cache lacks {line}: {restore:?}"
-            );
-        }
-        let test = commands
-            .iter()
-            .position(|c| {
-                c.contains("cargo nextest run")
-                    || c.contains("scripts/mutants.py --in-diff") && c.contains(" -- ")
-            })
-            .unwrap();
-        let mut last = 0;
-        for command in LEAN_BUILD {
-            let at = commands
+        assert_lean_cache(&lines, LEAN_RESTORE, &name);
+        let at = |needle: &str| {
+            commands
                 .iter()
-                .position(|c| c == command)
-                .unwrap_or_else(|| panic!("the {name} job does not {command}"));
-            assert!(
-                last <= at && at < test,
-                "the {name} job does not {command} in order before its tests"
-            );
-            last = at;
-        }
+                .position(|c| c.contains(needle))
+                .unwrap_or_else(|| panic!("the {name} job does not {needle}"))
+        };
+        // Restored first, elan downloads no toolchain.
+        let order = [at(LEAN_RESTORE), at(INSTALL_ELAN), at(BUILD_LEAN), test];
+        assert!(
+            order.is_sorted(),
+            "the {name} job does not restore the Lean cache, {INSTALL_ELAN} and {BUILD_LEAN} \
+             in that order before its tests: {order:?}"
+        );
+        runners.push(name);
     }
     for name in ["test-pg17", "test-supabase", "mutants", "lean"] {
         assert!(
-            runners.contains(&name.to_string()),
+            runners.iter().any(|r| r == name),
             "the {name} job no longer runs the Erasure property test: {runners:?}"
+        );
+    }
+}
+
+/// Asserts that the step of a job's `lines` that `uses` the cache action has
+/// the Lean cache's paths and key.
+fn assert_lean_cache(lines: &[&str], uses: &str, job: &str) {
+    let step = step(lines, uses);
+    for line in LEAN_CACHE {
+        assert!(
+            step.contains(&line),
+            "the {job} job's {uses} step lacks {line}: {step:?}"
         );
     }
 }
