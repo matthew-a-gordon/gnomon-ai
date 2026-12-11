@@ -65,8 +65,8 @@
 -- that instant can fall where no Version held, and the Store would then have
 -- refused the End of validity. ADR-0031's T1b states when the two readings
 -- agree. The checked `example` beside T1b in
--- `lean/GnomonModel/Theorems.lean`, from the `prototype/lean-merge-model`
--- tag, shows a case where they differ.
+-- `lean/GnomonModel/Theorems.lean`, first written at the
+-- `prototype/lean-merge-model` tag, shows a case where they differ.
 --
 -- A statement that lost to a value the erased Episode alone supplied, such as
 -- a lower-Authority End of validity, takes effect at the step that recorded
@@ -78,10 +78,11 @@
 --
 -- Another Episode's Retraction of a Version that only the erased Episode
 -- cites is deleted with it. Its Valid time is that Version's, so it would
--- keep a value of the erased Episode's and blank other values over it. A
--- bound statement of another Episode about the erased Episode's Contributions
--- goes too. Another Episode's End of validity stays, because the instant it
--- states is its own, and it takes effect once the values it lost to are gone.
+-- keep a value of the erased Episode's and blank other values over it.
+-- Nothing that remains supplied the Version it retracts. A bound statement of
+-- another Episode about the erased Episode's Contributions goes too. Another
+-- Episode's End of validity stays, because the instant it states is its own,
+-- and it takes effect once the values it lost to are gone.
 --
 -- A Citation of a retracted Episode counts as a Citation of another Episode.
 -- The replay applies an Episode Retraction at the step that recorded it: from
