@@ -21,6 +21,7 @@
 # with it, to the SHA-256 digest GitHub records for the release's
 # lean-<version>-linux.tar.zst asset.
 set -euo pipefail
+archives="$(realpath -m "${LEAN_ARCHIVE_DIR:-$HOME/.cache/gnomon-lean}")"
 cd "$(dirname "$0")/.."
 
 VERSION=4.5.0
@@ -29,7 +30,6 @@ NAME="elan-$TARGET"
 URL="https://github.com/leanprover/elan/releases/download/v$VERSION/$NAME.tar.gz"
 
 export ELAN_HOME="${ELAN_HOME:-$HOME/.elan}"
-archives="${LEAN_ARCHIVE_DIR:-$HOME/.cache/gnomon-lean}"
 toolchain="$(cat lean/lean-toolchain)"
 if [[ ! "$toolchain" =~ ^leanprover/lean4:v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
   echo "install-elan: lean/lean-toolchain pins $toolchain, not a leanprover/lean4 release" >&2
@@ -62,8 +62,10 @@ else
 fi
 (cd "$work" && sha256sum --check --strict "$OLDPWD/.github/lean-toolchain.sha256")
 if [ ! -f "$archives/$LEAN.tar.zst" ]; then
+  # Through a temporary name, so an interrupted copy leaves no archive.
   mkdir -p "$archives"
-  mv "$work/$LEAN.tar.zst" "$archives/$LEAN.tar.zst"
+  mv "$work/$LEAN.tar.zst" "$archives/$LEAN.tar.zst.part"
+  mv "$archives/$LEAN.tar.zst.part" "$archives/$LEAN.tar.zst"
 fi
 
 tar --extract --gzip --file "$work/$NAME.tar.gz" --directory "$work" elan-init

@@ -1104,7 +1104,8 @@ mod lean {
 
     /// The case as the model takes it. The keys, `end_validity` and
     /// `retract_episode` among them, are the contract of
-    /// `lean/GnomonModel/Json.lean`, so they keep the spike's names.
+    /// `lean/GnomonModel/Json.lean`, so they keep their names when the Rust
+    /// names change.
     pub fn input(case: &Case) -> Value {
         json!({
             "ranked": case.ranked,
@@ -1253,17 +1254,22 @@ mod lean {
         TALLY[kind + usize::from(!ok)].fetch_add(1, Ordering::Relaxed);
     }
 
+    /// The transactions of one kind, by its place in [`TALLY`], that the Store
+    /// accepted and refused so far.
+    fn counted(kind: usize) -> (u64, u64) {
+        let [accepted, refused] = [kind, kind + 1].map(|i| TALLY[i].load(Ordering::Relaxed));
+        (accepted, refused)
+    }
+
     /// The Ends of validity the Store accepted and refused so far.
     pub fn ends_of_validity() -> (u64, u64) {
-        let [accepted, refused] =
-            [END_OF_VALIDITY, END_OF_VALIDITY + 1].map(|i| TALLY[i].load(Ordering::Relaxed));
-        (accepted, refused)
+        counted(END_OF_VALIDITY)
     }
 
     /// Prints the time spent in Lean beside the time of the whole run.
     pub fn report(total: std::time::Duration) {
         let t = |kind: usize| {
-            let [accepted, refused] = [kind, kind + 1].map(|i| TALLY[i].load(Ordering::Relaxed));
+            let (accepted, refused) = counted(kind);
             format!("{accepted}/{refused}")
         };
         println!(

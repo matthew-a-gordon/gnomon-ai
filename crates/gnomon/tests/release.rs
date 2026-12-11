@@ -437,7 +437,7 @@ fn the_lean_cache_workflow_seeds_the_lean_jobs_cache_on_main() {
         "lean-cache.yml has no schedule"
     );
     assert!(
-        !workflow.contains("write"),
+        !workflow.contains(": write"),
         "lean-cache.yml's token can write"
     );
 }

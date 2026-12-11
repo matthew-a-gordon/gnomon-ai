@@ -64,9 +64,9 @@
   and the bare endpoints they leave. Each test runs the shared no-residue check,
   `assert_no_residue` in `crates/gnomon/tests/support/erasure.rs`, for the Nodes, Edges, Versions
   and Episodes it erased. It also compares every row of every table before and after, and finds
-  that the only rows gone are those naming what was erased. The BM25 counts are left out of that comparison,
-  because an Erasure lowers a count while its Scope holds other documents; instead the stored counts
-  must equal those the token rows give. An Erasure's result names only the Nodes and Edges in Scopes
+  that the only rows gone are those naming what was erased. The BM25 counts are left out of that
+  comparison, because an Erasure lowers a count while its Scope holds other documents; instead the
+  stored counts must equal those the token rows give. An Erasure's result names only the Nodes and Edges in Scopes
   the caller sees, though it erases the others too. One test runs Erase Episode, Erase Node, Erase
   Edge and Erase Scope on the same data, each in a transaction that rolls back, as a user of one
   Scope and as a user of all three, and finds the same rows left after each, with a bare Node of a

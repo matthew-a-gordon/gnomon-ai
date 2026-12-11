@@ -3,8 +3,9 @@
 `.github/workflows/ci.yml` runs on each pull request, and on demand through `workflow_dispatch`. It
 does not run on pushes to `main`, and it caches no Rust build. Its one cache of its own is the Lean
 toolchain archive and Lake build ([The lean job](#the-lean-job)), which
-`.github/workflows/lean-cache.yml` seeds on `main` ([The Lean cache workflow](#the-lean-cache-workflow)).
-`.github/workflows/advisories.yml` runs weekly. ADR-0020 records why.
+`.github/workflows/lean-cache.yml` seeds on `main`
+([The Lean cache workflow](#the-lean-cache-workflow)). `.github/workflows/advisories.yml` runs
+weekly. ADR-0020 records why.
 
 | Job | Runs |
 |---|---|
@@ -146,8 +147,8 @@ CI. It is also the minimum supported Rust version: change `rust-version` in `Car
 `scripts/install-cargo-deny.sh` pins the version of cargo-deny and checks the release archive against
 `.github/cargo-deny.sha256`, so a new version changes `VERSION` in the script, the checksum file, and
 the command above. `scripts/install-cargo-about.sh` and `.github/cargo-about.sha256` pin cargo-about
-the same way. `scripts/install-elan.sh` and `.github/elan.sha256` pin elan the same way. `lean/lean-toolchain`
-pins the Lean toolchain, and `.github/lean-toolchain.sha256` its archive's checksum, so a new pin
+the same way. `scripts/install-elan.sh` and `.github/elan.sha256` pin elan the same way.
+`lean/lean-toolchain` pins the Lean toolchain, and `.github/lean-toolchain.sha256` its archive's checksum, so a new pin
 changes both ([The Lean reference model](lean-model.md)).
 
 Lanes 3 and 4 and the performance suite run on demand. Only the performance suite asserts a time

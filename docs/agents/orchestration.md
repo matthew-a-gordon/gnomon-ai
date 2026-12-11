@@ -134,7 +134,7 @@ sharing the machine, go back to one at a time and tell the human.
 - Two tickets that edit the same migration file run one after the other.
 - Lanes 3 and 4 use fixed port blocks, so one worker at a time runs either of them.
 - A fresh worktree needs `lake build --wfail` in `lean/` before any lane that runs `erase_oracle`,
-  `scripts/test.sh` and `scripts/coverage-map.sh` included.
+  including `scripts/test.sh` and `scripts/coverage-map.sh`.
 
 Chain a waiting ticket with `--deps` on Orca. On Herdr, start it only after the worker it waits for
 settles.

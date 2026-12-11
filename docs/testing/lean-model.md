@@ -88,8 +88,8 @@ GNOMON_LEAN_CASES=300 cargo test -p gnomon --test erase_oracle \
 
 `.config/nextest.toml` gives each test of the binary eight minutes (a 60 s `slow-timeout`,
 terminated after 8). A case takes 3.3 s alone and about 4 s under load, so a run of more than about
-120 cases passes that limit: run a longer one with `cargo test` as above. The test prints how many transactions of
-each kind the Store accepted and refused, and the time spent in Lean.
+120 cases passes that limit: run a longer one with `cargo test` as above. The test prints how many
+transactions of each kind the Store accepted and refused, and the time spent in Lean.
 
 The extended generator also runs the executable, once for each End of validity it draws, on the
 case's sequence up to that statement. From the reads at step 0 after the last of those transactions
