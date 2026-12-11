@@ -820,6 +820,32 @@ create index citation_episode on gnomon.citation (tenant_id, episode_id);
 
 create index citation_tenant_scope on gnomon.citation (tenant_id, scope, version_id);
 
+-- The Episodes behind the Version a Retraction retracted: one row for each
+-- Episode with a Citation of that Version when Retract Version wrote the
+-- Retraction, whatever the property or place, the retracting Episode and a
+-- retracted Episode among them. An Erasure decides whether another Episode's
+-- Retraction goes from these rows and not from that Version's Citations,
+-- which an earlier Erasure's replay may have deleted (see 0005, #346). Rows
+-- are modelled on Citation's. No write deletes them, so they carry no
+-- transaction mark: they go with their statement, or when an Erasure erases
+-- their Episode.
+create table gnomon.retraction_source (
+  tenant_id uuid not null,
+  scope text not null,
+  statement_id bigint not null,
+  episode_id uuid not null,
+  -- The Episode's Reference time and Recorded time.
+  episode_reference_time timestamptz not null,
+  episode_recorded_at timestamptz not null,
+  primary key (tenant_id, statement_id, episode_id),
+  foreign key (tenant_id, scope, statement_id)
+    references gnomon.statement (tenant_id, scope, id) on delete cascade,
+  foreign key (tenant_id, scope, episode_id, episode_reference_time, episode_recorded_at)
+    references gnomon.episode (tenant_id, scope, id, reference_time, recorded_at)
+);
+
+create index retraction_source_episode on gnomon.retraction_source (tenant_id, episode_id);
+
 -- RLS: the Tenant and the Scopes of the call, exactly as on Episodes
 -- (ADR-0005). The policies are at the end of this file.
 alter table gnomon.node enable row level security;
@@ -829,6 +855,8 @@ alter table gnomon.contribution enable row level security;
 alter table gnomon.version enable row level security;
 
 alter table gnomon.citation enable row level security;
+
+alter table gnomon.retraction_source enable row level security;
 
 -- A bound statement: an Episode's statement of one Valid-time bound of one
 -- Contribution.
@@ -1562,7 +1590,8 @@ begin
          ' or (recorded_to = ''infinity'' and closed_in is null)',
          true, 'select'),
       ('citation',             true,  true,  null, null, true,  null),
-      ('bound_statement',      true,  true,  null, null, false, null),
+      ('retraction_source',    true,  true,  null, null, false, null),
+      ('bound_statement',     true,  true,  null, null, false, null),
       ('sentence',             true,  true,  'true', 'true', false, 'select'),
       ('episode_retraction',   true,  true,  null, null, false, null),
       ('stage_record',         true,  true,  'true', 'true', false, null),

@@ -346,6 +346,7 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         "community_citation",
         "contribution",
         "episode_retraction",
+        "retraction_source",
         "stage_record",
         "stage_usage",
         "statement",
@@ -1772,6 +1773,199 @@ async fn a_retraction_names_no_version_an_erasure_of_another_episode_deleted() {
     assert_eq!(statements[0].episode, g);
     assert_eq!(statements[0].version, None);
     assert_eq!(w.current_values(acct, at(2024, 3, 1)).await, None);
+}
+
+/// The IDs of the Versions of `ids` that `before` holds and the database no
+/// longer does.
+async fn versions_gone(w: &World, ids: &[Uuid], before: Vec<Uuid>) -> Vec<Uuid> {
+    let after = w.versions_of(ids).await;
+    before.into_iter().filter(|v| !after.contains(v)).collect()
+}
+
+#[tokio::test]
+async fn a_retraction_goes_with_the_erasure_of_the_last_episode_behind_the_node_version_it_retracted()
+ {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let g = w.episode(at(2024, 2, 1), None).await;
+    let h = w.episode(at(2024, 1, 1), None).await;
+    let year = ValidTime::between(at(2024, 1, 1), at(2025, 1, 1));
+    let acct = w.node("account", f, year, json!({ "plan": "basic" })).await;
+    // E states an Alias over the same Valid time, so one Version cites F and E.
+    w.write(acct, e, year, json!({ "aliases": ["x"] })).await;
+    let shared = w.read(acct, at(2024, 3, 1)).await.unwrap().id;
+    // G also retracts a Version of another Node that only H supplied, so the
+    // Tenant holds a Retraction no Erasure here leaves without its Episode.
+    let other = w.node("account", h, year, json!({ "plan": "pro" })).await;
+    let only_h = w.read(other, at(2024, 3, 1)).await.unwrap().id;
+    for (node, version) in [(acct, shared), (other, only_h)] {
+        w.caller()
+            .retract_node_version(
+                w.tenant,
+                node,
+                &Retraction {
+                    episode: g,
+                    version,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let before = w.versions_of(&[acct.0]).await;
+
+    w.erase(e).await;
+
+    // F still supplied the Version G retracted, so G's Retraction stays and
+    // still blanks the year, though the replay deleted that Version.
+    let erased = versions_gone(&w, &[acct.0], before).await;
+    assert!(erased.contains(&shared.0));
+    assert_no_residue(
+        &w.db.admin().await,
+        &Residue {
+            episodes: &[e.0],
+            versions: &erased,
+            ..Residue::default()
+        },
+    )
+    .await;
+    let statements = w
+        .caller()
+        .list_node_statements(w.tenant, acct)
+        .await
+        .unwrap();
+    assert_eq!(statements.len(), 1);
+    assert_eq!(statements[0].kind, StatementKind::Retraction);
+    assert_eq!(statements[0].episode, g);
+    assert_eq!(statements[0].version, None);
+    for month in [1, 6, 12] {
+        assert_eq!(
+            w.current_values(acct, at(2024, month, 15)).await,
+            None,
+            "month {month}"
+        );
+    }
+    let before = w.versions_of(&[acct.0]).await;
+
+    let erasure = w.erase(f).await;
+
+    // Nothing that supplied the retracted Version is left, so G's Retraction
+    // goes, and the Node, left with nothing, is erased.
+    assert!(
+        w.caller()
+            .list_node_statements(w.tenant, acct)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(erasure.erased_nodes, vec![acct]);
+    assert!(erasure.recomputed_nodes.is_empty());
+    assert!(!w.exists("node", acct.0).await);
+    // G's Retraction of H's Version stays, since H remains.
+    let statements = w
+        .caller()
+        .list_node_statements(w.tenant, other)
+        .await
+        .unwrap();
+    assert_eq!(statements.len(), 1);
+    assert_eq!(statements[0].kind, StatementKind::Retraction);
+    assert_eq!(statements[0].version, Some(only_h));
+    assert_eq!(w.current_values(other, at(2024, 3, 1)).await, None);
+    let erased = versions_gone(&w, &[acct.0], before).await;
+    assert_no_residue(
+        &w.db.admin().await,
+        &Residue {
+            episodes: &[f.0],
+            nodes: &[acct.0],
+            versions: &erased,
+            ..Residue::default()
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_retraction_goes_with_the_erasure_of_the_last_episode_behind_the_edge_version_it_retracted()
+ {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let g = w.episode(at(2024, 2, 1), None).await;
+    let h = w.episode(at(2024, 1, 1), None).await;
+    let year = ValidTime::between(at(2024, 1, 1), at(2025, 1, 1));
+    // F alone describes the account; H describes the company.
+    let acct = w.node("account", f, year, json!({ "plan": "basic" })).await;
+    let acme = w
+        .node("company", h, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    // F's Edge states only that it holds. E states a share over the same
+    // Valid time, so one Version holds both and cites F and E.
+    let owns = w.edge(acct, acme, f, year, json!({})).await;
+    w.write_edge(owns, e, year, json!({ "share": 10 })).await;
+    let shared = w.current_edge_version(owns, at(2024, 3, 1)).await;
+    let citing: Vec<EpisodeId> = w
+        .caller()
+        .list_citations(w.tenant, shared)
+        .await
+        .unwrap()
+        .iter()
+        .map(|c| c.episode)
+        .collect();
+    assert!(citing.contains(&f) && citing.contains(&e), "{citing:?}");
+    w.caller()
+        .retract_edge_version(
+            w.tenant,
+            owns,
+            &Retraction {
+                episode: g,
+                version: shared,
+            },
+        )
+        .await
+        .unwrap();
+
+    w.erase(e).await;
+
+    let statements = w
+        .caller()
+        .list_edge_statements(w.tenant, owns)
+        .await
+        .unwrap();
+    assert_eq!(statements.len(), 1);
+    assert_eq!(statements[0].kind, StatementKind::Retraction);
+    assert_eq!(statements[0].episode, g);
+    let before = w.versions_of(&[acct.0, owns.0]).await;
+
+    let erasure = w.erase(f).await;
+
+    // G's Retraction goes with F, the last Episode behind the Version it
+    // retracted. The Edge is left with nothing and is erased, and so is the
+    // account, which only F described and no other Edge joins. H's company
+    // stays.
+    assert!(
+        w.caller()
+            .list_edge_statements(w.tenant, owns)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(erasure.erased_edges, vec![owns]);
+    assert_eq!(erasure.erased_nodes, vec![acct]);
+    assert!(!w.exists("edge", owns.0).await);
+    assert!(!w.exists("node", acct.0).await);
+    assert!(w.exists("node", acme.0).await);
+    let erased = versions_gone(&w, &[acct.0, owns.0], before).await;
+    assert_no_residue(
+        &w.db.admin().await,
+        &Residue {
+            episodes: &[f.0],
+            nodes: &[acct.0],
+            edges: &[owns.0],
+            versions: &erased,
+            ..Residue::default()
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

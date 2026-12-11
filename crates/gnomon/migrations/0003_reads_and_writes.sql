@@ -2332,6 +2332,20 @@ create function gnomon.write_ending(
       sf, sfp, v.valid_to, v.valid_to_precision, v_reference_time, v_recorded_at
     ) returning id into v_statement;
 
+    -- A Retraction records every Episode that cites the Version it retracts,
+    -- under the lock above, so an Erasure can tell when the last of them is
+    -- gone, after a replay has deleted the Version (see 0005, #346).
+    if p_kind = 'retraction' then
+      insert into gnomon.retraction_source (
+        tenant_id, scope, statement_id, episode_id,
+        episode_reference_time, episode_recorded_at
+      )
+      select distinct p_tenant_id, v_scope, v_statement, c.episode_id,
+             c.episode_reference_time, c.episode_recorded_at
+      from gnomon.citation c
+      where c.tenant_id = p_tenant_id and c.scope = v_scope and c.version_id = v.id;
+    end if;
+
     -- In property order, as a write's Contributions are.
     insert into gnomon.contribution (
       tenant_id, scope, node_id, edge_id, episode_id, property, value,
