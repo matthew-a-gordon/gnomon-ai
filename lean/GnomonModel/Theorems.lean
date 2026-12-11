@@ -142,11 +142,12 @@ theorem erasures_commute
 T1 reads Erasure as the SQL does it (0005_erasure.sql): delete the Episode's
 rows and merge again, keeping another Episode's End of validity with the end
 it was stored with. ADR-0007's Erasure wording ("deletes the erased Episode's
-Contributions ... then recomputes") agrees. The 0005 header also says "the
+Contributions ... then recomputes") agrees. The 0005 header used to say "the
 history as if the Episode had never existed", which is a different reading:
-replay the sequence without the Episode. The two differ when another Episode
-ended a Version that the erased Episode helped make. Under that reading T1 is
-false, as the case below shows. -/
+replay the sequence without the Episode. It now says what the SQL does and
+cites T1b (#342). The two differ when another Episode ended a Version that
+the erased Episode helped make. Under that reading T1 is false, as the case
+below shows. -/
 
 /-- T1b. T1 under the other reading of Erasure: from its Recorded
 time on, Retract Episode gives the Versions the sequence would give if the

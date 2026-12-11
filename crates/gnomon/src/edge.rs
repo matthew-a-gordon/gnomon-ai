@@ -171,7 +171,8 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpisodeErasure {
     /// When the Erasure ran: when the call's transaction started. History is
-    /// rewritten up to this instant as if the Episode had never existed.
+    /// rewritten up to this instant from what remains once the Episode's
+    /// rows are gone.
     pub erased_at: Timestamp,
     /// The Nodes the Episode touched whose Versions were recomputed from the
     /// Contributions that remain, in order of ID.
