@@ -31,6 +31,7 @@ pub mod plans;
 pub mod server;
 pub mod texts;
 pub mod tls;
+pub mod upgrade;
 pub mod vectors;
 pub mod wire;
 
@@ -526,6 +527,22 @@ impl TestDb {
                 .expect("switch to the migration role");
         }
         client
+    }
+
+    /// The role that applies the migrations, logged in as itself and
+    /// connected to this database, as a consumer's migration tool connects.
+    /// Unlike [`TestDb::operator`], whose `set role` a file's `reset role`
+    /// would undo, `reset role` here returns to the migrating role. Its
+    /// password is the one [`TestDb::migration_url`] uses.
+    pub async fn migrator(&self) -> Client {
+        let mut config = self.server.admin_config(&self.name);
+        if let Some(role) = &self.server.migration_role {
+            config.user(role);
+            if let Ok(password) = std::env::var("GNOMON_TEST_MIGRATION_PASSWORD") {
+                config.password(password);
+            }
+        }
+        connect(&config).await
     }
 
     /// The default Tenant the migrations created. In multi-tenant mode it

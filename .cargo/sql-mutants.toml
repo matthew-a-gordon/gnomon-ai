@@ -1810,6 +1810,31 @@ original = "x.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
 
+# gnomon.state_bound_of refuses a write that another transaction's write
+# overtook (gnomon.refuse_overtaken_write) before it reads any Contribution
+# or bound statement (#266), and it holds the Node's or Edge's lock, which
+# every write to it takes, Retract Episode and Erasure included. So the
+# Recorded-time filters below see no row another transaction recorded after
+# this one started, and the rows this transaction recorded itself are
+# recorded at its start. Dropping `b.recorded_at <= t` is not among them: a
+# held bound statement opens no Version and is not refused, so only that
+# term leaves it out, and
+# a_bound_statement_does_not_count_a_held_statement_committed_after_its_transaction_started
+# (crates/gnomon/tests/statements.rs) kills it.
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "c.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: refuse_overtaken_write has refused the write if another transaction recorded a Contribution of this Node or Edge after this one started, and the lock keeps any from being recorded since."
+
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "r.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: refuse_overtaken_write has refused the write if another transaction recorded, after this one started, an Episode Retraction of an Episode with a Contribution here, or one that changed a Version here, and the lock keeps any from being recorded since. A later one of neither kind is of an Episode whose bound statements here counted for no Version: each was held, so it is left out either way, or overridden, so it gives the same bound either way."
+
 [[accepted]]
 function = "gnomon.traverse"
 operator = "drop term"
@@ -3040,24 +3065,66 @@ reason = "Equivalent: the check never fails. Every Version the step opens holds 
 
 [[accepted]]
 function = "gnomon.merge_versions"
+operator = "drop term"
+original = "r.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon.uuid_v7(), and an Episode Retraction's foreign key carries its Episode's Tenant."
+
+# gnomon.refuse_overtaken_write (0003_reads_and_writes.sql) is the test that
+# refuses a write in a transaction another write overtook. It moved out of
+# gnomon.merge_versions unchanged (#266), and its survivors are the ones the
+# merge's sweep accepted for the same text. Only gnomon_writer runs it: an
+# Erasure's replay skips it, and every caller has taken the Node's or Edge's
+# lock through gnomon.lock_for_write, which refuses a Tenant other than the
+# caller's.
+[[accepted]]
+function = "gnomon.refuse_overtaken_write"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the policies of gnomon_writer, the role that runs it, repeat the Tenant term on contribution."
+
+[[accepted]]
+function = "gnomon.refuse_overtaken_write"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the policies of gnomon_writer, the role that runs it, repeat the Tenant term on version."
+
+[[accepted]]
+function = "gnomon.refuse_overtaken_write"
+operator = "drop term"
+original = "c.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks Contributions of its Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.refuse_overtaken_write"
+operator = "drop term"
+original = "x.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks Versions of its Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.refuse_overtaken_write"
 operator = ">="
 original = "x.recorded_from >= t"
 replacement = "x.recorded_from > t"
 reason = "Differs only for a Version another transaction opened at the exact microsecond this transaction started, an exact clock instant (ADR-0027)."
 
 [[accepted]]
-function = "gnomon.merge_versions"
-operator = "drop term"
-original = "r.tenant_id = c.tenant_id"
-replacement = "true"
-reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon.uuid_v7(), and an Episode Retraction's foreign key carries its Episode's Tenant."
-
-[[accepted]]
-function = "gnomon.merge_versions"
+function = "gnomon.refuse_overtaken_write"
 operator = ">="
 original = "x.recorded_to >= t"
 replacement = "x.recorded_to > t"
 reason = "Differs only for a Version another transaction closed at the exact microsecond this transaction started, an exact clock instant (ADR-0027)."
+
+[[accepted]]
+function = "gnomon.refuse_overtaken_write"
+operator = "drop term"
+original = "r.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon.uuid_v7(), and an Episode Retraction's foreign key carries its Episode's Tenant."
 
 [[accepted]]
 function = "gnomon.claim_stage"
@@ -3604,3 +3671,10 @@ operator = "drop term"
 original = "x.tenant_id = k.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's Kinds and rules, so the Kind and the rules this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.close_change"
+operator = "drop term"
+original = "d.refclassid = 'pg_catalog.pg_authid'::regclass"
+replacement = "true"
+reason = "Equivalent: Postgres writes a pg_shdepend row of type 'o' only for an owner, and an owner row always names a role in pg_authid, so the term d.deptype = 'o' already keeps every other referenced catalog out (#273)."

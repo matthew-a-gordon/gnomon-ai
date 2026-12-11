@@ -998,6 +998,81 @@ create function gnomon.lock_for_write(
   end
   $$;
 
+-- Refuses a write to a Node or an Edge in a transaction that another
+-- transaction's write to it overtook, with a serialization failure, so the
+-- caller runs the transaction again (ADR-0026). A write calls it once it
+-- holds the lock (`gnomon.lock_for_write`) and has refused a read-only
+-- Scope, and before it reads any Version, Contribution or bound statement:
+-- the merge, and the writes that check a Version first, a bound statement
+-- (`gnomon.state_bound_of`), an End of validity or a Retraction
+-- (`gnomon.write_ending`) and a Correction (`gnomon.write_patch_as`).
+-- Those checks judge the write by what this transaction can count: a
+-- Version it read before the other write committed may be current no
+-- longer, and the Contributions and bound statements recorded after its
+-- start are left out. Without this refusal they would refuse an overtaken
+-- write as invalid, and the caller would drop a write that succeeds when
+-- run again (#266).
+-- When the transaction runs again it sees the other write, and judges the
+-- write on its merits. An Erasure's replay does not call it.
+--
+-- A transaction that started before another wrote this Node or Edge, but
+-- took the lock after that one committed, would record a Version earlier
+-- than one already recorded. Another transaction's write shows as a
+-- Contribution recorded after `t`, or as a Version that another
+-- transaction opened or closed at or after `t`. The Versions cover every
+-- write that recomputes without recording a Contribution, such as a bound
+-- statement or Retract Episode (#258, #259), and a write that started at
+-- the same instant as this one. Such a recompute can open a Version and
+-- close none, or close one and open none: withdrawing a bound can give a
+-- Contribution back a Valid time where nothing held, or take one away. So
+-- both tests are needed. An open Version has no `closed_in`, so the second
+-- test passes it by. An Episode Retraction recorded after `t`, of an
+-- Episode with a Contribution here, refuses the write too, though it may
+-- have changed no Version: the merge would still count that Contribution
+-- (#258). An Erasure's replay writes and closes Versions only at instants
+-- already recorded, marked by no transaction ('0'), so it refuses a write
+-- only where a later transaction's write is replayed, which refuses it
+-- anyway. Otherwise the write takes the lock after the Erasure commits and
+-- merges what the Erasure left.
+--
+-- It is internal, not an entry point, so it does not call
+-- `gnomon.require_read_committed()`: every caller's entry point has
+-- (ADR-0009, ADR-0026).
+create function gnomon.refuse_overtaken_write(
+  p_tenant_id uuid,
+  p_scope text,
+  p_id uuid,
+  p_is_edge boolean
+) returns void
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    t constant timestamptz := transaction_timestamp();
+    me constant xid8 := pg_current_xact_id();
+  begin
+    if exists (
+      select from gnomon.contribution c
+      where c.tenant_id = p_tenant_id and c.scope = p_scope and c.versioned_id = p_id
+        and c.recorded_at > t
+    ) or exists (
+      select from gnomon.version x
+      where x.tenant_id = p_tenant_id and x.scope = p_scope and x.versioned_id = p_id
+        and ((x.recorded_from >= t and x.written_in <> me)
+             or (x.recorded_to >= t and x.closed_in <> me))
+    ) or exists (
+      select from gnomon.contribution c
+      join gnomon.episode_retraction r
+        on r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
+      where c.tenant_id = p_tenant_id and c.scope = p_scope and c.versioned_id = p_id
+        and r.recorded_at > t
+    ) then
+      raise exception using errcode = 'serialization_failure',
+        message = format('a later transaction wrote %s %s first; retry the write',
+                         case when p_is_edge then 'Edge' else 'Node' end, p_id);
+    end if;
+  end
+  $$;
+
 -- The Kind of the Node or Edge a Contribution is of.
 create function gnomon.contribution_kind(p_tenant_id uuid, p_node_id uuid, p_edge_id uuid)
   returns text
@@ -1249,6 +1324,7 @@ create function gnomon.state_bound_of(
       into v_scope, v_ranked
       from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
     perform gnomon.refuse_read_only_scope(v_scope);
+    perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
     select e.reference_time, e.recorded_at into v_reference_time, v_recorded_at
       from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
@@ -1884,6 +1960,11 @@ create function gnomon.write_patch_as(
 
     select l.scope into v_scope from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
     perform gnomon.refuse_read_only_scope(v_scope);
+    -- A Correction checks the current Versions below, so it is refused as
+    -- overtaken first. Any other patch is refused so by the merge.
+    if p_kind = 'correction' then
+      perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
+    end if;
     select e.reference_time, e.recorded_at into v_reference_time, v_recorded_at
       from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
@@ -2191,6 +2272,7 @@ create function gnomon.write_ending(
 
     select l.scope into v_scope from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
     perform gnomon.refuse_read_only_scope(v_scope);
+    perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
     select e.reference_time, e.recorded_at into v_reference_time, v_recorded_at
       from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
@@ -2453,10 +2535,11 @@ create type gnomon.merge_candidate as (
 --             and closed what it closed at `p_at`, and what it writes is
 --             recorded at `p_at` and marked written by no transaction.
 --
--- A write takes the Node's or Edge's lock here, and is refused when a
--- transaction that started later wrote the Node or Edge first, so a caller
--- that calls the merge directly gets the write path's guarantees. An Erasure
--- has taken its locks already.
+-- A write takes the Node's or Edge's lock here, and is refused when
+-- another transaction's write to the Node or Edge overtook it
+-- (`gnomon.refuse_overtaken_write`), so a caller that calls the merge
+-- directly gets the write path's guarantees. An Erasure has taken its locks
+-- already, and its replay skips that refusal.
 create function gnomon.merge_versions(
   p_tenant_id uuid,
   p_scope text,
@@ -2514,48 +2597,7 @@ create function gnomon.merge_versions(
           message = format('%s %s is not in Scope %s',
                            case when p_is_edge then 'Edge' else 'Node' end, p_id, p_scope);
       end if;
-      -- A transaction that started before another wrote this Node or Edge,
-      -- but took the lock after that one committed, would record a Version
-      -- earlier than one already recorded. It fails with a serialization
-      -- failure, and the caller retries the transaction. Another
-      -- transaction's write shows as a Contribution recorded after `t`, or
-      -- as a Version that another transaction opened or closed at or after
-      -- `t`. The Versions cover every write that recomputes without
-      -- recording a Contribution, such as a bound statement or Retract
-      -- Episode (#258, #259), and a write that started at the same instant
-      -- as this one. Such a recompute can open a Version and close none, or
-      -- close one and open none: withdrawing a bound can give a
-      -- Contribution back a Valid time where nothing held, or take one
-      -- away. So both tests are needed. An open Version has no
-      -- `closed_in`, so the second test passes it by. An Episode Retraction
-      -- recorded after `t`, of an Episode with a Contribution here, refuses
-      -- the write too, though it may have changed no Version: this merge
-      -- would still count that Contribution (#258). An
-      -- Erasure's replay writes and closes Versions only at instants
-      -- already recorded, marked by no transaction ('0'), so it refuses a
-      -- write only where a later transaction's write is replayed, which
-      -- refuses it anyway. Otherwise the write takes the lock after the
-      -- Erasure commits and merges what the Erasure left.
-      if exists (
-        select from gnomon.contribution c
-        where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
-          and c.recorded_at > t
-      ) or exists (
-        select from gnomon.version x
-        where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
-          and ((x.recorded_from >= t and x.written_in <> me)
-               or (x.recorded_to >= t and x.closed_in <> me))
-      ) or exists (
-        select from gnomon.contribution c
-        join gnomon.episode_retraction r
-          on r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
-        where c.tenant_id = p_tenant_id and c.scope = v_scope and c.versioned_id = p_id
-          and r.recorded_at > t
-      ) then
-        raise exception using errcode = 'serialization_failure',
-          message = format('a later transaction wrote %s %s first; retry the write',
-                           case when p_is_edge then 'Edge' else 'Node' end, p_id);
-      end if;
+      perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
     end if;
     select coalesce(array_agg(b.id), '{}') into ignored_bounds
       from gnomon.bound_statement b
