@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 
 const NO_DATABASE: &str = "postgres://nobody@127.0.0.1:1/none";
 const TENANT: &str = "0192e5a0-0000-7000-8000-0000000000aa";
+/// A Tenant other than the tokens' [`TENANT`].
+const OTHER_TENANT: &str = "0192e5a0-0000-7000-8000-0000000000bb";
 
 /// The body size limit of these servers, small so an oversized body still
 /// fits in the socket buffers and the client reads the whole answer.
@@ -199,16 +201,15 @@ async fn post_mcp(server: &Running, token: Option<&str>) -> (u16, Option<String>
 async fn every_refused_token_gets_the_same_detail_on_http_and_mcp() {
     let server = Running::start(NO_DATABASE, Components::all()).await;
     let scopes = ["support".to_owned()];
-    let other_tenant = "0192e5a0-0000-7000-8000-0000000000bb";
     let api = |kind| server.issuer.token(kind, TENANT, &scopes);
     let mcp = |kind| server.issuer.mcp_token(kind, TENANT, &scopes);
     let api_signature = with_a_bad_signature(
         &api("valid"),
-        &server.issuer.token("valid", other_tenant, &scopes),
+        &server.issuer.token("valid", OTHER_TENANT, &scopes),
     );
     let mcp_signature = with_a_bad_signature(
         &mcp("valid"),
-        &server.issuer.mcp_token("valid", other_tenant, &scopes),
+        &server.issuer.mcp_token("valid", OTHER_TENANT, &scopes),
     );
     let worker = server.worker_token(TENANT, "support");
     let refused = [
@@ -278,11 +279,10 @@ async fn a_missing_token_gets_the_no_bearer_token_detail() {
 #[tokio::test]
 async fn a_tenant_mismatch_keeps_its_403_and_its_detail() {
     let server = Running::start(NO_DATABASE, Components::all()).await;
-    let other = "0192e5a0-0000-7000-8000-0000000000bb";
     let detail = "the Tenant does not match the token's Tenant";
 
     let token = server.token(TENANT, &["support"]);
-    let body = json!({"tenant": other, "query": "q"}).to_string();
+    let body = json!({"tenant": OTHER_TENANT, "query": "q"}).to_string();
     let reply = server.post("search", Some(&token), &body).await;
     assert_eq!(reply.status, 403, "{}", reply.body);
     assert_eq!(reply.body["code"], "tenant_mismatch");
@@ -299,7 +299,7 @@ async fn a_tenant_mismatch_keeps_its_403_and_its_detail() {
         )
         .await
         .unwrap();
-    let Value::Object(arguments) = json!({"tenant": other, "query": "q"}) else {
+    let Value::Object(arguments) = json!({"tenant": OTHER_TENANT, "query": "q"}) else {
         unreachable!()
     };
     let result = client

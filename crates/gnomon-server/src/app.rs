@@ -184,7 +184,7 @@ impl App {
     /// never names the check that failed. Each refusal is logged at `info`
     /// with its reason, `route` and `operation` (ADR-0030). `operation` is
     /// `None` at MCP's guard, which refuses before the request, and so the
-    /// tool, is read.
+    /// Operation it names, is read.
     pub(crate) async fn authenticate(
         &self,
         route: Route,

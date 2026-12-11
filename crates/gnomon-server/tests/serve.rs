@@ -363,14 +363,25 @@ async fn the_log_holds_no_key_token_or_episode_text_at_trace() {
             .unwrap();
     }
 
-    // Three refusals: two on the HTTP API and one at MCP's guard.
+    // Four refusals: three on the HTTP API and one at MCP's guard.
     let scopes = ["support".to_owned()];
     let expired = issuer.token("expired", &tenant, &scopes);
-    let (status, _) = post(&base, "get_as_of", &expired, &json!({})).await;
+    let (status, problem) = post(&base, "get_as_of", &expired, &json!({})).await;
     assert_eq!(status, 401);
+    assert_eq!(problem["code"], "unauthenticated");
     let elsewhere = issuer.token("unknown_issuer", &tenant, &scopes);
-    let (status, _) = post(&base, "search", &elsewhere, &json!({"query": query})).await;
+    let (status, problem) = post(&base, "search", &elsewhere, &json!({"query": query})).await;
     assert_eq!(status, 401);
+    assert_eq!(problem["code"], "unauthenticated");
+    let missing = reqwest::Client::new()
+        .post(format!("{base}/v1/retract_episode"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 401);
+    let problem: Value = missing.json().await.unwrap();
+    assert_eq!(problem["code"], "unauthenticated");
     let mcp_expired = issuer.mcp_token("expired", &tenant, &scopes);
     let refused = reqwest::Client::new()
         .post(format!("{base}/mcp"))
@@ -380,6 +391,8 @@ async fn the_log_holds_no_key_token_or_episode_text_at_trace() {
         .await
         .unwrap();
     assert_eq!(refused.status(), 401);
+    let problem: Value = refused.json().await.unwrap();
+    assert_eq!(problem["code"], "unauthenticated");
 
     let pid = child.id().unwrap().to_string();
     std::process::Command::new("kill")
@@ -415,6 +428,7 @@ async fn the_log_holds_no_key_token_or_episode_text_at_trace() {
     let expected = [
         r#"reason=Expired route=Api operation="get_as_of""#,
         r#"reason=UnknownIssuer route=Api operation="search""#,
+        r#"reason=NoBearerToken route=Api operation="retract_episode""#,
         "reason=Expired route=Mcp",
     ];
     assert_eq!(refusals.len(), expected.len(), "{refusals:#?}");
