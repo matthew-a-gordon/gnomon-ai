@@ -2060,6 +2060,16 @@ async fn rename_the_full_vector_keys(w: &World) {
         .unwrap();
 }
 
+/// Writes an `account` with `values` in the Scope `billing`, and stores a
+/// vector of `text`, its Version's text, in that Scope. The message of a
+/// conflict in another Scope names the text all the same: a vector is
+/// stored per Scope.
+async fn elsewhere(w: &World, values: Value, text: &str, rng: &mut Rng) {
+    let e = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    w.node_in("billing", "account", e, values).await;
+    embed_text(w, "billing", text, &rng.unit()).await.unwrap();
+}
+
 /// Drives `call` until a backend whose statement holds `waiting` waits for a
 /// lock that a backend whose last statement holds `holding` has, and returns
 /// the call's output if it finished first.
@@ -2210,11 +2220,17 @@ async fn a_name_that_takes_a_vector_another_transaction_deletes_is_a_conflict_wh
     for text in ["Shared", "Holder"] {
         embed_text(&w, SCOPE, text, &rng.unit()).await.unwrap();
     }
+    // Another Scope the writer sees keeps a vector of the Alias's text.
+    elsewhere(&w, json!({ "name": "Shared" }), "Shared", &mut rng).await;
 
     let caller = w.caller();
     let mut dropping = caller.transaction(w.tenant).await.unwrap();
     dropping.store_sentence(version, "Another").await.unwrap();
-    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let mut tx = w
+        .seeing(&[SCOPE, "billing"])
+        .transaction(w.tenant)
+        .await
+        .unwrap();
     let patch = Patch::new(
         e,
         ValidTime::UNKNOWN,
@@ -2247,11 +2263,23 @@ async fn a_write_of_several_search_texts_names_only_the_text_whose_vector_was_de
     for text in ["Holder\nShared", "Holder"] {
         embed_text(&w, SCOPE, text, &rng.unit()).await.unwrap();
     }
+    // Another Scope the writer sees keeps a vector of the deleted text.
+    elsewhere(
+        &w,
+        json!({ "name": "Holder", "aliases": ["Shared"] }),
+        "Holder\nShared",
+        &mut rng,
+    )
+    .await;
 
     let caller = w.caller();
     let mut dropping = caller.transaction(w.tenant).await.unwrap();
     dropping.store_sentence(version, "Another").await.unwrap();
-    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let mut tx = w
+        .seeing(&[SCOPE, "billing"])
+        .transaction(w.tenant)
+        .await
+        .unwrap();
     let patch = Patch::new(
         e,
         ValidTime::between(at(2024, 3, 1), at(2024, 4, 1)),

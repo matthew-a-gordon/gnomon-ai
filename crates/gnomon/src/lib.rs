@@ -506,8 +506,8 @@ enum OwnSqlState {
     TenantRequired,
     TenantMismatch,
     StageClaimLost,
-    /// Left as [`Error::Database`], with its SQLSTATE, on purpose.
-    Database,
+    /// Passed through as [`Error::Database`], with its SQLSTATE, on purpose.
+    PassedThrough,
 }
 
 /// The branch [`Error::from_statement`] takes for one of gnomon's own
@@ -521,10 +521,10 @@ fn own_sqlstate(code: &str) -> Option<OwnSqlState> {
         TENANT_MISMATCH => Some(OwnSqlState::TenantMismatch),
         STAGE_CLAIM_LOST => Some(OwnSqlState::StageClaimLost),
         // A caller never meets it through the Store (ADR-0026).
-        READ_COMMITTED_REQUIRED => Some(OwnSqlState::Database),
+        READ_COMMITTED_REQUIRED => Some(OwnSqlState::PassedThrough),
         // `Error::InvalidWrite` carries no SQLSTATE, so the Pipeline could
         // not tell a refused count from another refused write (ADR-0032).
-        USAGE_REJECTED => Some(OwnSqlState::Database),
+        USAGE_REJECTED => Some(OwnSqlState::PassedThrough),
         _ => None,
     }
 }
@@ -584,10 +584,24 @@ mod tests {
     ];
 
     /// Every `errcode = '...'` literal in the migration files, with the
-    /// file that raises it.
+    /// file that raises it. A file that names a code in another form, which
+    /// the scan would miss, fails the test: `errcode` spelt another way, or
+    /// PL/pgSQL's `raise sqlstate '...'`.
     fn raised_sqlstates() -> Vec<(&'static str, &'static str)> {
         let mut raised = vec![];
         for m in crate::migrations::MIGRATIONS {
+            let lower = m.sql.to_lowercase();
+            assert_eq!(
+                lower.matches("errcode").count(),
+                m.sql.matches("errcode = '").count(),
+                "{} names an errcode in a form other than errcode = '...'",
+                m.name
+            );
+            assert!(
+                !lower.contains("sqlstate '"),
+                "{} raises a sqlstate '...' the scan does not read",
+                m.name
+            );
             let mut rest = m.sql;
             while let Some(at) = rest.find("errcode = '") {
                 rest = &rest[at + "errcode = '".len()..];
