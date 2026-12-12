@@ -172,7 +172,7 @@
 -- error. The locks above are followed by reads that must see what the
 -- transaction that held each lock committed. So every Erasure calls
 -- `gnomon.require_read_committed()` first. At REPEATABLE READ or
--- SERIALIZABLE it fails with GNI01 and changes nothing.
+-- SERIALIZABLE it fails with 9GI01 and changes nothing.
 --
 -- Each advisory lock is an entry in the server's shared lock table, which
 -- holds `max_locks_per_transaction * (max_connections +
@@ -591,7 +591,7 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
       where e.tenant_id = p_tenant_id and e.id = p_episode_id
         and e.scope = any(gnomon.allowed_scopes());
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Episode %s is not visible to the caller', p_episode_id);
     end if;
     perform gnomon.refuse_read_only_scope(v_scope);
@@ -673,7 +673,7 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
       select from gnomon.episode_retraction r
       where r.tenant_id = p_tenant_id and r.episode_id = p_episode_id and r.recorded_at = t
     ) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'an Erasure runs in a transaction of its own, and this one already wrote '
           'what the Episode touched';
     end if;
@@ -1048,7 +1048,7 @@ create function gnomon.erase_node(p_tenant_id uuid, p_node_id uuid)
       where n.tenant_id = p_tenant_id and n.id = p_node_id
         and n.scope = any(gnomon.allowed_scopes());
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Node %s is not visible to the caller', p_node_id);
     end if;
     perform gnomon.refuse_read_only_scope(v_scope);
@@ -1078,7 +1078,7 @@ create function gnomon.erase_edge(p_tenant_id uuid, p_edge_id uuid)
       where e.tenant_id = p_tenant_id and e.id = p_edge_id
         and e.scope = any(gnomon.allowed_scopes());
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Edge %s is not visible to the caller', p_edge_id);
     end if;
     perform gnomon.refuse_read_only_scope(v_scope);
@@ -1100,7 +1100,7 @@ create function gnomon.erase_scope(p_tenant_id uuid, p_scope text)
     perform gnomon.require_read_committed();
     perform gnomon.erasure_check_tenant(p_tenant_id);
     if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Scope %s is not visible to the caller', p_scope);
     end if;
     perform gnomon.refuse_read_only_scope(p_scope);

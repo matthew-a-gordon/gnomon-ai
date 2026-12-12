@@ -23,7 +23,7 @@
 -- what the transaction that held the lock committed, which needs READ
 -- COMMITTED. So every write function calls `gnomon.require_read_committed()`
 -- (see 0001) before anything else. At REPEATABLE READ or SERIALIZABLE it
--- fails with GNI01 and changes nothing. The Store opens every transaction at
+-- fails with 9GI01 and changes nothing. The Store opens every transaction at
 -- READ COMMITTED, and the read functions run at any level. A serialization
 -- failure or a deadlock rolls the whole transaction back. The Store runs a
 -- single call again, up to 8 times. The holder of a Store `Transaction`, and
@@ -247,7 +247,7 @@
 --
 -- A finish (`gnomon.finish_stage`) names the attempt its claim returned. It
 -- finishes the record only while the record is still running at that
--- attempt, and otherwise fails with SQLSTATE GNS01. A worker whose lease
+-- attempt, and otherwise fails with SQLSTATE 9GS01. A worker whose lease
 -- expired and whose record another worker claimed since cannot finish it, and
 -- the stage output in the same transaction rolls back with it. A worker whose
 -- lease expired but whom no one replaced still finishes.
@@ -423,7 +423,7 @@ create function gnomon.record_episode_with_id(
     perform gnomon.require_read_committed();
     perform gnomon.refuse_read_only_scope(p_scope);
     if p_id is null then
-      raise exception using errcode = 'GNW01', message = 'an Episode ID is required';
+      raise exception using errcode = '9GW01', message = 'an Episode ID is required';
     end if;
     insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
       values (p_tenant_id, p_scope, p_id, p_content, p_reference_time, p_authority)
@@ -472,11 +472,11 @@ create function gnomon.check_node_value(p_tenant_id uuid, p_kind text, p_propert
     );
   begin
     if rule is null then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Kind "%s" has no property "%s"', p_kind, p_property);
     end if;
     if p_value <> 'null'::jsonb and not jsonb_path_match(p_value, rule) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format(
           'the value %s of property "%s" does not satisfy Kind "%s"', p_value, p_property, p_kind);
     end if;
@@ -496,7 +496,7 @@ create function gnomon.node_check_kind() returns trigger
       select from gnomon.kind k
       where k.tenant_id = new.tenant_id and k.name = new.kind and k.kind_of = 'node'
     ) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('"%s" is not a Node Kind of the Tenant', new.kind);
     end if;
     return new;
@@ -543,7 +543,7 @@ create function gnomon.contribution_check_insert() returns trigger
         or s.recorded_at <> new.recorded_at
         or (s.kind <> 'correction' and new.value <> 'null'::jsonb)
       ) then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = 'a Contribution of a statement is of the statement''s Node or Edge, '
             'Episode and Valid time, and an End of validity or a Retraction states only null';
       end if;
@@ -592,18 +592,18 @@ create function gnomon.version_check_insert() returns trigger
     end if;
     v_rule := gnomon.kind_merge_rule(new.tenant_id, v_kind);
     if new.merge_rule::text is distinct from v_rule then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('a new Version records the merge rule of its %s''s Kind, %s', v_of, v_rule);
     end if;
     for k, v in select e.key, e.value from jsonb_each(new.props) e order by e.key loop
       if v = 'null'::jsonb then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = format('a Version holds no null; property "%s" is null', k);
       end if;
       if v_of = 'Node' then
         perform gnomon.check_node_value(new.tenant_id, v_kind, k, v);
       elsif exists (select from gnomon.edge_builtin_rules() b where b.property = k) then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = format('an Edge Version''s values never hold the built-in property "%s"', k);
       else
         perform gnomon.check_edge_value(new.tenant_id, v_kind, k, v);
@@ -616,7 +616,7 @@ create function gnomon.version_check_insert() returns trigger
       where not new.props ? r
       limit 1;
     if missing is not null then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format(
           'the write leaves required property "%s" of Kind "%s" without a value over [%s, %s)',
           missing, v_kind, new.valid_from, new.valid_to);
@@ -837,7 +837,7 @@ create function gnomon.bound_statement_check_insert() returns trigger
       where c.tenant_id = new.tenant_id and c.id = new.contribution_id
         and (c.node_id, c.edge_id) is distinct from (new.node_id, new.edge_id)
     ) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('a statement names the %s of the Contribution it is about',
                          case when new.edge_id is null then 'Node' else 'Edge' end);
     end if;
@@ -850,7 +850,7 @@ create function gnomon.bound_statement_check_insert() returns trigger
     new.kind := gnomon.classify_bound(
       earlier.bound_at, earlier.bound_precision, new.bound_at, new.bound_precision);
     if new.kind = 'unchanged' then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'the statement gives the bound the Contribution already has';
     end if;
     select * into other from gnomon.contribution_bound(
@@ -860,7 +860,7 @@ create function gnomon.bound_statement_check_insert() returns trigger
       else other.bound_at >= new.bound_at
     end;
     if empty then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('the Valid time [%s, %s) is empty',
           case new.side when 'from' then new.bound_at else other.bound_at end,
           case new.side when 'from' then other.bound_at else new.bound_at end);
@@ -886,11 +886,11 @@ create function gnomon.check_edge_value(p_tenant_id uuid, p_kind text, p_propert
     );
   begin
     if rule is null then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Kind "%s" has no property "%s"', p_kind, p_property);
     end if;
     if p_value <> 'null'::jsonb and not jsonb_path_match(p_value, rule) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format(
           'the value %s of property "%s" does not satisfy Kind "%s"', p_value, p_property, p_kind);
     end if;
@@ -921,12 +921,12 @@ create function gnomon.edge_check_insert() returns trigger
         from gnomon.kind k
         where k.tenant_id = new.tenant_id and k.name = new.kind and k.kind_of = 'edge';
       if not found then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = format('"%s" is not an Edge Kind of the Tenant', new.kind);
       end if;
     end if;
     if gnomon.is_symmetric_kind(new.kind) and new.source_id = new.target_id then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('an Edge of the symmetric Kind "%s" joins two different Nodes', new.kind);
     end if;
     for v_end in
@@ -938,11 +938,11 @@ create function gnomon.edge_check_insert() returns trigger
       select n.kind into v_kind
         from gnomon.node n where n.tenant_id = new.tenant_id and n.id = v_end.node_id;
       if not found then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = format('the %s Node %s is not visible to the caller', v_end.side, v_end.node_id);
       end if;
       if not gnomon.kind_lineage(new.tenant_id, v_kind) && v_end.kinds then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = format(
             'Edge Kind "%s" may not %s a Node of Kind "%s"; it allows %s',
             new.kind, v_end.verb, v_kind, array_to_string(v_end.kinds, ', '));
@@ -969,7 +969,7 @@ create function gnomon.sentence_check_insert() returns trigger
       where v.tenant_id = new.tenant_id and v.scope = new.scope and v.id = new.version_id
         and v.edge_id is not null
     ) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('a Sentence states what an Edge Version says; %s is not one', new.version_id);
     end if;
     return new;
@@ -1008,7 +1008,7 @@ create function gnomon.lock_for_write(
         from gnomon.node n where n.tenant_id = p_tenant_id and n.id = p_id;
     end if;
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('%s %s is not visible to the caller',
                          case when p_is_edge then 'Edge' else 'Node' end, p_id);
     end if;
@@ -1322,16 +1322,16 @@ create function gnomon.state_bound_of(
     step record;
   begin
     if p_episode_id is null then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'every statement cites an Episode';
     end if;
     if p_side is null or p_side not in ('from', 'to') then
-      raise exception using errcode = 'GNW01', message = 'a bound is the from or the to bound';
+      raise exception using errcode = '9GW01', message = 'a bound is the from or the to bound';
     end if;
     if p_bound_at is null or p_bound_at in ('-infinity', 'infinity')
       or p_precision is null or p_precision not in ('year', 'month', 'day', 'instant')
     then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a statement gives an instant and a precision of year, month, day or instant';
     end if;
     v_precision := p_precision::gnomon.time_precision;
@@ -1346,14 +1346,14 @@ create function gnomon.state_bound_of(
       from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Episode %s is not visible in the %s''s Scope', p_episode_id, v_of);
     end if;
     select * into v from gnomon.version x
       where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
         and x.id = p_version_id and x.recorded_to = 'infinity';
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Version %s is not a current Version of %s %s', p_version_id, v_of, p_id);
     end if;
     if v_ranked then
@@ -1371,7 +1371,7 @@ create function gnomon.state_bound_of(
       return;
     end if;
     if (p_side = 'from' and v_at >= v.valid_to) or (p_side = 'to' and v.valid_from >= v_at) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('the Valid time [%s, %s) is empty',
           case p_side when 'from' then v_at else v.valid_from end,
           case p_side when 'from' then v.valid_to else v_at end);
@@ -1451,7 +1451,7 @@ create function gnomon.state_bound_of(
       into v_contributions, v_stated_sides, v_recompute_from, v_recompute_to
       from stated s;
     if cardinality(v_contributions) = 0 then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('no Contribution gave Version %s its %s bound', p_version_id, p_side);
     end if;
 
@@ -1909,11 +1909,11 @@ create function gnomon.write_patch_as(
     step record;
   begin
     if p_episode_id is null then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'every write cites an Episode';
     end if;
     if p_valid_from in ('-infinity', 'infinity') or p_valid_to in ('-infinity', 'infinity') then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a stated Valid-time bound is an instant; leave an unknown bound null';
     end if;
     if (p_valid_from is null and p_valid_from_precision is distinct from 'unknown'
@@ -1923,7 +1923,7 @@ create function gnomon.write_patch_as(
       or p_valid_from is not null and p_valid_from_precision = 'unknown'
       or p_valid_to is not null and p_valid_to_precision = 'unknown'
     then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a stated bound has a precision of year, month, day or instant, and an unknown bound has none';
     end if;
     if p_valid_from_precision is not null
@@ -1931,7 +1931,7 @@ create function gnomon.write_patch_as(
       or p_valid_to_precision is not null
       and p_valid_to_precision not in ('unknown', 'year', 'month', 'day', 'instant')
     then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a precision is year, month, day or instant';
     end if;
     vfp := coalesce(p_valid_from_precision, case when p_valid_from is null then 'unknown' else 'instant' end)
@@ -1941,13 +1941,13 @@ create function gnomon.write_patch_as(
     vf := coalesce(gnomon.period_start(p_valid_from, vfp), '-infinity');
     vt := coalesce(gnomon.period_start(p_valid_to, vtp), 'infinity');
     if vf >= vt then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('the Valid time [%s, %s) is empty', vf, vt);
     end if;
     if p_is_edge then
       v_values := coalesce(v_values, '{}');
       if jsonb_typeof(v_values) <> 'object' then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = 'a write states its values as {property: value}';
       end if;
       -- A Correction may state a JSON null for `holds`: the Edge never held
@@ -1957,11 +1957,11 @@ create function gnomon.write_patch_as(
         where v_values ? b.property
           and not (coalesce(p_kind, '') = 'correction' and v_values -> b.property = 'null'::jsonb)
       ) then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = '"holds" is built in: every write to an Edge states that the Edge holds over its Valid time';
       end if;
     elsif jsonb_typeof(v_values) is distinct from 'object' or v_values = '{}' then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a write states a value for at least one property';
     end if;
     if p_places is not null and (
@@ -1971,7 +1971,7 @@ create function gnomon.write_patch_as(
         where jsonb_typeof(p.value) <> 'string' or not v_values ? p.key
       )
     ) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'places are {property: place}, a string for a property the write states';
     end if;
 
@@ -1986,7 +1986,7 @@ create function gnomon.write_patch_as(
       from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Episode %s is not visible in the %s''s Scope', p_episode_id, v_of);
     end if;
 
@@ -1996,7 +1996,7 @@ create function gnomon.write_patch_as(
         where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
           and x.recorded_to = 'infinity' and x.valid_from < vt and x.valid_to > vf
       ) then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = format('%s %s has no current Version over [%s, %s) to correct', v_of, p_id, vf, vt);
       end if;
       insert into gnomon.statement (
@@ -2177,7 +2177,7 @@ create function gnomon.episode_retraction_check_insert() returns trigger
     select e.scope into new.scope
       from gnomon.episode e where e.tenant_id = new.tenant_id and e.id = new.episode_id;
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Episode %s is not visible to the caller', new.episode_id);
     end if;
     return new;
@@ -2206,7 +2206,7 @@ create function gnomon.write_of_retracted_episode_check() returns trigger
       select from gnomon.episode_retraction r
       where r.tenant_id = new.tenant_id and r.episode_id = new.episode_id
     ) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Episode %s is retracted, and a retracted Episode takes no new '
           'Contribution, statement or Citation', new.episode_id);
     end if;
@@ -2271,20 +2271,20 @@ create function gnomon.write_ending(
     step record;
   begin
     if p_episode_id is null then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'every statement cites an Episode';
     end if;
     if p_kind = 'end_of_validity' then
       if p_at is null or p_at in ('-infinity', 'infinity')
         or p_precision is null or p_precision not in ('year', 'month', 'day', 'instant')
       then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = 'an End of validity gives an instant and a precision of year, month, day or instant';
       end if;
       v_precision := p_precision::gnomon.time_precision;
       v_at := gnomon.period_start(p_at, v_precision);
     elsif p_version_id is null then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a Retraction names the Version it retracts';
     end if;
 
@@ -2295,7 +2295,7 @@ create function gnomon.write_ending(
       from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Episode %s is not visible in the %s''s Scope', p_episode_id, v_of);
     end if;
 
@@ -2304,7 +2304,7 @@ create function gnomon.write_ending(
         where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
           and x.id = p_version_id and x.recorded_to = 'infinity';
       if not found then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = format('Version %s is not a current Version of %s %s', p_version_id, v_of, p_id);
       end if;
       sf := v.valid_from;
@@ -2314,7 +2314,7 @@ create function gnomon.write_ending(
         where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
           and x.recorded_to = 'infinity' and x.valid_from < v_at and x.valid_to > v_at;
       if not found then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = format('%s %s has no current Version that holds across %s; '
             'a Retraction states that a Version never held', v_of, p_id, v_at);
       end if;
@@ -2431,7 +2431,7 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
     select e.scope into v_scope
       from gnomon.episode e where e.tenant_id = p_tenant_id and e.id = p_episode_id;
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = format('Episode %s is not visible to the caller', p_episode_id);
     end if;
     perform gnomon.refuse_read_only_scope(v_scope);
@@ -2612,7 +2612,7 @@ create function gnomon.merge_versions(
     v_uncited uuid;
   begin
     if p_rule is null or p_rule not in ('recency', 'ranked') then
-      raise exception using errcode = 'GNW01', message = 'a merge rule is recency or ranked';
+      raise exception using errcode = '9GW01', message = 'a merge rule is recency or ranked';
     end if;
     if p_replay and not gnomon.running_as_eraser() then
       raise exception using errcode = 'insufficient_privilege',
@@ -2625,7 +2625,7 @@ create function gnomon.merge_versions(
       end if;
       if (select l.scope from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l)
            is distinct from p_scope then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = format('%s %s is not in Scope %s',
                            case when p_is_edge then 'Edge' else 'Node' end, p_id, p_scope);
       end if;
@@ -2999,7 +2999,7 @@ create function gnomon.merge_versions(
                             and c.version_id = v.id)
         limit 1;
       if v_uncited is not null then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = pg_catalog.format('Version %s cites no Episode', v_uncited);
       end if;
     end if;
@@ -3020,7 +3020,7 @@ create function gnomon.stage_pending(p_tenant_id uuid, p_episode_id uuid, p_stag
       from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.id = p_episode_id;
     if v_scope is null then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format('Episode %s is not visible to the caller', p_episode_id);
     end if;
     perform gnomon.refuse_read_only_scope(v_scope);
@@ -3042,7 +3042,7 @@ create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease 
   begin
     perform gnomon.require_read_committed();
     if p_lease is null or p_lease < interval '0' then
-      raise exception using errcode = 'GNW01', message = 'a lease is zero or longer';
+      raise exception using errcode = '9GW01', message = 'a lease is zero or longer';
     end if;
     if p_episode_id is not null then
       perform gnomon.refuse_read_only_scope(e.scope)
@@ -3094,16 +3094,16 @@ create function gnomon.finish_stage(
   begin
     perform gnomon.require_read_committed();
     if p_status is null or p_status not in ('succeeded', 'retry', 'failed') then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a claimed stage finishes as succeeded, retry or failed';
     end if;
     if (p_status = 'succeeded') <> (p_error_code is null)
        or (p_error_code is null and p_error_status is not null) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a stage that fails records an error code, and one that succeeds records no error';
     end if;
     if (p_status = 'retry') <> (p_retry_after is not null) or p_retry_after < interval '0' then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a retry, and only a retry, is due after an interval of zero or longer';
     end if;
     perform gnomon.refuse_read_only_scope(e.scope)
@@ -3119,7 +3119,7 @@ create function gnomon.finish_stage(
       where r.tenant_id = p_tenant_id and r.episode_id = p_episode_id and r.stage = p_stage
         and r.status = 'running' and r.attempts = p_attempt;
     if not found then
-      raise exception using errcode = 'GNS01',
+      raise exception using errcode = '9GS01',
         message = pg_catalog.format(
           'the claim of stage %s of Episode %s at attempt %s is no longer held',
           p_stage, p_episode_id, p_attempt);
@@ -3127,7 +3127,12 @@ create function gnomon.finish_stage(
   end
   $$;
 
--- Adds a model's usage to a stage record of the caller's.
+-- Adds a model's usage to a stage record of the caller's. Usage the table's
+-- checks would refuse, by the same rules, fails first with SQLSTATE 9GU01 and
+-- adds nothing, so the Pipeline knows a refused count by its code alone and
+-- writes the stage record without it (ADR-0032). An absent count is refused
+-- too, as the table's `not null` would. The message names the argument and
+-- never its value. The table's checks stay, behind these.
 create function gnomon.add_stage_usage(
   p_tenant_id uuid,
   p_episode_id uuid,
@@ -3142,6 +3147,30 @@ create function gnomon.add_stage_usage(
   as $$
   begin
     perform gnomon.require_read_committed();
+    if p_stage is null or p_stage !~ '^[a-z][a-z0-9_]{0,62}$' then
+      raise exception using errcode = '9GU01',
+        message = 'usage refused: a stage name is a lower-case identifier of 1 to 63 characters';
+    end if;
+    if p_model is null or p_model !~ '^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$' then
+      raise exception using errcode = '9GU01',
+        message = 'usage refused: a model name is an identifier of 1 to 128 characters';
+    end if;
+    if p_calls is null or p_calls < 0 then
+      raise exception using errcode = '9GU01',
+        message = 'usage refused: a call count is zero or more';
+    end if;
+    if p_input_tokens is null or p_input_tokens < 0 then
+      raise exception using errcode = '9GU01',
+        message = 'usage refused: an input token count is zero or more';
+    end if;
+    if p_output_tokens is null or p_output_tokens < 0 then
+      raise exception using errcode = '9GU01',
+        message = 'usage refused: an output token count is zero or more';
+    end if;
+    if p_cost_usd < 0 then
+      raise exception using errcode = '9GU01',
+        message = 'usage refused: a cost is zero or more';
+    end if;
     perform gnomon.refuse_read_only_scope(e.scope)
       from gnomon.episode e where e.tenant_id = p_tenant_id and e.id = p_episode_id;
     insert into gnomon.stage_usage as u
@@ -3157,7 +3186,7 @@ create function gnomon.add_stage_usage(
             cost_usd = case when u.cost_usd is null and excluded.cost_usd is null then null
                             else coalesce(u.cost_usd, 0) + coalesce(excluded.cost_usd, 0) end;
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'no stage record of stage %s of Episode %s is visible to the caller',
           p_stage, p_episode_id);
@@ -3225,7 +3254,7 @@ create function gnomon.schedule_maintain(p_tenant_id uuid, p_every interval)
         message = 'a schedule may be set only in the caller''s own Tenant';
     end if;
     if p_every is null or p_every <= interval '0' then
-      raise exception using errcode = 'GNW01', message = 'a schedule is longer than zero';
+      raise exception using errcode = '9GW01', message = 'a schedule is longer than zero';
     end if;
     insert into gnomon.maintain_request as m (tenant_id, scope)
       select p_tenant_id, s from pg_catalog.unnest(gnomon.writable_scopes()) s
@@ -3251,7 +3280,7 @@ create function gnomon.claim_maintain(p_tenant_id uuid, p_lease interval)
         message = 'a claim may claim only in the caller''s own Tenant';
     end if;
     if p_lease is null or p_lease < interval '0' then
-      raise exception using errcode = 'GNW01', message = 'a lease is zero or longer';
+      raise exception using errcode = '9GW01', message = 'a lease is zero or longer';
     end if;
     return query
       update gnomon.maintain_request r
@@ -3276,7 +3305,7 @@ create function gnomon.claim_maintain(p_tenant_id uuid, p_lease interval)
 -- run that succeeded (`p_error_code` null) is next due `p_next` from now, or
 -- never when `p_next` is null, and at once when an Erasure asked for a run
 -- since the claim. A run that failed is due `p_retry_after` from now. A
--- finish after another claim took the Scope fails with SQLSTATE GNS01.
+-- finish after another claim took the Scope fails with SQLSTATE 9GS01.
 create function gnomon.finish_maintain(
   p_tenant_id uuid,
   p_scope text,
@@ -3292,7 +3321,7 @@ create function gnomon.finish_maintain(
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
     if (p_error_code is null) = (p_retry_after is not null)
        or p_retry_after < interval '0' or p_next <= interval '0' then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a run that failed records an error code and a retry delay, and one that succeeded neither';
     end if;
     update gnomon.maintain_request r
@@ -3309,7 +3338,7 @@ create function gnomon.finish_maintain(
       where r.tenant_id = p_tenant_id and r.scope = p_scope
         and r.attempts = p_attempt and r.lease_until is not null;
     if not found then
-      raise exception using errcode = 'GNS01',
+      raise exception using errcode = '9GS01',
         message = pg_catalog.format('Scope %s is no longer claimed at attempt %s', p_scope, p_attempt);
     end if;
   end
@@ -3338,7 +3367,7 @@ create function gnomon.count_due(p_tenant_id uuid)
   end
   $$;
 
--- A refused write raises SQLSTATE GNW01 with a message that says why, as on
+-- A refused write raises SQLSTATE 9GW01 with a message that says why, as on
 -- every other table.
 
 -- A new Summary is of a Node the caller can see, and its Recorded time
@@ -3350,14 +3379,14 @@ create function gnomon.summary_check_insert() returns trigger
   begin
     if not exists (select from gnomon.node n
                    where n.tenant_id = new.tenant_id and n.id = new.node_id) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format('Node %s is not visible to the caller', new.node_id);
     end if;
     if exists (select from gnomon.summary s
                where s.tenant_id = new.tenant_id and s.scope = new.scope
                  and s.node_id = new.node_id and s.id <> new.id
                  and s.recorded_to > new.recorded_from) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'Node %s has a Summary in Scope %s whose Recorded time a new one would overlap; '
           'close it first', new.node_id, new.scope);
@@ -3388,7 +3417,7 @@ create function gnomon.derived_check_insert() returns trigger
         where c.tenant_id = new.tenant_id and c.scope = new.scope and c.id = v_parent;
     end if;
     if v_written_in is distinct from pg_current_xact_id() then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'a %s''s Citations and Nodes are written with it, and %s was written earlier',
           case when tg_argv[0] = 'summary' then 'Summary' else 'Community' end, v_parent);
@@ -3443,7 +3472,7 @@ create function gnomon.community_member_exclusive() returns trigger
            on k.tenant_id = m.tenant_id and k.scope = m.scope and k.id = m.community_id
          where m.tenant_id = new.tenant_id and m.scope = new.scope and m.node_id = new.node_id
            and m.community_id <> new.community_id and k.recorded_to = 'infinity') then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'Node %s is in two current Communities of Scope %s', new.node_id, new.scope);
     end if;
@@ -3481,27 +3510,27 @@ create function gnomon.derived_citations(
     e record;
   begin
     if n = 0 then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a Summary or Community cites at least one Episode';
     end if;
     if pg_catalog.cardinality(p_properties) is distinct from n and p_properties is not null
        or pg_catalog.cardinality(p_places) is distinct from n and p_places is not null then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'each Citation names its Episode, and its property and place or none';
     end if;
     for i in 1 .. n loop
       if p_episodes[i] is null then
-        raise exception using errcode = 'GNW01', message = 'a Citation names its Episode';
+        raise exception using errcode = '9GW01', message = 'a Citation names its Episode';
       end if;
       select x.scope, x.reference_time, x.recorded_at into e
         from gnomon.episode x
         where x.tenant_id = p_tenant_id and x.id = p_episodes[i];
       if not found then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = pg_catalog.format('Episode %s is not visible to the caller', p_episodes[i]);
       end if;
       if e.scope <> p_scope then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = pg_catalog.format(
             'Episode %s is in Scope %s, and a Summary or Community in Scope %s cites only '
             'Episodes of its own Scope', p_episodes[i], e.scope, p_scope);
@@ -3527,7 +3556,7 @@ create function gnomon.check_write_scope(p_tenant_id uuid, p_scope text) returns
         message = 'a write may write only in the caller''s own Tenant';
     end if;
     if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
     end if;
     perform gnomon.refuse_read_only_scope(p_scope);
@@ -3628,11 +3657,11 @@ create function gnomon.write_community(
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
     if pg_catalog.cardinality(v_members) = 0
        or pg_catalog.array_position(v_members, null) is not null then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = 'a Community holds at least one Node, and names each';
     end if;
     if p_inherits is not null and not (p_inherits = any(coalesce(p_replaces, '{}'))) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'Community %s passes its lasting ID on, so the write must replace it', p_inherits);
     end if;
@@ -3640,7 +3669,7 @@ create function gnomon.write_community(
       select l.scope into v_member_scope
         from gnomon.lock_for_write(p_tenant_id, v_member, false) l;
       if v_member_scope <> p_scope then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = pg_catalog.format(
             'Node %s is in Scope %s, and a Community in Scope %s holds only Nodes of its own '
             'Scope', v_member, v_member_scope, p_scope);
@@ -3654,7 +3683,7 @@ create function gnomon.write_community(
       order by r.id
     loop
       if v_old.recorded_to is distinct from 'infinity' then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = pg_catalog.format(
             'Community %s is not a current Community of Scope %s the caller sees',
             v_old.id, p_scope);
@@ -3720,7 +3749,7 @@ create function gnomon.end_community(
       from gnomon.community c
       where c.tenant_id = p_tenant_id and c.scope = p_scope and c.id = p_community_id;
     if not found or v_old.recorded_to <> 'infinity' then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'Community %s is not a current Community of Scope %s the caller sees',
           p_community_id, p_scope);

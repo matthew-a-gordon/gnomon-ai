@@ -148,7 +148,7 @@ taken before any full vector is deleted. Storing a Sentence takes the lock of it
 replacing one takes the full vector's lock by the same rule. So replacing a Sentence on an Edge an
 Erasure does not touch can wait until the Erasure commits. The check after the lock needs READ
 COMMITTED. The Store opens every transaction there whatever the default, and every Erasure refuses
-REPEATABLE READ and SERIALIZABLE with `GNI01` (ADR-0026, #132). `read_committed.rs` covers the
+REPEATABLE READ and SERIALIZABLE with `9GI01` (ADR-0026, #132). `read_committed.rs` covers the
 refusal, and `vector_search.rs` runs the overlapping deletions under each higher default.
 
 Two transactions can deadlock on the full vectors themselves, because a row that takes one waits for

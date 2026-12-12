@@ -27,7 +27,8 @@
 //! - `deadlock`: the change in `pg_stat_database.deadlocks`;
 //! - `raised`: the conflicts the server logged while the case ran, that is
 //!   deadlocks (40P01), serialization failures (40001), a full vector's
-//!   foreign key failing (23503) and the Scope lock's timeout (55P03). It is
+//!   foreign key failing, which the SQL raises as 40001 (ADR-0032), and the
+//!   Scope lock's timeout (55P03). It is
 //!   read from `docker logs` of the harness's container, and is `-` when the
 //!   server is not one (`GNOMON_TEST_DATABASE_URL`) or `docker` fails. Each
 //!   needs the case to run alone on the server;
@@ -332,7 +333,7 @@ fn conflicts_logged(since: SystemTime, until: SystemTime) -> Option<usize> {
                 l.contains("deadlock detected")
                     || l.contains("could not serialize access")
                     || l.contains("canceling statement due to lock timeout")
-                    || (l.contains("violates foreign key constraint") && l.contains("embedding"))
+                    || l.contains("full vector")
             })
             .count(),
     )

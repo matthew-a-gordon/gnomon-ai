@@ -956,9 +956,12 @@ impl Caller<'_> {
     /// stage whose output rolled back. A stage that writes output writes its
     /// records in the [`Transaction`] that writes the output, with
     /// [`Transaction::write_stages`]. A pending record is refused with
-    /// [`Error::InvalidWrite`] for an Episode the caller cannot see, and any
-    /// write with a stage name, model name or error code that is not an
-    /// identifier fails with a check violation.
+    /// [`Error::InvalidWrite`] for an Episode the caller cannot see. Usage
+    /// with a stage or model name that is not an identifier, or a count or
+    /// cost below zero, fails with [`Error::Database`] and
+    /// [`USAGE_REJECTED`](crate::USAGE_REJECTED), and any other write with a
+    /// stage name or error code that is not an identifier fails with a check
+    /// violation.
     pub async fn write_stages(
         &self,
         tenant: impl Into<Option<TenantId>>,

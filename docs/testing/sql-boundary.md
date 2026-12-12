@@ -81,7 +81,7 @@
   calls the functions that write or delete the search texts and token rows.
   Every read that a caller role may execute and that takes a Tenant, taken from the catalog, returns
   rows to a direct call naming the caller's own Tenant and none to one naming another, or refuses
-  it (42501 or GNT02), under both caller roles, with the other Tenant's ids passed beside the
+  it (42501 or 9GT02), under both caller roles, with the other Tenant's ids passed beside the
   caller's. The data gives each read rows of its own: Nodes, Edges, a Correction, a Summary, a
   Community, stage records, embeddings, gaps and a gap failure. A read the catalog lists that has no
   call in the test fails it (#200).

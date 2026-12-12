@@ -42,8 +42,10 @@
   Tenant mismatch among them. A deadlock between two transactions fails one with `Error::Conflict`,
   which says it can be run again. With `gnomon.tenant_id()` replaced by one that raises the SQLSTATE
   the claims name, a connection exception (class 08) or a shutdown (57P01 to 57P03) is a lost
-  connection, a refused privilege `Error::Forbidden` and a lost full vector `Error::Conflict`, each
-  with Postgres's message, and another foreign key or error the call's own `Error::Database`. A connection the proxy cuts when COMMIT is sent fails with an
+  connection, a refused privilege `Error::Forbidden` and a serialization failure `Error::Conflict`,
+  each with Postgres's message, and any other error the call's own `Error::Database`, a foreign key
+  failure that names a full vector's key among them: the Store reads the SQLSTATE alone
+  (ADR-0032). A connection the proxy cuts when COMMIT is sent fails with an
   unknown outcome. A call cancelled inside a transaction while it waits on a lock leaves the
   transaction to end, by commit or rollback, without waiting for the statement the server still
   runs. Last, calls are cancelled once the client has sent their first message, their second, and so
@@ -60,8 +62,8 @@
   calls and a `Transaction` write and commit, and the recorded wire shows every transaction opening
   at READ COMMITTED. Raw SQL calls each function a caller can execute that writes or erases, listed
   from the catalog as every definer function but the search index trigger, at REPEATABLE READ and
-  at SERIALIZABLE. Each fails with `GNI01`, and every row of every gnomon table and every gnomon
-  sequence is unchanged. At READ UNCOMMITTED and READ COMMITTED none fails with `GNI01`. Every
+  at SERIALIZABLE. Each fails with `9GI01`, and every row of every gnomon table and every gnomon
+  sequence is unchanged. At READ UNCOMMITTED and READ COMMITTED none fails with `9GI01`. Every
   function the caller roles execute as the invoker succeeds at both higher levels. The calls pass a
   value of each argument's type, so a new write function is called with no test code of its own,
   and a new argument type fails the test until it has a value.

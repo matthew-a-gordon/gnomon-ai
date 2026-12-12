@@ -17,6 +17,7 @@ use gnomon::pipeline::{
 use gnomon::{Scope, StageRecord, StageUsage};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
+use tokio_postgres::types::Type;
 
 type Handler = Box<dyn Fn(&ModelRequest) -> Result<ModelReply, ModelError> + Send + Sync>;
 
@@ -376,22 +377,257 @@ async fn token_counts_stay_far_below_what_the_sql_addition_could_overflow() {
     );
 }
 
-/// Makes the Store refuse every usage count, as a check of its own would.
-async fn refuse_usage_counts(w: &World) {
+/// A model name the Store refuses as a usage count: it is not an
+/// identifier. The Pipeline's meter never sends one.
+const REFUSED_MODEL: &str = "a model, with spaces";
+
+/// The arguments of one call of `gnomon.add_stage_usage` after the Tenant
+/// and the Episode.
+#[derive(Debug, Clone, Copy)]
+struct Usage {
+    stage: Option<&'static str>,
+    model: Option<&'static str>,
+    calls: Option<i32>,
+    input: Option<i64>,
+    output: Option<i64>,
+    cost: Option<f64>,
+}
+
+/// Usage of the graph stage that the Store keeps.
+const KEPT: Usage = Usage {
+    stage: Some("graph"),
+    model: Some("m1"),
+    calls: Some(1),
+    input: Some(10),
+    output: Some(1),
+    cost: Some(0.5),
+};
+
+/// Adds usage to a stage record of `episode` in raw SQL, as the worker, and
+/// commits.
+async fn add_usage_in_raw_sql(
+    w: &World,
+    episode: gnomon::EpisodeId,
+    u: Usage,
+) -> Result<(), tokio_postgres::Error> {
+    let mut client = w.db.login().await;
+    let tx = w.raw(&mut client).await;
+    tx.query_typed(
+        "select gnomon.add_stage_usage($1, $2, $3, $4, $5, $6, $7, $8::numeric)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&episode.0, Type::UUID),
+            (&u.stage, Type::TEXT),
+            (&u.model, Type::TEXT),
+            (&u.calls, Type::INT4),
+            (&u.input, Type::INT8),
+            (&u.output, Type::INT8),
+            (&u.cost, Type::FLOAT8),
+        ],
+    )
+    .await?;
+    tx.commit().await
+}
+
+/// `gnomon.add_stage_usage` checks each argument by the rules of the
+/// table's checks before it inserts, and refuses one that breaks them with
+/// its own SQLSTATE, so the Pipeline knows the refusal by its code alone.
+/// Nothing is inserted or added. Zero counts and a zero cost are kept.
+#[tokio::test]
+async fn usage_with_an_argument_the_table_would_refuse_is_refused_with_its_own_sqlstate() {
+    let w = World::new().await;
+    let episode = w.episode(at(2024, 1, 1), None).await;
+    w.write_stage_records(SCOPE, episode, "m1").await;
+    let long_stage: &'static str = "g".repeat(64).leak();
+    let long_model: &'static str = "m".repeat(129).leak();
+    let refused = [
+        (
+            "no stage",
+            Usage {
+                stage: None,
+                ..KEPT
+            },
+        ),
+        (
+            "an upper-case stage",
+            Usage {
+                stage: Some("Graph"),
+                ..KEPT
+            },
+        ),
+        (
+            "a stage of 64 characters",
+            Usage {
+                stage: Some(long_stage),
+                ..KEPT
+            },
+        ),
+        (
+            "an empty stage",
+            Usage {
+                stage: Some(""),
+                ..KEPT
+            },
+        ),
+        (
+            "no model",
+            Usage {
+                model: None,
+                ..KEPT
+            },
+        ),
+        (
+            "an empty model",
+            Usage {
+                model: Some(""),
+                ..KEPT
+            },
+        ),
+        (
+            "a model with spaces",
+            Usage {
+                model: Some(REFUSED_MODEL),
+                ..KEPT
+            },
+        ),
+        (
+            "a model led by a dash",
+            Usage {
+                model: Some("-m1"),
+                ..KEPT
+            },
+        ),
+        (
+            "a model of 129 characters",
+            Usage {
+                model: Some(long_model),
+                ..KEPT
+            },
+        ),
+        (
+            "no calls",
+            Usage {
+                calls: None,
+                ..KEPT
+            },
+        ),
+        (
+            "calls below zero",
+            Usage {
+                calls: Some(-1),
+                ..KEPT
+            },
+        ),
+        (
+            "no input tokens",
+            Usage {
+                input: None,
+                ..KEPT
+            },
+        ),
+        (
+            "input tokens below zero",
+            Usage {
+                input: Some(-1),
+                ..KEPT
+            },
+        ),
+        (
+            "no output tokens",
+            Usage {
+                output: None,
+                ..KEPT
+            },
+        ),
+        (
+            "output tokens below zero",
+            Usage {
+                output: Some(-1),
+                ..KEPT
+            },
+        ),
+        (
+            "a cost below zero",
+            Usage {
+                cost: Some(-0.01),
+                ..KEPT
+            },
+        ),
+    ];
+    let before = usage_rows(&w).await;
+    for (what, usage) in refused {
+        let err = add_usage_in_raw_sql(&w, episode, usage)
+            .await
+            .expect_err(what);
+        assert_eq!(
+            err.code().map(|c| c.code()),
+            Some(gnomon::USAGE_REJECTED),
+            "{what}: {err:?}"
+        );
+        assert_eq!(usage_rows(&w).await, before, "{what}");
+    }
+
+    // Zero counts, a zero or absent cost and the longest model name are
+    // usage the Store keeps. A stage name of the longest shape passes the
+    // check and is refused only because no record of it exists.
+    let zero = Usage {
+        calls: Some(0),
+        input: Some(0),
+        output: Some(0),
+        cost: Some(0.0),
+        ..KEPT
+    };
+    let longest_model: &'static str = "m".repeat(128).leak();
+    for usage in [
+        zero,
+        Usage {
+            model: Some(longest_model),
+            cost: None,
+            ..zero
+        },
+    ] {
+        add_usage_in_raw_sql(&w, episode, usage)
+            .await
+            .unwrap_or_else(|e| panic!("{usage:?}: {e:?}"));
+    }
+    let longest_stage: &'static str = "g".repeat(63).leak();
+    let unknown = add_usage_in_raw_sql(
+        &w,
+        episode,
+        Usage {
+            stage: Some(longest_stage),
+            ..zero
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        unknown.code().map(|c| c.code()),
+        Some(gnomon::INVALID_WRITE),
+        "{unknown:?}"
+    );
+    assert_eq!(usage_rows(&w).await.len(), before.len() + 1);
+}
+
+/// Every usage row, in key order.
+async fn usage_rows(w: &World) -> Vec<String> {
     w.db.admin()
         .await
-        .batch_execute(
-            "alter table gnomon.stage_usage
-               add constraint stage_usage_refused check (calls < 0)",
+        .query(
+            "select u::text from gnomon.stage_usage u order by u.stage, u.model",
+            &[],
         )
         .await
-        .unwrap();
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
 }
 
 #[tokio::test]
 async fn stage_records_are_written_without_usage_when_the_store_refuses_the_counts() {
     let w = World::new().await;
-    refuse_usage_counts(&w).await;
+    w.refuse_usage_counts().await;
     let models = models(|r| Ok(canned(r, used(Some("m1"), 100, 10, Some(0.25)))));
 
     let result = Pipeline::new(models, ontology())
@@ -411,7 +647,7 @@ async fn stage_records_are_written_without_usage_when_the_store_refuses_the_coun
 #[tokio::test]
 async fn a_failed_attempt_is_recorded_without_usage_when_the_store_refuses_the_counts() {
     let w = World::new().await;
-    refuse_usage_counts(&w).await;
+    w.refuse_usage_counts().await;
     let models = models(|r| {
         if r.schema["properties"].get("mentions").is_some() {
             Ok(canned(r, used(Some("m1"), 100, 10, Some(0.5))))
@@ -470,18 +706,20 @@ async fn finish_attempts(admin: &tokio_postgres::Client) -> i64 {
         .get(0)
 }
 
-/// Only a check of `gnomon.stage_usage` refuses the usage counts. Another
-/// refused write, a check that another gnomon table fails, or another error
-/// that names `gnomon.stage_usage` says nothing of them: the stage fails
-/// with that error, and the write is not made again without the counts. No
-/// such error is a conflict, so it is not run again either. The graph stage
+/// Only `gnomon::USAGE_REJECTED` refuses the usage counts. Another refused
+/// write, a check that a gnomon table fails, `gnomon.stage_usage`'s own
+/// included, or another error that names `gnomon.stage_usage` says nothing
+/// of them: the stage fails with that error, and the write is not made again
+/// without the counts. The Store reads no table or constraint name from an
+/// error (ADR-0032). No such error is a conflict, so it is not run again
+/// either. The graph stage
 /// keeps its own rerun loop, and the Sentence stage commits through the one
 /// the other stages share, so each case runs on both.
 #[tokio::test]
-async fn a_refusal_that_is_not_a_check_of_the_usage_counts_is_not_written_again_without_them() {
+async fn a_refusal_other_than_the_usage_sqlstate_is_not_written_again_without_the_counts() {
     let refusals = [
         (
-            "raise exception using errcode = 'GNW01', message = 'forced refusal'",
+            "raise exception using errcode = '9GW01', message = 'forced refusal'",
             "store.invalid_write",
         ),
         (
@@ -492,6 +730,11 @@ async fn a_refusal_that_is_not_a_check_of_the_usage_counts_is_not_written_again_
         (
             "raise exception using errcode = 'not_null_violation', message = 'forced null', \
              schema = 'gnomon', table = 'stage_usage'",
+            "store.error",
+        ),
+        (
+            "raise exception using errcode = 'check_violation', message = 'forced check', \
+             schema = 'gnomon', table = 'stage_usage', constraint = 'stage_usage_model_shape'",
             "store.error",
         ),
     ];

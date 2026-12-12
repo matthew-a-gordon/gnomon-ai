@@ -189,20 +189,20 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
     i integer;
   begin
     if jsonb_typeof(p_schema) is distinct from 'object' then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = format('the schema at %s must be a JSON object', p_at);
     end if;
     -- Every level of nesting adds at least one segment to the pointer, and
     -- an escaped key holds no '/'.
     if length(p_at) - length(replace(p_at, '/', '')) > 2 * max_depth then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = format(
           'the schema at %s nests deeper than the profile allows (%s levels)', p_at, max_depth);
     end if;
 
     for k in select jsonb_object_keys(p_schema) order by 1 loop
       if not k = any(supported) then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format(
             'unsupported JSON Schema keyword "%s" at %s; a Kind''s properties may use only %s, '
             'with format limited to date, date-time and uuid',
@@ -221,12 +221,12 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
       then
         parts := array(select jsonb_array_elements_text(v));
       else
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format('"type" at %s must be a type name or a non-empty list of distinct ones', p_at);
       end if;
       foreach k in array parts loop
         if not k = any(type_names) then
-          raise exception using errcode = 'GNK01',
+          raise exception using errcode = '9GK01',
             message = format(
               'unknown type "%s" at %s; the types are string, number, integer, boolean, null, array and object',
               k, p_at);
@@ -245,7 +245,7 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
     if p_schema ? 'properties' then
       v := p_schema -> 'properties';
       if jsonb_typeof(v) <> 'object' then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format('"properties" at %s must be an object of schemas', p_at);
       end if;
       for k, e in select key, value from jsonb_each(v) order by key loop
@@ -269,7 +269,7 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
         or exists (select from jsonb_array_elements(v) x where jsonb_typeof(x) <> 'string')
         or (select count(distinct x) <> count(*) from jsonb_array_elements_text(v) x)
       then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format('"required" at %s must be a list of distinct property names', p_at);
       end if;
       if jsonb_array_length(v) > 0 then
@@ -290,11 +290,11 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
       if p_schema ? k then
         v := case when k = 'const' then jsonb_build_array(p_schema -> k) else p_schema -> k end;
         if jsonb_typeof(v) <> 'array' or jsonb_array_length(v) = 0 then
-          raise exception using errcode = 'GNK01',
+          raise exception using errcode = '9GK01',
             message = format('"enum" at %s must be a non-empty list', p_at);
         end if;
         if exists (select from jsonb_array_elements(v) x where jsonb_typeof(x) in ('object', 'array')) then
-          raise exception using errcode = 'GNK01',
+          raise exception using errcode = '9GK01',
             message = format(
               '"%s" at %s may hold only strings, numbers, booleans or null', k, p_at);
         end if;
@@ -312,7 +312,7 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
     if p_schema ? 'items' then
       v := p_schema -> 'items';
       if jsonb_typeof(v) <> 'object' then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format(
             '"items" at %s must be one schema; tuple items are not in the profile', p_at);
       end if;
@@ -328,7 +328,7 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
       if p_schema ? k then
         v := p_schema -> k;
         if jsonb_typeof(v) <> 'number' then
-          raise exception using errcode = 'GNK01',
+          raise exception using errcode = '9GK01',
             message = format('"%s" at %s must be a number', k, p_at);
         end if;
         checks := checks || format(
@@ -352,13 +352,13 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
         if jsonb_typeof(v) <> 'number' or (v::text)::numeric < 0
           or (v::text)::numeric <> trunc((v::text)::numeric)
         then
-          raise exception using errcode = 'GNK01',
+          raise exception using errcode = '9GK01',
             message = format('"%s" at %s must be a whole number of at least 0', k, p_at);
         end if;
         n := (v::text)::numeric;
         if k in ('minLength', 'maxLength') then
           if n > max_length_bound then
-            raise exception using errcode = 'GNK01',
+            raise exception using errcode = '9GK01',
               message = format(
                 '"%s" at %s is %s; the Store enforces string length bounds up to %s',
                 k, p_at, n, max_length_bound);
@@ -392,7 +392,7 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
     if p_schema ? 'anyOf' then
       v := p_schema -> 'anyOf';
       if jsonb_typeof(v) <> 'array' or jsonb_array_length(v) = 0 then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format('"anyOf" at %s must be a non-empty list of schemas', p_at);
       end if;
       checks := checks || ('(' || array_to_string(array(
@@ -409,7 +409,7 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
     if p_schema ? 'format' then
       v := p_schema -> 'format';
       if jsonb_typeof(v) <> 'string' or (v #>> '{}') not in ('date', 'date-time', 'uuid') then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format(
             'unsupported format %s at %s; the profile allows date, date-time and uuid', v, p_at);
       end if;
@@ -435,7 +435,7 @@ create function gnomon.compile_kind_schema(p_schema jsonb, p_subject text, p_at 
     end if;
     result := array_to_string(checks, ' && ');
     if length(result) > max_rule_length then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = format(
           'the schema at %s compiles to a rule longer than %s characters; nest fewer arrays in arrays',
           coalesce(nullif(p_at, ''), 'the top level'), max_rule_length);
@@ -513,17 +513,17 @@ create function gnomon.register_kind(
     end if;
 
     if p_name is null or p_name !~ '^[A-Za-z][A-Za-z0-9_]{0,62}$' then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = format(
           'Kind name %s must be a letter followed by at most 62 letters, digits or underscores',
           coalesce(quote_literal(p_name), 'null'));
     end if;
     if exists (select from gnomon.root_kinds() r where r.name = p_name) then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = format('"%s" is a root Kind, which every Ontology already has', p_name);
     end if;
     if p_kind_of is null or p_kind_of not in ('node', 'edge') then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = format('a Kind is of node or of edge, not %s', coalesce(quote_literal(p_kind_of), 'null'));
     end if;
 
@@ -544,12 +544,12 @@ create function gnomon.register_kind(
         from gnomon.kind pk
         where pk.tenant_id = p_tenant_id and pk.name = parent_name;
       if not found then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format('parent Kind "%s" is not registered', parent_name);
       end if;
     end if;
     if k <> p_kind_of then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = format(
           'a Kind of %s cannot specialize "%s", which is a Kind of %s',
           p_kind_of, parent_name, k);
@@ -557,43 +557,43 @@ create function gnomon.register_kind(
 
     -- The top level is the object of the Kind's properties.
     if jsonb_typeof(p_properties) is distinct from 'object' then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = 'a Kind''s properties must be a JSON Schema object';
     end if;
     for k in select jsonb_object_keys(p_properties) order by 1 loop
       if k not in ('type', 'properties', 'required') then
         if k = any(gnomon.kind_profile_keywords()) then
-          raise exception using errcode = 'GNK01',
+          raise exception using errcode = '9GK01',
             message = format(
               '"%s" cannot apply to a whole Kind; the top level of a Kind''s properties '
               'takes only type, properties and required', k);
         end if;
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format(
             'unsupported JSON Schema keyword "%s" at the top level; a Kind''s properties '
             'take only type, properties and required there', k);
       end if;
     end loop;
     if p_properties ? 'type' and p_properties -> 'type' <> '"object"' then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = 'the top level of a Kind''s properties must have type "object"';
     end if;
     own := coalesce(p_properties -> 'properties', '{}');
     if jsonb_typeof(own) <> 'object' then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = '"properties" at the top level must be an object of schemas';
     end if;
 
     -- Flatten: the parent's properties, then the Kind's own.
     for k in select jsonb_object_keys(own) order by 1 loop
       if parent_properties ? k then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format(
             'property "%s" is inherited from "%s"; a child Kind cannot declare it again',
             k, parent_name);
       end if;
       if k = any(reserved) then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format(
             'property name "%s" is reserved: name and aliases belong to every Node and '
             'sentence to every Edge', k);
@@ -606,12 +606,12 @@ create function gnomon.register_kind(
       or exists (select from jsonb_array_elements(req) x where jsonb_typeof(x) <> 'string')
       or (select count(distinct x) <> count(*) from jsonb_array_elements(req) x)
     then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = '"required" at the top level must be a list of distinct property names';
     end if;
     for k in select jsonb_array_elements_text(req) loop
       if not props ? k then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format('required property "%s" is not a property of the Kind', k);
       end if;
     end loop;
@@ -627,7 +627,7 @@ create function gnomon.register_kind(
     -- Search marks: the parent's, then the Kind's own.
     foreach k in array coalesce(p_search, '{}') loop
       if not (props ? k or k = any(parent_search)) then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format('search mark "%s" names no property of the Kind', k);
       end if;
     end loop;
@@ -642,7 +642,7 @@ create function gnomon.register_kind(
     -- Endpoints, for an Edge Kind only.
     if p_kind_of = 'node' then
       if p_source_kinds is not null or p_target_kinds is not null then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = 'only an Edge Kind names the Node Kinds it may join';
       end if;
     else
@@ -686,7 +686,7 @@ create function gnomon.register_kind(
       if existing = def then
         return;
       end if;
-      raise exception using errcode = 'GNK02',
+      raise exception using errcode = '9GK02',
         message = format('Kind "%s" is already registered with a different definition', p_name);
     end if;
 
@@ -722,12 +722,12 @@ create function gnomon.kind_endpoints(
           from gnomon.kind n
           where n.tenant_id = p_tenant_id and n.name = k and n.kind_of = 'node';
         if not found then
-          raise exception using errcode = 'GNK01',
+          raise exception using errcode = '9GK01',
             message = format('%s Kind "%s" is not a registered Node Kind', p_end, k);
         end if;
       end if;
       if not lineage && p_parent_kinds then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format(
             '%s Kind "%s" is outside what the parent Edge Kind allows (%s)',
             p_end, k, array_to_string(p_parent_kinds, ', '));
@@ -737,7 +737,7 @@ create function gnomon.kind_endpoints(
   end
   $$;
 
--- A refused write raises SQLSTATE GNW01, an invalid write, with a message
+-- A refused write raises SQLSTATE 9GW01, an invalid write, with a message
 -- that says why. The messages come from these files, so every image
 -- refuses a write the same way.
 
@@ -796,17 +796,17 @@ create function gnomon.set_merge_rule(p_tenant_id uuid, p_kind text, p_rule text
     perform pg_catalog.pg_advisory_xact_lock(
       pg_catalog.hashtextextended('gnomon.set_merge_rule/' || p_tenant_id::text, 0));
     if p_rule is null or p_rule not in ('recency', 'ranked') then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = 'a merge rule is recency or ranked';
     end if;
     if exists (select from gnomon.root_kinds() r where r.name = p_kind) then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = format('"%s" is a root Kind, which has no merge rule of its own; register a Kind', p_kind);
     end if;
     select k.ancestors into v_ancestors
       from gnomon.kind k where k.tenant_id = p_tenant_id and k.name = p_kind;
     if not found then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = format('Kind "%s" is not registered', p_kind);
     end if;
     if p_rule = 'recency' then
@@ -817,7 +817,7 @@ create function gnomon.set_merge_rule(p_tenant_id uuid, p_kind text, p_rule text
                 order by m.id desc limit 1) = 'ranked'
         limit 1;
       if v_blocker is not null then
-        raise exception using errcode = 'GNK01',
+        raise exception using errcode = '9GK01',
           message = format(
             'Kind "%s" cannot turn ranked merge off: its ancestor "%s" ranks, and a child Kind '
             'may turn ranked merge on but not off', p_kind, v_blocker);
@@ -839,7 +839,7 @@ create function gnomon.kind_check_reserved() returns trigger
   as $$
   begin
     if new.kind_of = 'edge' and new.properties -> 'properties' ? 'holds' then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = 'property name "holds" is reserved: every Edge records through it where the Edge holds';
     end if;
     return new;
@@ -955,7 +955,7 @@ create function gnomon.kind_check_reserved_name() returns trigger
   as $$
   begin
     if exists (select from gnomon.reserved_kinds() r where r.name = new.name) then
-      raise exception using errcode = 'GNK01',
+      raise exception using errcode = '9GK01',
         message = format(
           '"%s" is a reserved Edge Kind, which every Ontology already has; '
           'a Kind cannot take its name', new.name);

@@ -489,12 +489,14 @@ async fn a_deadlock_in_a_transaction_is_a_conflict_its_holder_can_run_again() {
     winner.commit().await.unwrap();
 }
 
-/// What a server error becomes, by its SQLSTATE and the object it names:
-/// a connection exception (class 08) or a shutdown (57P01 to 57P03) is a
-/// lost connection, whatever the client saw of the socket; a refused
-/// privilege is `Forbidden` and a lost full vector a `Conflict`, each with
-/// Postgres's message; and a foreign key that is not a full vector's, or
-/// any other error, is the call's own `Database` error.
+/// What a server error becomes, by its SQLSTATE alone: a connection
+/// exception (class 08) or a shutdown (57P01 to 57P03) is a lost
+/// connection, whatever the client saw of the socket; a refused privilege
+/// is `Forbidden` and a serialization failure a `Conflict`, each with
+/// Postgres's message; and any other error is the call's own `Database`
+/// error. The object an error names changes nothing: a foreign key failure
+/// is `Database` even when it names a full vector's key, which gnomon's SQL
+/// raises as 40001 itself (ADR-0032).
 ///
 /// Every call runs `gnomon.tenant_id()` as it starts, and a deployment may
 /// replace it. Here it raises the error the caller's claims name.
@@ -550,11 +552,11 @@ async fn a_server_error_becomes_the_variant_its_sqlstate_names_with_postgres_mes
     assert!(matches!(forbidden, Error::Forbidden(_)), "{forbidden:?}");
     assert_eq!(forbidden.to_string(), "forbidden: the refusal");
 
-    for key in ["search_text_embedding", "node_name_embedding"] {
-        let conflict = call("23503", Some(key)).await.unwrap_err();
+    for key in [None, Some("search_text_embedding")] {
+        let conflict = call("40001", key).await.unwrap_err();
         assert!(
             matches!(conflict, Error::Conflict(_)),
-            "{key}: {conflict:?}"
+            "{key:?}: {conflict:?}"
         );
         assert!(
             conflict
@@ -565,6 +567,8 @@ async fn a_server_error_becomes_the_variant_its_sqlstate_names_with_postgres_mes
     }
 
     for (code, constraint) in [
+        ("23503", Some("search_text_embedding")),
+        ("23503", Some("node_name_embedding")),
         ("23503", Some("version_edge")),
         ("P0001", Some("search_text_embedding")),
         ("P0001", None),

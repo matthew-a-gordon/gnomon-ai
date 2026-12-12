@@ -91,29 +91,29 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The SQLSTATE Kind registration raises for a definition outside the
 /// profile or the Ontology's rules.
-pub const INVALID_KIND: &str = "GNK01";
+pub const INVALID_KIND: &str = "9GK01";
 
 /// The SQLSTATE Kind registration raises for a name already registered with
 /// another definition.
-pub const KIND_CONFLICT: &str = "GNK02";
+pub const KIND_CONFLICT: &str = "9GK02";
 
 /// The SQLSTATE a write raises when it breaks a rule of the Store: no
 /// Episode, an empty Valid time, a value its Kind refuses, or a Node or
 /// Episode the caller cannot see.
-pub const INVALID_WRITE: &str = "GNW01";
+pub const INVALID_WRITE: &str = "9GW01";
 
 /// The SQLSTATE a Store call raises when it names no Tenant in a
 /// multi-tenant deployment.
-pub const TENANT_REQUIRED: &str = "GNT01";
+pub const TENANT_REQUIRED: &str = "9GT01";
 
 /// The SQLSTATE a Store call raises when the Tenant it names is not the
 /// Tenant the caller's claims bind.
-pub const TENANT_MISMATCH: &str = "GNT02";
+pub const TENANT_MISMATCH: &str = "9GT02";
 
 /// The SQLSTATE a stage write raises when it finishes a stage record that is
 /// no longer running at the attempt its claim returned, because another
 /// claim took the record after its lease expired.
-pub const STAGE_CLAIM_LOST: &str = "GNS01";
+pub const STAGE_CLAIM_LOST: &str = "9GS01";
 
 /// The SQLSTATE every function a caller can execute that writes or erases
 /// raises, before it changes anything, in a transaction at REPEATABLE READ
@@ -121,13 +121,14 @@ pub const STAGE_CLAIM_LOST: &str = "GNS01";
 /// The Store opens every transaction at READ COMMITTED, so only a caller of
 /// raw SQL meets it. It is not a conflict: running the same transaction
 /// again at the same level fails again (ADR-0026).
-pub const READ_COMMITTED_REQUIRED: &str = "GNI01";
+pub const READ_COMMITTED_REQUIRED: &str = "9GI01";
 
-/// The foreign keys from a search text and a name to the full vector they
-/// use. One fails when another transaction deleted the vector a write took,
-/// or took the one a write deletes, and committed first. The call run again
-/// sees what that transaction did.
-const FULL_VECTOR_KEYS: [&str; 2] = ["search_text_embedding", "node_name_embedding"];
+/// The SQLSTATE `gnomon.add_stage_usage` raises, before it inserts
+/// anything, for usage counts its table would refuse: a stage or model name
+/// that is not an identifier, a count that is absent or below zero, or a
+/// cost below zero. The Pipeline then writes the stage record without its
+/// counts. A Store call gets it as [`Error::Database`] (ADR-0032).
+pub const USAGE_REJECTED: &str = "9GU01";
 
 /// The unit of isolation: one customer's graph.
 ///
@@ -281,10 +282,10 @@ pub enum Error {
     #[error("forbidden: {}", db_message(.0))]
     Forbidden(#[source] tokio_postgres::Error),
     /// A concurrent transaction conflicted with this one: Postgres raised a
-    /// serialization failure (40001) or a deadlock (40P01), or the foreign
-    /// key to a full vector failed (23503) because the other transaction
-    /// deleted or took the vector, and rolled this transaction back, so it
-    /// saved nothing. A single call on a
+    /// serialization failure (40001) or a deadlock (40P01), and rolled this
+    /// transaction back, so it saved nothing. A gnomon function raises 40001
+    /// itself when the other transaction deleted or took a full vector this
+    /// one uses, and committed first (ADR-0032). A single call on a
     /// [`Caller`] has already run again before it returns this. Whoever
     /// holds a [`Transaction`] runs the whole transaction again themselves;
     /// [`can_run_again`](Self::can_run_again) is true.
@@ -314,7 +315,9 @@ pub enum Error {
     )]
     RolledBack,
     /// Postgres refused or failed the call for any other reason, such as a
-    /// check violation or an invalid argument (SQLSTATE 22023). A call that
+    /// check violation, an invalid argument (SQLSTATE 22023), usage counts
+    /// the Store refused ([`USAGE_REJECTED`]) or a transaction above READ
+    /// COMMITTED ([`READ_COMMITTED_REQUIRED`]). A call that
     /// reads a time outside the range of a [`jiff::Timestamp`] fails with
     /// this too, and [`sqlstate`](Self::sqlstate) then returns `None`.
     #[error(transparent)]
@@ -418,18 +421,11 @@ impl Error {
         matches!(self, Error::Conflict(_))
     }
 
-    /// Whether the Store refused the usage counts of a stage record: a check
-    /// of `gnomon.stage_usage` failed. The Pipeline then writes the record
-    /// without them. No other error says anything of the counts.
+    /// Whether the Store refused the usage counts of a stage record, by its
+    /// SQLSTATE alone ([`USAGE_REJECTED`]). The Pipeline then writes the
+    /// record without them. No other error says anything of the counts.
     pub(crate) fn is_usage_rejection(&self) -> bool {
-        match self {
-            Error::Database(e) => e.as_db_error().is_some_and(|d| {
-                *d.code() == SqlState::CHECK_VIOLATION
-                    && d.schema() == Some("gnomon")
-                    && d.table() == Some("stage_usage")
-            }),
-            _ => false,
-        }
+        self.sqlstate().map(SqlState::code) == Some(USAGE_REJECTED)
     }
 
     /// Whether the connection was lost under the call.
@@ -446,7 +442,9 @@ impl Error {
     /// The one conversion every statement's error goes through, COMMIT's
     /// included (`during_commit`): a lost connection, a refused privilege, a
     /// conflict and the SQLSTATEs the Store's functions raise for a refused
-    /// Kind, write or Tenant each become their variant.
+    /// Kind, write or Tenant each become their variant. It reads the
+    /// SQLSTATE alone, and never a constraint, table or schema name
+    /// (ADR-0032).
     pub(crate) fn from_statement(e: tokio_postgres::Error, during_commit: bool) -> Error {
         if is_lost(&e) {
             return Error::Unavailable {
@@ -460,17 +458,16 @@ impl Error {
         }
         let message = e.as_db_error().map(|d| d.message().to_owned());
         let code = e.code().cloned();
-        match (code.as_ref().map(SqlState::code), message) {
-            (Some(INVALID_KIND), Some(m)) => Error::InvalidKind(m),
-            (Some(KIND_CONFLICT), Some(m)) => Error::KindConflict(m),
-            (Some(INVALID_WRITE), Some(m)) => Error::InvalidWrite(m),
-            (Some(TENANT_REQUIRED), Some(m)) => Error::TenantRequired(m),
-            (Some(TENANT_MISMATCH), Some(m)) => Error::TenantMismatch(m),
-            (Some(STAGE_CLAIM_LOST), Some(m)) => Error::StageClaimLost(m),
+        match (code.as_ref().and_then(|c| own_sqlstate(c.code())), message) {
+            (Some(OwnSqlState::InvalidKind), Some(m)) => Error::InvalidKind(m),
+            (Some(OwnSqlState::KindConflict), Some(m)) => Error::KindConflict(m),
+            (Some(OwnSqlState::InvalidWrite), Some(m)) => Error::InvalidWrite(m),
+            (Some(OwnSqlState::TenantRequired), Some(m)) => Error::TenantRequired(m),
+            (Some(OwnSqlState::TenantMismatch), Some(m)) => Error::TenantMismatch(m),
+            (Some(OwnSqlState::StageClaimLost), Some(m)) => Error::StageClaimLost(m),
             _ if code == Some(SqlState::INSUFFICIENT_PRIVILEGE) => Error::Forbidden(e),
             _ if code == Some(SqlState::T_R_SERIALIZATION_FAILURE)
-                || code == Some(SqlState::T_R_DEADLOCK_DETECTED)
-                || full_vector_taken_or_deleted(&e) =>
+                || code == Some(SqlState::T_R_DEADLOCK_DETECTED) =>
             {
                 Error::Conflict(e)
             }
@@ -479,14 +476,36 @@ impl Error {
     }
 }
 
-/// Whether `e` is the failure of one of [`FULL_VECTOR_KEYS`].
-fn full_vector_taken_or_deleted(e: &tokio_postgres::Error) -> bool {
-    e.as_db_error().is_some_and(|d| {
-        *d.code() == SqlState::FOREIGN_KEY_VIOLATION
-            && d.schema() == Some("gnomon")
-            && d.constraint()
-                .is_some_and(|c| FULL_VECTOR_KEYS.contains(&c))
-    })
+/// What [`Error::from_statement`] makes of a SQLSTATE in gnomon's own class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnSqlState {
+    InvalidKind,
+    KindConflict,
+    InvalidWrite,
+    TenantRequired,
+    TenantMismatch,
+    StageClaimLost,
+    /// Left as [`Error::Database`], with its SQLSTATE, on purpose.
+    Database,
+}
+
+/// The branch [`Error::from_statement`] takes for one of gnomon's own
+/// SQLSTATEs, or `None` for any other code.
+fn own_sqlstate(code: &str) -> Option<OwnSqlState> {
+    match code {
+        INVALID_KIND => Some(OwnSqlState::InvalidKind),
+        KIND_CONFLICT => Some(OwnSqlState::KindConflict),
+        INVALID_WRITE => Some(OwnSqlState::InvalidWrite),
+        TENANT_REQUIRED => Some(OwnSqlState::TenantRequired),
+        TENANT_MISMATCH => Some(OwnSqlState::TenantMismatch),
+        STAGE_CLAIM_LOST => Some(OwnSqlState::StageClaimLost),
+        // A caller never meets it through the Store (ADR-0026).
+        READ_COMMITTED_REQUIRED => Some(OwnSqlState::Database),
+        // `Error::InvalidWrite` carries no SQLSTATE, so the Pipeline could
+        // not tell a refused count from another refused write (ADR-0032).
+        USAGE_REJECTED => Some(OwnSqlState::Database),
+        _ => None,
+    }
 }
 
 impl From<tokio_postgres::Error> for Error {
@@ -530,5 +549,90 @@ mod tests {
         assert_eq!(VersionId(id).to_string(), bare);
         assert_eq!(EdgeId(id).to_string(), bare);
         assert_eq!(Scope::new("support").to_string(), "support");
+    }
+
+    /// The standard SQLSTATEs the migration files may raise by hand, by
+    /// condition name and code. Anything else they raise is in gnomon's own
+    /// class. Rust treats 40001 as a conflict and 42501 as a refused
+    /// privilege. 22023 is an invalid argument, which reaches a caller as
+    /// `Error::Database`.
+    const STANDARD_SQLSTATES: [(&str, &str); 3] = [
+        ("serialization_failure", "40001"),
+        ("insufficient_privilege", "42501"),
+        ("invalid_parameter_value", "22023"),
+    ];
+
+    /// Every `errcode = '...'` literal in the migration files, with the
+    /// file that raises it.
+    fn raised_sqlstates() -> Vec<(&'static str, &'static str)> {
+        let mut raised = vec![];
+        for m in crate::migrations::MIGRATIONS {
+            let mut rest = m.sql;
+            while let Some(at) = rest.find("errcode = '") {
+                rest = &rest[at + "errcode = '".len()..];
+                let end = rest.find('\'').expect("an errcode literal is closed");
+                raised.push((m.name, &rest[..end]));
+                rest = &rest[end..];
+            }
+        }
+        raised
+    }
+
+    /// The value of every `pub const` of this file that holds a SQLSTATE: a
+    /// string of five upper-case letters and digits.
+    fn sqlstate_constants() -> Vec<&'static str> {
+        include_str!("lib.rs")
+            .lines()
+            .filter(|l| l.starts_with("pub const ") && l.contains(": &str = \""))
+            .filter_map(|l| l.split('"').nth(1))
+            .filter(|v| {
+                v.len() == 5
+                    && v.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            })
+            .collect()
+    }
+
+    /// The SQL and the Rust agree on gnomon's SQLSTATEs (ADR-0032). Every
+    /// code a migration file raises is in class 9G or a standard code on the
+    /// list, every 9G code has a `pub const` and a branch of
+    /// `Error::from_statement`, and every `pub const` is raised somewhere.
+    #[test]
+    fn every_sqlstate_the_sql_raises_is_gnomons_own_and_mapped_or_an_allowed_standard_one() {
+        let raised = raised_sqlstates();
+        let constants = sqlstate_constants();
+        assert!(raised.len() > 100, "{raised:?}");
+        assert_eq!(constants.len(), 8, "{constants:?}");
+        for (file, code) in &raised {
+            if code.starts_with("9G") {
+                assert!(
+                    constants.contains(code),
+                    "{file} raises {code}, which no pub const names"
+                );
+                assert!(
+                    own_sqlstate(code).is_some(),
+                    "{file} raises {code}, which Error::from_statement does not map"
+                );
+            } else {
+                assert!(
+                    STANDARD_SQLSTATES
+                        .iter()
+                        .any(|(name, value)| code == name || code == value),
+                    "{file} raises {code}, which is neither in class 9G nor an allowed \
+                     standard code"
+                );
+            }
+        }
+        for constant in &constants {
+            assert!(
+                constant.starts_with("9G"),
+                "{constant} is outside gnomon's class"
+            );
+            assert!(
+                raised.iter().any(|(_, code)| code == constant),
+                "no migration file raises {constant}"
+            );
+            assert!(own_sqlstate(constant).is_some(), "{constant} is not mapped");
+        }
     }
 }
