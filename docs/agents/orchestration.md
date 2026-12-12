@@ -80,6 +80,20 @@ A group is one branch and one PR, built the way a spec run builds its integratio
 - Each worker still comments on its own issue, and the coordinator verifies each ticket. The group's
   PR link goes in every ticket's report line.
 
+## Worker settings profile
+
+A worker uses few of the plugins, skills and claude.ai connectors that an interactive session loads.
+A machine may keep a trimmed profile for workers in `~/.claude/worker-settings.json`.
+
+On Herdr, when that file exists on the machine the worker runs on, add
+`--settings ~/.claude/worker-settings.json` to the `claude` argv of every `hc run` that starts a
+worker, review and fix workers included. When it does not exist, leave the flag out, because
+`claude` exits on a missing settings file.
+
+Orca's `worker-start --agent claude` takes no extra Claude arguments, so workers started that way load
+the full set. Do not add the flag to Orca's default Claude arguments, which also apply to the human's
+own sessions.
+
 ## Model tier per worker
 
 The coordinator passes `--agent claude --model <tier>` on every Orca `worker-start`, and `--model <tier>` in the `claude` argv of every Herdr `hc run`. This table is the human naming the model, which
