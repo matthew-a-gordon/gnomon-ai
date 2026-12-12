@@ -208,7 +208,12 @@ pub enum CommunityOutcome {
     /// The matched stored Community is stale, and fewer changes than the
     /// minimum have come since it was written, and no Community of its linked
     /// group had to be written.
-    Deferred { changes: usize, minimum: usize },
+    Deferred {
+        /// The changes since the stored Community was written.
+        changes: usize,
+        /// The changes a refresh waits for.
+        minimum: usize,
+    },
     /// No input of the Community carries a Citation of an Episode of the
     /// Scope that still exists, so none was written, and the stored Community
     /// it would have replaced, if any, ended.
@@ -225,6 +230,7 @@ pub enum CommunityOutcome {
 pub struct CommunityReport {
     /// The members, in order of ID.
     pub members: Vec<NodeId>,
+    /// What the refresh did for it.
     pub outcome: CommunityOutcome,
 }
 

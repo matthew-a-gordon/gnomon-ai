@@ -7,6 +7,8 @@
 //! reads do not collapse the Nodes they join. The adversarial cases live in
 //! sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{

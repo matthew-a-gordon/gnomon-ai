@@ -38,15 +38,25 @@ pub const DEFAULT_JWKS_REFRESH_COOLDOWN_SECONDS: u64 = 30;
 /// may list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 pub enum SigningAlgorithm {
+    /// ECDSA on P-256 with SHA-256.
     ES256,
+    /// ECDSA on P-384 with SHA-384.
     ES384,
+    /// EdDSA (RFC 8037).
     EdDSA,
+    /// RSASSA-PKCS1-v1_5 with SHA-256.
     RS256,
+    /// RSASSA-PKCS1-v1_5 with SHA-384.
     RS384,
+    /// RSASSA-PKCS1-v1_5 with SHA-512.
     RS512,
+    /// RSASSA-PSS with SHA-256.
     PS256,
+    /// RSASSA-PSS with SHA-384.
     PS384,
+    /// RSASSA-PSS with SHA-512.
     PS512,
+    /// HMAC with SHA-256, under the issuer's shared secret.
     HS256,
 }
 
@@ -99,6 +109,7 @@ impl SigningAlgorithm {
 pub struct JwksUrl(String);
 
 impl JwksUrl {
+    /// The URL, as it was written.
     pub fn as_str(&self) -> &str {
         &self.0
     }

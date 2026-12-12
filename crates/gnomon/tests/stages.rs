@@ -7,6 +7,8 @@
 //! of stage records is covered in erase_episode.rs and erase_graph.rs, and
 //! the cross-Tenant and cross-Scope attempts in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::collections::HashSet;

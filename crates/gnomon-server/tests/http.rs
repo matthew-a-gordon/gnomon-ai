@@ -8,6 +8,8 @@
 //! call as `Store::as_user` with the verified claims, the order the Rust
 //! runner follows.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 mod running;

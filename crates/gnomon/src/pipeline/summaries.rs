@@ -64,7 +64,12 @@ pub enum SummaryOutcome {
     Fresh,
     /// The Node's current Summary is stale, and fewer changes than the
     /// minimum have come since it was written.
-    Deferred { changes: usize, minimum: usize },
+    Deferred {
+        /// The changes since the current Summary was written.
+        changes: usize,
+        /// The changes a refresh waits for.
+        minimum: usize,
+    },
     /// No Episode of the Scope that still exists is cited by what the Node
     /// has, so no Summary can be written, and none is.
     Missing,

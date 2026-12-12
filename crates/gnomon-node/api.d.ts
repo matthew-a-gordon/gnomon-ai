@@ -13,11 +13,18 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
  * Stores an Episode and runs the Pipeline's stages on it (ADR-0011).
  */
 export interface AddEpisodeRequest {
+  /**
+   * The rank the consumer gives this Episode, if any. Ranked merge uses it
+   * to choose between values that Episodes state for one property.
+   */
   authority?: number | null
   /**
    * Earlier Episodes the model reads as background.
    */
   background?: string[]
+  /**
+   * The text of the source.
+   */
   content: string
   /**
    * The Episode's ID, a UUID. Left out, the call makes one. An ID that
@@ -30,6 +37,9 @@ export interface AddEpisodeRequest {
    * When the source was produced, as an RFC 3339 time.
    */
   reference_time: string
+  /**
+   * The Scope of the Episode.
+   */
   scope: string
   /**
    * The Tenant to write in. Left out, it is the caller's, or the default
@@ -51,6 +61,9 @@ export interface AddEpisodeResponse {
    * Whether every stage is committed.
    */
   complete: boolean
+  /**
+   * The Episode's ID.
+   */
   episode_id: string
   /**
    * One entry for each stage, in order.
@@ -62,12 +75,21 @@ export interface AddEpisodeResponse {
  * What an As-of read reads.
  */
 export type AsOfTarget = {
+  /**
+   * The Episode's ID.
+   */
   id: string
   type: "episode"
 } | {
+  /**
+   * The Node's ID.
+   */
   id: string
   type: "node"
 } | {
+  /**
+   * The Edge's ID.
+   */
   id: string
   type: "edge"
 }
@@ -85,6 +107,9 @@ export interface BoundRow {
    * The bound's instant in RFC 3339, or `None` when it is unknown.
    */
   at?: string | null
+  /**
+   * How exactly the source states the bound.
+   */
   precision: BoundPrecision
 }
 
@@ -97,6 +122,9 @@ export interface BoundView {
    * `null` for an unknown bound.
    */
   at?: string | null
+  /**
+   * How exactly the source states the bound.
+   */
   precision: PrecisionView
 }
 
@@ -104,7 +132,13 @@ export interface BoundView {
  * Where a branch ranked a result: its own measure and its place, from 1.
  */
 export interface BranchRankView_double {
+  /**
+   * The result's place in the branch's list, from 1.
+   */
   rank: number
+  /**
+   * The branch's own measure.
+   */
   value: number
 }
 
@@ -112,7 +146,13 @@ export interface BranchRankView_double {
  * Where a branch ranked a result: its own measure and its place, from 1.
  */
 export interface BranchRankView_int32 {
+  /**
+   * The result's place in the branch's list, from 1.
+   */
   rank: number
+  /**
+   * The branch's own measure.
+   */
   value: number
 }
 
@@ -120,8 +160,17 @@ export interface BranchRankView_int32 {
  * An Episode a row was derived from. Its text is never in a row.
  */
 export interface CitationRow {
+  /**
+   * The Episode's ID.
+   */
   episode: string
+  /**
+   * Where in the Episode, if the write said.
+   */
   place?: string | null
+  /**
+   * The property the Episode stated, if the Citation names one.
+   */
   property?: string | null
 }
 
@@ -133,6 +182,9 @@ export interface CitationView {
    * The Episode's ID.
    */
   episode: string
+  /**
+   * When gnomon recorded the Episode, as an RFC 3339 time.
+   */
   episode_recorded_at: string
   /**
    * Where in the Episode, if the write said.
@@ -142,6 +194,9 @@ export interface CitationView {
    * The property whose value the Episode stated.
    */
   property: string
+  /**
+   * When gnomon recorded the Citation, as an RFC 3339 time.
+   */
   recorded_at: string
 }
 
@@ -149,8 +204,18 @@ export interface CitationView {
  * Lists the Citations of a Version.
  */
 export interface CitationsRequest {
+  /**
+   * The `next_cursor` of the page before.
+   */
   cursor?: string | null
+  /**
+   * The most Citations to return, at most 200. Left out, it is 50.
+   */
   limit?: number | null
+  /**
+   * The Tenant to read in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
   /**
    * The Version's ID, of a Node or an Edge.
@@ -163,7 +228,13 @@ export interface CitationsRequest {
  * Episode was recorded.
  */
 export interface CitationsResponse {
+  /**
+   * The Citations of this page.
+   */
   citations: CitationView[]
+  /**
+   * The cursor of the next page, or `null` on the last.
+   */
   next_cursor?: string | null
 }
 
@@ -171,8 +242,17 @@ export interface CitationsResponse {
  * A Community and its Summary.
  */
 export interface CommunityRow {
+  /**
+   * The Episodes the Community was derived from, when the request asks.
+   */
   citations?: CitationRow[] | null
+  /**
+   * The ID of the Community row.
+   */
   community: string
+  /**
+   * The Community's Summary.
+   */
   content: string
   /**
    * The names of the members that have one.
@@ -184,12 +264,21 @@ export interface CommunityRow {
  * What the run did for one Community, by its members.
  */
 export type CommunityView = {
+  /**
+   * The ID of the new Summary or Community row.
+   */
   id: string
   outcome: "written"
 } | {
   outcome: "fresh"
 } | {
+  /**
+   * The changes since it was written.
+   */
   changes: number
+  /**
+   * The changes a refresh waits for.
+   */
   minimum: number
   outcome: "deferred"
 } | {
@@ -197,8 +286,14 @@ export type CommunityView = {
 } | {
   outcome: "sentences_pending"
 } | {
+  /**
+   * The error code, such as `rate_limited`.
+   */
   code: string
   outcome: "failed"
+  /**
+   * The number the error carries, such as the provider's HTTP status.
+   */
   status?: number | null
 }
 
@@ -268,7 +363,13 @@ export interface ContextResponse {
    * Whether a reranker ordered the rows.
    */
   reranked: boolean
+  /**
+   * The rows that fit the budget, in rank order.
+   */
   rows: ContextRow[]
+  /**
+   * The rows as text in the format asked for, holding no others.
+   */
   text: string
 }
 
@@ -281,6 +382,10 @@ export type ContextRow = NodeRow | EdgeRow | SummaryRow | CommunityRow
  * Asks how much queued work is due in the caller's writable Scopes.
  */
 export interface CountDueRequest {
+  /**
+   * The Tenant to count in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
 }
 
@@ -308,17 +413,55 @@ export interface DueView {
  * An Edge's Version, with its endpoints' names.
  */
 export interface EdgeRow {
+  /**
+   * The Episodes the Version was derived from, when the request asks.
+   */
   citations?: CitationRow[] | null
+  /**
+   * The Edge's ID.
+   */
   edge: string
+  /**
+   * The Edge's Kind.
+   */
   kind: string
+  /**
+   * The Version's `{property: value}`.
+   */
   properties: { [key: string]: Json }
+  /**
+   * What the Version says in plain language, or `None` until the Pipeline
+   * stores it.
+   */
   sentence?: string | null
+  /**
+   * The source Node's ID.
+   */
   source: string
+  /**
+   * The source Node's name at the read's instants, if it has one.
+   */
   source_name?: string | null
+  /**
+   * The target Node's ID.
+   */
   target: string
+  /**
+   * The target Node's name at the read's instants, if it has one.
+   */
   target_name?: string | null
+  /**
+   * Whether the read's valid-at instant falls inside an imprecise start
+   * bound.
+   */
   uncertain: boolean
+  /**
+   * The start of the Version's Valid time.
+   */
   valid_from: BoundRow
+  /**
+   * The end of the Version's Valid time.
+   */
   valid_to: BoundRow
 }
 
@@ -334,10 +477,25 @@ export interface EdgeVersionView {
    * The Version's ID.
    */
   id: string
+  /**
+   * The Edge's Kind.
+   */
   kind: string
+  /**
+   * The rule that chose the values.
+   */
   merge_rule: MergeRuleView
+  /**
+   * When gnomon began to hold this Version as its belief.
+   */
   recorded_from: string
+  /**
+   * When it stopped, or `null` while it is current.
+   */
   recorded_to?: string | null
+  /**
+   * The Version's Scope.
+   */
   scope: string
   /**
    * What the Version says in plain language, or `null` until the
@@ -352,8 +510,19 @@ export interface EdgeVersionView {
    * The target Node's ID.
    */
   target: string
+  /**
+   * Whether the read's valid-at instant falls inside an imprecise start
+   * bound.
+   */
   uncertain: boolean
+  /**
+   * When the Version was true in the world.
+   */
   valid_time: ValidTimeView
+  /**
+   * `{property: value}` of the Edge Kind's properties, with no nulls. It may
+   * be empty.
+   */
   values: { [key: string]: Json }
 }
 
@@ -361,17 +530,42 @@ export interface EdgeVersionView {
  * An Episode as the surfaces show it.
  */
 export interface EpisodeView {
+  /**
+   * The rank the consumer gave this Episode, if any.
+   */
   authority?: number | null
+  /**
+   * The text of the source.
+   */
   content: string
+  /**
+   * The Episode's ID.
+   */
   id: string
+  /**
+   * When gnomon recorded the Episode, as an RFC 3339 time.
+   */
   recorded_at: string
+  /**
+   * Who recorded the Episode, as the deployment's `gnomon.user_id()` named
+   * them, or `null`.
+   */
   recorded_by?: string | null
+  /**
+   * When the source was produced, as an RFC 3339 time.
+   */
   reference_time: string
   /**
    * Set once the Episode is retracted, as of the read.
    */
   retracted?: RetractedView | null
+  /**
+   * The Episode's Scope.
+   */
   scope: string
+  /**
+   * The Tenant's ID.
+   */
   tenant: string
 }
 
@@ -380,7 +574,14 @@ export interface EpisodeView {
  * `gnomon.erase_edge`.
  */
 export interface EraseEdgeRequest {
+  /**
+   * The ID of the Edge to erase.
+   */
   edge_id: string
+  /**
+   * The Tenant to write in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
 }
 
@@ -389,7 +590,14 @@ export interface EraseEdgeRequest {
  * needs the deployment's EXECUTE grant on `gnomon.erase_episode`.
  */
 export interface EraseEpisodeRequest {
+  /**
+   * The ID of the Episode to erase.
+   */
   episode_id: string
+  /**
+   * The Tenant to write in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
 }
 
@@ -397,10 +605,28 @@ export interface EraseEpisodeRequest {
  * What Erase Episode removed and recomputed, each list in order of ID.
  */
 export interface EraseEpisodeResponse {
+  /**
+   * When the Erasure ran, as an RFC 3339 time.
+   */
   erased_at: string
+  /**
+   * The Edges erased because nothing was left of them.
+   */
   erased_edges: string[]
+  /**
+   * The Nodes erased because nothing was left of them and no Edge joined
+   * them.
+   */
   erased_nodes: string[]
+  /**
+   * The Edges whose Versions were recomputed from the Contributions that
+   * remain.
+   */
   recomputed_edges: string[]
+  /**
+   * The Nodes whose Versions were recomputed from the Contributions that
+   * remain.
+   */
   recomputed_nodes: string[]
 }
 
@@ -409,7 +635,14 @@ export interface EraseEpisodeResponse {
  * needs the deployment's EXECUTE grant on `gnomon.erase_node`.
  */
 export interface EraseNodeRequest {
+  /**
+   * The ID of the Node to erase.
+   */
   node_id: string
+  /**
+   * The Tenant to write in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
 }
 
@@ -418,7 +651,14 @@ export interface EraseNodeRequest {
  * deployment's EXECUTE grant on `gnomon.erase_scope`.
  */
 export interface EraseScopeRequest {
+  /**
+   * The Scope to erase.
+   */
   scope: string
+  /**
+   * The Tenant to write in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
 }
 
@@ -439,13 +679,19 @@ export interface EraseScopeRequest {
  * wants the full text of a redacted error keeps it apart from the public
  * one, as the bindings do on `private_detail`, and logs it on purpose.
  */
-export type ErrorCode = "schema_version" | "invalid_embedding_dimension" | "invalid_kind" | "kind_conflict" | "invalid_write" | "tenant_required" | "tenant_mismatch" | "invalid_connection" | "stage_claim_lost" | "conflict" | "unavailable" | "rolled_back" | "database" | "background_unreadable" | "background_other_scope" | "too_much_background" | "invalid_request" | "forbidden" | "episode_id_reused" | "rate_limited" | "unauthenticated"
+export type ErrorCode = "schema_version" | "invalid_embedding_dimension" | "invalid_kind" | "kind_conflict" | "invalid_write" | "tenant_required" | "tenant_mismatch" | "invalid_connection" | "stage_claim_lost" | "forbidden" | "conflict" | "unavailable" | "rolled_back" | "database" | "episode_id_reused" | "background_unreadable" | "background_other_scope" | "too_much_background" | "invalid_request" | "rate_limited" | "unauthenticated"
 
 /**
  * A gap that got a failure record, and the error code recorded.
  */
 export interface GapFailureView {
+  /**
+   * The error code the failure record holds.
+   */
   code: string
+  /**
+   * The gap.
+   */
   gap: GapView
 }
 
@@ -454,14 +700,26 @@ export interface GapFailureView {
  */
 export type GapView = {
   type: "sentence"
+  /**
+   * The Edge Version's ID.
+   */
   version: string
 } | {
+  /**
+   * SHA-256 of the text, in hex.
+   */
   hash: string
   type: "embedding"
 } | {
+  /**
+   * The Node's ID.
+   */
   node: string
   type: "summary"
 } | {
+  /**
+   * The closed Community's ID.
+   */
   community: string
   type: "community"
 }
@@ -477,7 +735,14 @@ export interface GetAsOfRequest {
    * and one retracted after it is not yet retracted.
    */
   known_at?: string | null
+  /**
+   * What to read.
+   */
   target: AsOfTarget
+  /**
+   * The Tenant to read in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
   /**
    * When in the world, as an RFC 3339 time, for a Node or an Edge. Left
@@ -492,8 +757,17 @@ export interface GetAsOfRequest {
  * caller cannot see it. The other two are always `null`.
  */
 export interface GetAsOfResponse {
+  /**
+   * The Edge's Version, when the target is an Edge.
+   */
   edge?: EdgeVersionView | null
+  /**
+   * The Episode, when the target is one.
+   */
   episode?: EpisodeView | null
+  /**
+   * The Node's Version, when the target is a Node.
+   */
   node?: NodeVersionView | null
 }
 
@@ -502,9 +776,21 @@ export interface GetAsOfResponse {
  * order of ID. Only what the caller can read is named.
  */
 export interface GraphErasureResponse {
+  /**
+   * When the Erasure ran, as an RFC 3339 time.
+   */
   erased_at: string
+  /**
+   * The Edges erased.
+   */
   erased_edges: string[]
+  /**
+   * The Episodes erased. Only the Erasure of a Scope erases Episodes.
+   */
   erased_episodes: string[]
+  /**
+   * The Nodes erased.
+   */
   erased_nodes: string[]
 }
 
@@ -512,16 +798,37 @@ export interface GraphErasureResponse {
  * What a Search result is.
  */
 export type HitView = {
+  /**
+   * The Node's or the Edge's ID.
+   */
   id: string
+  /**
+   * Whether it is a Node's or an Edge's.
+   */
   of: VersionOf
   type: "version"
+  /**
+   * The Version's ID.
+   */
   version: string
 } | {
+  /**
+   * The ID of the Node it describes.
+   */
   node: string
+  /**
+   * The Summary's ID.
+   */
   summary: string
   type: "summary"
 } | {
+  /**
+   * The Community row's ID.
+   */
   community: string
+  /**
+   * The ID that lasts across the Community's rows.
+   */
   lasting?: string | null
   type: "community"
 }
@@ -533,7 +840,13 @@ export type HitView = {
 export type KindOfView = {
   type: "node"
 } | {
+  /**
+   * The Node Kinds an Edge of this Kind may start at.
+   */
   source?: string[]
+  /**
+   * The Node Kinds an Edge of this Kind may end at.
+   */
   target?: string[]
   type: "edge"
 }
@@ -542,7 +855,13 @@ export type KindOfView = {
  * One Kind's schema.
  */
 export interface KindSchemaView {
+  /**
+   * The Kind's name.
+   */
   name: string
+  /**
+   * Whether it classes Nodes or Edges.
+   */
   of: KindOfView
   /**
    * A JSON Schema 2020-12 document for the `values` of a Node or Edge of
@@ -559,6 +878,10 @@ export interface KindSchemaView {
  * cross every surface as plain JSON, and these schemas describe that JSON.
  */
 export interface KindSchemasRequest {
+  /**
+   * The Tenant to read in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
 }
 
@@ -568,6 +891,9 @@ export interface KindSchemasRequest {
  * property.
  */
 export interface KindSchemasResponse {
+  /**
+   * One schema for each Kind the Tenant registered, by name.
+   */
   kinds: KindSchemaView[]
 }
 
@@ -579,7 +905,13 @@ export interface KindView {
    * Every ancestor, the root first and the parent last.
    */
   ancestors: string[]
+  /**
+   * The Kind's name.
+   */
   name: string
+  /**
+   * Whether it classes Nodes or Edges.
+   */
   of: KindOfView
   /**
    * `null` only for a root Kind.
@@ -597,6 +929,9 @@ export interface KindView {
    * Whether an Edge of this Kind joins its Nodes in no direction.
    */
   symmetric: boolean
+  /**
+   * The ID of the Tenant whose Ontology holds it.
+   */
   tenant: string
 }
 
@@ -604,9 +939,22 @@ export interface KindView {
  * Lists the Episodes behind a Node that the caller can read.
  */
 export interface ListNodeEpisodesRequest {
+  /**
+   * The `next_cursor` of the page before.
+   */
   cursor?: string | null
+  /**
+   * The most Episodes to return, at most 200. Left out, it is 50.
+   */
   limit?: number | null
+  /**
+   * The Node's ID.
+   */
   node_id: string
+  /**
+   * The Tenant to read in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
 }
 
@@ -614,7 +962,13 @@ export interface ListNodeEpisodesRequest {
  * One page of the Episodes behind a Node, in order of ID.
  */
 export interface ListNodeEpisodesResponse {
+  /**
+   * The Episodes of this page.
+   */
   episodes: NodeEpisodeView[]
+  /**
+   * The cursor of the next page, or `null` on the last.
+   */
   next_cursor?: string | null
 }
 
@@ -622,8 +976,17 @@ export interface ListNodeEpisodesResponse {
  * A step that ended early.
  */
 export interface MaintainFailureView {
+  /**
+   * The code of the error that ended it.
+   */
   code: string
+  /**
+   * The number the error carries, such as the provider's HTTP status.
+   */
   status?: number | null
+  /**
+   * The step that ended early.
+   */
   step: MaintainStepView
 }
 
@@ -642,6 +1005,10 @@ export interface MaintainRequest {
    * The Scope to repair. The caller must see and write it.
    */
   scope: string
+  /**
+   * The Tenant of the Scope. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
   /**
    * The valid time Summaries are read and written as of, in RFC 3339.
@@ -703,7 +1070,13 @@ export type MergeRuleView = "recency" | "ranked"
  * An Episode behind a Node, and its Scope.
  */
 export interface NodeEpisodeView {
+  /**
+   * The Episode's ID.
+   */
   episode: string
+  /**
+   * The Episode's Scope.
+   */
   scope: string
 }
 
@@ -711,18 +1084,43 @@ export interface NodeEpisodeView {
  * A Node's Version.
  */
 export interface NodeRow {
+  /**
+   * The Episodes the Version was derived from, when the request asks.
+   */
   citations?: CitationRow[] | null
+  /**
+   * The Node's Kind.
+   */
   kind: string
+  /**
+   * The Node's `name` value, if it has one.
+   */
   name?: string | null
+  /**
+   * The Node's ID.
+   */
   node: string
+  /**
+   * The Version's `{property: value}`, its name and Aliases among them.
+   */
   properties: { [key: string]: Json }
   /**
    * The names of the Nodes a current `same_as` Edge joins to this one
    * that Search found too, which this entry stands for.
    */
   same_as?: string[]
+  /**
+   * Whether the read's valid-at instant falls inside an imprecise start
+   * bound.
+   */
   uncertain: boolean
+  /**
+   * The start of the Version's Valid time.
+   */
   valid_from: BoundRow
+  /**
+   * The end of the Version's Valid time.
+   */
   valid_to: BoundRow
 }
 
@@ -734,7 +1132,13 @@ export interface NodeVersionView {
    * The Version's ID.
    */
   id: string
+  /**
+   * The Node's Kind.
+   */
   kind: string
+  /**
+   * The rule that chose the values.
+   */
   merge_rule: MergeRuleView
   /**
    * The Node's ID.
@@ -748,11 +1152,18 @@ export interface NodeVersionView {
    * When it stopped, or `null` while it is current.
    */
   recorded_to?: string | null
+  /**
+   * The Version's Scope.
+   */
   scope: string
   /**
-   * Whether the read's valid-at instant falls inside an imprecise bound.
+   * Whether the read's valid-at instant falls inside an imprecise start
+   * bound.
    */
   uncertain: boolean
+  /**
+   * When the Version was true in the world.
+   */
   valid_time: ValidTimeView
   /**
    * `{property: value}`, with no nulls.
@@ -775,7 +1186,14 @@ export type QueueStopView = "empty" | "deadline" | "stage_limit"
  * Reads a Kind of the Tenant's Ontology, a root Kind included.
  */
 export interface ReadKindRequest {
+  /**
+   * The Kind's name.
+   */
   name: string
+  /**
+   * The Tenant to read in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
 }
 
@@ -783,6 +1201,9 @@ export interface ReadKindRequest {
  * The answer of a Kind read: `null` when the Tenant has no such Kind.
  */
 export interface ReadKindResponse {
+  /**
+   * The Kind.
+   */
   kind?: KindView | null
 }
 
@@ -796,6 +1217,9 @@ export interface RegisterKindRequest {
    * A letter followed by at most 62 letters, digits or underscores.
    */
   name: string
+  /**
+   * Whether it classes Nodes or Edges.
+   */
   of: KindOfView
   /**
    * The Kind this one specializes. Left out, the root Kind.
@@ -810,6 +1234,11 @@ export interface RegisterKindRequest {
    * The properties this Kind adds to Search.
    */
   search?: string[]
+  /**
+   * The Tenant whose Ontology gets the Kind. Left out, it is the caller's,
+   * or the default Tenant of a single-tenant deployment when the claims
+   * carry none.
+   */
   tenant?: string | null
 }
 
@@ -817,7 +1246,14 @@ export interface RegisterKindRequest {
  * Retracts an Episode: withdraws what it stated, and keeps the history.
  */
 export interface RetractEpisodeRequest {
+  /**
+   * The ID of the Episode to retract.
+   */
   episode_id: string
+  /**
+   * The Tenant to write in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
 }
 
@@ -840,7 +1276,14 @@ export interface RetractEpisodeResponse {
  * When an Episode was retracted, and by whom.
  */
 export interface RetractedView {
+  /**
+   * When Retract Episode ran, as an RFC 3339 time.
+   */
   recorded_at: string
+  /**
+   * Who ran it, as the deployment's `gnomon.user_id()` named them, or
+   * `null`.
+   */
   recorded_by?: string | null
 }
 
@@ -862,6 +1305,10 @@ export interface RunQueueRequest {
    * most 1000.
    */
   max_stages?: number | null
+  /**
+   * The Tenant to work in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
 }
 
@@ -894,6 +1341,9 @@ export interface RunQueueResponse {
    * The stages it ran to the end of an attempt.
    */
   stages: number
+  /**
+   * Why the call returned.
+   */
   stopped: QueueStopView
   /**
    * Of those, how many committed.
@@ -915,6 +1365,10 @@ export interface SearchRequest {
    * out, no vector branch runs.
    */
   embedding?: number[] | null
+  /**
+   * According to what gnomon believed at this RFC 3339 time. Left out, it
+   * reads the current belief.
+   */
   known_at?: string | null
   /**
    * The most results, at most 200. Left out, it is 10.
@@ -925,12 +1379,22 @@ export interface SearchRequest {
    * Nodes the other branches rank best.
    */
   seeds?: string[]
+  /**
+   * The Tenant to search in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
   /**
    * Searched by full text. Empty text matches nothing.
    */
   text?: string
+  /**
+   * When in the world, as an RFC 3339 time. Left out, it is now.
+   */
   valid_at?: string | null
+  /**
+   * The weights of the ranked lists.
+   */
   weights?: SearchWeightsView
 }
 
@@ -938,6 +1402,9 @@ export interface SearchRequest {
  * A Search's results, best first.
  */
 export interface SearchResponse {
+  /**
+   * The results, best first.
+   */
   results: SearchResultView[]
 }
 
@@ -945,12 +1412,21 @@ export interface SearchResponse {
  * One result of a Search.
  */
 export interface SearchResultView {
+  /**
+   * The Edges joining the Nodes the result is about.
+   */
   connectedness: SignalRankView
   /**
    * The BM25 score and rank of the full-text branch.
    */
   full_text?: BranchRankView_double | null
+  /**
+   * What the result is.
+   */
   hit: HitView
+  /**
+   * The Episodes citing the result.
+   */
   mentions: SignalRankView
   /**
    * The depth and rank of the neighbourhood branch.
@@ -960,6 +1436,9 @@ export interface SearchResultView {
    * The place in the fused list, from 1.
    */
   rank: number
+  /**
+   * The result's Scope.
+   */
   scope: string
   /**
    * The reciprocal rank fusion score, with k = 60.
@@ -976,10 +1455,26 @@ export interface SearchResultView {
  * default: 1 for each branch and 0.5 for each graph signal.
  */
 export interface SearchWeightsView {
+  /**
+   * The weight of the graph signal that counts the Edges joining the Nodes a
+   * result is about.
+   */
   connectedness?: number | null
+  /**
+   * The weight of the full-text branch.
+   */
   full_text?: number | null
+  /**
+   * The weight of the graph signal that counts the Episodes citing a result.
+   */
   mentions?: number | null
+  /**
+   * The weight of the neighbourhood branch.
+   */
   neighbourhood?: number | null
+  /**
+   * The weight of the vector branch.
+   */
   vector?: number | null
 }
 
@@ -988,7 +1483,14 @@ export interface SearchWeightsView {
  * a count of 0.
  */
 export interface SignalRankView {
+  /**
+   * The Episodes or Edges the signal counted.
+   */
   count: number
+  /**
+   * The result's place in the signal's list, from 1, or `null` when the
+   * count is 0.
+   */
   rank?: number | null
 }
 
@@ -1001,7 +1503,13 @@ export type StageState = "written" | "unchanged" | "failed" | "pending"
  * One stage's name and standing.
  */
 export interface StageView {
+  /**
+   * The stage's name, such as `graph`.
+   */
   stage: string
+  /**
+   * How the stage stands.
+   */
   status: StageState
 }
 
@@ -1013,6 +1521,9 @@ export interface StepView {
    * `outgoing` or `incoming`: how the Edge was followed from the Node.
    */
   direction: DirectionView
+  /**
+   * The Edge's Version at the traversal's instants.
+   */
   edge: EdgeVersionView
   /**
    * The ID of the Node at the Edge's other end.
@@ -1029,9 +1540,21 @@ export interface StepView {
  * A Node's Summary.
  */
 export interface SummaryRow {
+  /**
+   * The Episodes the Summary was derived from, when the request asks.
+   */
   citations?: CitationRow[] | null
+  /**
+   * The Summary's text.
+   */
   content: string
+  /**
+   * The ID of the Node the Summary describes.
+   */
   node: string
+  /**
+   * That Node's name, if it has one.
+   */
   node_name?: string | null
 }
 
@@ -1039,12 +1562,21 @@ export interface SummaryRow {
  * What the run did for one Node's Summary.
  */
 export type SummaryView = {
+  /**
+   * The ID of the new Summary or Community row.
+   */
   id: string
   outcome: "written"
 } | {
   outcome: "fresh"
 } | {
+  /**
+   * The changes since it was written.
+   */
   changes: number
+  /**
+   * The changes a refresh waits for.
+   */
   minimum: number
   outcome: "deferred"
 } | {
@@ -1052,8 +1584,14 @@ export type SummaryView = {
 } | {
   outcome: "sentences_pending"
 } | {
+  /**
+   * The error code, such as `rate_limited`.
+   */
   code: string
   outcome: "failed"
+  /**
+   * The number the error carries, such as the provider's HTTP status.
+   */
   status?: number | null
 }
 
@@ -1084,7 +1622,14 @@ export interface TraverseRequest {
    * The most steps to return, at most 200. Left out, it is 50.
    */
   limit?: number | null
+  /**
+   * The ID of the Node to traverse from.
+   */
   node_id: string
+  /**
+   * The Tenant to read in. Left out, it is the caller's, or the default
+   * Tenant of a single-tenant deployment when the claims carry none.
+   */
   tenant?: string | null
   /**
    * When in the world, as an RFC 3339 time. Left out, it is now.
@@ -1100,6 +1645,9 @@ export interface TraverseResponse {
    * The cursor of the next page, or `null` on the last.
    */
   next_cursor?: string | null
+  /**
+   * The Edges this page followed.
+   */
   steps: StepView[]
 }
 
@@ -1107,14 +1655,26 @@ export interface TraverseResponse {
  * One model's usage.
  */
 export interface UsageView {
+  /**
+   * The calls made.
+   */
   calls: number
   /**
    * The cost in US dollars the provider reported, or `null` when it
    * reported none.
    */
   cost_usd?: number | null
+  /**
+   * The input tokens the calls used.
+   */
   input_tokens: number
+  /**
+   * The model's name, as the provider gives it.
+   */
   model: string
+  /**
+   * The output tokens the calls used.
+   */
   output_tokens: number
 }
 
@@ -1122,7 +1682,13 @@ export interface UsageView {
  * When a Version was true in the world, half-open: `[from, to)`.
  */
 export interface ValidTimeView {
+  /**
+   * The start, which the interval includes.
+   */
   from: BoundView
+  /**
+   * The end, which the interval leaves out.
+   */
   to: BoundView
 }
 

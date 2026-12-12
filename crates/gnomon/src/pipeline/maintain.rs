@@ -49,7 +49,9 @@ const MAX_PASSES: usize = 1000;
 /// A step of `maintain`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaintainStep {
+    /// Writes the missing Sentences.
     Sentences,
+    /// Stores the missing embeddings.
     Embeddings,
 }
 
@@ -57,7 +59,9 @@ pub enum MaintainStep {
 /// for the next run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaintainFailure {
+    /// The step.
     pub step: MaintainStep,
+    /// The error that ended it.
     pub error: StageError,
 }
 

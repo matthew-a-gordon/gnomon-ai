@@ -2,6 +2,8 @@
 //! for a client that sends no complete header, the cap on requests in
 //! flight, and a panic in a handler.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 mod running;

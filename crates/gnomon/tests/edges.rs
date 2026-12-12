@@ -5,6 +5,8 @@
 //! Postgres (ADR-0007, ADR-0008). The adversarial cases live in
 //! sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{

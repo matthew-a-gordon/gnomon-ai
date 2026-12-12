@@ -128,7 +128,9 @@ impl From<ContextFormat> for Format {
 /// only the text (ADR-0016).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ContextResponse {
+    /// The rows that fit the budget, in rank order.
     pub rows: Vec<ContextRow>,
+    /// The rows as text in the format asked for, holding no others.
     pub text: String,
     /// Whether the query was embedded. When it was not, Search used the text
     /// alone.
@@ -145,11 +147,15 @@ pub struct AddEpisodeRequest {
     /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// The Scope of the Episode.
     pub scope: String,
+    /// The text of the source.
     pub content: String,
     /// When the source was produced, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub reference_time: String,
+    /// The rank the consumer gives this Episode, if any. Ranked merge uses it
+    /// to choose between values that Episodes state for one property.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<i32>,
     /// The Episode's ID, a UUID. Left out, the call makes one. An ID that
@@ -174,6 +180,7 @@ fn wait_by_default() -> bool {
 /// The Episode `add_episode` stored, and how each stage stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AddEpisodeResponse {
+    /// The Episode's ID.
     pub episode_id: Uuid,
     /// Whether every stage is committed.
     pub complete: bool,
@@ -184,7 +191,9 @@ pub struct AddEpisodeResponse {
 /// One stage's name and standing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StageView {
+    /// The stage's name, such as `graph`.
     pub stage: String,
+    /// How the stage stands.
     pub status: StageState,
 }
 
@@ -208,11 +217,20 @@ pub enum StageState {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AsOfTarget {
     /// An Episode, by ID. `valid_at` does not apply to it.
-    Episode { id: Uuid },
+    Episode {
+        /// The Episode's ID.
+        id: Uuid,
+    },
     /// A Node, by ID: the Version that held at `valid_at`.
-    Node { id: Uuid },
+    Node {
+        /// The Node's ID.
+        id: Uuid,
+    },
     /// An Edge, by ID: the Version that held at `valid_at`.
-    Edge { id: Uuid },
+    Edge {
+        /// The Edge's ID.
+        id: Uuid,
+    },
 }
 
 /// Reads an Episode, a Node or an Edge As-of a valid-at and a known-at
@@ -220,8 +238,11 @@ pub enum AsOfTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetAsOfRequest {
+    /// The Tenant to read in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// What to read.
     pub target: AsOfTarget,
     /// When in the world, as an RFC 3339 time, for a Node or an Edge. Left
     /// out, it is now.
@@ -241,23 +262,35 @@ pub struct GetAsOfRequest {
 /// caller cannot see it. The other two are always `null`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GetAsOfResponse {
+    /// The Episode, when the target is one.
     pub episode: Option<EpisodeView>,
+    /// The Node's Version, when the target is a Node.
     pub node: Option<NodeVersionView>,
+    /// The Edge's Version, when the target is an Edge.
     pub edge: Option<EdgeVersionView>,
 }
 
 /// An Episode as the surfaces show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EpisodeView {
+    /// The Episode's ID.
     pub id: Uuid,
+    /// The Tenant's ID.
     pub tenant: Uuid,
+    /// The Episode's Scope.
     pub scope: String,
+    /// The text of the source.
     pub content: String,
+    /// When the source was produced, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub reference_time: String,
+    /// The rank the consumer gave this Episode, if any.
     pub authority: Option<i32>,
+    /// When gnomon recorded the Episode, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_at: String,
+    /// Who recorded the Episode, as the deployment's `gnomon.user_id()` named
+    /// them, or `null`.
     pub recorded_by: Option<String>,
     /// Set once the Episode is retracted, as of the read.
     pub retracted: Option<RetractedView>,
@@ -266,8 +299,11 @@ pub struct EpisodeView {
 /// When an Episode was retracted, and by whom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RetractedView {
+    /// When Retract Episode ran, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_at: String,
+    /// Who ran it, as the deployment's `gnomon.user_id()` named them, or
+    /// `null`.
     pub recorded_by: Option<String>,
 }
 
@@ -289,28 +325,52 @@ pub struct RetractedView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    /// The database's gnomon schema is not at the version this build expects.
     SchemaVersion,
+    /// The schema reports an embedding dimension that pgvector cannot store.
     InvalidEmbeddingDimension,
+    /// Kind registration refused the definition.
     InvalidKind,
+    /// The Kind's name is already registered with another definition.
     KindConflict,
+    /// The Store refused a write.
     InvalidWrite,
+    /// The call names no Tenant, and the deployment is multi-tenant.
     TenantRequired,
+    /// The Tenant the call names is not the one the caller, its token or its
+    /// transaction is bound to.
     TenantMismatch,
+    /// The connection settings are invalid or contradict each other.
     InvalidConnection,
+    /// Another claim took a stage record that this call went to finish.
     StageClaimLost,
     /// Row-level security or a missing grant refused the call, or the MCP
     /// endpoint refused the request's Origin (ADR-0019).
     Forbidden,
+    /// A concurrent transaction conflicted and nothing was saved. The call can
+    /// run again.
     Conflict,
+    /// The database or an issuer's keys could not be reached, or a bounded call
+    /// did not end within its deadline.
     Unavailable,
+    /// A call in a transaction failed or was cancelled, so the whole
+    /// transaction rolled back and saved nothing.
     RolledBack,
+    /// The database refused or failed the call for a reason no other code
+    /// names.
     Database,
     /// An Episode ID that exists with other content, Scope, Reference time
     /// or Authority.
     EpisodeIdReused,
+    /// A background Episode of `add_episode` does not exist, or the caller
+    /// cannot read it.
     BackgroundUnreadable,
+    /// A background Episode is in another Scope than the new Episode.
     BackgroundOtherScope,
+    /// More background Episodes were given than the deployment allows.
     TooMuchBackground,
+    /// The API cannot read the request, such as a time that is not RFC 3339 or
+    /// a `limit` of 0.
     InvalidRequest,
     /// Reserved for a rate limiter; HTTP maps it to 429 (ADR-0017). Only
     /// the server's Surfaces, HTTP and MCP, raise it: the bindings run in
@@ -418,18 +478,27 @@ impl ErrorCode {
 /// stable [`ErrorCode`].
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
+    /// A Store call failed.
     #[error(transparent)]
     Store(#[from] Error),
     /// The Episode ID exists with other content, Scope, Reference time or
     /// Authority.
     #[error("Episode {0} exists with different content, Scope, Reference time or Authority")]
     EpisodeIdReused(EpisodeId),
+    /// A background Episode does not exist, or the caller cannot read it.
     #[error("background Episode {0} is not readable by the caller")]
     BackgroundUnreadable(EpisodeId),
+    /// A background Episode is in another Scope than the new Episode.
     #[error("background Episode {0} is in another Scope than the new Episode")]
     BackgroundOtherScope(EpisodeId),
+    /// More background Episodes were given than the deployment allows.
     #[error("{given} background Episodes given, and at most {limit} are allowed")]
-    TooMuchBackground { limit: usize, given: usize },
+    TooMuchBackground {
+        /// The most the deployment allows.
+        limit: usize,
+        /// How many the call gave.
+        given: usize,
+    },
     /// A request the API cannot read, such as a time that is not RFC 3339.
     #[error("invalid request: {0}")]
     InvalidRequest(String),
@@ -438,7 +507,10 @@ pub enum ApiError {
     /// with `Retry-After`. The code is reserved so that enabling a limit
     /// changes no error.
     #[error("rate limited: retry after {retry_after:?}")]
-    RateLimited { retry_after: std::time::Duration },
+    RateLimited {
+        /// How long to wait before the call can run.
+        retry_after: std::time::Duration,
+    },
     /// The verifier refused the token, or refused a Tenant the token does
     /// not carry (ADR-0018).
     #[error(transparent)]

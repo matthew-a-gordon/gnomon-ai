@@ -7,6 +7,8 @@
 //! The conformance cases (`crates/gnomon-conformance/cases`) cover the same
 //! refusals through the API's error codes, on every surface.
 
+#![allow(clippy::unwrap_used)]
+
 mod issuer;
 
 use gnomon::TenantId;

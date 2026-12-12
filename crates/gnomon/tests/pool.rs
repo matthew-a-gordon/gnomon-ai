@@ -8,6 +8,8 @@
 //! The tests that count connections or cut them run through the recording
 //! proxy of `support::wire`, so they see what each connection carried.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::future::Future;

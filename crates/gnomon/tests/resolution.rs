@@ -3,6 +3,8 @@
 //! already has, by full text and by vector, through the Rust core's Store
 //! API against real Postgres. The adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{AsOf, KindOf, Mention, NewKind, NewNode, Patch, Scope, ValidTime};

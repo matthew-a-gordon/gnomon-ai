@@ -7,6 +7,8 @@
 //! substituted role meets the contract the built-in adapters meet. Nothing
 //! here needs a database, a key or a network.
 
+#![allow(clippy::unwrap_used)]
+
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};

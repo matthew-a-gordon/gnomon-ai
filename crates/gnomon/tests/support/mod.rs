@@ -16,6 +16,7 @@
 //! The same tests run against every server. Nothing here assumes a port.
 
 #![allow(dead_code)] // Each test binary uses a different part of the harness.
+#![allow(clippy::unwrap_used)]
 
 pub mod alembic;
 pub mod bm25;

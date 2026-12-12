@@ -23,6 +23,9 @@
 //! any time after [`jiff::Timestamp::MAX`], 9999-12-30T22:00 UTC. A call that
 //! reads one fails with [`Error::Database`].
 
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
 pub mod api;
 pub mod auth;
 pub mod callback;
@@ -150,10 +153,12 @@ impl fmt::Display for TenantId {
 pub struct Scope(String);
 
 impl Scope {
+    /// The Scope whose key is `key`.
     pub fn new(key: impl Into<String>) -> Self {
         Self(key.into())
     }
 
+    /// The key.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -181,7 +186,9 @@ impl fmt::Display for EpisodeId {
 pub struct NewEpisode {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
+    /// The Scope to record the Episode in.
     pub scope: Scope,
+    /// The text of the source.
     pub content: String,
     /// When the source was produced, not when gnomon recorded it.
     pub reference_time: Timestamp,
@@ -192,11 +199,17 @@ pub struct NewEpisode {
 /// A recorded Episode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Episode {
+    /// The Episode's ID.
     pub id: EpisodeId,
+    /// The Episode's Tenant.
     pub tenant: TenantId,
+    /// The Episode's Scope.
     pub scope: Scope,
+    /// The text of the source.
     pub content: String,
+    /// When the source was produced, not when gnomon recorded it.
     pub reference_time: Timestamp,
+    /// The rank the consumer gave this Episode, if any.
     pub authority: Option<i32>,
     /// When gnomon recorded the Episode.
     pub recorded_at: Timestamp,
@@ -231,7 +244,13 @@ pub enum Error {
          {expected}; apply the migration files in crates/gnomon/migrations that the database \
          lacks, in order"
     )]
-    SchemaVersion { expected: i32, found: Option<i32> },
+    SchemaVersion {
+        /// The version this build expects.
+        expected: i32,
+        /// The version the database is at, or `None` when it has no gnomon
+        /// schema.
+        found: Option<i32>,
+    },
     /// `gnomon.embedding_dimension()` returned a width pgvector cannot
     /// store, so the line that states it was edited wrongly.
     #[error("the gnomon schema reports embedding dimension {0}, which is not 1 to 16000")]
@@ -300,7 +319,9 @@ pub enum Error {
     /// pool's timeout, the refused TLS certificate or the I/O error.
     #[error("{}", reason.message())]
     Unavailable {
+        /// Why it could not be reached.
         reason: UnavailableReason,
+        /// The cause.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },

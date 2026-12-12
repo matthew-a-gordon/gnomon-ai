@@ -18,6 +18,8 @@
 //! timed call (#124). A run on a busy machine says so. The cases take a lock,
 //! so they never overlap even when the test runner runs tests in parallel.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::time::{Duration, Instant};

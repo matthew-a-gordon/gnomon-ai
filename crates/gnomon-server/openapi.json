@@ -18,6 +18,7 @@
         "description": "Stores an Episode and runs the Pipeline's stages on it (ADR-0011).",
         "properties": {
           "authority": {
+            "description": "The rank the consumer gives this Episode, if any. Ranked merge uses it\nto choose between values that Episodes state for one property.",
             "format": "int32",
             "type": [
               "integer",
@@ -33,6 +34,7 @@
             "type": "array"
           },
           "content": {
+            "description": "The text of the source.",
             "type": "string"
           },
           "episode_id": {
@@ -49,6 +51,7 @@
             "type": "string"
           },
           "scope": {
+            "description": "The Scope of the Episode.",
             "type": "string"
           },
           "tenant": {
@@ -80,6 +83,7 @@
             "type": "boolean"
           },
           "episode_id": {
+            "description": "The Episode's ID.",
             "format": "uuid",
             "type": "string"
           },
@@ -106,6 +110,7 @@
             "description": "An Episode, by ID. `valid_at` does not apply to it.",
             "properties": {
               "id": {
+                "description": "The Episode's ID.",
                 "format": "uuid",
                 "type": "string"
               },
@@ -125,6 +130,7 @@
             "description": "A Node, by ID: the Version that held at `valid_at`.",
             "properties": {
               "id": {
+                "description": "The Node's ID.",
                 "format": "uuid",
                 "type": "string"
               },
@@ -144,6 +150,7 @@
             "description": "An Edge, by ID: the Version that held at `valid_at`.",
             "properties": {
               "id": {
+                "description": "The Edge's ID.",
                 "format": "uuid",
                 "type": "string"
               },
@@ -162,14 +169,33 @@
       },
       "BoundPrecision": {
         "description": "How exactly a bound of a Valid time is known.",
-        "enum": [
-          "unknown",
-          "year",
-          "month",
-          "day",
-          "instant"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "const": "unknown",
+            "description": "The source did not state the bound.",
+            "type": "string"
+          },
+          {
+            "const": "year",
+            "description": "The source names a year.",
+            "type": "string"
+          },
+          {
+            "const": "month",
+            "description": "The source names a month.",
+            "type": "string"
+          },
+          {
+            "const": "day",
+            "description": "The source names a day.",
+            "type": "string"
+          },
+          {
+            "const": "instant",
+            "description": "The bound is an instant.",
+            "type": "string"
+          }
+        ]
       },
       "BoundRow": {
         "description": "One bound of a row's Valid time.",
@@ -182,7 +208,8 @@
             ]
           },
           "precision": {
-            "$ref": "#/components/schemas/BoundPrecision"
+            "$ref": "#/components/schemas/BoundPrecision",
+            "description": "How exactly the source states the bound."
           }
         },
         "required": [
@@ -202,7 +229,8 @@
             ]
           },
           "precision": {
-            "$ref": "#/components/schemas/PrecisionView"
+            "$ref": "#/components/schemas/PrecisionView",
+            "description": "How exactly the source states the bound."
           }
         },
         "required": [
@@ -214,10 +242,12 @@
         "description": "Where a branch ranked a result: its own measure and its place, from 1.",
         "properties": {
           "rank": {
+            "description": "The result's place in the branch's list, from 1.",
             "format": "int64",
             "type": "integer"
           },
           "value": {
+            "description": "The branch's own measure.",
             "format": "double",
             "type": "number"
           }
@@ -232,10 +262,12 @@
         "description": "Where a branch ranked a result: its own measure and its place, from 1.",
         "properties": {
           "rank": {
+            "description": "The result's place in the branch's list, from 1.",
             "format": "int64",
             "type": "integer"
           },
           "value": {
+            "description": "The branch's own measure.",
             "format": "int32",
             "type": "integer"
           }
@@ -250,15 +282,18 @@
         "description": "An Episode a row was derived from. Its text is never in a row.",
         "properties": {
           "episode": {
+            "description": "The Episode's ID.",
             "type": "string"
           },
           "place": {
+            "description": "Where in the Episode, if the write said.",
             "type": [
               "string",
               "null"
             ]
           },
           "property": {
+            "description": "The property the Episode stated, if the Citation names one.",
             "type": [
               "string",
               "null"
@@ -279,6 +314,7 @@
             "type": "string"
           },
           "episode_recorded_at": {
+            "description": "When gnomon recorded the Episode, as an RFC 3339 time.",
             "format": "date-time",
             "type": "string"
           },
@@ -294,6 +330,7 @@
             "type": "string"
           },
           "recorded_at": {
+            "description": "When gnomon recorded the Citation, as an RFC 3339 time.",
             "format": "date-time",
             "type": "string"
           }
@@ -311,12 +348,14 @@
         "description": "Lists the Citations of a Version.",
         "properties": {
           "cursor": {
+            "description": "The `next_cursor` of the page before.",
             "type": [
               "string",
               "null"
             ]
           },
           "limit": {
+            "description": "The most Citations to return, at most 200. Left out, it is 50.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -325,6 +364,7 @@
             ]
           },
           "tenant": {
+            "description": "The Tenant to read in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -346,12 +386,14 @@
         "description": "One page of a Version's Citations, by property, then by when the\nEpisode was recorded.",
         "properties": {
           "citations": {
+            "description": "The Citations of this page.",
             "items": {
               "$ref": "#/components/schemas/CitationView"
             },
             "type": "array"
           },
           "next_cursor": {
+            "description": "The cursor of the next page, or `null` on the last.",
             "type": [
               "string",
               "null"
@@ -367,6 +409,7 @@
         "description": "A Community and its Summary.",
         "properties": {
           "citations": {
+            "description": "The Episodes the Community was derived from, when the request asks.",
             "items": {
               "$ref": "#/components/schemas/CitationRow"
             },
@@ -376,9 +419,11 @@
             ]
           },
           "community": {
+            "description": "The ID of the Community row.",
             "type": "string"
           },
           "content": {
+            "description": "The Community's Summary.",
             "type": "string"
           },
           "members": {
@@ -403,6 +448,7 @@
             "description": "A new one was written, with this ID.",
             "properties": {
               "id": {
+                "description": "The ID of the new Summary or Community row.",
                 "format": "uuid",
                 "type": "string"
               },
@@ -434,11 +480,13 @@
             "description": "The stored one is stale, and fewer changes than the minimum have\ncome since it was written.",
             "properties": {
               "changes": {
+                "description": "The changes since it was written.",
                 "format": "uint",
                 "minimum": 0,
                 "type": "integer"
               },
               "minimum": {
+                "description": "The changes a refresh waits for.",
                 "format": "uint",
                 "minimum": 0,
                 "type": "integer"
@@ -485,6 +533,7 @@
             "description": "The model call failed, with the code and status a stage records.",
             "properties": {
               "code": {
+                "description": "The error code, such as `rate_limited`.",
                 "type": "string"
               },
               "outcome": {
@@ -492,6 +541,7 @@
                 "type": "string"
               },
               "status": {
+                "description": "The number the error carries, such as the provider's HTTP status.",
                 "format": "int32",
                 "type": [
                   "integer",
@@ -634,12 +684,14 @@
             "type": "boolean"
           },
           "rows": {
+            "description": "The rows that fit the budget, in rank order.",
             "items": {
               "$ref": "#/components/schemas/ContextRow"
             },
             "type": "array"
           },
           "text": {
+            "description": "The rows as text in the format asked for, holding no others.",
             "type": "string"
           }
         },
@@ -656,6 +708,7 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/NodeRow",
+            "description": "A Node's Version.",
             "properties": {
               "type": {
                 "const": "node",
@@ -669,6 +722,7 @@
           },
           {
             "$ref": "#/components/schemas/EdgeRow",
+            "description": "An Edge's Version.",
             "properties": {
               "type": {
                 "const": "edge",
@@ -682,6 +736,7 @@
           },
           {
             "$ref": "#/components/schemas/SummaryRow",
+            "description": "A Node's Summary.",
             "properties": {
               "type": {
                 "const": "summary",
@@ -695,6 +750,7 @@
           },
           {
             "$ref": "#/components/schemas/CommunityRow",
+            "description": "A Community and its Summary.",
             "properties": {
               "type": {
                 "const": "community",
@@ -713,6 +769,7 @@
         "description": "Asks how much queued work is due in the caller's writable Scopes.",
         "properties": {
           "tenant": {
+            "description": "The Tenant to count in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -768,6 +825,7 @@
         "description": "An Edge's Version, with its endpoints' names.",
         "properties": {
           "citations": {
+            "description": "The Episodes the Version was derived from, when the request asks.",
             "items": {
               "$ref": "#/components/schemas/CitationRow"
             },
@@ -777,47 +835,58 @@
             ]
           },
           "edge": {
+            "description": "The Edge's ID.",
             "type": "string"
           },
           "kind": {
+            "description": "The Edge's Kind.",
             "type": "string"
           },
           "properties": {
             "additionalProperties": true,
+            "description": "The Version's `{property: value}`.",
             "type": "object"
           },
           "sentence": {
+            "description": "What the Version says in plain language, or `None` until the Pipeline\nstores it.",
             "type": [
               "string",
               "null"
             ]
           },
           "source": {
+            "description": "The source Node's ID.",
             "type": "string"
           },
           "source_name": {
+            "description": "The source Node's name at the read's instants, if it has one.",
             "type": [
               "string",
               "null"
             ]
           },
           "target": {
+            "description": "The target Node's ID.",
             "type": "string"
           },
           "target_name": {
+            "description": "The target Node's name at the read's instants, if it has one.",
             "type": [
               "string",
               "null"
             ]
           },
           "uncertain": {
+            "description": "Whether the read's valid-at instant falls inside an imprecise start\nbound.",
             "type": "boolean"
           },
           "valid_from": {
-            "$ref": "#/components/schemas/BoundRow"
+            "$ref": "#/components/schemas/BoundRow",
+            "description": "The start of the Version's Valid time."
           },
           "valid_to": {
-            "$ref": "#/components/schemas/BoundRow"
+            "$ref": "#/components/schemas/BoundRow",
+            "description": "The end of the Version's Valid time."
           }
         },
         "required": [
@@ -846,16 +915,20 @@
             "type": "string"
           },
           "kind": {
+            "description": "The Edge's Kind.",
             "type": "string"
           },
           "merge_rule": {
-            "$ref": "#/components/schemas/MergeRuleView"
+            "$ref": "#/components/schemas/MergeRuleView",
+            "description": "The rule that chose the values."
           },
           "recorded_from": {
+            "description": "When gnomon began to hold this Version as its belief.",
             "format": "date-time",
             "type": "string"
           },
           "recorded_to": {
+            "description": "When it stopped, or `null` while it is current.",
             "format": "date-time",
             "type": [
               "string",
@@ -863,6 +936,7 @@
             ]
           },
           "scope": {
+            "description": "The Version's Scope.",
             "type": "string"
           },
           "sentence": {
@@ -883,13 +957,16 @@
             "type": "string"
           },
           "uncertain": {
+            "description": "Whether the read's valid-at instant falls inside an imprecise start\nbound.",
             "type": "boolean"
           },
           "valid_time": {
-            "$ref": "#/components/schemas/ValidTimeView"
+            "$ref": "#/components/schemas/ValidTimeView",
+            "description": "When the Version was true in the world."
           },
           "values": {
             "additionalProperties": true,
+            "description": "`{property: value}` of the Edge Kind's properties, with no nulls. It may\nbe empty.",
             "type": "object"
           }
         },
@@ -912,6 +989,7 @@
         "description": "An Episode as the surfaces show it.",
         "properties": {
           "authority": {
+            "description": "The rank the consumer gave this Episode, if any.",
             "format": "int32",
             "type": [
               "integer",
@@ -919,23 +997,28 @@
             ]
           },
           "content": {
+            "description": "The text of the source.",
             "type": "string"
           },
           "id": {
+            "description": "The Episode's ID.",
             "format": "uuid",
             "type": "string"
           },
           "recorded_at": {
+            "description": "When gnomon recorded the Episode, as an RFC 3339 time.",
             "format": "date-time",
             "type": "string"
           },
           "recorded_by": {
+            "description": "Who recorded the Episode, as the deployment's `gnomon.user_id()` named\nthem, or `null`.",
             "type": [
               "string",
               "null"
             ]
           },
           "reference_time": {
+            "description": "When the source was produced, as an RFC 3339 time.",
             "format": "date-time",
             "type": "string"
           },
@@ -951,9 +1034,11 @@
             "description": "Set once the Episode is retracted, as of the read."
           },
           "scope": {
+            "description": "The Episode's Scope.",
             "type": "string"
           },
           "tenant": {
+            "description": "The Tenant's ID.",
             "format": "uuid",
             "type": "string"
           }
@@ -973,10 +1058,12 @@
         "description": "Erases an Edge and its rows. It needs the deployment's EXECUTE grant on\n`gnomon.erase_edge`.",
         "properties": {
           "edge_id": {
+            "description": "The ID of the Edge to erase.",
             "format": "uuid",
             "type": "string"
           },
           "tenant": {
+            "description": "The Tenant to write in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -994,10 +1081,12 @@
         "description": "Erases an Episode and everything derived from it alone (ADR-0003). It\nneeds the deployment's EXECUTE grant on `gnomon.erase_episode`.",
         "properties": {
           "episode_id": {
+            "description": "The ID of the Episode to erase.",
             "format": "uuid",
             "type": "string"
           },
           "tenant": {
+            "description": "The Tenant to write in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -1014,10 +1103,12 @@
         "description": "What Erase Episode removed and recomputed, each list in order of ID.",
         "properties": {
           "erased_at": {
+            "description": "When the Erasure ran, as an RFC 3339 time.",
             "format": "date-time",
             "type": "string"
           },
           "erased_edges": {
+            "description": "The Edges erased because nothing was left of them.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -1025,6 +1116,7 @@
             "type": "array"
           },
           "erased_nodes": {
+            "description": "The Nodes erased because nothing was left of them and no Edge joined\nthem.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -1032,6 +1124,7 @@
             "type": "array"
           },
           "recomputed_edges": {
+            "description": "The Edges whose Versions were recomputed from the Contributions that\nremain.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -1039,6 +1132,7 @@
             "type": "array"
           },
           "recomputed_nodes": {
+            "description": "The Nodes whose Versions were recomputed from the Contributions that\nremain.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -1060,10 +1154,12 @@
         "description": "Erases a Node, every Edge that joins it, and their rows (ADR-0003). It\nneeds the deployment's EXECUTE grant on `gnomon.erase_node`.",
         "properties": {
           "node_id": {
+            "description": "The ID of the Node to erase.",
             "format": "uuid",
             "type": "string"
           },
           "tenant": {
+            "description": "The Tenant to write in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -1081,9 +1177,11 @@
         "description": "Erases every row of a Scope, its Episodes among them. It needs the\ndeployment's EXECUTE grant on `gnomon.erase_scope`.",
         "properties": {
           "scope": {
+            "description": "The Scope to erase.",
             "type": "string"
           },
           "tenant": {
+            "description": "The Tenant to write in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -1100,25 +1198,48 @@
         "description": "The stable string code of every [`ApiError`]. HTTP puts it in the `code`\nmember of the problem details, and a binding puts it on its exception.\nA code is never renamed or reused: a new error adds one.\n\n# What a Surface shows\n\n[`ApiError::public_detail`] decides the text any Surface may show for an\nerror. Four codes get a fixed text, because the text of the error can\nname a host, a table, a function, a policy or a value from a request:\n`database` and `invalid_connection` (\"the call could not be completed\"),\n`forbidden` (the caller may not make this call) and `conflict` (a\nconcurrent transaction conflicted, nothing was saved and the call can run\nagain). Every other code keeps the text of its error. A Surface that\nwants the full text of a redacted error keeps it apart from the public\none, as the bindings do on `private_detail`, and logs it on purpose.",
         "oneOf": [
           {
-            "enum": [
-              "schema_version",
-              "invalid_embedding_dimension",
-              "invalid_kind",
-              "kind_conflict",
-              "invalid_write",
-              "tenant_required",
-              "tenant_mismatch",
-              "invalid_connection",
-              "stage_claim_lost",
-              "conflict",
-              "unavailable",
-              "rolled_back",
-              "database",
-              "background_unreadable",
-              "background_other_scope",
-              "too_much_background",
-              "invalid_request"
-            ],
+            "const": "schema_version",
+            "description": "The database's gnomon schema is not at the version this build expects.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_embedding_dimension",
+            "description": "The schema reports an embedding dimension that pgvector cannot store.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_kind",
+            "description": "Kind registration refused the definition.",
+            "type": "string"
+          },
+          {
+            "const": "kind_conflict",
+            "description": "The Kind's name is already registered with another definition.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_write",
+            "description": "The Store refused a write.",
+            "type": "string"
+          },
+          {
+            "const": "tenant_required",
+            "description": "The call names no Tenant, and the deployment is multi-tenant.",
+            "type": "string"
+          },
+          {
+            "const": "tenant_mismatch",
+            "description": "The Tenant the call names is not the one the caller, its token or its\ntransaction is bound to.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_connection",
+            "description": "The connection settings are invalid or contradict each other.",
+            "type": "string"
+          },
+          {
+            "const": "stage_claim_lost",
+            "description": "Another claim took a stage record that this call went to finish.",
             "type": "string"
           },
           {
@@ -1127,8 +1248,48 @@
             "type": "string"
           },
           {
+            "const": "conflict",
+            "description": "A concurrent transaction conflicted and nothing was saved. The call can\nrun again.",
+            "type": "string"
+          },
+          {
+            "const": "unavailable",
+            "description": "The database or an issuer's keys could not be reached, or a bounded call\ndid not end within its deadline.",
+            "type": "string"
+          },
+          {
+            "const": "rolled_back",
+            "description": "A call in a transaction failed or was cancelled, so the whole\ntransaction rolled back and saved nothing.",
+            "type": "string"
+          },
+          {
+            "const": "database",
+            "description": "The database refused or failed the call for a reason no other code\nnames.",
+            "type": "string"
+          },
+          {
             "const": "episode_id_reused",
             "description": "An Episode ID that exists with other content, Scope, Reference time\nor Authority.",
+            "type": "string"
+          },
+          {
+            "const": "background_unreadable",
+            "description": "A background Episode of `add_episode` does not exist, or the caller\ncannot read it.",
+            "type": "string"
+          },
+          {
+            "const": "background_other_scope",
+            "description": "A background Episode is in another Scope than the new Episode.",
+            "type": "string"
+          },
+          {
+            "const": "too_much_background",
+            "description": "More background Episodes were given than the deployment allows.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_request",
+            "description": "The API cannot read the request, such as a time that is not RFC 3339 or\na `limit` of 0.",
             "type": "string"
           },
           {
@@ -1147,10 +1308,12 @@
         "description": "A gap that got a failure record, and the error code recorded.",
         "properties": {
           "code": {
+            "description": "The error code the failure record holds.",
             "type": "string"
           },
           "gap": {
-            "$ref": "#/components/schemas/GapView"
+            "$ref": "#/components/schemas/GapView",
+            "description": "The gap."
           }
         },
         "required": [
@@ -1170,6 +1333,7 @@
                 "type": "string"
               },
               "version": {
+                "description": "The Edge Version's ID.",
                 "format": "uuid",
                 "type": "string"
               }
@@ -1184,6 +1348,7 @@
             "description": "The hash of the text with no embedding.",
             "properties": {
               "hash": {
+                "description": "SHA-256 of the text, in hex.",
                 "type": "string"
               },
               "type": {
@@ -1201,6 +1366,7 @@
             "description": "The Node with no current Summary.",
             "properties": {
               "node": {
+                "description": "The Node's ID.",
                 "format": "uuid",
                 "type": "string"
               },
@@ -1219,6 +1385,7 @@
             "description": "The closed Community that lost its replacement.",
             "properties": {
               "community": {
+                "description": "The closed Community's ID.",
                 "format": "uuid",
                 "type": "string"
               },
@@ -1248,9 +1415,11 @@
             ]
           },
           "target": {
-            "$ref": "#/components/schemas/AsOfTarget"
+            "$ref": "#/components/schemas/AsOfTarget",
+            "description": "What to read."
           },
           "tenant": {
+            "description": "The Tenant to read in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -1282,7 +1451,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The Edge's Version, when the target is an Edge."
           },
           "episode": {
             "anyOf": [
@@ -1292,7 +1462,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The Episode, when the target is one."
           },
           "node": {
             "anyOf": [
@@ -1302,7 +1473,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The Node's Version, when the target is a Node."
           }
         },
         "type": "object"
@@ -1311,10 +1483,12 @@
         "description": "What the Erasure of a Node, an Edge or a Scope removed, each list in\norder of ID. Only what the caller can read is named.",
         "properties": {
           "erased_at": {
+            "description": "When the Erasure ran, as an RFC 3339 time.",
             "format": "date-time",
             "type": "string"
           },
           "erased_edges": {
+            "description": "The Edges erased.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -1322,6 +1496,7 @@
             "type": "array"
           },
           "erased_episodes": {
+            "description": "The Episodes erased. Only the Erasure of a Scope erases Episodes.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -1329,6 +1504,7 @@
             "type": "array"
           },
           "erased_nodes": {
+            "description": "The Nodes erased.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -1351,17 +1527,20 @@
             "description": "A Version of a Node or an Edge. `id` is the Node's or the Edge's ID.",
             "properties": {
               "id": {
+                "description": "The Node's or the Edge's ID.",
                 "format": "uuid",
                 "type": "string"
               },
               "of": {
-                "$ref": "#/components/schemas/VersionOf"
+                "$ref": "#/components/schemas/VersionOf",
+                "description": "Whether it is a Node's or an Edge's."
               },
               "type": {
                 "const": "version",
                 "type": "string"
               },
               "version": {
+                "description": "The Version's ID.",
                 "format": "uuid",
                 "type": "string"
               }
@@ -1378,10 +1557,12 @@
             "description": "A Summary, and the Node it describes.",
             "properties": {
               "node": {
+                "description": "The ID of the Node it describes.",
                 "format": "uuid",
                 "type": "string"
               },
               "summary": {
+                "description": "The Summary's ID.",
                 "format": "uuid",
                 "type": "string"
               },
@@ -1401,10 +1582,12 @@
             "description": "A Community row, and the ID that lasts across its rows.",
             "properties": {
               "community": {
+                "description": "The Community row's ID.",
                 "format": "uuid",
                 "type": "string"
               },
               "lasting": {
+                "description": "The ID that lasts across the Community's rows.",
                 "format": "uuid",
                 "type": [
                   "string",
@@ -1429,6 +1612,7 @@
         "oneOf": [
           {
             "additionalProperties": false,
+            "description": "A Kind of Node.",
             "properties": {
               "type": {
                 "const": "node",
@@ -1446,6 +1630,7 @@
             "properties": {
               "source": {
                 "default": [],
+                "description": "The Node Kinds an Edge of this Kind may start at.",
                 "items": {
                   "type": "string"
                 },
@@ -1453,6 +1638,7 @@
               },
               "target": {
                 "default": [],
+                "description": "The Node Kinds an Edge of this Kind may end at.",
                 "items": {
                   "type": "string"
                 },
@@ -1474,10 +1660,12 @@
         "description": "One Kind's schema.",
         "properties": {
           "name": {
+            "description": "The Kind's name.",
             "type": "string"
           },
           "of": {
-            "$ref": "#/components/schemas/KindOfView"
+            "$ref": "#/components/schemas/KindOfView",
+            "description": "Whether it classes Nodes or Edges."
           },
           "schema": {
             "description": "A JSON Schema 2020-12 document for the `values` of a Node or Edge of\nthis Kind, flattened with its ancestors' properties: a `$schema`, the\nKind's name as `title`, `type: \"object\"`, `properties` and `required`.\nIt uses only the profile of ADR-0002, so it has no `$ref`."
@@ -1495,6 +1683,7 @@
         "description": "Asks for the JSON Schema of every Kind the Tenant registered, so that a\nconsumer generates its own types from them (ADR-0016). Kind properties\ncross every surface as plain JSON, and these schemas describe that JSON.",
         "properties": {
           "tenant": {
+            "description": "The Tenant to read in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -1508,6 +1697,7 @@
         "description": "The schemas of every registered Kind, by name. A Tenant with no Kind gets\nan empty list: the root Kinds and the reserved Edge Kinds declare no\nproperty.",
         "properties": {
           "kinds": {
+            "description": "One schema for each Kind the Tenant registered, by name.",
             "items": {
               "$ref": "#/components/schemas/KindSchemaView"
             },
@@ -1530,10 +1720,12 @@
             "type": "array"
           },
           "name": {
+            "description": "The Kind's name.",
             "type": "string"
           },
           "of": {
-            "$ref": "#/components/schemas/KindOfView"
+            "$ref": "#/components/schemas/KindOfView",
+            "description": "Whether it classes Nodes or Edges."
           },
           "parent": {
             "description": "`null` only for a root Kind.",
@@ -1557,6 +1749,7 @@
             "type": "boolean"
           },
           "tenant": {
+            "description": "The ID of the Tenant whose Ontology holds it.",
             "format": "uuid",
             "type": "string"
           }
@@ -1577,12 +1770,14 @@
         "description": "Lists the Episodes behind a Node that the caller can read.",
         "properties": {
           "cursor": {
+            "description": "The `next_cursor` of the page before.",
             "type": [
               "string",
               "null"
             ]
           },
           "limit": {
+            "description": "The most Episodes to return, at most 200. Left out, it is 50.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -1591,10 +1786,12 @@
             ]
           },
           "node_id": {
+            "description": "The Node's ID.",
             "format": "uuid",
             "type": "string"
           },
           "tenant": {
+            "description": "The Tenant to read in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -1611,12 +1808,14 @@
         "description": "One page of the Episodes behind a Node, in order of ID.",
         "properties": {
           "episodes": {
+            "description": "The Episodes of this page.",
             "items": {
               "$ref": "#/components/schemas/NodeEpisodeView"
             },
             "type": "array"
           },
           "next_cursor": {
+            "description": "The cursor of the next page, or `null` on the last.",
             "type": [
               "string",
               "null"
@@ -1632,9 +1831,11 @@
         "description": "A step that ended early.",
         "properties": {
           "code": {
+            "description": "The code of the error that ended it.",
             "type": "string"
           },
           "status": {
+            "description": "The number the error carries, such as the provider's HTTP status.",
             "format": "int32",
             "type": [
               "integer",
@@ -1642,7 +1843,8 @@
             ]
           },
           "step": {
-            "$ref": "#/components/schemas/MaintainStepView"
+            "$ref": "#/components/schemas/MaintainStepView",
+            "description": "The step that ended early."
           }
         },
         "required": [
@@ -1669,6 +1871,7 @@
             "type": "string"
           },
           "tenant": {
+            "description": "The Tenant of the Scope. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -1765,28 +1968,44 @@
       },
       "MaintainStepView": {
         "description": "A step of `maintain` that can end early.",
-        "enum": [
-          "sentences",
-          "embeddings"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "const": "sentences",
+            "description": "Writing the missing Sentences.",
+            "type": "string"
+          },
+          {
+            "const": "embeddings",
+            "description": "Storing the missing embeddings.",
+            "type": "string"
+          }
+        ]
       },
       "MergeRuleView": {
         "description": "The rule that chose a Version's values (ADR-0007).",
-        "enum": [
-          "recency",
-          "ranked"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "const": "recency",
+            "description": "The latest Reference time wins, then the latest Recorded time.",
+            "type": "string"
+          },
+          {
+            "const": "ranked",
+            "description": "The highest Authority wins, then the latest Reference time, then the\nlatest Recorded time.",
+            "type": "string"
+          }
+        ]
       },
       "NodeEpisodeView": {
         "description": "An Episode behind a Node, and its Scope.",
         "properties": {
           "episode": {
+            "description": "The Episode's ID.",
             "format": "uuid",
             "type": "string"
           },
           "scope": {
+            "description": "The Episode's Scope.",
             "type": "string"
           }
         },
@@ -1800,6 +2019,7 @@
         "description": "A Node's Version.",
         "properties": {
           "citations": {
+            "description": "The Episodes the Version was derived from, when the request asks.",
             "items": {
               "$ref": "#/components/schemas/CitationRow"
             },
@@ -1809,19 +2029,23 @@
             ]
           },
           "kind": {
+            "description": "The Node's Kind.",
             "type": "string"
           },
           "name": {
+            "description": "The Node's `name` value, if it has one.",
             "type": [
               "string",
               "null"
             ]
           },
           "node": {
+            "description": "The Node's ID.",
             "type": "string"
           },
           "properties": {
             "additionalProperties": true,
+            "description": "The Version's `{property: value}`, its name and Aliases among them.",
             "type": "object"
           },
           "same_as": {
@@ -1832,13 +2056,16 @@
             "type": "array"
           },
           "uncertain": {
+            "description": "Whether the read's valid-at instant falls inside an imprecise start\nbound.",
             "type": "boolean"
           },
           "valid_from": {
-            "$ref": "#/components/schemas/BoundRow"
+            "$ref": "#/components/schemas/BoundRow",
+            "description": "The start of the Version's Valid time."
           },
           "valid_to": {
-            "$ref": "#/components/schemas/BoundRow"
+            "$ref": "#/components/schemas/BoundRow",
+            "description": "The end of the Version's Valid time."
           }
         },
         "required": [
@@ -1860,10 +2087,12 @@
             "type": "string"
           },
           "kind": {
+            "description": "The Node's Kind.",
             "type": "string"
           },
           "merge_rule": {
-            "$ref": "#/components/schemas/MergeRuleView"
+            "$ref": "#/components/schemas/MergeRuleView",
+            "description": "The rule that chose the values."
           },
           "node": {
             "description": "The Node's ID.",
@@ -1884,14 +2113,16 @@
             ]
           },
           "scope": {
+            "description": "The Version's Scope.",
             "type": "string"
           },
           "uncertain": {
-            "description": "Whether the read's valid-at instant falls inside an imprecise bound.",
+            "description": "Whether the read's valid-at instant falls inside an imprecise start\nbound.",
             "type": "boolean"
           },
           "valid_time": {
-            "$ref": "#/components/schemas/ValidTimeView"
+            "$ref": "#/components/schemas/ValidTimeView",
+            "description": "When the Version was true in the world."
           },
           "values": {
             "additionalProperties": true,
@@ -1914,14 +2145,33 @@
       },
       "PrecisionView": {
         "description": "A bound's precision. `unknown` is a bound the source did not state, and\nhas no `at`.",
-        "enum": [
-          "unknown",
-          "year",
-          "month",
-          "day",
-          "instant"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "const": "unknown",
+            "description": "The source did not state the bound.",
+            "type": "string"
+          },
+          {
+            "const": "year",
+            "description": "The source names a year.",
+            "type": "string"
+          },
+          {
+            "const": "month",
+            "description": "The source names a month.",
+            "type": "string"
+          },
+          {
+            "const": "day",
+            "description": "The source names a day.",
+            "type": "string"
+          },
+          {
+            "const": "instant",
+            "description": "The bound is an instant.",
+            "type": "string"
+          }
+        ]
       },
       "Problem": {
         "description": "The body of every error: RFC 9457 problem details with gnomon's stable\ncode. Only the document uses this type: [`crate::problem::Problem`]\nwrites the same members.",
@@ -1984,9 +2234,11 @@
         "description": "Reads a Kind of the Tenant's Ontology, a root Kind included.",
         "properties": {
           "name": {
+            "description": "The Kind's name.",
             "type": "string"
           },
           "tenant": {
+            "description": "The Tenant to read in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -2010,7 +2262,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The Kind."
           }
         },
         "type": "object"
@@ -2024,7 +2277,8 @@
             "type": "string"
           },
           "of": {
-            "$ref": "#/components/schemas/KindOfView"
+            "$ref": "#/components/schemas/KindOfView",
+            "description": "Whether it classes Nodes or Edges."
           },
           "parent": {
             "description": "The Kind this one specializes. Left out, the root Kind.",
@@ -2048,6 +2302,7 @@
             "type": "array"
           },
           "tenant": {
+            "description": "The Tenant whose Ontology gets the Kind. Left out, it is the caller's,\nor the default Tenant of a single-tenant deployment when the claims\ncarry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -2066,10 +2321,12 @@
         "description": "Retracts an Episode: withdraws what it stated, and keeps the history.",
         "properties": {
           "episode_id": {
+            "description": "The ID of the Episode to retract.",
             "format": "uuid",
             "type": "string"
           },
           "tenant": {
+            "description": "The Tenant to write in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -2109,10 +2366,12 @@
         "description": "When an Episode was retracted, and by whom.",
         "properties": {
           "recorded_at": {
+            "description": "When Retract Episode ran, as an RFC 3339 time.",
             "format": "date-time",
             "type": "string"
           },
           "recorded_by": {
+            "description": "Who ran it, as the deployment's `gnomon.user_id()` named them, or\n`null`.",
             "type": [
               "string",
               "null"
@@ -2147,6 +2406,7 @@
             ]
           },
           "tenant": {
+            "description": "The Tenant to work in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -2194,7 +2454,8 @@
             "type": "integer"
           },
           "stopped": {
-            "$ref": "#/components/schemas/QueueStopView"
+            "$ref": "#/components/schemas/QueueStopView",
+            "description": "Why the call returned."
           },
           "succeeded": {
             "description": "Of those, how many committed.",
@@ -2239,6 +2500,7 @@
             ]
           },
           "known_at": {
+            "description": "According to what gnomon believed at this RFC 3339 time. Left out, it\nreads the current belief.",
             "format": "date-time",
             "type": [
               "string",
@@ -2263,6 +2525,7 @@
             "type": "array"
           },
           "tenant": {
+            "description": "The Tenant to search in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -2275,6 +2538,7 @@
             "type": "string"
           },
           "valid_at": {
+            "description": "When in the world, as an RFC 3339 time. Left out, it is now.",
             "format": "date-time",
             "type": [
               "string",
@@ -2283,7 +2547,8 @@
           },
           "weights": {
             "$ref": "#/components/schemas/SearchWeightsView",
-            "default": {}
+            "default": {},
+            "description": "The weights of the ranked lists."
           }
         },
         "type": "object"
@@ -2292,6 +2557,7 @@
         "description": "A Search's results, best first.",
         "properties": {
           "results": {
+            "description": "The results, best first.",
             "items": {
               "$ref": "#/components/schemas/SearchResultView"
             },
@@ -2307,7 +2573,8 @@
         "description": "One result of a Search.",
         "properties": {
           "connectedness": {
-            "$ref": "#/components/schemas/SignalRankView"
+            "$ref": "#/components/schemas/SignalRankView",
+            "description": "The Edges joining the Nodes the result is about."
           },
           "full_text": {
             "anyOf": [
@@ -2321,10 +2588,12 @@
             "description": "The BM25 score and rank of the full-text branch."
           },
           "hit": {
-            "$ref": "#/components/schemas/HitView"
+            "$ref": "#/components/schemas/HitView",
+            "description": "What the result is."
           },
           "mentions": {
-            "$ref": "#/components/schemas/SignalRankView"
+            "$ref": "#/components/schemas/SignalRankView",
+            "description": "The Episodes citing the result."
           },
           "neighbourhood": {
             "anyOf": [
@@ -2343,6 +2612,7 @@
             "type": "integer"
           },
           "scope": {
+            "description": "The result's Scope.",
             "type": "string"
           },
           "score": {
@@ -2377,6 +2647,7 @@
         "description": "The weights of reciprocal rank fusion. A weight left out keeps its\ndefault: 1 for each branch and 0.5 for each graph signal.",
         "properties": {
           "connectedness": {
+            "description": "The weight of the graph signal that counts the Edges joining the Nodes a\nresult is about.",
             "format": "double",
             "type": [
               "number",
@@ -2384,6 +2655,7 @@
             ]
           },
           "full_text": {
+            "description": "The weight of the full-text branch.",
             "format": "double",
             "type": [
               "number",
@@ -2391,6 +2663,7 @@
             ]
           },
           "mentions": {
+            "description": "The weight of the graph signal that counts the Episodes citing a result.",
             "format": "double",
             "type": [
               "number",
@@ -2398,6 +2671,7 @@
             ]
           },
           "neighbourhood": {
+            "description": "The weight of the neighbourhood branch.",
             "format": "double",
             "type": [
               "number",
@@ -2405,6 +2679,7 @@
             ]
           },
           "vector": {
+            "description": "The weight of the vector branch.",
             "format": "double",
             "type": [
               "number",
@@ -2418,10 +2693,12 @@
         "description": "What a graph signal counted for a result, and its place, or `null` for\na count of 0.",
         "properties": {
           "count": {
+            "description": "The Episodes or Edges the signal counted.",
             "format": "int64",
             "type": "integer"
           },
           "rank": {
+            "description": "The result's place in the signal's list, from 1, or `null` when the\ncount is 0.",
             "format": "int64",
             "type": [
               "integer",
@@ -2463,10 +2740,12 @@
         "description": "One stage's name and standing.",
         "properties": {
           "stage": {
+            "description": "The stage's name, such as `graph`.",
             "type": "string"
           },
           "status": {
-            "$ref": "#/components/schemas/StageState"
+            "$ref": "#/components/schemas/StageState",
+            "description": "How the stage stands."
           }
         },
         "required": [
@@ -2483,7 +2762,8 @@
             "description": "`outgoing` or `incoming`: how the Edge was followed from the Node."
           },
           "edge": {
-            "$ref": "#/components/schemas/EdgeVersionView"
+            "$ref": "#/components/schemas/EdgeVersionView",
+            "description": "The Edge's Version at the traversal's instants."
           },
           "neighbour": {
             "description": "The ID of the Node at the Edge's other end.",
@@ -2513,6 +2793,7 @@
         "description": "A Node's Summary.",
         "properties": {
           "citations": {
+            "description": "The Episodes the Summary was derived from, when the request asks.",
             "items": {
               "$ref": "#/components/schemas/CitationRow"
             },
@@ -2522,12 +2803,15 @@
             ]
           },
           "content": {
+            "description": "The Summary's text.",
             "type": "string"
           },
           "node": {
+            "description": "The ID of the Node the Summary describes.",
             "type": "string"
           },
           "node_name": {
+            "description": "That Node's name, if it has one.",
             "type": [
               "string",
               "null"
@@ -2547,6 +2831,7 @@
             "description": "A new one was written, with this ID.",
             "properties": {
               "id": {
+                "description": "The ID of the new Summary or Community row.",
                 "format": "uuid",
                 "type": "string"
               },
@@ -2578,11 +2863,13 @@
             "description": "The stored one is stale, and fewer changes than the minimum have\ncome since it was written.",
             "properties": {
               "changes": {
+                "description": "The changes since it was written.",
                 "format": "uint",
                 "minimum": 0,
                 "type": "integer"
               },
               "minimum": {
+                "description": "The changes a refresh waits for.",
                 "format": "uint",
                 "minimum": 0,
                 "type": "integer"
@@ -2629,6 +2916,7 @@
             "description": "The model call failed, with the code and status a stage records.",
             "properties": {
               "code": {
+                "description": "The error code, such as `rate_limited`.",
                 "type": "string"
               },
               "outcome": {
@@ -2636,6 +2924,7 @@
                 "type": "string"
               },
               "status": {
+                "description": "The number the error carries, such as the provider's HTTP status.",
                 "format": "int32",
                 "type": [
                   "integer",
@@ -2652,6 +2941,7 @@
         ],
         "properties": {
           "node": {
+            "description": "The Node's ID.",
             "format": "uuid",
             "type": "string"
           }
@@ -2702,10 +2992,12 @@
             ]
           },
           "node_id": {
+            "description": "The ID of the Node to traverse from.",
             "format": "uuid",
             "type": "string"
           },
           "tenant": {
+            "description": "The Tenant to read in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
             "format": "uuid",
             "type": [
               "string",
@@ -2737,6 +3029,7 @@
             ]
           },
           "steps": {
+            "description": "The Edges this page followed.",
             "items": {
               "$ref": "#/components/schemas/StepView"
             },
@@ -2752,6 +3045,7 @@
         "description": "One model's usage.",
         "properties": {
           "calls": {
+            "description": "The calls made.",
             "format": "int32",
             "type": "integer"
           },
@@ -2764,13 +3058,16 @@
             ]
           },
           "input_tokens": {
+            "description": "The input tokens the calls used.",
             "format": "int64",
             "type": "integer"
           },
           "model": {
+            "description": "The model's name, as the provider gives it.",
             "type": "string"
           },
           "output_tokens": {
+            "description": "The output tokens the calls used.",
             "format": "int64",
             "type": "integer"
           }
@@ -2787,10 +3084,12 @@
         "description": "When a Version was true in the world, half-open: `[from, to)`.",
         "properties": {
           "from": {
-            "$ref": "#/components/schemas/BoundView"
+            "$ref": "#/components/schemas/BoundView",
+            "description": "The start, which the interval includes."
           },
           "to": {
-            "$ref": "#/components/schemas/BoundView"
+            "$ref": "#/components/schemas/BoundView",
+            "description": "The end, which the interval leaves out."
           }
         },
         "required": [
@@ -2801,11 +3100,18 @@
       },
       "VersionOf": {
         "description": "What a Version is a Version of.",
-        "enum": [
-          "node",
-          "edge"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "const": "node",
+            "description": "A Node.",
+            "type": "string"
+          },
+          {
+            "const": "edge",
+            "description": "An Edge.",
+            "type": "string"
+          }
+        ]
       }
     },
     "securitySchemes": {

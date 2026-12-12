@@ -1,0 +1,5 @@
+# Tests may unwrap; `unwrap_used` is denied everywhere else (Cargo.toml). This
+# covers `#[test]` functions and `#[cfg(test)]` modules only. A test helper
+# outside them needs `#![allow(clippy::unwrap_used)]` in its integration test
+# crate root or module.
+allow-unwrap-in-tests = true

@@ -204,25 +204,36 @@ fn pkcs8_algorithm(der: &[u8]) -> Option<&[u8]> {
 /// Why a worker token was not minted. It names no value of the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MintError {
+    /// The issuer is not a worker issuer.
     #[error("the issuer is not a worker issuer: its entry has no `worker = true`")]
     NotWorkerIssuer,
+    /// The signing key is not an Ed25519 or P-256 private key in unencrypted
+    /// PEM PKCS #8.
     #[error(
         "the signing key is not an Ed25519 or P-256 private key in unencrypted PEM PKCS #8, \
          `-----BEGIN PRIVATE KEY-----`"
     )]
     KeyFormat,
+    /// The signing key's algorithm is not that of the issuer's key under the
+    /// `kid`.
     #[error("the signing key's algorithm is not that of the issuer's key under the `kid`")]
     KeyAlgorithm,
+    /// No `kid` was given, and the issuer lists more than one key.
     #[error("the issuer lists more than one key: name the `kid` to sign under")]
     KidNeeded,
+    /// The issuer lists no key under the `kid`.
     #[error("the issuer lists no key under that `kid`")]
     UnknownKid,
+    /// The signing key is not the private half of the issuer's key under the
+    /// `kid`.
     #[error("the signing key is not the private half of the issuer's key under the `kid`")]
     KeyMismatch,
+    /// The lifetime is under 1 second or over [`MAX_WORKER_TOKEN_SECONDS`].
     #[error(
         "a worker token is valid for at least 1 second and at most {MAX_WORKER_TOKEN_SECONDS} seconds"
     )]
     Lifetime,
+    /// Signing the token failed.
     #[error("the signing key cannot sign")]
     Sign,
 }

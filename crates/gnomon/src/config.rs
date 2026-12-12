@@ -118,7 +118,9 @@ pub const WORKER_SIGNING_KEY_VARIABLE: &str = "GNOMON_WORKER_SIGNING_KEY";
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// The chat models, the embedder and the reranker.
     pub models: ModelsConfig,
+    /// The Pipeline's settings.
     pub pipeline: PipelineConfig,
     /// The issuers whose tokens the server accepts (ADR-0018). With none,
     /// the server accepts no token.
@@ -298,6 +300,7 @@ impl McpConfig {
 pub struct ResourceUrl(String);
 
 impl ResourceUrl {
+    /// The URL, as it was written.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -524,6 +527,7 @@ pub struct WorkerConfig {
     /// The Tenant to work in. Left out, it is the default Tenant of a
     /// single-tenant deployment.
     pub tenant: Option<uuid::Uuid>,
+    /// The Scopes the worker claims work in.
     pub scopes: Vec<String>,
     /// Whether a worker runs in another process, such as a worker-only
     /// replica, and claims the Scopes this replica's callers write. An
@@ -668,6 +672,7 @@ pub struct ModelsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmbedderConfig {
+    /// The API the endpoint has.
     pub adapter: EmbedAdapter,
     /// The URL that `embeddings` is added to, such as
     /// `https://api.openai.com/v1` or `https://openrouter.ai/api/v1`.
@@ -718,6 +723,7 @@ pub enum EmbedAdapter {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RerankerConfig {
+    /// The API the endpoint has.
     pub adapter: RerankAdapter,
     /// The URL that `rerank` is added to, such as `https://api.cohere.com/v2`
     /// or `https://openrouter.ai/api/v1`.
@@ -742,7 +748,9 @@ pub struct RerankerConfig {
 pub enum RerankAdapter {
     /// Cohere's Rerank v2, which OpenRouter also has: set the base URL.
     Cohere,
+    /// Voyage AI's Rerank.
     Voyage,
+    /// Jina AI's Rerank.
     Jina,
     /// Hugging Face's text-embeddings-inference.
     Tei,
@@ -755,7 +763,10 @@ pub enum RerankAdapter {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatModelConfig {
+    /// The API the endpoint has.
     pub adapter: ChatAdapter,
+    /// The URL the adapter adds its path to. [`ChatAdapter`] says what each one
+    /// needs.
     pub base_url: BaseUrl,
     /// The model's name, as the endpoint knows it.
     pub model: String,
@@ -785,6 +796,7 @@ pub enum ChatAdapter {
 pub struct BaseUrl(String);
 
 impl BaseUrl {
+    /// The URL, as it was written.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -822,6 +834,7 @@ impl TryFrom<String> for BaseUrl {
 pub struct KeyVariable(String);
 
 impl KeyVariable {
+    /// The variable's name.
     pub fn as_str(&self) -> &str {
         &self.0
     }

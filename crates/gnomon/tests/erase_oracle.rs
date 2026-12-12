@@ -28,6 +28,8 @@
 //! Without it the test fails and names that command; it never skips
 //! (docs/testing/lean-model.md).
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{

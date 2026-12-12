@@ -74,6 +74,7 @@ impl<T: TokenCounter + ?Sized> TokenCounter for Arc<T> {
 pub struct ContextRequest {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
+    /// What the rows should answer, in words.
     pub query: String,
     /// When in the world. `None` is now.
     pub valid_at: Option<Timestamp>,
@@ -87,6 +88,7 @@ pub struct ContextRequest {
     /// The Nodes the neighbourhood expands from. Empty takes the top Node
     /// hits.
     pub center_nodes: Vec<NodeId>,
+    /// Whether each row lists the Episodes it was derived from.
     pub include_citations: bool,
     /// A built-in format for the text. `None` takes the Pipeline's
     /// [`Formatter`], which is Markdown unless
@@ -133,10 +135,15 @@ pub struct Context {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BoundPrecision {
+    /// The source did not state the bound.
     Unknown,
+    /// The source names a year.
     Year,
+    /// The source names a month.
     Month,
+    /// The source names a day.
     Day,
+    /// The bound is an instant.
     Instant,
 }
 
@@ -145,6 +152,7 @@ pub enum BoundPrecision {
 pub struct BoundRow {
     /// The bound's instant in RFC 3339, or `None` when it is unknown.
     pub at: Option<String>,
+    /// How exactly the source states the bound.
     pub precision: BoundPrecision,
 }
 
@@ -175,25 +183,37 @@ impl BoundRow {
 /// An Episode a row was derived from. Its text is never in a row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CitationRow {
+    /// The Episode's ID.
     pub episode: String,
+    /// The property the Episode stated, if the Citation names one.
     pub property: Option<String>,
+    /// Where in the Episode, if the write said.
     pub place: Option<String>,
 }
 
 /// A Node's Version.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeRow {
+    /// The Node's ID.
     pub node: String,
+    /// The Node's Kind.
     pub kind: String,
+    /// The Node's `name` value, if it has one.
     pub name: Option<String>,
+    /// The Version's `{property: value}`, its name and Aliases among them.
     pub properties: Map<String, Value>,
+    /// The start of the Version's Valid time.
     pub valid_from: BoundRow,
+    /// The end of the Version's Valid time.
     pub valid_to: BoundRow,
+    /// Whether the read's valid-at instant falls inside an imprecise start
+    /// bound.
     pub uncertain: bool,
     /// The names of the Nodes a current `same_as` Edge joins to this one
     /// that Search found too, which this entry stands for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub same_as: Vec<String>,
+    /// The Episodes the Version was derived from, when the request asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub citations: Option<Vec<CitationRow>>,
 }
@@ -201,17 +221,31 @@ pub struct NodeRow {
 /// An Edge's Version, with its endpoints' names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EdgeRow {
+    /// The Edge's ID.
     pub edge: String,
+    /// The Edge's Kind.
     pub kind: String,
+    /// The source Node's ID.
     pub source: String,
+    /// The source Node's name at the read's instants, if it has one.
     pub source_name: Option<String>,
+    /// The target Node's ID.
     pub target: String,
+    /// The target Node's name at the read's instants, if it has one.
     pub target_name: Option<String>,
+    /// What the Version says in plain language, or `None` until the Pipeline
+    /// stores it.
     pub sentence: Option<String>,
+    /// The Version's `{property: value}`.
     pub properties: Map<String, Value>,
+    /// The start of the Version's Valid time.
     pub valid_from: BoundRow,
+    /// The end of the Version's Valid time.
     pub valid_to: BoundRow,
+    /// Whether the read's valid-at instant falls inside an imprecise start
+    /// bound.
     pub uncertain: bool,
+    /// The Episodes the Version was derived from, when the request asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub citations: Option<Vec<CitationRow>>,
 }
@@ -219,9 +253,13 @@ pub struct EdgeRow {
 /// A Node's Summary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SummaryRow {
+    /// The ID of the Node the Summary describes.
     pub node: String,
+    /// That Node's name, if it has one.
     pub node_name: Option<String>,
+    /// The Summary's text.
     pub content: String,
+    /// The Episodes the Summary was derived from, when the request asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub citations: Option<Vec<CitationRow>>,
 }
@@ -229,10 +267,13 @@ pub struct SummaryRow {
 /// A Community and its Summary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommunityRow {
+    /// The ID of the Community row.
     pub community: String,
     /// The names of the members that have one.
     pub members: Vec<String>,
+    /// The Community's Summary.
     pub content: String,
+    /// The Episodes the Community was derived from, when the request asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub citations: Option<Vec<CitationRow>>,
 }
@@ -241,9 +282,13 @@ pub struct CommunityRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContextRow {
+    /// A Node's Version.
     Node(NodeRow),
+    /// An Edge's Version.
     Edge(EdgeRow),
+    /// A Node's Summary.
     Summary(SummaryRow),
+    /// A Community and its Summary.
     Community(CommunityRow),
 }
 

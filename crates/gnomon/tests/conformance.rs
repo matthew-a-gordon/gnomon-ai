@@ -15,6 +15,8 @@
 //! A runner for another surface implements `gnomon_conformance::Surface`
 //! the same way and replays the same files; see `docs/testing/conformance.md`.
 
+#![allow(clippy::unwrap_used)]
+
 mod issuer;
 mod support;
 

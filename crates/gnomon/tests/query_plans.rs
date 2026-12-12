@@ -2,6 +2,8 @@
 //! saves in its records. They run here, in the ordinary suite, because CI does
 //! not run the performance suite.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::io::Write;

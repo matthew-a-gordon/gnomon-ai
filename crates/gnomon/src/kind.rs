@@ -30,6 +30,7 @@ pub const DIFFERENT_FROM_KIND: &str = "different_from";
 /// Kinds it may join.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KindOf {
+    /// A Kind of Node.
     Node,
     /// An Edge Kind joins a Node of a `source` Kind to a Node of a `target`
     /// Kind. A Node of a Kind below one of these qualifies too.
@@ -38,7 +39,9 @@ pub enum KindOf {
     /// named must be equal to or below one the parent allows. A Kind read
     /// back holds the lists in effect.
     Edge {
+        /// The Node Kinds an Edge of this Kind may start at.
         source: Vec<String>,
+        /// The Node Kinds an Edge of this Kind may end at.
         target: Vec<String>,
     },
 }
@@ -93,6 +96,7 @@ pub struct NewKind {
     /// and `edge` are the root Kinds, and `same_as` and `different_from` the
     /// reserved Edge Kinds, which cannot be registered.
     pub name: String,
+    /// Whether it classes Nodes or Edges.
     pub of: KindOf,
     /// The Kind this one specializes, a Kind of Node for a Kind of Node and
     /// of Edge for a Kind of Edge. `None` is the root Kind, [`ROOT_NODE_KIND`]
@@ -115,8 +119,11 @@ pub struct NewKind {
 /// A Kind as the Ontology holds it: flattened with its ancestors.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kind {
+    /// The Tenant whose Ontology holds it.
     pub tenant: TenantId,
+    /// The Kind's name.
     pub name: String,
+    /// Whether it classes Nodes or Edges.
     pub of: KindOf,
     /// `None` only for a root Kind.
     pub parent: Option<String>,
@@ -141,6 +148,7 @@ pub struct Kind {
 }
 
 impl Kind {
+    /// Whether this is a root Kind, which has no parent.
     pub fn is_root(&self) -> bool {
         self.parent.is_none()
     }

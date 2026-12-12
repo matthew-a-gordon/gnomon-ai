@@ -2,6 +2,8 @@
 //! and a failed call is an error the caller can answer with the fused order.
 //! Nothing here needs a database, a key or a network.
 
+#![allow(clippy::unwrap_used)]
+
 use gnomon::config::{Config, RerankAdapter};
 use gnomon::model::HttpError;
 use gnomon::rerank::{RerankError, reranker};

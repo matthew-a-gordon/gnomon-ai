@@ -3,6 +3,8 @@
 //! scripted, and the chat models fail the test if they are called, because a
 //! request makes no model call but those two.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};

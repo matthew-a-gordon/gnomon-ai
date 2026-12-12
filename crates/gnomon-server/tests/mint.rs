@@ -4,6 +4,8 @@
 //! verifier accepts on the queue routes and nowhere else. No database is
 //! needed.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 

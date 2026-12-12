@@ -13,6 +13,8 @@
 //! Rust runner gets. Each case runs on a fresh database with the migration
 //! files applied and the case's `grants` given to `authenticated`.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::path::{Path, PathBuf};

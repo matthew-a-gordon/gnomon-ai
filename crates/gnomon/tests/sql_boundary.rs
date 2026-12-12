@@ -5,6 +5,8 @@
 //! cross a Tenant or Scope. Each attempt must fail: RLS, grants and invoker
 //! functions are the barrier, not the Rust core (ADR-0005, ADR-0009).
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{EpisodeId, NewEpisode, Scope, Store, TenantId};

@@ -6,6 +6,8 @@
 //! `gnomon.switch_to_multi_tenant()`, run by an operator role, and cannot
 //! switch back. The adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::Arc;
