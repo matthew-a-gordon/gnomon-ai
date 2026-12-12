@@ -86,7 +86,7 @@ naming a function is no call. A function that another function calls inherits it
 files, and a trigger's function inherits the test files of whatever writes the trigger's table with
 the trigger's event: a Rust line or a function that inserts into, updates or deletes from it. The
 script finds those calls, writes and triggers by reading the migration files. Following a line
-rather than a file matters: `transaction.rs` names most functions, and nearly every test file
+rather than a file matters: the `transaction` module names most functions, and nearly every test file
 executes some of it.
 
 A function inherits its callers' test files even when Rust also calls it directly, because both

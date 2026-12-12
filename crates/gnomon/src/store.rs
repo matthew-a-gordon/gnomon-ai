@@ -6,7 +6,7 @@
 //! commits when the call succeeds. `gnomon.call_tenant` checks the call's
 //! Tenant against the claims, or picks the default Tenant for a call that
 //! names none in single-tenant mode, and the call goes on with the Tenant it
-//! returns (ADR-0005). `transaction.rs` holds the calls themselves.
+//! returns (ADR-0005). The `transaction` module holds the calls themselves.
 
 use std::sync::OnceLock;
 use std::time::Duration;

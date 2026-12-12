@@ -1,0 +1,364 @@
+//! A transaction on one pooled connection, and every Store call inside it.
+//!
+//! [`Caller::transaction`](crate::Caller::transaction) starts one, and each
+//! single call on a [`Caller`](crate::Caller) runs in one of its own. The
+//! transaction is
+//!
+//! ```sql
+//! begin isolation level read committed;                    -- one round trip
+//!   set local role <authenticated | gnomon_worker>;
+//! <set request.jwt.claims locally, then gnomon.call_tenant(<the Tenant or null>)>;
+//! <the calls>;
+//! commit;
+//! ```
+//!
+//! so a pooled server connection never carries one caller's role or claims
+//! into another caller's call. The level is named whatever the server's,
+//! database's, role's or connection's default, because the Store's locks
+//! and the second look at a full vector need each statement to see what
+//! transactions committed before it started, and the write functions refuse
+//! a higher level (ADR-0026). Every statement is sent unnamed through
+//! `query_typed`, which works on every transaction-mode pooler at its
+//! default settings (ADR-0001).
+
+mod columns;
+mod edge;
+mod episode;
+mod gap;
+mod graph;
+mod kind;
+mod node;
+mod search;
+mod stage;
+mod summary;
+
+use std::time::Duration;
+
+use tokio_postgres::Row;
+use tokio_postgres::types::{ToSql, Type};
+
+use crate::{DatabaseError, Error, Scope, TenantId};
+
+/// The statement that sets a call's claims and checks its Tenant. The
+/// materialized CTE sets the claims before the outer select reads them, so
+/// the check adds no round trip.
+pub(crate) const CLAIMS: &str = "with claims as materialized (select set_config('request.jwt.claims', $1, true)) \
+     select gnomon.call_tenant($2) from claims";
+
+/// One connection taken from the Store's pool.
+///
+/// While a transaction may be open on it, from the moment `begin` is sent
+/// until COMMIT or ROLLBACK is answered, dropping it closes the connection
+/// instead of returning it to the pool. The server then rolls the
+/// transaction back. So a call cancelled at any point, or a transaction
+/// dropped without a commit, leaves no role, claims or open transaction on a
+/// connection that a later call takes.
+pub(crate) struct Conn {
+    object: Option<deadpool_postgres::Object>,
+    open: bool,
+}
+
+impl Conn {
+    pub(crate) fn new(object: deadpool_postgres::Object) -> Conn {
+        Conn {
+            object: Some(object),
+            open: false,
+        }
+    }
+
+    fn client(&self) -> &tokio_postgres::Client {
+        self.object.as_ref().expect("held until the Conn drops")
+    }
+
+    /// Whether a transaction may be open on the connection.
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Opens a transaction at READ COMMITTED as `role`, sending `begin` with
+    /// the level and `set local role` in one round trip (ADR-0026).
+    pub(crate) async fn begin(&mut self, role: &str) -> Result<(), Error> {
+        self.open = true;
+        self.client()
+            .batch_execute(&format!(
+                "begin isolation level read committed; set local role {role}"
+            ))
+            .await
+            .map_err(Error::from_driver)?;
+        Ok(())
+    }
+
+    /// Runs one unnamed statement.
+    pub(crate) async fn query(
+        &self,
+        sql: &str,
+        params: &[(&(dyn ToSql + Sync), Type)],
+    ) -> Result<Vec<Row>, tokio_postgres::Error> {
+        self.client().query_typed(sql, params).await
+    }
+
+    /// Commits. A connection lost during COMMIT leaves the outcome unknown,
+    /// and the error says so. After any failed COMMIT the connection is
+    /// closed when this drops.
+    pub(crate) async fn commit(&mut self) -> Result<(), Error> {
+        // A connection the client already saw close cannot send COMMIT, so
+        // that transaction is known not to have committed.
+        let sent = !self.client().is_closed();
+        match self.client().batch_execute("commit").await {
+            Ok(()) => {
+                self.open = false;
+                Ok(())
+            }
+            Err(e) => Err(Error::from_statement(e, sent)),
+        }
+    }
+
+    /// Rolls back, so the connection can go back to the pool. If this
+    /// fails, the connection is closed when this drops.
+    pub(crate) async fn rollback(&mut self) -> Result<(), Error> {
+        self.client()
+            .batch_execute("rollback")
+            .await
+            .map_err(Error::from_driver)?;
+        self.open = false;
+        Ok(())
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if self.open
+            && let Some(object) = self.object.take()
+        {
+            // Out of the pool for good: dropping the client closes the
+            // connection.
+            drop(deadpool_postgres::Object::take(object));
+        }
+    }
+}
+
+/// One transaction of one caller in one Tenant, on a connection of its own
+/// from the Store's pool.
+///
+/// [`Caller::transaction`](crate::Caller::transaction) starts it. Every Store
+/// call is a method on it, as on the [`Caller`](crate::Caller), without the
+/// Tenant argument, and nothing it writes is saved until
+/// [`commit`](Self::commit) succeeds. A stage writes its output and its
+/// stage records (ADR-0011) in one transaction:
+///
+/// ```no_run
+/// # async fn stage(store: &gnomon::Store, tenant: gnomon::TenantId,
+/// #     hash: &str, embedding: &[f32],
+/// #     finish: gnomon::StageWrite) -> Result<(), gnomon::Error> {
+/// let scope = gnomon::Scope::new("ingest");
+/// let worker = store.as_worker(tenant, scope.clone(), None);
+/// let mut tx = worker.transaction(tenant).await?;
+/// tx.store_embedding(&scope, hash, embedding).await?;
+/// tx.write_stages(&[finish]).await?;
+/// tx.commit().await?;
+/// # Ok(()) }
+/// ```
+///
+/// - The transaction holds its pooled connection until it commits, rolls
+///   back or drops. A single call made on the Store meanwhile takes another
+///   connection, so with [`max_connections`](crate::ConnectOptions::max_connections)
+///   of them open no other call can start until one is free.
+/// - No model call runs while a transaction is open. A stage calls its
+///   model first, then opens the transaction that writes the output, so a
+///   connection is held only for the short transaction (ADR-0016).
+/// - Dropping it without a commit saves nothing. The Store closes its
+///   connection rather than return it to the pool with a transaction open.
+/// - Once a call in it fails, or is cancelled before it returns, Postgres
+///   has rolled the transaction back or may have done only part of the
+///   call, so [`commit`](Self::commit) rolls back and fails with
+///   [`Error::RolledBack`].
+/// - Calls in a transaction never run again by themselves. After an
+///   [`Error::Conflict`], the whole transaction rolled back and can be run
+///   again from the start, by whoever holds it; [`Error::can_run_again`]
+///   says when that is possible.
+pub struct Transaction {
+    conn: Conn,
+    tenant: TenantId,
+    failed: bool,
+}
+
+impl std::fmt::Debug for Transaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transaction")
+            .field("tenant", &self.tenant)
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Transaction {
+    pub(crate) fn new(conn: Conn, tenant: TenantId) -> Transaction {
+        Transaction {
+            conn,
+            tenant,
+            failed: false,
+        }
+    }
+
+    /// The transaction's Tenant, as `gnomon.call_tenant` checked it when the
+    /// transaction started: the Tenant it was started for, or the default
+    /// Tenant in a single-tenant deployment.
+    pub fn tenant(&self) -> TenantId {
+        self.tenant
+    }
+
+    /// Commits everything the transaction's calls wrote.
+    ///
+    /// It fails with [`Error::RolledBack`], and saves nothing, when a call in
+    /// the transaction failed or was cancelled. The Store then closes the
+    /// connection instead of sending ROLLBACK, which would wait behind a
+    /// cancelled statement the server is still running; the server rolls the
+    /// transaction back. It fails with
+    /// [`Error::Unavailable`] and
+    /// [`UnavailableReason::LostDuringCommit`](crate::UnavailableReason::LostDuringCommit)
+    /// when the connection is lost before COMMIT is answered: the
+    /// transaction may or may not have committed.
+    pub async fn commit(mut self) -> Result<(), Error> {
+        if self.failed {
+            // Dropping the connection with its transaction open closes it.
+            return Err(Error::RolledBack);
+        }
+        self.conn.commit().await
+    }
+
+    /// Rolls the transaction back, saving nothing, and returns its
+    /// connection to the pool. After a call in it failed or was cancelled,
+    /// the Store closes the connection instead, as [`commit`](Self::commit)
+    /// does.
+    pub async fn rollback(mut self) -> Result<(), Error> {
+        if self.failed {
+            return Ok(());
+        }
+        self.conn.rollback().await
+    }
+
+    /// Commits after a call that succeeded, or rolls back after one that
+    /// failed and returns its error.
+    pub(crate) async fn finish<T>(mut self, done: Result<T, Error>) -> Result<T, Error> {
+        match done {
+            Ok(value) => self.commit().await.map(|()| value),
+            Err(e) => {
+                let _ = self.conn.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Marks the start of a call. Until [`done`](Self::done) the transaction
+    /// counts as failed, so a call that returns an error or is cancelled
+    /// leaves it failed. Returns what to restore.
+    fn call(&mut self) -> bool {
+        std::mem::replace(&mut self.failed, true)
+    }
+
+    /// Marks the end of a call that succeeded.
+    fn done<T>(&mut self, before: bool, value: T) -> Result<T, Error> {
+        self.failed = before;
+        Ok(value)
+    }
+
+    /// Runs one statement, converting its error.
+    async fn query(
+        &self,
+        sql: &str,
+        params: &[(&(dyn ToSql + Sync), Type)],
+    ) -> Result<Vec<Row>, Error> {
+        self.conn
+            .query(sql, params)
+            .await
+            .map_err(Error::from_driver)
+    }
+
+    /// Refuses a call that names another Tenant than the transaction's.
+    fn in_tenant(&self, named: Option<TenantId>) -> Result<(), Error> {
+        match named {
+            Some(t) if t != self.tenant => Err(Error::TenantMismatch(format!(
+                "the call names Tenant {t}, but the transaction is in Tenant {}",
+                self.tenant
+            ))),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Checks on a Scope.
+impl Transaction {
+    /// Fails unless the caller may write `scope`: [`Error::Forbidden`] for a
+    /// Scope it may only read, and [`Error::InvalidWrite`] for one it cannot
+    /// see. It runs, as the caller, the Scope check every write function
+    /// runs first (`gnomon.check_write_scope`, ADR-0005), which changes
+    /// nothing. A call that makes model calls before its first write runs
+    /// this first, so a caller that cannot write spends none.
+    pub(crate) async fn check_writable(&mut self, scope: &Scope) -> Result<(), Error> {
+        let call = self.call();
+        self.query(
+            "select gnomon.check_write_scope($1, $2)",
+            &[(&self.tenant.0, Type::UUID), (&scope.as_str(), Type::TEXT)],
+        )
+        .await?;
+        self.done(call, ())
+    }
+}
+
+/// Locks that serialise a read-decide-write section.
+impl Transaction {
+    /// Takes the Scope's advisory lock for the rest of the transaction, and
+    /// waits at most `wait` for it (#32, #23).
+    ///
+    /// The Pipeline takes it before the lookup that decides whether a
+    /// mention names a new Node, so two Episodes in one Scope that mention
+    /// the same new name cannot both decide it is new. A write that takes it
+    /// takes it first, before any Node lock, so it adds no order to the Node
+    /// locks of ADR-0007. Erasure does not take it, and a write inside the
+    /// lock queues behind an Erasure on the Node locks like any write.
+    ///
+    /// Returns how long the wait took.
+    ///
+    /// A wait that ends without the lock fails with [`Error::Conflict`]
+    /// (SQLSTATE 55P03). The transaction is rolled back, and its holder runs
+    /// it again from the start.
+    pub async fn lock_scope(&mut self, scope: &Scope, wait: Duration) -> Result<Duration, Error> {
+        let call = self.call();
+        let previous: String = self
+            .query("select pg_catalog.current_setting('lock_timeout')", &[])
+            .await?[0]
+            .get(0);
+        let millis = i64::try_from(wait.as_millis().max(1)).unwrap_or(i64::MAX);
+        let limit = format!("{millis}ms");
+        self.query(
+            "select pg_catalog.set_config('lock_timeout', $1, true)",
+            &[(&limit, Type::TEXT)],
+        )
+        .await?;
+        let key = format!("{}/scope/{}", self.tenant.0, scope.as_str());
+        let started = std::time::Instant::now();
+        let locked = self
+            .conn
+            .query(
+                "select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))",
+                &[(&key, Type::TEXT)],
+            )
+            .await;
+        let waited = started.elapsed();
+        if let Err(e) = locked {
+            return Err(
+                if e.code() == Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) {
+                    Error::Conflict(DatabaseError(e))
+                } else {
+                    Error::from_driver(e)
+                },
+            );
+        }
+        self.query(
+            "select pg_catalog.set_config('lock_timeout', $1, true)",
+            &[(&previous, Type::TEXT)],
+        )
+        .await?;
+        self.done(call, waited)
+    }
+}
