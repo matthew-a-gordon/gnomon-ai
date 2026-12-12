@@ -1,0 +1,14 @@
+{
+  "enabledPlugins": {
+    "lean@leanprover": true,
+    "playwright@claude-plugins-official": false
+  },
+  "extraKnownMarketplaces": {
+    "leanprover": {
+      "source": {
+        "source": "git",
+        "url": "https://github.com/leanprover/skills.git"
+      }
+    }
+  }
+}
