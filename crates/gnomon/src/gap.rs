@@ -23,6 +23,7 @@ use crate::{CommunityId, EdgeId, NodeId, VersionId};
 
 /// One thing `maintain` repairs in a Scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Gap {
     /// An Edge Version, open or closed, with no Sentence.
     Sentence {
@@ -78,6 +79,7 @@ impl Gap {
 /// The name of one gap, with no more than it takes to find it again: what a
 /// failure record is keyed by (#39).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum GapKey {
     /// The Edge Version that has no Sentence.
     Sentence(VersionId),
@@ -105,6 +107,7 @@ impl Gap {
 /// as a refusal by the model. The gap listing skips it until the record is
 /// reset (#39). It holds the name of the error and no text.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GapFailure {
     /// The gap.
     pub key: GapKey,
@@ -152,6 +155,7 @@ impl GapCursor {
 
 /// One page of the gap listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GapPage {
     /// The page's gaps, in the listing's order.
     pub gaps: Vec<Gap>,

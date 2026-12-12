@@ -48,6 +48,7 @@ const MAX_PASSES: usize = 1000;
 
 /// A step of `maintain`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MaintainStep {
     /// Writes the missing Sentences.
     Sentences,
@@ -58,6 +59,7 @@ pub enum MaintainStep {
 /// A step that ended early with an error that may pass. Its gaps are left
 /// for the next run.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct MaintainFailure {
     /// The step.
     pub step: MaintainStep,
@@ -67,6 +69,7 @@ pub struct MaintainFailure {
 
 /// What a `maintain` run did.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct MaintainReport {
     /// The Edge Versions that gained a Sentence.
     pub sentences: Vec<VersionId>,
@@ -362,5 +365,119 @@ async fn record(
         }
         Err(Error::InvalidWrite(_)) => Ok(()),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{CommunityOutcome, CommunityReport};
+    use super::*;
+    use crate::{CommunityId, SummaryId};
+
+    #[test]
+    fn a_report_is_empty_only_when_the_run_wrote_or_recorded_nothing() {
+        let id = || uuid::Uuid::new_v4();
+        let node = NodeId(id());
+        let community = |outcome| CommunityReport {
+            members: vec![node],
+            outcome,
+        };
+        assert!(MaintainReport::default().is_empty());
+        // A Node or Community that was looked at and left as it was is no work.
+        let looked_at = MaintainReport {
+            summaries: SummaryRefresh {
+                nodes: vec![
+                    (node, SummaryOutcome::Fresh),
+                    (node, SummaryOutcome::SentencesPending),
+                ],
+                usage: vec![],
+            },
+            communities: CommunityRefresh {
+                communities: vec![community(CommunityOutcome::Fresh)],
+                ..CommunityRefresh::default()
+            },
+            ..MaintainReport::default()
+        };
+        assert!(looked_at.is_empty(), "{looked_at:?}");
+
+        let refused = || ModelError::Refused {
+            reason: "no".into(),
+        };
+        let each: Vec<(&str, MaintainReport)> = vec![
+            (
+                "a Sentence",
+                MaintainReport {
+                    sentences: vec![VersionId(id())],
+                    ..MaintainReport::default()
+                },
+            ),
+            (
+                "an embedding",
+                MaintainReport {
+                    embeddings: vec!["a hash".into()],
+                    ..MaintainReport::default()
+                },
+            ),
+            (
+                "a failure record",
+                MaintainReport {
+                    failed_permanently: vec![(GapKey::Summary(node), "model.refused".into())],
+                    ..MaintainReport::default()
+                },
+            ),
+            (
+                "a Node Summary",
+                MaintainReport {
+                    summaries: SummaryRefresh {
+                        nodes: vec![(node, SummaryOutcome::Written(SummaryId(id())))],
+                        usage: vec![],
+                    },
+                    ..MaintainReport::default()
+                },
+            ),
+            (
+                "a failed Node Summary",
+                MaintainReport {
+                    summaries: SummaryRefresh {
+                        nodes: vec![(node, SummaryOutcome::Failed(refused()))],
+                        usage: vec![],
+                    },
+                    ..MaintainReport::default()
+                },
+            ),
+            (
+                "an ended Community",
+                MaintainReport {
+                    communities: CommunityRefresh {
+                        ended: vec![CommunityId(id())],
+                        ..CommunityRefresh::default()
+                    },
+                    ..MaintainReport::default()
+                },
+            ),
+            (
+                "a Community",
+                MaintainReport {
+                    communities: CommunityRefresh {
+                        communities: vec![community(CommunityOutcome::Written(CommunityId(id())))],
+                        ..CommunityRefresh::default()
+                    },
+                    ..MaintainReport::default()
+                },
+            ),
+            (
+                "a failed Community",
+                MaintainReport {
+                    communities: CommunityRefresh {
+                        communities: vec![community(CommunityOutcome::Failed(refused()))],
+                        ..CommunityRefresh::default()
+                    },
+                    ..MaintainReport::default()
+                },
+            ),
+        ];
+        for (what, report) in each {
+            assert!(!report.is_empty(), "a report with {what} is not empty");
+        }
     }
 }

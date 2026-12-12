@@ -20,6 +20,10 @@ use super::{Ontology, Pipeline};
 /// The roles a binding replaces with its own functions, and the limits of
 /// each call to one. The default replaces none.
 #[derive(Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct Callbacks {
     /// Serves both chat roles in place of `models.main` and `models.small`.
     pub model: Option<Arc<dyn Callback>>,
@@ -53,6 +57,10 @@ impl Callbacks {
 }
 
 /// The model clients, the embedder and the reranker of one Pipeline.
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct Roles {
     /// The chat models of the main and small roles.
     pub models: Models,

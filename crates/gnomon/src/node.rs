@@ -17,6 +17,10 @@ use crate::{EpisodeId, MergeRule, Scope, TenantId};
 
 /// The ID of a Node, a UUID v7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: built from a UUID the caller holds"
+)]
 pub struct NodeId(pub Uuid);
 
 impl fmt::Display for NodeId {
@@ -27,6 +31,10 @@ impl fmt::Display for NodeId {
 
 /// The ID of a Version, a UUID v7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: built from a UUID the caller holds"
+)]
 pub struct VersionId(pub Uuid);
 
 impl fmt::Display for VersionId {
@@ -38,6 +46,7 @@ impl fmt::Display for VersionId {
 /// How exactly a source states a Valid-time bound (ADR-0008). `unknown`, the
 /// coarsest, is [`Bound::Unknown`], so it is not listed here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum Precision {
     /// The source names a year.
     Year,
@@ -72,6 +81,7 @@ impl Precision {
 
 /// One bound of a Valid time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Bound {
     /// The source states no bound. An unknown start reads as open, and so
     /// does an unknown end.
@@ -104,6 +114,10 @@ impl Bound {
 /// The interval during which a Version was true in the world, half-open:
 /// `[from, to)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it in a write, and a Version returns it"
+)]
 pub struct ValidTime {
     /// The start, which the interval includes.
     pub from: Bound,
@@ -151,6 +165,10 @@ impl ValidTime {
 
 /// A Node to create: a stable identity of a Kind, in one Scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct NewNode {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
@@ -164,6 +182,10 @@ pub struct NewNode {
 /// What one Episode states about one Node or Edge over one Valid time: a
 /// value for each of some properties.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct Patch {
     /// The Episode the write cites. It must be in the Scope of the Node or
     /// Edge.
@@ -198,6 +220,7 @@ impl Patch {
 
 /// Whether a write changed the Node's Versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WriteStatus {
     /// The write opened or closed at least one Version.
     Written,
@@ -208,6 +231,7 @@ pub enum WriteStatus {
 
 /// The result of one write.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WriteOutcome {
     /// Whether the write changed the Versions.
     pub status: WriteStatus,
@@ -220,6 +244,10 @@ pub struct WriteOutcome {
 
 /// The instants an As-of read reads at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct AsOf {
     /// When in the world.
     pub valid_at: Timestamp,
@@ -248,6 +276,7 @@ impl AsOf {
 
 /// One Version of a Node.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct NodeVersion {
     /// The Version's ID.
     pub id: VersionId,
@@ -276,6 +305,7 @@ pub struct NodeVersion {
 
 /// Which bound of a Version's Valid time a statement is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BoundSide {
     /// The start of the Valid time.
     Start,
@@ -286,6 +316,10 @@ pub enum BoundSide {
 /// What one Episode states about one bound of one current Version: a bound
 /// the Version left unknown or coarse, or one that contradicts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct BoundStatement {
     /// The Episode the statement cites. It must be in the Node's Scope.
     pub episode: EpisodeId,
@@ -299,6 +333,7 @@ pub struct BoundStatement {
 
 /// How the Store recorded a [`BoundStatement`] (ADR-0008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BoundChange {
     /// The bound was unknown, or the statement narrows its precision within
     /// the same period. The earlier Version was incomplete, not wrong.
@@ -312,6 +347,7 @@ pub enum BoundChange {
 
 /// The result of one [`BoundStatement`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BoundOutcome {
     /// How the Store recorded the statement.
     pub change: BoundChange,
@@ -324,6 +360,7 @@ pub struct BoundOutcome {
 /// One Episode behind a Node, as
 /// [`Caller::list_node_episodes`](crate::Caller::list_node_episodes) lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NodeEpisode {
     /// The Episode.
     pub episode: EpisodeId,
@@ -333,6 +370,7 @@ pub struct NodeEpisode {
 
 /// The link from a Version to an Episode it was derived from.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Citation {
     /// The Episode cited.
     pub episode: EpisodeId,
@@ -349,6 +387,10 @@ pub struct Citation {
 /// What an Episode states when what a Version stated stopped being true:
 /// from an instant on, what a current Version said no longer holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct EndOfValidity {
     /// The Episode the statement cites. It must be in the Scope of the Node
     /// or Edge.
@@ -362,6 +404,10 @@ pub struct EndOfValidity {
 
 /// What an Episode states when a current Version was never true.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct Retraction {
     /// The Episode the statement cites. It must be in the Scope of the Node
     /// or Edge.
@@ -372,6 +418,7 @@ pub struct Retraction {
 
 /// The kind of a statement about a Node or an Edge (GLOSSARY.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StatementKind {
     /// The earlier Version was wrong about the same Valid time.
     Correction,
@@ -384,6 +431,7 @@ pub enum StatementKind {
 /// One Correction, End of validity or Retraction, with the Episode that made
 /// it. A statement that lost on Authority is held and listed all the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Statement {
     /// Whether it is a Correction, an End of validity or a Retraction.
     pub kind: StatementKind,
@@ -404,6 +452,7 @@ pub struct Statement {
 
 /// What Retract Episode recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EpisodeRetraction {
     /// When the Episode Retraction was recorded: when the call's
     /// transaction started.

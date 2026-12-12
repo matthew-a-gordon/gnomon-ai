@@ -611,6 +611,7 @@ async fn a_row_a_race_leaves_without_bits_is_a_gap_and_the_next_call_attaches_th
         of.sort_by_key(|of| match of {
             Versioned::Node(n) => n.0,
             Versioned::Edge(e) => e.0,
+            _ => unreachable!("a kind of result this test does not know"),
         });
         of
     };
@@ -1102,25 +1103,17 @@ async fn an_embedding_or_a_query_of_the_wrong_length_zero_length_or_not_finite_i
     infinite[5] = f32::INFINITY;
     for bad in [&short, &zero, &nan, &infinite, &vec![]] {
         let stored = embed_text(&w, SCOPE, "Ada", bad).await.unwrap_err();
-        assert_eq!(
-            stored.sqlstate().map(|s| s.code()),
-            Some("22023"),
-            "{stored:?}"
-        );
+        assert_eq!(stored.sqlstate(), Some("22023"), "{stored:?}");
         let searched = branches::vector(&w.caller(), w.tenant, bad, now(), 10)
             .await
             .unwrap_err();
-        assert_eq!(
-            searched.sqlstate().map(|s| s.code()),
-            Some("22023"),
-            "{searched:?}"
-        );
+        assert_eq!(searched.sqlstate(), Some("22023"), "{searched:?}");
     }
     for limit in [0, -1] {
         let refused = branches::vector(&w.caller(), w.tenant, &good, now(), limit)
             .await
             .unwrap_err();
-        assert_eq!(refused.sqlstate().map(|s| s.code()), Some("22023"));
+        assert_eq!(refused.sqlstate(), Some("22023"));
     }
     // A text of a Scope the caller cannot see, though its own has the same.
     let refused = w
@@ -1409,6 +1402,7 @@ async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_toge
                     SearchHit::Version { version, .. } => (ResultType::Version, version.0),
                     SearchHit::Summary { summary, .. } => (ResultType::Summary, summary.0),
                     SearchHit::Community(community) => (ResultType::Community, community.0),
+                    _ => unreachable!("a kind of result this test does not know"),
                 })
                 .collect();
             assert_eq!(found.len(), 10);
@@ -2113,10 +2107,10 @@ fn assert_full_vector_conflict(
         Err(gnomon::Error::Conflict(e)) => {
             assert_eq!(
                 e.code(),
-                Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE),
+                Some(tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE.code()),
                 "{what}"
             );
-            e.as_db_error().unwrap().message().to_owned()
+            e.message().unwrap().to_owned()
         }
         other => panic!("{what}: expected a conflict, got {other:?}"),
     }
@@ -2516,11 +2510,7 @@ async fn an_erasure_that_waits_for_a_vector_has_deleted_none_that_a_replay_takes
     let (a, b) = tokio::join!(a, b);
     a.unwrap();
     let refused = b.unwrap_err();
-    assert_eq!(
-        refused.sqlstate().map(|c| c.code()),
-        Some("40001"),
-        "{refused:?}"
-    );
+    assert_eq!(refused.sqlstate(), Some("40001"), "{refused:?}");
     caller.erase_node(w.tenant, q).await.unwrap();
     assert_eq!(full_vectors_of(&w, amy).await, 1);
     assert_eq!(full_vectors_of(&w, &zed).await, 0);

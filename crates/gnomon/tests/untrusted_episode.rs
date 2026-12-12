@@ -258,6 +258,7 @@ async fn the_statement_stays_held_and_takes_effect_if_the_higher_authority_episo
                 assert!(ended_after, "{}", case.name)
             }
             StatementKind::Retraction => assert!(never, "{}", case.name),
+            kind => panic!("a statement kind this test does not know: {kind:?}"),
         }
     }
 }

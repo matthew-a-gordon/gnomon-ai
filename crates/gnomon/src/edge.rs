@@ -18,6 +18,10 @@ use crate::{EpisodeId, MergeRule, NodeId, NodeVersion, Scope, TenantId, ValidTim
 
 /// The ID of an Edge, a UUID v7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: built from a UUID the caller holds"
+)]
 pub struct EdgeId(pub Uuid);
 
 impl fmt::Display for EdgeId {
@@ -38,6 +42,10 @@ impl fmt::Display for EdgeId {
 /// lower Node ID as its source, so creating it from B to A after it was
 /// created from A to B addresses the same Edge.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct NewEdge {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
@@ -55,6 +63,7 @@ pub struct NewEdge {
 
 /// One Version of an Edge.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct EdgeVersion {
     /// The Version's ID.
     pub id: VersionId,
@@ -93,6 +102,7 @@ pub struct EdgeVersion {
 /// Community detector reads, and the Sentence the Community's Summary is
 /// written from.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScopeEdge {
     /// The Version's ID.
     pub version: VersionId,
@@ -117,6 +127,7 @@ pub struct ScopeEdge {
 /// each of the three follows it from either of its Nodes, and
 /// [`Both`](Direction::Both) follows it once, outgoing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Direction {
     /// Edges whose source is the Node.
     Outgoing,
@@ -146,6 +157,10 @@ impl Direction {
 
 /// What a traversal follows from a Node.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct Traversal {
     /// Which of the Node's Edges to follow.
     pub direction: Direction,
@@ -166,6 +181,7 @@ impl Traversal {
 
 /// One Edge a traversal followed, with the Node at its other end.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Step {
     /// [`Direction::Outgoing`] or [`Direction::Incoming`]: how the Edge was
     /// followed from the Node. An Edge of a symmetric Kind has no direction,
@@ -185,6 +201,7 @@ pub struct Step {
 
 /// What Erase Episode removed and recomputed (ADR-0003, ADR-0007).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EpisodeErasure {
     /// When the Erasure ran: when the call's transaction started. History is
     /// rewritten up to this instant from what remains once the Episode's
@@ -207,6 +224,7 @@ pub struct EpisodeErasure {
 /// recomputes nothing: no Version of another Node or Edge was derived from
 /// what it erases.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GraphErasure {
     /// When the Erasure ran: when the call's transaction started.
     pub erased_at: Timestamp,

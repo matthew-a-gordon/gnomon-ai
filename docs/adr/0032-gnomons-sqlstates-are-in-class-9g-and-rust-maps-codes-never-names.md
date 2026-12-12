@@ -26,18 +26,25 @@ The deletes and the updates know the vector they touch, and their messages name 
 
 `gnomon.add_stage_usage` checks its arguments by the rules of the table's checks before it inserts: a stage name and a model name of the table's shapes, counts that are present and zero or more, and a cost that is absent or zero or more. One that fails raises `9GU01` and adds nothing. The message names the argument and never its value. The table's checks stay, behind the function's. `Error::is_usage_rejection` matches `9GU01` alone.
 
-A Store call gets `9GU01` as `Error::Database`, and `Error::sqlstate()` returns it. Spec #278 asked for `Error::InvalidWrite`, but that variant holds only a message, so the Pipeline could not tell a refused count from any other refused write after the mapping. Before this, a refused count already reached callers as `Error::Database`, from the check violation. Giving `Error::InvalidWrite` a field of its own would change a public variant's shape, which #294's driver error type is better placed to decide. The human confirmed this mapping on 2026-12-12. `READ_COMMITTED_REQUIRED` also maps to `Error::Database`, on purpose (ADR-0026). The mapping of each `9G` code is one function, so the drift test below can check that each has a branch. The two passed through as `Error::Database` share one.
+A Store call gets `9GU01` as `Error::Database`, and `Error::sqlstate()` returns it. Spec #278 asked for `Error::InvalidWrite`, but that variant holds only a message, so the Pipeline could not tell a refused count from any other refused write after the mapping. Before this, a refused count already reached callers as `Error::Database`, from the check violation. `Error::InvalidWrite` keeps its message alone, because a SQLSTATE field would change a public variant's shape for the sake of one caller inside the crate. The human confirmed this mapping on 2026-12-12. `READ_COMMITTED_REQUIRED` also maps to `Error::Database`, on purpose (ADR-0026). The mapping of each `9G` code is one function, so the drift test below can check that each has a branch. The two passed through as `Error::Database` share one.
 
 ## The drift test
 
 A unit test over the migration text compiled into the crate, with no database, collects every `errcode = '...'` literal. Each is in class `9G` or on a list of standard codes, and each `9G` code has a `pub const` and a branch of the mapping. Each `pub const` SQLSTATE of the crate root is raised by some file. The list of standard codes holds those the SQL raises by hand today: `40001` (`serialization_failure`), `42501` (`insufficient_privilege`) and `22023` (`invalid_parameter_value`). The SQL names them by condition name, so the test accepts a name or a code. Adding a standard code to the list is a decision for review, as adding a `9G` code is.
 
-## The driver error and non-exhaustive types
+## The driver error
 
-These were decided with the rest of #278 and land in later tickets (#294 and its siblings). They are recorded here because they were decided together.
+`Error::Forbidden`, `Error::Conflict` and `Error::Database` carry an opaque gnomon `DatabaseError`, not a `tokio_postgres::Error`, so a driver upgrade is not a breaking change for gnomon's consumers. It offers `code()` and `message()` as strings, displays as the driver's error does, so the three variants print what they printed, and returns the driver's error from `source()`. `Error::sqlstate()` returns `Option<&str>`. `Error` has no `From<tokio_postgres::Error>`, which would be public and tie a consumer to the driver's version all the same, so the crate converts with a private function. A dependent crate's test that needs a `DatabaseError` and has no database turns on the `test-util` feature and calls `DatabaseError::unknown_setting`, which names no driver type either. No release build turns the feature on.
 
-- `Error::Forbidden`, `Error::Conflict` and `Error::Database` carry an opaque gnomon `DatabaseError`, not a `tokio_postgres::Error`. It offers `code()` and `message()` as strings, implements `Display`, and returns the driver error from `source()`. `Error::sqlstate()` returns `Option<&str>`. A driver upgrade is then not a breaking change for gnomon's consumers.
-- Every public enum of the core crate, and every public struct the Store or the Pipeline returns, is `#[non_exhaustive]`, so a variant or a field can be added in a minor release. Input structs a consumer builds are not marked: #280 decides builders for them before 0.1.
+## Non-exhaustive types
+
+Every public enum of the core crate, and every public struct the Store or the Pipeline returns, is `#[non_exhaustive]`, so a variant or a field can be added in a minor release. Input structs a consumer builds are not marked: #280 decides builders for them before 0.1. The core crate denies clippy's `exhaustive_enums` and `exhaustive_structs`, so a new public type cannot go unmarked, and each input struct carries an `#[expect]` whose `reason` says who builds it.
+
+- A struct a consumer builds is an input type even if a call returns it too: `ValidTime`, `StageError`, `StageUsage`, `DerivedCitation`, and each ID, which a consumer makes from a UUID it holds.
+- An enum a consumer builds, such as `StageWrite` or `StageOutcome`, is marked like any other, since the attribute does not stop a variant being built.
+- A variant's own fields are not marked, so a field added to a struct variant, such as `Error::Unavailable`, is still a breaking change.
+
+Outside the core, a match on one of these enums needs a wildcard arm, so a new `ErrorCode` no longer fails to compile the server or the Python binding. Their tests walk `ErrorCode::ALL` instead, and a test in the core holds `ALL` to every code of the type.
 
 ## Considered options
 

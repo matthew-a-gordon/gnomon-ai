@@ -48,6 +48,7 @@ pub(super) fn bound_schema() -> Value {
 
 /// What a bound's string and precision make together.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BoundReading {
     /// The bound: `Unknown` when the precision says so.
     Read(Bound),

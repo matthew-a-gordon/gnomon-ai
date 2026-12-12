@@ -30,8 +30,8 @@ use serde_json::json;
 /// The media type of a problem details body.
 pub const CONTENT_TYPE: &str = "application/problem+json";
 
-/// The HTTP status of each code. The match has no wildcard, so a new code
-/// cannot ship without a status.
+/// The HTTP status of each code. A code a newer core adds is `500` until it
+/// is named here, and the test of every code's status fails until it is.
 pub fn status(code: ErrorCode) -> StatusCode {
     match code {
         ErrorCode::InvalidRequest | ErrorCode::TenantRequired => StatusCode::BAD_REQUEST,
@@ -50,9 +50,10 @@ pub fn status(code: ErrorCode) -> StatusCode {
         ErrorCode::Unavailable | ErrorCode::RolledBack | ErrorCode::SchemaVersion => {
             StatusCode::SERVICE_UNAVAILABLE
         }
-        ErrorCode::InvalidEmbeddingDimension
-        | ErrorCode::InvalidConnection
-        | ErrorCode::Database => StatusCode::INTERNAL_SERVER_ERROR,
+        // The server's own failures, `invalid_embedding_dimension`,
+        // `invalid_connection` and `database`, and, `ErrorCode` being
+        // non-exhaustive, a code this match does not name.
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -160,39 +161,23 @@ impl From<ApiError> for Problem {
         // (spec #281) and the log gets the code and the SQLSTATE, and no text
         // that could hold a value from a request.
         let sqlstate = match &error {
-            ApiError::Store(e) => e.sqlstate().map(|s| s.code().to_owned()),
+            ApiError::Store(e) => e.sqlstate().map(str::to_owned),
             _ => None,
         };
-        // Every code is named, so a new code needs a decision about whether
-        // its text is redacted, as `ErrorCode::fixed_detail` does.
+        // Which codes are redacted is `ErrorCode::fixed_detail`'s to say,
+        // where a new code needs a decision.
         match code {
-            // The server's own trouble.
-            ErrorCode::Database | ErrorCode::InvalidConnection => {
-                tracing::error!(code = code.as_str(), sqlstate, "a call failed");
-            }
             // A caller's refusal or a race the caller can run again.
             ErrorCode::Forbidden | ErrorCode::Conflict => {
                 tracing::warn!(code = code.as_str(), sqlstate, "a call failed");
             }
+            // Any other redacted code is the server's own trouble.
+            _ if code.fixed_detail().is_some() => {
+                tracing::error!(code = code.as_str(), sqlstate, "a call failed");
+            }
             // These show their own text, so none of it is redacted and
             // there is no private part to log.
-            ErrorCode::SchemaVersion
-            | ErrorCode::InvalidEmbeddingDimension
-            | ErrorCode::InvalidKind
-            | ErrorCode::KindConflict
-            | ErrorCode::InvalidWrite
-            | ErrorCode::TenantRequired
-            | ErrorCode::TenantMismatch
-            | ErrorCode::StageClaimLost
-            | ErrorCode::Unavailable
-            | ErrorCode::RolledBack
-            | ErrorCode::EpisodeIdReused
-            | ErrorCode::BackgroundUnreadable
-            | ErrorCode::BackgroundOtherScope
-            | ErrorCode::TooMuchBackground
-            | ErrorCode::InvalidRequest
-            | ErrorCode::RateLimited
-            | ErrorCode::Unauthenticated => {}
+            _ => {}
         }
         let detail = error.public_detail();
         let mut problem = Problem::new(code, detail);
@@ -285,11 +270,7 @@ mod tests {
     /// none of the error's own.
     #[test]
     fn a_response_carries_the_public_detail_and_none_of_the_private_text() {
-        let postgres = || {
-            "secret_table=1"
-                .parse::<tokio_postgres::Config>()
-                .unwrap_err()
-        };
+        let postgres = || gnomon::DatabaseError::unknown_setting("secret_table");
         let private = postgres().to_string();
         for (error, code, fixed) in [
             (
@@ -359,12 +340,11 @@ mod tests {
             let bytes = buffer.0.lock().unwrap().clone();
             String::from_utf8(bytes).unwrap()
         };
-        let postgres = || {
-            "secret_table=1"
-                .parse::<tokio_postgres::Config>()
-                .unwrap_err()
-        };
+        let postgres = || gnomon::DatabaseError::unknown_setting("secret_table");
         let private = postgres().to_string();
+
+        // A code that shows its own text has no private part to log.
+        assert_eq!(logged(gnomon::Error::RolledBack), "");
 
         let line = logged(gnomon::Error::Database(postgres()));
         assert!(

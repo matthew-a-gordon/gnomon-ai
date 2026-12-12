@@ -23,6 +23,7 @@ use crate::model::{HttpError, ReplyUsage, http};
 
 /// What a text is embedded for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InputKind {
     /// A text that Search finds: a name, a Sentence, a Summary.
     Document,
@@ -32,6 +33,10 @@ pub enum InputKind {
 
 /// Vectors, in the order of the texts they embed, with what the call used.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer's Embedder returns it"
+)]
 pub struct Embedded {
     /// One vector for each text, in the order of the texts.
     pub vectors: Vec<Vec<f32>>,

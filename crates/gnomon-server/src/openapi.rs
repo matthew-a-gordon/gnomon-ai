@@ -56,7 +56,8 @@ pub fn document() -> Value {
         // A queue route takes a worker token and no user token (ADR-0018).
         let security = match operation.route {
             Route::Queue => "worker",
-            Route::Api | Route::Mcp => "bearer",
+            // Every other route takes a user token.
+            _ => "bearer",
         };
         paths.insert(
             format!("/v1/{}", operation.name),

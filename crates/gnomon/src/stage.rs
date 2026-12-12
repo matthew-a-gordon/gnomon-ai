@@ -22,6 +22,7 @@ use crate::{EpisodeId, Scope, TenantId};
 
 /// Where a stage record stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum StageStatus {
     /// Written, and not yet claimed.
     Pending,
@@ -60,6 +61,10 @@ impl StageStatus {
 
 /// The last error of a stage: a code and an optional number, and no text.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it in a StageOutcome, and a record returns it"
+)]
 pub struct StageError {
     /// An identifier such as `rate_limited` or `output.invalid_json`: a
     /// lowercase letter, then up to 62 lowercase letters, digits, `_` or `.`.
@@ -70,6 +75,10 @@ pub struct StageError {
 
 /// One model's usage within a stage record.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it in a StageWrite, and a record returns it"
+)]
 pub struct StageUsage {
     /// The model's name as the provider gives it, such as
     /// `claude-sonnet-5-5`: a letter or digit, then up to 127 letters,
@@ -90,6 +99,7 @@ pub struct StageUsage {
 
 /// A stage record, with its usage counts.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct StageRecord {
     /// The Tenant of the record.
     pub tenant: TenantId,
@@ -122,6 +132,7 @@ pub struct StageRecord {
 
 /// How a claimed stage ended.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum StageOutcome {
     /// The stage's output commits in the same transaction.
     Succeeded,
@@ -143,6 +154,7 @@ pub enum StageOutcome {
 
 /// A write of a stage record.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum StageWrite {
     /// A pending record of `stage`, unless the Episode has a record of that
     /// stage already, which stays as it is.
@@ -198,6 +210,7 @@ impl StageWrite {
 /// A claimed `maintain` request: the Scope to run it on, and the attempt
 /// the claim counted, which the finish names (#43).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MaintainClaim {
     /// The Scope to run `maintain` on.
     pub scope: Scope,
@@ -207,6 +220,7 @@ pub struct MaintainClaim {
 
 /// How a claimed `maintain` run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MaintainOutcome {
     /// The run finished. The Scope is next due `next` from now, by the
     /// database's clock, or not until something asks for it when `None`. An
@@ -228,6 +242,7 @@ pub enum MaintainOutcome {
 
 /// What a claim would take now in the caller's writable Scopes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct DueCount {
     /// Stage records that are pending, retry-due or running with an expired
     /// lease.

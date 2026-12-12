@@ -20,6 +20,10 @@ use crate::{NodeId, Scope, VersionId};
 
 /// A mention to resolve: its text, an embedding of it, or both.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct Mention<'a> {
     /// Searched by full text against each name and Alias. Empty text
     /// matches nothing.
@@ -70,6 +74,7 @@ impl<'a> Mention<'a> {
 
 /// The name or Alias the full-text half matched for a candidate.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct FullTextNameMatch {
     /// The Version the name belongs to.
     pub version: VersionId,
@@ -86,6 +91,7 @@ pub struct FullTextNameMatch {
 
 /// The name or Alias the vector half matched for a candidate.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct VectorNameMatch {
     /// The Version the name belongs to.
     pub version: VersionId,
@@ -102,6 +108,7 @@ pub struct VectorNameMatch {
 
 /// A Node a Resolution proposes for a mention.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ResolutionCandidate {
     /// The proposed Node.
     pub node: NodeId,

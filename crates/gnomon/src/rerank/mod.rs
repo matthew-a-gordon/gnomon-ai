@@ -28,6 +28,10 @@ use crate::tokens::{BYTES_PER_TOKEN, tokens, trimmed};
 
 /// One candidate's place in a reranked list.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer's Reranker returns it"
+)]
 pub struct Ranked {
     /// The candidate's place in the list that was sent.
     pub index: usize,
@@ -41,6 +45,7 @@ pub struct Ranked {
 /// order. An error leaves out what the endpoint wrote, because it can repeat
 /// the candidates or the key that was sent.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RerankError {
     /// The endpoint could not be reached, answered with an error status, or
     /// answered with a body that is not its API's response.
@@ -83,6 +88,10 @@ impl<R: Reranker + ?Sized> Reranker for Arc<R> {
 
 /// What one call to an endpoint may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a setting a consumer builds"
+)]
 pub struct Limits {
     /// The most documents in one call.
     pub max_documents: usize,

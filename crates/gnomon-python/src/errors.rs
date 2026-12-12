@@ -122,6 +122,10 @@ macro_rules! exceptions {
         fn class(py: Python<'_>, code: ErrorCode) -> Bound<'_, PyType> {
             match code {
                 $(ErrorCode::$variant => py.get_type::<$class>(),)*
+                // `ErrorCode` is non-exhaustive. A code without a class of
+                // its own is the base class, and the test that each code has
+                // its class fails until it has one.
+                _ => py.get_type::<GnomonError>(),
             }
         }
     };

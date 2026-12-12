@@ -109,6 +109,10 @@ impl Stage {
 /// The Store keeps no description of a Kind, so the Pipeline takes it here
 /// (see [`Ontology`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct KindBrief {
     /// The Kind's name.
     pub name: String,
@@ -141,6 +145,10 @@ impl KindBrief {
 /// list stands for the root Kind, [`ROOT_NODE_KIND`](crate::ROOT_NODE_KIND)
 /// or [`ROOT_EDGE_KIND`](crate::ROOT_EDGE_KIND).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct Ontology {
     /// The Node Kinds to extract.
     pub node_kinds: Vec<KindBrief>,
@@ -150,6 +158,10 @@ pub struct Ontology {
 
 /// How long a stage may take, and how the Pipeline waits and retries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a setting a consumer builds"
+)]
 pub struct Timing {
     /// The longest a stage may run. A stage that runs longer fails.
     pub stage_deadline: Duration,
@@ -188,6 +200,7 @@ impl Timing {
 /// How long graph writes waited for a Scope's lock since the Pipeline was
 /// built (#32). A wait that timed out counts too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct ScopeLockWaits {
     /// The waits for a Scope's lock, those that timed out among them.
     pub waits: u64,
@@ -207,6 +220,7 @@ pub struct ScopeLockWaits {
 /// writes Contributions, statements and Citations inside each Node or Edge
 /// call, so they are not split further.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScopeLockHold {
     /// The repeated Resolution lookup for the mentions that resolved to new
     /// Nodes.
@@ -236,6 +250,7 @@ impl ScopeLockHold {
 
 /// How a graph write that held its Scope's lock ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HoldOutcome {
     /// The write committed.
     Committed,
@@ -306,6 +321,10 @@ pub struct Pipeline {
 
 /// One Episode to add.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct AddEpisode {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
@@ -350,6 +369,7 @@ const DEFAULT_SENTENCE_BATCH: usize = 20;
 
 /// What the graph stage wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct GraphWrite {
     /// Each Node written to, and whether its Versions changed.
     pub nodes: Vec<(NodeId, WriteStatus)>,
@@ -361,6 +381,7 @@ pub struct GraphWrite {
 
 /// What the Sentence stage wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct SentenceWrite {
     /// The Edge Versions that gained a Sentence in this call.
     pub versions: Vec<VersionId>,
@@ -368,6 +389,7 @@ pub struct SentenceWrite {
 
 /// What the embeddings stage wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct EmbeddingWrite {
     /// The hash of each text that gained a vector in this call, as the
     /// Store's gap listing gives it: SHA-256 of the text, in hex.
@@ -376,6 +398,7 @@ pub struct EmbeddingWrite {
 
 /// How one stage stands after the call.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum StageReport {
     /// This call ran the stage and committed what it lists.
     Written(GraphWrite),
@@ -394,6 +417,7 @@ pub enum StageReport {
 
 /// One stage's name and report.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct StageResult {
     /// The stage's name, such as [`GRAPH_STAGE`].
     pub stage: String,
@@ -403,6 +427,7 @@ pub struct StageResult {
 
 /// The result of [`Pipeline::add_episode`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct AddEpisodeResult {
     /// The Episode's ID.
     pub episode: EpisodeId,
@@ -428,6 +453,7 @@ impl AddEpisodeResult {
 /// Why `add_episode` failed as a whole. A stage that fails is reported in
 /// the result instead.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum PipelineError {
     /// A Store call failed.
     #[error(transparent)]
@@ -996,7 +1022,7 @@ async fn store_episode(
 }
 
 fn is_unique_violation(e: &Error) -> bool {
-    e.sqlstate() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
+    e.sqlstate() == Some(tokio_postgres::error::SqlState::UNIQUE_VIOLATION.code())
 }
 
 /// Whether a stored Episode is the one `new` describes. The Store keeps a

@@ -55,6 +55,10 @@ pub trait TokenCounter: Send + Sync {
 /// this over-counts for them. Text in which a character takes 4 bytes and
 /// more than one token, such as emoji, can still count short.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to the Pipeline"
+)]
 pub struct BytesCounter;
 
 impl TokenCounter for BytesCounter {
@@ -71,6 +75,10 @@ impl<T: TokenCounter + ?Sized> TokenCounter for Arc<T> {
 
 /// What a request for Context asks.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct ContextRequest {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
@@ -116,6 +124,7 @@ impl ContextRequest {
 
 /// The Context a request returned.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Context {
     /// The rows that fit the budget, in rank order.
     pub rows: Vec<ContextRow>,
@@ -134,6 +143,7 @@ pub struct Context {
 /// How exactly a bound of a Valid time is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum BoundPrecision {
     /// The source did not state the bound.
     Unknown,
@@ -149,6 +159,7 @@ pub enum BoundPrecision {
 
 /// One bound of a row's Valid time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct BoundRow {
     /// The bound's instant in RFC 3339, or `None` when it is unknown.
     pub at: Option<String>,
@@ -182,6 +193,7 @@ impl BoundRow {
 
 /// An Episode a row was derived from. Its text is never in a row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct CitationRow {
     /// The Episode's ID.
     pub episode: String,
@@ -193,6 +205,7 @@ pub struct CitationRow {
 
 /// A Node's Version.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct NodeRow {
     /// The Node's ID.
     pub node: String,
@@ -220,6 +233,7 @@ pub struct NodeRow {
 
 /// An Edge's Version, with its endpoints' names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct EdgeRow {
     /// The Edge's ID.
     pub edge: String,
@@ -252,6 +266,7 @@ pub struct EdgeRow {
 
 /// A Node's Summary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct SummaryRow {
     /// The ID of the Node the Summary describes.
     pub node: String,
@@ -266,6 +281,7 @@ pub struct SummaryRow {
 
 /// A Community and its Summary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct CommunityRow {
     /// The ID of the Community row.
     pub community: String,
@@ -281,6 +297,7 @@ pub struct CommunityRow {
 /// One row of Context. Its type is fixed, and its properties are plain JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ContextRow {
     /// A Node's Version.
     Node(NodeRow),

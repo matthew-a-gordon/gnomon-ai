@@ -56,6 +56,10 @@ pub const DEFAULT_CONTEXT_LIMIT: usize = 10;
 /// within a token budget, as of a valid time and a known time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct ContextRequest {
     /// The Tenant to read in. Left out, it is the caller's, or the default
     /// Tenant of a single-tenant deployment when the claims carry none.
@@ -102,6 +106,7 @@ fn default_context_max_tokens() -> usize {
 /// A built-in format of Context's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ContextFormat {
     /// One flat TOON table per Kind.
     Toon,
@@ -127,6 +132,7 @@ impl From<ContextFormat> for Format {
 /// Context: the rows in rank order, and the same rows as text. MCP returns
 /// only the text (ADR-0016).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct ContextResponse {
     /// The rows that fit the budget, in rank order.
     pub rows: Vec<ContextRow>,
@@ -142,6 +148,10 @@ pub struct ContextResponse {
 /// Stores an Episode and runs the Pipeline's stages on it (ADR-0011).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct AddEpisodeRequest {
     /// The Tenant to write in. Left out, it is the caller's, or the default
     /// Tenant of a single-tenant deployment when the claims carry none.
@@ -179,6 +189,7 @@ fn wait_by_default() -> bool {
 
 /// The Episode `add_episode` stored, and how each stage stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct AddEpisodeResponse {
     /// The Episode's ID.
     pub episode_id: Uuid,
@@ -190,6 +201,7 @@ pub struct AddEpisodeResponse {
 
 /// One stage's name and standing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct StageView {
     /// The stage's name, such as `graph`.
     pub stage: String,
@@ -200,6 +212,7 @@ pub struct StageView {
 /// How a stage stands after the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum StageState {
     /// This call ran the stage and committed it.
     Written,
@@ -215,6 +228,7 @@ pub enum StageState {
 /// What an As-of read reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum AsOfTarget {
     /// An Episode, by ID. `valid_at` does not apply to it.
     Episode {
@@ -237,6 +251,10 @@ pub enum AsOfTarget {
 /// instant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct GetAsOfRequest {
     /// The Tenant to read in. Left out, it is the caller's, or the default
     /// Tenant of a single-tenant deployment when the claims carry none.
@@ -261,6 +279,7 @@ pub struct GetAsOfRequest {
 /// set, or `null` when it did not exist then, held no Version then, or the
 /// caller cannot see it. The other two are always `null`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct GetAsOfResponse {
     /// The Episode, when the target is one.
     pub episode: Option<EpisodeView>,
@@ -272,6 +291,7 @@ pub struct GetAsOfResponse {
 
 /// An Episode as the surfaces show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct EpisodeView {
     /// The Episode's ID.
     pub id: Uuid,
@@ -298,6 +318,7 @@ pub struct EpisodeView {
 
 /// When an Episode was retracted, and by whom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct RetractedView {
     /// When Retract Episode ran, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
@@ -324,6 +345,7 @@ pub struct RetractedView {
 /// one, as the bindings do on `private_detail`, and logs it on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ErrorCode {
     /// The database's gnomon schema is not at the version this build expects.
     SchemaVersion,
@@ -478,6 +500,7 @@ impl ErrorCode {
 /// of a request, a request the API cannot read, or a rate limit. Each has a
 /// stable [`ErrorCode`].
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ApiError {
     /// A Store call failed.
     #[error(transparent)]
@@ -850,6 +873,7 @@ pub async fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DatabaseError;
 
     #[test]
     fn a_context_request_needs_only_a_query() {
@@ -927,6 +951,40 @@ mod tests {
         assert_eq!(filled(json!([1]), Some(mine)), json!([1]));
     }
 
+    /// `ErrorCode` is non-exhaustive, so a Surface outside this crate walks
+    /// `ALL` in a test to check that it decides each code. A code left out of
+    /// `ALL` would pass every one of those tests. The schema is derived from
+    /// the type, so it lists every code there is.
+    #[test]
+    fn all_holds_every_error_code() {
+        fn constants(v: &serde_json::Value, into: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Object(o) => {
+                    let one = o.get("const").into_iter();
+                    let many = o.get("enum").and_then(|e| e.as_array());
+                    into.extend(
+                        one.chain(many.into_iter().flatten())
+                            .filter_map(|c| c.as_str())
+                            .map(str::to_owned),
+                    );
+                    o.values().for_each(|v| constants(v, into));
+                }
+                serde_json::Value::Array(a) => a.iter().for_each(|v| constants(v, into)),
+                _ => {}
+            }
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(ErrorCode)).unwrap();
+        let mut listed = vec![];
+        constants(&schema, &mut listed);
+        listed.sort_unstable();
+        let mut all: Vec<String> = ErrorCode::ALL
+            .iter()
+            .map(|c| c.as_str().to_owned())
+            .collect();
+        all.sort_unstable();
+        assert_eq!(listed, all);
+    }
+
     /// The codes are a public contract: this list is the literal, so a
     /// rename fails here and not in a consumer.
     #[test]
@@ -985,10 +1043,12 @@ mod tests {
     /// A database error with no text a test cares about: the configuration
     /// error of a connection string that does not parse. Its text is
     /// Postgres client text, which is what a Surface must not show.
-    fn a_postgres_error() -> tokio_postgres::Error {
-        "not a setting"
-            .parse::<tokio_postgres::Config>()
-            .unwrap_err()
+    fn a_postgres_error() -> DatabaseError {
+        DatabaseError(
+            "not a setting"
+                .parse::<tokio_postgres::Config>()
+                .unwrap_err(),
+        )
     }
 
     /// The code decides what a Surface may show. The table is the literal:

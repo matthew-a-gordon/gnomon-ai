@@ -25,6 +25,11 @@
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+// Every public enum, and every struct the Store or the Pipeline returns, is
+// `#[non_exhaustive]`, so a variant or a field can be added in a minor release
+// (ADR-0032). A struct a consumer builds is an input type: it says so in the
+// `reason` of an `expect` on it.
+#![deny(clippy::exhaustive_enums, clippy::exhaustive_structs)]
 
 pub mod api;
 pub mod auth;
@@ -52,7 +57,7 @@ mod transaction;
 use std::fmt;
 
 use jiff::Timestamp;
-use tokio_postgres::error::SqlState;
+use tokio_postgres::error::{DbError, SqlState};
 use uuid::Uuid;
 
 pub use connect::{
@@ -140,6 +145,10 @@ pub const USAGE_REJECTED: &str = "9GU01";
 /// single-tenant deployment and fails with [`Error::TenantRequired`] in a
 /// multi-tenant one (ADR-0005).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: built from a UUID the caller holds"
+)]
 pub struct TenantId(pub Uuid);
 
 impl fmt::Display for TenantId {
@@ -173,6 +182,10 @@ impl fmt::Display for Scope {
 
 /// The ID of an Episode, a UUID v7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: built from a UUID the caller holds"
+)]
 pub struct EpisodeId(pub Uuid);
 
 impl fmt::Display for EpisodeId {
@@ -184,6 +197,10 @@ impl fmt::Display for EpisodeId {
 /// An Episode to record: an immutable source, such as a message or a
 /// document, that Versions will be derived from.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct NewEpisode {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
@@ -199,6 +216,7 @@ pub struct NewEpisode {
 
 /// A recorded Episode.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Episode {
     /// The Episode's ID.
     pub id: EpisodeId,
@@ -227,6 +245,7 @@ pub struct Episode {
 
 /// An Episode's Episode Retraction: when Retract Episode recorded it, and who.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EpisodeRetracted {
     /// When Retract Episode ran: when its transaction started.
     pub recorded_at: Timestamp,
@@ -236,6 +255,7 @@ pub struct EpisodeRetracted {
 
 /// Why a Store call failed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The database's `gnomon.schema_version` ledger is not at the version
     /// this build expects, or there is no gnomon schema at all (`found` is
@@ -296,10 +316,9 @@ pub enum Error {
     /// `insufficient_privilege` (SQLSTATE 42501). A write to a Scope the
     /// caller may read and not write, a row RLS refuses, and a function the
     /// deployment has not granted, such as Erasure, arrive here.
-    /// [`sqlstate`](Self::sqlstate) returns 42501, and the Postgres error is
-    /// the source.
-    #[error("forbidden: {}", db_message(.0))]
-    Forbidden(#[source] tokio_postgres::Error),
+    /// [`sqlstate`](Self::sqlstate) returns 42501.
+    #[error("forbidden: {}", .0.message_or_text())]
+    Forbidden(#[source] DatabaseError),
     /// A concurrent transaction conflicted with this one: Postgres raised a
     /// serialization failure (40001) or a deadlock (40P01), and rolled this
     /// transaction back, so it saved nothing. A gnomon function raises 40001
@@ -311,9 +330,9 @@ pub enum Error {
     #[error(
         "a concurrent transaction conflicted with this one, which rolled back and saved \
          nothing; run the transaction again: {}",
-        db_message(.0)
+        .0.message_or_text()
     )]
-    Conflict(#[source] tokio_postgres::Error),
+    Conflict(#[source] DatabaseError),
     /// The Store could not reach the database: no free connection within
     /// the wait timeout, no connection could be opened, or the connection
     /// was lost. `reason` says which, and `source` is the cause, such as the
@@ -342,7 +361,59 @@ pub enum Error {
     /// reads a time outside the range of a [`jiff::Timestamp`] fails with
     /// this too, and [`sqlstate`](Self::sqlstate) then returns `None`.
     #[error(transparent)]
-    Database(tokio_postgres::Error),
+    Database(DatabaseError),
+}
+
+/// How Postgres, or the driver, failed a call: what [`Error::Forbidden`],
+/// [`Error::Conflict`] and [`Error::Database`] hold. No signature of it names
+/// a type of the driver, so a new version of the driver breaks no caller
+/// (ADR-0032). It displays as the driver's error does, and its
+/// [`source`](std::error::Error::source) is that error.
+#[derive(Debug)]
+pub struct DatabaseError(tokio_postgres::Error);
+
+impl DatabaseError {
+    /// The SQLSTATE, such as `42501`, or `None` when Postgres returned none:
+    /// the driver failed the call itself, as on a value it cannot read.
+    pub fn code(&self) -> Option<&str> {
+        self.0.code().map(SqlState::code)
+    }
+
+    /// Postgres's message, without its severity, detail and hint, or `None`
+    /// when the failure is the driver's own.
+    pub fn message(&self) -> Option<&str> {
+        self.0.as_db_error().map(DbError::message)
+    }
+
+    /// Postgres's message, or the driver's account of its own failure.
+    fn message_or_text(&self) -> String {
+        self.message()
+            .map_or_else(|| self.to_string(), str::to_owned)
+    }
+
+    /// A `DatabaseError` for a test that has no database to fail a call: the
+    /// driver's refusal of a connection setting named `setting`, which it
+    /// does not know. It carries no SQLSTATE and no message.
+    #[cfg(feature = "test-util")]
+    pub fn unknown_setting(setting: &str) -> DatabaseError {
+        DatabaseError(
+            format!("{setting}=1")
+                .parse::<tokio_postgres::Config>()
+                .expect_err("the driver knows no such setting"),
+        )
+    }
+}
+
+impl fmt::Display for DatabaseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for DatabaseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
 }
 
 /// Why the Store could not reach the database, in [`Error::Unavailable`].
@@ -387,23 +458,16 @@ impl UnavailableReason {
     }
 }
 
-/// Postgres's own message for a database error, or the error itself.
-fn db_message(e: &tokio_postgres::Error) -> String {
-    match e.as_db_error() {
-        Some(db) => db.message().to_owned(),
-        None => e.to_string(),
-    }
-}
-
 impl Error {
-    /// The SQLSTATE Postgres returned, if this is a database error or a
-    /// refused connection that carries one.
-    pub fn sqlstate(&self) -> Option<&SqlState> {
+    /// The SQLSTATE Postgres returned, such as `42501`, if this is a database
+    /// error or a refused connection that carries one.
+    pub fn sqlstate(&self) -> Option<&str> {
         match self {
             Error::Database(e) | Error::Forbidden(e) | Error::Conflict(e) => e.code(),
             Error::Unavailable { source, .. } => source
                 .downcast_ref::<tokio_postgres::Error>()
-                .and_then(tokio_postgres::Error::code),
+                .and_then(tokio_postgres::Error::code)
+                .map(SqlState::code),
             Error::SchemaVersion { .. }
             | Error::InvalidEmbeddingDimension(_)
             | Error::InvalidConnection(_)
@@ -446,7 +510,7 @@ impl Error {
     /// SQLSTATE alone ([`USAGE_REJECTED`]). The Pipeline then writes the
     /// record without them. No other error says anything of the counts.
     pub(crate) fn is_usage_rejection(&self) -> bool {
-        self.sqlstate().map(SqlState::code) == Some(USAGE_REJECTED)
+        self.sqlstate() == Some(USAGE_REJECTED)
     }
 
     /// Whether the connection was lost under the call.
@@ -458,6 +522,12 @@ impl Error {
                 ..
             }
         )
+    }
+
+    /// An error of the driver from anywhere but COMMIT. It is no `From` impl,
+    /// which would put the driver's type in the public API.
+    pub(crate) fn from_driver(e: tokio_postgres::Error) -> Error {
+        Error::from_statement(e, false)
     }
 
     /// The one conversion every statement's error goes through, COMMIT's
@@ -486,13 +556,15 @@ impl Error {
             (Some(OwnSqlState::TenantRequired), Some(m)) => Error::TenantRequired(m),
             (Some(OwnSqlState::TenantMismatch), Some(m)) => Error::TenantMismatch(m),
             (Some(OwnSqlState::StageClaimLost), Some(m)) => Error::StageClaimLost(m),
-            _ if code == Some(SqlState::INSUFFICIENT_PRIVILEGE) => Error::Forbidden(e),
+            _ if code == Some(SqlState::INSUFFICIENT_PRIVILEGE) => {
+                Error::Forbidden(DatabaseError(e))
+            }
             _ if code == Some(SqlState::T_R_SERIALIZATION_FAILURE)
                 || code == Some(SqlState::T_R_DEADLOCK_DETECTED) =>
             {
-                Error::Conflict(e)
+                Error::Conflict(DatabaseError(e))
             }
-            _ => Error::Database(e),
+            _ => Error::Database(DatabaseError(e)),
         }
     }
 }
@@ -526,12 +598,6 @@ fn own_sqlstate(code: &str) -> Option<OwnSqlState> {
         // not tell a refused count from another refused write (ADR-0032).
         USAGE_REJECTED => Some(OwnSqlState::PassedThrough),
         _ => None,
-    }
-}
-
-impl From<tokio_postgres::Error> for Error {
-    fn from(e: tokio_postgres::Error) -> Error {
-        Error::from_statement(e, false)
     }
 }
 
@@ -570,6 +636,57 @@ mod tests {
         assert_eq!(VersionId(id).to_string(), bare);
         assert_eq!(EdgeId(id).to_string(), bare);
         assert_eq!(Scope::new("support").to_string(), "support");
+    }
+
+    /// A failure the driver made itself, such as a value it cannot read, has
+    /// no SQLSTATE and no message of Postgres's, and shows the driver's own
+    /// text. Its source is still the driver's error. An error that is not
+    /// from the database has no SQLSTATE at all.
+    #[test]
+    fn a_failure_with_no_sqlstate_shows_the_drivers_text_and_has_no_code() {
+        let driver = || {
+            "not a setting"
+                .parse::<tokio_postgres::Config>()
+                .unwrap_err()
+        };
+        let text = driver().to_string();
+        let cause = DatabaseError(driver());
+        assert_eq!((cause.code(), cause.message()), (None, None));
+        assert_eq!(cause.to_string(), text);
+        assert!(
+            std::error::Error::source(&cause)
+                .expect("the driver's error")
+                .is::<tokio_postgres::Error>()
+        );
+        for (error, shown) in [
+            (Error::Database(DatabaseError(driver())), text.clone()),
+            (
+                Error::Forbidden(DatabaseError(driver())),
+                format!("forbidden: {text}"),
+            ),
+            (
+                Error::Unavailable {
+                    reason: UnavailableReason::Connect,
+                    source: Box::new(driver()),
+                },
+                UnavailableReason::Connect.message().to_owned(),
+            ),
+            (
+                Error::Unavailable {
+                    reason: UnavailableReason::PoolTimeout,
+                    source: "no connection".into(),
+                },
+                UnavailableReason::PoolTimeout.message().to_owned(),
+            ),
+            (
+                Error::InvalidWrite("why".into()),
+                "invalid write: why".into(),
+            ),
+            (Error::RolledBack, Error::RolledBack.to_string()),
+        ] {
+            assert_eq!(error.sqlstate(), None, "{error:?}");
+            assert_eq!(error.to_string(), shown, "{error:?}");
+        }
     }
 
     /// The standard SQLSTATEs the migration files may raise by hand, by

@@ -20,22 +20,38 @@ use crate::{EpisodeId, NodeId, Scope};
 
 /// The ID of a Summary row, a UUID v7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: built from a UUID the caller holds"
+)]
 pub struct SummaryId(pub uuid::Uuid);
 
 /// The ID of a Community row, a UUID v7. Regenerating a Community adds a row
 /// with a new one. [`LastingCommunityId`] is the ID that stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: built from a UUID the caller holds"
+)]
 pub struct CommunityId(pub uuid::Uuid);
 
 /// The ID that lasts across the rows of one Community (ADR-0022). A new
 /// Community's is the ID of its first row. A row that replaces another and
 /// passes the ID on keeps it. Only the Store assigns one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: built from a UUID the caller holds"
+)]
 pub struct LastingCommunityId(pub uuid::Uuid);
 
 /// A Citation of a Summary or Community: an Episode of its Scope it was
 /// derived from, optionally naming a property and a place in the Episode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it in a new Summary, and a Summary returns it"
+)]
 pub struct DerivedCitation {
     /// The Episode cited.
     pub episode: EpisodeId,
@@ -59,6 +75,10 @@ impl DerivedCitation {
 /// A Summary to write: prose describing one Node, in one of the writer's
 /// Scopes, citing at least one Episode of that Scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct NewSummary {
     /// The Scope to write it in.
     pub scope: Scope,
@@ -74,6 +94,7 @@ pub struct NewSummary {
 
 /// A Summary as the Store holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Summary {
     /// The ID of this row.
     pub id: SummaryId,
@@ -96,6 +117,10 @@ pub struct Summary {
 /// A Community to write: Nodes of one of the writer's Scopes with a
 /// generated Summary of the group, citing at least one Episode of that Scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct NewCommunity {
     /// The Scope to write it in.
     pub scope: Scope,
@@ -118,6 +143,7 @@ pub struct NewCommunity {
 
 /// A Community as the Store holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Community {
     /// The ID of this row.
     pub id: CommunityId,

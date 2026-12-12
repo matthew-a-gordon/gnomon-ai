@@ -24,6 +24,7 @@ pub use recorded::{RECORD_FLAG, RecordedClient};
 /// A chat model role. A deployment configures a model for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ModelRole {
     /// The stronger model, for judgement.
     Main,
@@ -43,6 +44,7 @@ impl fmt::Display for ModelRole {
 /// Who wrote a [`Message`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Author {
     /// The Pipeline.
     User,
@@ -52,6 +54,10 @@ pub enum Author {
 
 /// One turn of a [`ModelRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to call a ModelClient"
+)]
 pub struct Message {
     /// Who wrote the turn.
     pub author: Author,
@@ -61,6 +67,10 @@ pub struct Message {
 
 /// One request to a chat model.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to call a ModelClient"
+)]
 pub struct ModelRequest {
     /// The role whose model answers.
     pub role: ModelRole,
@@ -87,6 +97,10 @@ pub struct ModelRequest {
 
 /// A chat model's reply.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer's ModelClient returns it"
+)]
 pub struct ModelReply {
     /// The JSON the model wrote, in the shape of [`ModelRequest::schema`].
     pub text: String,
@@ -108,6 +122,10 @@ impl ModelReply {
 /// What a vendor reported one call used (ADR-0011, #44). It holds counts and
 /// names, never text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer's ModelClient returns it"
+)]
 pub struct ReplyUsage {
     /// The model's name as the vendor gave it, or `None` when it gave none.
     pub model: Option<String>,
@@ -126,6 +144,7 @@ pub struct ReplyUsage {
 /// code, which is only ever an identifier, and a refusal's reason, which must
 /// not be logged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ModelError {
     /// The request did not reach the model, or its response did not come
     /// back whole: a failed connection, a lost one or a timeout.

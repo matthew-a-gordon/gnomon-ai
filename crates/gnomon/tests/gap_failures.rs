@@ -617,7 +617,11 @@ async fn a_record_of_a_gap_that_does_not_exist_is_refused() {
         )
         .await
         .unwrap_err();
-    assert_eq!(e.sqlstate(), Some(&SqlState::CHECK_VIOLATION), "{e:?}");
+    assert_eq!(
+        e.sqlstate(),
+        Some(SqlState::CHECK_VIOLATION.code()),
+        "{e:?}"
+    );
     assert!(failures(&w).await.is_empty());
 }
 

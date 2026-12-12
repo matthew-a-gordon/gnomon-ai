@@ -253,7 +253,7 @@ async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
                 found: None,
             });
         }
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(Error::from_driver(e)),
     };
     conn.commit().await?;
 
@@ -380,7 +380,8 @@ impl Caller<'_> {
                     (&tenant.map(|t| t.0), Type::UUID),
                 ],
             )
-            .await?;
+            .await
+            .map_err(Error::from_driver)?;
         Ok(TenantId(rows[0].get(0)))
     }
 }

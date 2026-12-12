@@ -192,23 +192,36 @@ async fn assert_reserved_kinds(world: &World, registered: &[&str]) {
             .await
             .unwrap()
             .unwrap_or_else(|| panic!("{name} is missing from a Tenant's Ontology"));
+        // `Kind` is non-exhaustive, so a test cannot build one to compare.
+        let Kind {
+            tenant,
+            name: read,
+            of,
+            parent,
+            ancestors,
+            properties,
+            rules,
+            search,
+            symmetric,
+            ..
+        } = kind;
+        assert_eq!((tenant, read.as_str()), (world.tenant, name));
         assert_eq!(
-            kind,
-            Kind {
-                tenant: world.tenant,
-                name: name.into(),
-                of: KindOf::Edge {
-                    source: vec![ROOT_NODE_KIND.into()],
-                    target: vec![ROOT_NODE_KIND.into()],
-                },
-                parent: Some(ROOT_EDGE_KIND.into()),
-                ancestors: vec![ROOT_EDGE_KIND.into()],
-                properties: json!({ "type": "object", "properties": {}, "required": [] }),
-                rules: Default::default(),
-                search: vec!["sentence".into()],
-                symmetric: true,
-            },
+            of,
+            KindOf::Edge {
+                source: vec![ROOT_NODE_KIND.into()],
+                target: vec![ROOT_NODE_KIND.into()],
+            }
         );
+        assert_eq!(parent.as_deref(), Some(ROOT_EDGE_KIND));
+        assert_eq!(ancestors, [ROOT_EDGE_KIND]);
+        assert_eq!(
+            properties,
+            json!({ "type": "object", "properties": {}, "required": [] })
+        );
+        assert_eq!(rules, Default::default());
+        assert_eq!(search, ["sentence"]);
+        assert!(symmetric, "{name}");
     }
     for name in [ROOT_EDGE_KIND, ROOT_NODE_KIND].iter().chain(registered) {
         let kind = world.caller().read_kind(world.tenant, name).await.unwrap();

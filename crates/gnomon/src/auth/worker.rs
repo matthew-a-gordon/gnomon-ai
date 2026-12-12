@@ -141,6 +141,10 @@ impl<'de> serde::Deserialize<'de> for PublicKeyPem {
 /// `kid` a token it signed names in its header.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct WorkerPublicKey {
     /// The key's ID, unique within the issuer.
     pub kid: String,
@@ -203,6 +207,7 @@ fn pkcs8_algorithm(der: &[u8]) -> Option<&[u8]> {
 
 /// Why a worker token was not minted. It names no value of the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum MintError {
     /// The issuer is not a worker issuer.
     #[error("the issuer is not a worker issuer: its entry has no `worker = true`")]

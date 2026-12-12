@@ -437,7 +437,7 @@ async fn a_node_version_a_version_the_caller_cannot_see_and_an_empty_sentence_ar
             .unwrap_err();
         assert_eq!(
             refused.sqlstate(),
-            Some(&tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE),
+            Some(tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE.code()),
             "{empty:?}: {refused:?}"
         );
     }

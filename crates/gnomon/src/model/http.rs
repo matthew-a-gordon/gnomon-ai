@@ -19,6 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 /// what it stored before and tries again later. An error leaves out what the
 /// endpoint wrote, because it can repeat the texts or the key that was sent.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum HttpError {
     /// The request did not reach the endpoint, or its response did not come
     /// back whole.

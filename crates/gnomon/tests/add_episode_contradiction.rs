@@ -583,6 +583,7 @@ async fn contradicts_and_ended_ends_only_a_version_the_new_start_falls_inside() 
         let inside = match expected.from {
             Bound::Period { at, .. } | Bound::At(at) => at,
             Bound::Unknown => unreachable!("every case states a start"),
+            _ => unreachable!("a bound this test does not know"),
         };
         assert_eq!(valid_time_at(&w, new, inside).await, expected, "{case}");
     }

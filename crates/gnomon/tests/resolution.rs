@@ -795,7 +795,7 @@ async fn a_name_no_row_has_or_a_bad_vector_is_refused_and_a_replaced_name_matche
             support::vectors::embed_text(&w, support::erasure::SCOPE, "Grace", &bad).await;
         assert_eq!(
             refused.unwrap_err().sqlstate(),
-            Some(&tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE)
+            Some(tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE.code())
         );
         let refused = w
             .caller()
@@ -803,7 +803,7 @@ async fn a_name_no_row_has_or_a_bad_vector_is_refused_and_a_replaced_name_matche
             .await;
         assert_eq!(
             refused.unwrap_err().sqlstate(),
-            Some(&tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE)
+            Some(tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE.code())
         );
     }
     let refused = w
@@ -812,7 +812,7 @@ async fn a_name_no_row_has_or_a_bad_vector_is_refused_and_a_replaced_name_matche
         .await;
     assert_eq!(
         refused.unwrap_err().sqlstate(),
-        Some(&tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE)
+        Some(tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE.code())
     );
     // A name of a Scope the caller cannot see.
     let billing = w.episode_in("billing", at(2024, 1, 1), "billing").await;

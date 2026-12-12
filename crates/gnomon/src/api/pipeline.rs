@@ -55,6 +55,10 @@ pub const MAX_MAINTAIN_DEADLINE_MS: u64 = MAX_RUN_QUEUE_DEADLINE_MS;
 /// missing embeddings, and missing or stale Node Summaries and Communities.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct MaintainRequest {
     /// The Tenant of the Scope. Left out, it is the caller's, or the default
     /// Tenant of a single-tenant deployment when the claims carry none.
@@ -76,6 +80,7 @@ pub struct MaintainRequest {
 
 /// What a `maintain` run did. It holds no text a model wrote.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct MaintainResponse {
     /// The Edge Versions that gained a Sentence.
     pub sentences: Vec<Uuid>,
@@ -98,6 +103,7 @@ pub struct MaintainResponse {
 
 /// What the run did for one Node's Summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct SummaryView {
     /// The Node's ID.
     pub node: Uuid,
@@ -108,6 +114,7 @@ pub struct SummaryView {
 
 /// What the run did for one Community, by its members.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct CommunityView {
     /// The member Nodes, in order of ID.
     pub members: Vec<Uuid>,
@@ -119,6 +126,7 @@ pub struct CommunityView {
 /// What a refresh did for one Summary or Community.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RefreshOutcome {
     /// A new one was written, with this ID.
     Written {
@@ -152,6 +160,7 @@ pub enum RefreshOutcome {
 
 /// A gap that got a failure record, and the error code recorded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct GapFailureView {
     /// The gap.
     pub gap: GapView,
@@ -162,6 +171,7 @@ pub struct GapFailureView {
 /// A gap: what is missing, and of what.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum GapView {
     /// The Edge Version with no Sentence.
     Sentence {
@@ -187,6 +197,7 @@ pub enum GapView {
 
 /// A step that ended early.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct MaintainFailureView {
     /// The step that ended early.
     pub step: MaintainStepView,
@@ -200,6 +211,7 @@ pub struct MaintainFailureView {
 /// A step of `maintain` that can end early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum MaintainStepView {
     /// Writing the missing Sentences.
     Sentences,
@@ -209,6 +221,7 @@ pub enum MaintainStepView {
 
 /// One model's usage.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct UsageView {
     /// The model's name, as the provider gives it.
     pub model: String,
@@ -351,6 +364,10 @@ pub async fn maintain(
 /// the stage limit is reached or nothing is due.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct RunQueueRequest {
     /// The Tenant to work in. Left out, it is the caller's, or the default
     /// Tenant of a single-tenant deployment when the claims carry none.
@@ -370,6 +387,7 @@ pub struct RunQueueRequest {
 
 /// What a `run_queue` call did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct RunQueueResponse {
     /// The stages it ran to the end of an attempt.
     pub stages: usize,
@@ -393,6 +411,7 @@ pub struct RunQueueResponse {
 /// Why `run_queue` returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum QueueStopView {
     /// Nothing was due.
     Empty,
@@ -404,6 +423,7 @@ pub enum QueueStopView {
 
 /// How much a claim would take now in the caller's writable Scopes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct DueView {
     /// Stage records that are pending, due for a retry or running with an
     /// expired lease.
@@ -491,6 +511,10 @@ pub async fn run_queue(
 /// Asks how much queued work is due in the caller's writable Scopes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct CountDueRequest {
     /// The Tenant to count in. Left out, it is the caller's, or the default
     /// Tenant of a single-tenant deployment when the claims carry none.

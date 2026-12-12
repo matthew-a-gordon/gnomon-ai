@@ -1187,7 +1187,7 @@ async fn without_the_deployments_grant_registration_fails_with_insufficient_priv
     {
         Err(e) => assert_eq!(
             e.sqlstate(),
-            Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+            Some(tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE.code()),
             "{e:?}"
         ),
         Ok(k) => panic!("registered without the grant: {k:?}"),

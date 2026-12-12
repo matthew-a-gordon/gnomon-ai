@@ -50,6 +50,7 @@ pub const DEFAULT_EMBED_BATCH: NonZeroUsize = NonZeroUsize::new(64).expect("64 i
 
 /// What a callback raised, as its binding reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CallbackError {
     /// An error that carries an HTTP status, as a vendor SDK's error does.
     Status(u16),

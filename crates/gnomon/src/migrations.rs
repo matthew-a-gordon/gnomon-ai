@@ -7,6 +7,7 @@
 
 /// One migration file. Once released, it never changes.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Migration {
     /// The number the file records in `gnomon.schema_version`.
     pub version: i32,

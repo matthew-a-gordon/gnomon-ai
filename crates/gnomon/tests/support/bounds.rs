@@ -59,6 +59,7 @@ pub fn expected(writes: &[DayBounds], got: ValidTime, d: f64) -> (ValidTime, boo
         Bound::At(t) | Bound::Period { at: t, .. } => {
             Some(u32::try_from((t - day(0.0)).as_hours() / 24).unwrap())
         }
+        _ => unreachable!("a bound the harness does not know: {b:?}"),
     };
     // Whether the writes that start (or end) on day `x` state it as a day,
     // or `None` when none does. The finest precision wins, so it is a day

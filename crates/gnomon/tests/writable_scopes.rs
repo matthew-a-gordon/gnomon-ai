@@ -45,11 +45,11 @@ fn assert_read_only<T: std::fmt::Debug>(result: Result<T, Error>, what: &str) {
         Err(Error::Forbidden(e)) => {
             assert_eq!(
                 e.code(),
-                Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+                Some(SqlState::INSUFFICIENT_PRIVILEGE.code()),
                 "{what}: {e:?}"
             );
             assert_eq!(
-                e.as_db_error().unwrap().message(),
+                e.message().unwrap(),
                 format!("Scope {READ_ONLY} is read-only for the caller"),
                 "{what}"
             );

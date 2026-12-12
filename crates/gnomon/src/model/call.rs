@@ -23,6 +23,7 @@ use crate::config::{ChatAdapter, ChatModelConfig, ConfigError, ModelsConfig};
 /// in snake case, such as `mention_extraction`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Call {
     /// Finds the mentions in an Episode.
     MentionExtraction,
@@ -82,6 +83,10 @@ impl ChatRequest {
 /// first. A call and its repair share one budget. The repair itself is not a
 /// retry and uses none of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a setting a consumer builds"
+)]
 pub struct AttemptBudget {
     /// The most times the call is sent again.
     pub retries: u32,

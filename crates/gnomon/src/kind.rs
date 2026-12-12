@@ -29,6 +29,7 @@ pub const DIFFERENT_FROM_KIND: &str = "different_from";
 /// Whether a Kind classes Nodes or Edges, and for an Edge Kind, which Node
 /// Kinds it may join.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KindOf {
     /// A Kind of Node.
     Node,
@@ -59,6 +60,7 @@ impl KindOf {
 /// The rule that chooses a Version's values from its Contributions
 /// (ADR-0007).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MergeRule {
     /// The latest Reference time wins, then the latest Recorded time. This is
     /// the rule of every Kind until it turns ranked merge on.
@@ -89,6 +91,10 @@ impl MergeRule {
 
 /// A Kind to register in one Tenant's Ontology.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct NewKind {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
@@ -118,6 +124,7 @@ pub struct NewKind {
 
 /// A Kind as the Ontology holds it: flattened with its ancestors.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Kind {
     /// The Tenant whose Ontology holds it.
     pub tenant: TenantId,

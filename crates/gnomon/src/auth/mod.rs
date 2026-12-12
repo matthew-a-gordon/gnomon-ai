@@ -107,6 +107,7 @@ const MAX_TOKEN_BYTES: usize = 16 * 1024;
 /// MCP (ADR-0019). A worker token is accepted on the queue routes only, and
 /// a user token everywhere else (ADR-0018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Route {
     /// The HTTP API: a user issuer's `audiences`.
     Api,
@@ -126,6 +127,7 @@ impl Route {
 /// Why a token was refused. Its text names no part of the token: a `kid`, an
 /// `iss` or a claim is chosen by whoever sent it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum AuthError {
     /// The token is not three parts that decode to a JSON header and claims,
     /// is too long, or its header has `crit`.

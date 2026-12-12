@@ -203,7 +203,7 @@ async fn a_failed_call_rolls_back_its_transaction_and_a_refused_stage_record_rol
     let aborted = tx.write_stages(&[finish()]).await.unwrap_err();
     assert_eq!(
         aborted.sqlstate(),
-        Some(&SqlState::IN_FAILED_SQL_TRANSACTION),
+        Some(SqlState::IN_FAILED_SQL_TRANSACTION.code()),
         "{aborted:?}"
     );
     let commit = tx.commit().await;
@@ -919,7 +919,7 @@ async fn a_stage_name_model_name_or_error_code_that_is_not_an_identifier_is_refu
 
 fn assert_refused_with(result: Result<(), Error>, code: SqlState, what: &str) {
     match result {
-        Err(e) => assert_eq!(e.sqlstate(), Some(&code), "{what}: {e:?}"),
+        Err(e) => assert_eq!(e.sqlstate(), Some(code.code()), "{what}: {e:?}"),
         Ok(()) => panic!("{what} was accepted"),
     }
 }

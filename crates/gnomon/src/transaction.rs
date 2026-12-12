@@ -31,15 +31,15 @@ use tokio_postgres::types::{ToSql, Type};
 
 use crate::{
     AsOf, Bound, BoundChange, BoundOutcome, BoundSide, BoundStatement, BranchRank, Citation,
-    Community, CommunityId, DerivedCitation, Direction, DueCount, EdgeId, EdgeVersion,
-    EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetracted, EpisodeRetraction, Error,
-    FullTextNameMatch, Gap, GapCursor, GapFailure, GapKey, GapPage, GraphErasure, Kind, KindOf,
-    LastingCommunityId, MaintainClaim, MaintainOutcome, Mention, MergeRule, NewCommunity, NewEdge,
-    NewEpisode, NewKind, NewNode, NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, Precision,
-    ResolutionCandidate, Retraction, Scope, ScopeEdge, SearchHit, SearchRequest, SearchResult,
-    SignalRank, StageError, StageOutcome, StageRecord, StageStatus, StageUsage, StageWrite,
-    StatementKind, Step, Summary, SummaryId, TenantId, Traversal, ValidTime, VectorNameMatch,
-    VersionId, Versioned, WriteOutcome, WriteStatus,
+    Community, CommunityId, DatabaseError, DerivedCitation, Direction, DueCount, EdgeId,
+    EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetracted,
+    EpisodeRetraction, Error, FullTextNameMatch, Gap, GapCursor, GapFailure, GapKey, GapPage,
+    GraphErasure, Kind, KindOf, LastingCommunityId, MaintainClaim, MaintainOutcome, Mention,
+    MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary, NodeEpisode,
+    NodeId, NodeVersion, Patch, Precision, ResolutionCandidate, Retraction, Scope, ScopeEdge,
+    SearchHit, SearchRequest, SearchResult, SignalRank, StageError, StageOutcome, StageRecord,
+    StageStatus, StageUsage, StageWrite, StatementKind, Step, Summary, SummaryId, TenantId,
+    Traversal, ValidTime, VectorNameMatch, VersionId, Versioned, WriteOutcome, WriteStatus,
 };
 
 /// The statement that sets a call's claims and checks its Tenant. The
@@ -86,7 +86,8 @@ impl Conn {
             .batch_execute(&format!(
                 "begin isolation level read committed; set local role {role}"
             ))
-            .await?;
+            .await
+            .map_err(Error::from_driver)?;
         Ok(())
     }
 
@@ -118,7 +119,10 @@ impl Conn {
     /// Rolls back, so the connection can go back to the pool. If this
     /// fails, the connection is closed when this drops.
     pub(crate) async fn rollback(&mut self) -> Result<(), Error> {
-        self.client().batch_execute("rollback").await?;
+        self.client()
+            .batch_execute("rollback")
+            .await
+            .map_err(Error::from_driver)?;
         self.open = false;
         Ok(())
     }
@@ -267,7 +271,10 @@ impl Transaction {
         sql: &str,
         params: &[(&(dyn ToSql + Sync), Type)],
     ) -> Result<Vec<Row>, Error> {
-        Ok(self.conn.query(sql, params).await?)
+        self.conn
+            .query(sql, params)
+            .await
+            .map_err(Error::from_driver)
     }
 
     /// Refuses a call that names another Tenant than the transaction's.
@@ -2111,12 +2118,12 @@ fn object(values: Value) -> Map<String, Value> {
 /// of a `Timestamp`, and `Row::get` panics on a value it cannot convert, so
 /// every time is decoded here or in [`optional_time`].
 fn time(row: &Row, at: usize) -> Result<Timestamp, Error> {
-    row.try_get(at).map_err(Error::from)
+    row.try_get(at).map_err(Error::from_driver)
 }
 
 /// A column that holds a time or a null, as [`time`] decodes one.
 fn optional_time(row: &Row, at: usize) -> Result<Option<Timestamp>, Error> {
-    row.try_get(at).map_err(Error::from)
+    row.try_get(at).map_err(Error::from_driver)
 }
 
 /// A Valid-time bound as the Store returns it: unknown, or an instant.
@@ -2461,9 +2468,9 @@ impl Transaction {
         if let Err(e) = locked {
             return Err(
                 if e.code() == Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) {
-                    Error::Conflict(e)
+                    Error::Conflict(DatabaseError(e))
                 } else {
-                    e.into()
+                    Error::from_driver(e)
                 },
             );
         }

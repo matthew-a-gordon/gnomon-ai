@@ -59,6 +59,8 @@ tracing-subscriber = { version = "0.3.22", default-features = false, features = 
 uuid = "1"
 
 [dev-dependencies]
+# For `DatabaseError::unknown_setting`, which the problem details tests use.
+gnomon = { path = "../gnomon", features = ["test-util"] }
 # The tests include gnomon's own database harness and test issuer with
 # `#[path]` (crates/gnomon/tests/support and tests/issuer), so they need the
 # crates those use.
