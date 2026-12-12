@@ -489,7 +489,7 @@ pub struct SearchWeightsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentions: Option<f64>,
     /// The weight of the graph signal that counts the Edges joining the Nodes a
-    /// result is about.
+    /// result is about, other than the Edge the result is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connectedness: Option<f64>,
 }
@@ -611,9 +611,12 @@ pub struct SearchResultView {
     pub full_text: Option<BranchRankView<f64>>,
     /// The depth and rank of the neighbourhood branch.
     pub neighbourhood: Option<BranchRankView<i32>>,
-    /// The Episodes citing the result.
+    /// The Episodes that cite what the result is about: a Version's Node or
+    /// Edge, through any of its Versions valid at the Search's valid-at
+    /// instant, or the Summary or Community itself.
     pub mentions: SignalRankView,
-    /// The Edges joining the Nodes the result is about.
+    /// The Edges joining the Nodes the result is about, other than the Edge
+    /// the result is.
     pub connectedness: SignalRankView,
 }
 

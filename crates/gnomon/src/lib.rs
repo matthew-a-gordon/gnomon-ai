@@ -188,7 +188,7 @@ pub struct NewEpisode {
     pub tenant: Option<TenantId>,
     /// The Scope to record the Episode in.
     pub scope: Scope,
-    /// The text of the source.
+    /// The Episode's text.
     pub content: String,
     /// When the source was produced, not when gnomon recorded it.
     pub reference_time: Timestamp,
@@ -205,7 +205,7 @@ pub struct Episode {
     pub tenant: TenantId,
     /// The Episode's Scope.
     pub scope: Scope,
-    /// The text of the source.
+    /// The Episode's text.
     pub content: String,
     /// When the source was produced, not when gnomon recorded it.
     pub reference_time: Timestamp,

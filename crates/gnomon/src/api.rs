@@ -149,7 +149,7 @@ pub struct AddEpisodeRequest {
     pub tenant: Option<Uuid>,
     /// The Scope of the Episode.
     pub scope: String,
-    /// The text of the source.
+    /// The Episode's text.
     pub content: String,
     /// When the source was produced, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
@@ -279,7 +279,7 @@ pub struct EpisodeView {
     pub tenant: Uuid,
     /// The Episode's Scope.
     pub scope: String,
-    /// The text of the source.
+    /// The Episode's text.
     pub content: String,
     /// When the source was produced, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
@@ -342,7 +342,8 @@ pub enum ErrorCode {
     TenantMismatch,
     /// The connection settings are invalid or contradict each other.
     InvalidConnection,
-    /// Another claim took a stage record that this call went to finish.
+    /// Another claim took a stage record, or a `maintain` request, that this
+    /// call went to finish.
     StageClaimLost,
     /// Row-level security or a missing grant refused the call, or the MCP
     /// endpoint refused the request's Origin (ADR-0019).

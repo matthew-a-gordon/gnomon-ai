@@ -34,7 +34,7 @@
             "type": "array"
           },
           "content": {
-            "description": "The text of the source.",
+            "description": "The Episode's text.",
             "type": "string"
           },
           "episode_id": {
@@ -533,7 +533,7 @@
             "description": "The model call failed, with the code and status a stage records.",
             "properties": {
               "code": {
-                "description": "The error code, such as `rate_limited`.",
+                "description": "The error code, such as `model.status`.",
                 "type": "string"
               },
               "outcome": {
@@ -997,7 +997,7 @@
             ]
           },
           "content": {
-            "description": "The text of the source.",
+            "description": "The Episode's text.",
             "type": "string"
           },
           "id": {
@@ -1239,7 +1239,7 @@
           },
           {
             "const": "stage_claim_lost",
-            "description": "Another claim took a stage record that this call went to finish.",
+            "description": "Another claim took a stage record, or a `maintain` request, that this\ncall went to finish.",
             "type": "string"
           },
           {
@@ -2574,7 +2574,7 @@
         "properties": {
           "connectedness": {
             "$ref": "#/components/schemas/SignalRankView",
-            "description": "The Edges joining the Nodes the result is about."
+            "description": "The Edges joining the Nodes the result is about, other than the Edge\nthe result is."
           },
           "full_text": {
             "anyOf": [
@@ -2593,7 +2593,7 @@
           },
           "mentions": {
             "$ref": "#/components/schemas/SignalRankView",
-            "description": "The Episodes citing the result."
+            "description": "The Episodes that cite what the result is about: a Version's Node or\nEdge, through any of its Versions valid at the Search's valid-at\ninstant, or the Summary or Community itself."
           },
           "neighbourhood": {
             "anyOf": [
@@ -2647,7 +2647,7 @@
         "description": "The weights of reciprocal rank fusion. A weight left out keeps its\ndefault: 1 for each branch and 0.5 for each graph signal.",
         "properties": {
           "connectedness": {
-            "description": "The weight of the graph signal that counts the Edges joining the Nodes a\nresult is about.",
+            "description": "The weight of the graph signal that counts the Edges joining the Nodes a\nresult is about, other than the Edge the result is.",
             "format": "double",
             "type": [
               "number",
@@ -2916,7 +2916,7 @@
             "description": "The model call failed, with the code and status a stage records.",
             "properties": {
               "code": {
-                "description": "The error code, such as `rate_limited`.",
+                "description": "The error code, such as `model.status`.",
                 "type": "string"
               },
               "outcome": {

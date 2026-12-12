@@ -142,7 +142,7 @@ pub enum RefreshOutcome {
     SentencesPending,
     /// The model call failed, with the code and status a stage records.
     Failed {
-        /// The error code, such as `rate_limited`.
+        /// The error code, such as `model.status`.
         code: String,
         /// The number the error carries, such as the provider's HTTP status.
         #[serde(default, skip_serializing_if = "Option::is_none")]

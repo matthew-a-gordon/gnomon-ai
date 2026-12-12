@@ -25,7 +25,7 @@ class AddEpisodeRequest(TypedDict):
     authority: NotRequired[int | None]
     # Earlier Episodes the model reads as background.
     background: NotRequired[list[str]]
-    # The text of the source.
+    # The Episode's text.
     content: str
     # The Episode's ID, a UUID. Left out, the call makes one. An ID that
     # exists with the same content, Scope, Reference time and Authority
@@ -207,7 +207,7 @@ class CommunityViewSentencesPending(TypedDict):
 
 class CommunityViewFailed(TypedDict):
     """The model call failed, with the code and status a stage records."""
-    # The error code, such as `rate_limited`.
+    # The error code, such as `model.status`.
     code: str
     outcome: Literal["failed"]
     # The number the error carries, such as the provider's HTTP status.
@@ -342,7 +342,7 @@ class EpisodeView(TypedDict):
     """An Episode as the surfaces show it."""
     # The rank the consumer gave this Episode, if any.
     authority: NotRequired[int | None]
-    # The text of the source.
+    # The Episode's text.
     content: str
     # The Episode's ID.
     id: str
@@ -877,13 +877,16 @@ class SearchResponse(TypedDict):
 
 class SearchResultView(TypedDict):
     """One result of a Search."""
-    # The Edges joining the Nodes the result is about.
+    # The Edges joining the Nodes the result is about, other than the Edge
+    # the result is.
     connectedness: SignalRankView
     # The BM25 score and rank of the full-text branch.
     full_text: NotRequired[BranchRankView_double | None]
     # What the result is.
     hit: HitView
-    # The Episodes citing the result.
+    # The Episodes that cite what the result is about: a Version's Node or
+    # Edge, through any of its Versions valid at the Search's valid-at
+    # instant, or the Summary or Community itself.
     mentions: SignalRankView
     # The depth and rank of the neighbourhood branch.
     neighbourhood: NotRequired[BranchRankView_int32 | None]
@@ -903,7 +906,7 @@ class SearchWeightsView(TypedDict):
     default: 1 for each branch and 0.5 for each graph signal.
     """
     # The weight of the graph signal that counts the Edges joining the Nodes a
-    # result is about.
+    # result is about, other than the Edge the result is.
     connectedness: NotRequired[float | None]
     # The weight of the full-text branch.
     full_text: NotRequired[float | None]
@@ -999,7 +1002,7 @@ class SummaryViewSentencesPending(TypedDict):
 
 class SummaryViewFailed(TypedDict):
     """The model call failed, with the code and status a stage records."""
-    # The error code, such as `rate_limited`.
+    # The error code, such as `model.status`.
     code: str
     outcome: Literal["failed"]
     # The number the error carries, such as the provider's HTTP status.

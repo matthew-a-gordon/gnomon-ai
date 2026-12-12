@@ -23,7 +23,7 @@ export interface AddEpisodeRequest {
    */
   background?: string[]
   /**
-   * The text of the source.
+   * The Episode's text.
    */
   content: string
   /**
@@ -287,7 +287,7 @@ export type CommunityView = {
   outcome: "sentences_pending"
 } | {
   /**
-   * The error code, such as `rate_limited`.
+   * The error code, such as `model.status`.
    */
   code: string
   outcome: "failed"
@@ -535,7 +535,7 @@ export interface EpisodeView {
    */
   authority?: number | null
   /**
-   * The text of the source.
+   * The Episode's text.
    */
   content: string
   /**
@@ -1413,7 +1413,8 @@ export interface SearchResponse {
  */
 export interface SearchResultView {
   /**
-   * The Edges joining the Nodes the result is about.
+   * The Edges joining the Nodes the result is about, other than the Edge
+   * the result is.
    */
   connectedness: SignalRankView
   /**
@@ -1425,7 +1426,9 @@ export interface SearchResultView {
    */
   hit: HitView
   /**
-   * The Episodes citing the result.
+   * The Episodes that cite what the result is about: a Version's Node or
+   * Edge, through any of its Versions valid at the Search's valid-at
+   * instant, or the Summary or Community itself.
    */
   mentions: SignalRankView
   /**
@@ -1457,7 +1460,7 @@ export interface SearchResultView {
 export interface SearchWeightsView {
   /**
    * The weight of the graph signal that counts the Edges joining the Nodes a
-   * result is about.
+   * result is about, other than the Edge the result is.
    */
   connectedness?: number | null
   /**
@@ -1585,7 +1588,7 @@ export type SummaryView = {
   outcome: "sentences_pending"
 } | {
   /**
-   * The error code, such as `rate_limited`.
+   * The error code, such as `model.status`.
    */
   code: string
   outcome: "failed"

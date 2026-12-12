@@ -313,7 +313,7 @@ pub struct AddEpisode {
     pub scope: Scope,
     /// The Episode's ID. `None` generates one, which the result returns.
     pub id: Option<EpisodeId>,
-    /// The text of the source.
+    /// The Episode's text.
     pub content: String,
     /// When the source was produced, not when gnomon records it.
     pub reference_time: Timestamp,
