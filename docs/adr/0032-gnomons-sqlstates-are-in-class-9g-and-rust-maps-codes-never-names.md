@@ -26,7 +26,7 @@ The deletes and the updates know the vector they touch, and their messages name 
 
 `gnomon.add_stage_usage` checks its arguments by the rules of the table's checks before it inserts: a stage name and a model name of the table's shapes, counts that are present and zero or more, and a cost that is absent or zero or more. One that fails raises `9GU01` and adds nothing. The message names the argument and never its value. The table's checks stay, behind the function's. `Error::is_usage_rejection` matches `9GU01` alone.
 
-A Store call gets `9GU01` as `Error::Database`, and `Error::sqlstate()` returns it. Spec #278 asked for `Error::InvalidWrite`, but that variant holds only a message, so the Pipeline could not tell a refused count from any other refused write after the mapping. Before this, a refused count already reached callers as `Error::Database`, from the check violation. Giving `Error::InvalidWrite` a field of its own would change a public variant's shape, which #294's driver error type is better placed to decide. `READ_COMMITTED_REQUIRED` also maps to `Error::Database`, on purpose (ADR-0026). The mapping of each `9G` code is one function, so the drift test below can check that each has a branch, `Database` among them.
+A Store call gets `9GU01` as `Error::Database`, and `Error::sqlstate()` returns it. Spec #278 asked for `Error::InvalidWrite`, but that variant holds only a message, so the Pipeline could not tell a refused count from any other refused write after the mapping. Before this, a refused count already reached callers as `Error::Database`, from the check violation. Giving `Error::InvalidWrite` a field of its own would change a public variant's shape, which #294's driver error type is better placed to decide. The human confirmed this mapping on 2026-12-12. `READ_COMMITTED_REQUIRED` also maps to `Error::Database`, on purpose (ADR-0026). The mapping of each `9G` code is one function, so the drift test below can check that each has a branch. The two passed through as `Error::Database` share one.
 
 ## The drift test
 
@@ -52,10 +52,25 @@ These were decided with the rest of #278 and land in later tickets (#294 and its
 ## Consequences
 
 - No migration file raises a `GN` code. The README names the codes, and ADR-0026 names the class.
-- Each wrapped statement starts a subtransaction where it runs: once for each call that indexes search texts, once for each that indexes name rows, once for each `store_embedding`, and once for each full vector a call or a commit deletes. The write latency of the performance suite's patch case and long-text writes, before and after, is below.
+- Each wrapped statement starts a subtransaction where it runs: once for each call that indexes search texts, once for each that indexes name rows, once for each `store_embedding`, and once for each full vector a call or a commit deletes. The write latency of the performance suite's patch case and long-text writes moved by 7% or less (Cost, below).
 - A raw caller that matched `23503` for a full vector's key gets `40001` instead, and one that matched a check violation on `gnomon.stage_usage` gets `9GU01` first.
 - `crates/gnomon/tests/vector_search.rs` renames both keys in its own database and gets `Error::Conflict` from each statement but the commit check's delete. `crates/gnomon/tests/pool.rs` shows that a `23503` naming a full vector's key is `Error::Database`.
 
 ## Cost
 
-To be filled from the timed set of #292: the `patch` and `writes` stages of `scripts/perf.sh`, before (integration base `c8ea529`) and after, back to back on one host.
+The timed set of #292 ran the `patch` and `writes` stages of `scripts/perf.sh` on 2026-12-12. The before run was the integration base `c8ea529`, and the after run `a9cae11`. They ran back to back on one quiet host, with fsync off as the script sets it. `scripts/perf-compare.py` reports no findings. The after run of the patch case on the Supabase image was flagged for I/O pressure, which peaked at 14.0, and the run counts.
+
+The p95 of each write, in milliseconds, before and after:
+
+| Case | pgvector | Supabase |
+| --- | --- | --- |
+| Long text: create | 18.3 to 17.9 | 20.7 to 20.9 |
+| Long text: patch | 18.7 to 18.3 | 20.8 to 21.2 |
+| Long text: transaction of 25 creates | 390.9 to 400.3 | 437.0 to 466.2 |
+| Patch, bounded, on 10 Contributions, large Store | 10.6 to 9.3 | 10.4 to 11.0 |
+| Patch, bounded, on 100 Contributions, large Store | 11.3 to 11.3 | 12.4 to 12.3 |
+| Patch, bounded, on 500 Contributions, large Store | 25.7 to 25.9 | 28.7 to 28.0 |
+| Patch, open-ended, on 500 Contributions, large Store | 79.0 to 78.2 | 83.8 to 82.9 |
+| Patch rewriting 200 Versions, large Store | 191.5 to 198.8 | 228.2 to 227.0 |
+
+Every change is within 7%. The largest is the transaction of 25 creates on Supabase, +7%, which runs the most wrapped statements: one search text block for each create. The small Store's p95s moved by about as much. One p50 moved more: the bounded patch on 100 Contributions in the large Store on Supabase, 5.4 to 6.9 ms (+29%), in the run with I/O pressure. Its p95 fell 1%, and its ratio to the small Store, 1.22, is under the budget of 1.5.
