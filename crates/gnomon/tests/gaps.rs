@@ -59,7 +59,7 @@ fn kind_rank(g: &Gap) -> usize {
         Gap::Embedding { .. } => 1,
         Gap::Summary { .. } => 2,
         Gap::Community { .. } => 3,
-        _ => panic!("a gap kind this test does not know: {g:?}"),
+        _ => panic!("a gap variant this test does not know: {g:?}"),
     }
 }
 
@@ -69,7 +69,7 @@ fn key(g: &Gap) -> (usize, Uuid, String) {
         Gap::Embedding { text_hash, .. } => (Uuid::nil(), text_hash.clone()),
         Gap::Summary { node } => (node.0, String::new()),
         Gap::Community { community } => (community.0, String::new()),
-        _ => panic!("a gap kind this test does not know: {g:?}"),
+        _ => panic!("a gap variant this test does not know: {g:?}"),
     };
     (kind_rank(g), id, hash)
 }
@@ -847,7 +847,7 @@ async fn repair(w: &World, g: &Gap, rng: &mut Rng, episode: EpisodeId) {
             summary(w, *node, &format!("Summary of {}", node.0), episode).await;
         }
         Gap::Community { .. } => unreachable!("no Community gap here"),
-        _ => panic!("a gap kind this test does not know: {g:?}"),
+        _ => panic!("a gap variant this test does not know: {g:?}"),
     }
 }
 

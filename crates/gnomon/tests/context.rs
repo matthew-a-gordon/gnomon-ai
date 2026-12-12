@@ -162,7 +162,7 @@ fn names(rows: &[ContextRow]) -> Vec<String> {
             ContextRow::Edge(e) => e.sentence.clone().unwrap(),
             ContextRow::Summary(s) => s.content.clone(),
             ContextRow::Community(c) => c.content.clone(),
-            _ => panic!("a row kind this test does not know: {r:?}"),
+            _ => panic!("a row type this test does not know: {r:?}"),
         })
         .collect()
 }

@@ -30,8 +30,10 @@ use serde_json::json;
 /// The media type of a problem details body.
 pub const CONTENT_TYPE: &str = "application/problem+json";
 
-/// The HTTP status of each code. A code a newer core adds is `500` until it
-/// is named here, and the test of every code's status fails until it is.
+/// The HTTP status of each code. `ErrorCode` is non-exhaustive, so a new code
+/// builds without being named here, as `500`. The test of every code's status
+/// compares each code of `ErrorCode::ALL` with a literal table, so it fails
+/// until someone gives the new code its status there.
 pub fn status(code: ErrorCode) -> StatusCode {
     match code {
         ErrorCode::InvalidRequest | ErrorCode::TenantRequired => StatusCode::BAD_REQUEST,

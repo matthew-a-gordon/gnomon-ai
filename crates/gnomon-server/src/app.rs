@@ -253,8 +253,8 @@ impl App {
         let caller = match route {
             Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
             Route::Api | Route::Mcp => self.store.as_user(verified.into_claims()),
-            // `Route` is non-exhaustive. A route the server does not know
-            // runs as nobody.
+            // `Route` is non-exhaustive. A call on a route the server does
+            // not know is refused.
             _ => return Err(Problem::token_refused()),
         };
         // A panic in the call ends this call and no other. MCP runs a tool

@@ -611,7 +611,7 @@ async fn a_row_a_race_leaves_without_bits_is_a_gap_and_the_next_call_attaches_th
         of.sort_by_key(|of| match of {
             Versioned::Node(n) => n.0,
             Versioned::Edge(e) => e.0,
-            _ => unreachable!("a kind of result this test does not know"),
+            _ => unreachable!("a result variant this test does not know"),
         });
         of
     };
@@ -1402,7 +1402,7 @@ async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_toge
                     SearchHit::Version { version, .. } => (ResultType::Version, version.0),
                     SearchHit::Summary { summary, .. } => (ResultType::Summary, summary.0),
                     SearchHit::Community(community) => (ResultType::Community, community.0),
-                    _ => unreachable!("a kind of result this test does not know"),
+                    _ => unreachable!("a result variant this test does not know"),
                 })
                 .collect();
             assert_eq!(found.len(), 10);

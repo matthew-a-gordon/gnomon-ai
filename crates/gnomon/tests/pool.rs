@@ -589,7 +589,8 @@ async fn a_server_error_becomes_the_variant_its_sqlstate_names_with_postgres_mes
         // What it prints is the driver's, unchanged: Postgres's message is in
         // the chain under it.
         assert_eq!(failed.to_string(), "db error");
-        // `Database` adds no link of its own to the chain.
+        // `Database` is transparent: its source is the driver's error, with
+        // no `DatabaseError` between them.
         let source = std::error::Error::source(&failed).expect("a database error has a source");
         assert!(source.is::<tokio_postgres::Error>(), "{source:?}");
     }
