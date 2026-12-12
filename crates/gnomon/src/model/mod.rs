@@ -53,13 +53,16 @@ pub enum Author {
 /// One turn of a [`ModelRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Message {
+    /// Who wrote the turn.
     pub author: Author,
+    /// The turn's text.
     pub text: String,
 }
 
 /// One request to a chat model.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModelRequest {
+    /// The role whose model answers.
     pub role: ModelRole,
     /// The system prompt. It holds no Episode text.
     pub instructions: String,
@@ -108,7 +111,9 @@ impl ModelReply {
 pub struct ReplyUsage {
     /// The model's name as the vendor gave it, or `None` when it gave none.
     pub model: Option<String>,
+    /// The tokens the request took.
     pub input_tokens: u64,
+    /// The tokens the reply took.
     pub output_tokens: u64,
     /// The cost in US dollars the vendor reported, as OpenRouter does.
     pub cost_usd: Option<f64>,
@@ -133,6 +138,7 @@ pub enum ModelError {
     /// The vendor answered with an HTTP status that is not a success.
     #[error("the model's vendor answered with status {status}{}", in_brackets(.code))]
     Status {
+        /// The HTTP status.
         status: u16,
         /// The vendor's name for the error, such as `rate_limit_error`, when
         /// it gave one that is an identifier.
@@ -154,7 +160,10 @@ pub enum ModelError {
     /// The reply failed its check, and so did its repair. The violation says
     /// how the repair failed. It names places and rules from the schema.
     #[error("the reply does not fit its schema: {violation}")]
-    InvalidReply { violation: String },
+    InvalidReply {
+        /// How the repair failed, naming places and rules from the schema.
+        violation: String,
+    },
     /// The vendor answered with a success whose body is not its API's
     /// response.
     #[error("the vendor's response cannot be read: {0}")]

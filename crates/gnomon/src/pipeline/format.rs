@@ -151,6 +151,7 @@ impl FromStr for Format {
 /// The rows as a JSON array, compact or indented.
 #[derive(Debug, Clone, Copy)]
 pub struct JsonFormatter {
+    /// Whether the array is indented.
     pub pretty: bool,
 }
 

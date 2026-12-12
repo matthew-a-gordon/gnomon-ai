@@ -5,6 +5,8 @@
 //! against real Postgres. The oracle test is erase_oracle.rs, and the
 //! adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::time::Duration;

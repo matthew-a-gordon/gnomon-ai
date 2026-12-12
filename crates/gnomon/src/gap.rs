@@ -25,7 +25,12 @@ use crate::{CommunityId, EdgeId, NodeId, VersionId};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Gap {
     /// An Edge Version, open or closed, with no Sentence.
-    Sentence { version: VersionId, edge: EdgeId },
+    Sentence {
+        /// The Edge Version's ID.
+        version: VersionId,
+        /// The Edge's ID.
+        edge: EdgeId,
+    },
     /// A text of the Scope with no embedding, listed once however many rows
     /// have it: the text of a Node Version, the Sentence of an Edge Version,
     /// the text of a Summary or a Community, each open or closed, or a
@@ -39,16 +44,23 @@ pub enum Gap {
     Embedding {
         /// SHA-256 of the UTF-8 bytes of `text`, in hex.
         text_hash: String,
+        /// The text to embed.
         text: String,
     },
     /// A Node of the Scope with a current Version and no current Summary
     /// in the Scope.
-    Summary { node: NodeId },
+    Summary {
+        /// The Node's ID.
+        node: NodeId,
+    },
     /// A closed Community that lost its replacement: an Erasure removed
     /// every Community written when it closed, and no current Community
     /// holds any of its Nodes. The Pipeline writes a Community of them
     /// again.
-    Community { community: CommunityId },
+    Community {
+        /// The closed Community's ID.
+        community: CommunityId,
+    },
 }
 
 impl Gap {
@@ -94,9 +106,11 @@ impl Gap {
 /// reset (#39). It holds the name of the error and no text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GapFailure {
+    /// The gap.
     pub key: GapKey,
     /// A stable name such as `model.refused`.
     pub error_code: String,
+    /// When the failure was recorded.
     pub recorded_at: Timestamp,
 }
 
@@ -139,6 +153,7 @@ impl GapCursor {
 /// One page of the gap listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GapPage {
+    /// The page's gaps, in the listing's order.
     pub gaps: Vec<Gap>,
     /// The token of the next page, when this page is full. A full last page
     /// has one too, and the page after it is empty.

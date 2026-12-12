@@ -54,6 +54,7 @@ impl Callbacks {
 
 /// The model clients, the embedder and the reranker of one Pipeline.
 pub struct Roles {
+    /// The chat models of the main and small roles.
     pub models: Models,
     /// `None` when no embedder is configured.
     pub embedder: Option<Arc<dyn Embedder>>,

@@ -37,7 +37,9 @@ use crate::{AsOf, CommunityId, EdgeId, LastingCommunityId, NodeId, Scope, Summar
 /// What a Version is a Version of: a Node or an Edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Versioned {
+    /// A Node.
     Node(NodeId),
+    /// An Edge.
     Edge(EdgeId),
 }
 
@@ -46,14 +48,19 @@ pub enum Versioned {
 pub enum SearchHit {
     /// A Version of a Node or an Edge.
     Version {
+        /// The Version's ID.
         version: VersionId,
+        /// The Node or Edge it is a Version of.
         of: Versioned,
     },
     /// A Summary, and the Node it describes.
     Summary {
+        /// The Summary's ID.
         summary: SummaryId,
+        /// The Node it describes.
         node: NodeId,
     },
+    /// A Community row.
     Community(CommunityId),
 }
 
@@ -65,8 +72,11 @@ pub enum SearchHit {
 /// count is still reported.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SearchWeights {
+    /// The weight of the vector branch.
     pub vector: f64,
+    /// The weight of the full-text branch.
     pub full_text: f64,
+    /// The weight of the neighbourhood branch.
     pub neighbourhood: f64,
     /// The graph signal that counts the Episodes citing a result.
     pub mentions: f64,
@@ -98,12 +108,14 @@ pub struct SearchRequest<'a> {
     pub text: &'a str,
     /// Searched by vector. `None` runs no vector branch.
     pub embedding: Option<&'a [f32]>,
+    /// The instants to search As-of.
     pub as_of: AsOf,
     /// The Nodes the neighbourhood branch expands from. Empty takes the ten
     /// Nodes the vector and full-text branches rank best together.
     pub seeds: &'a [NodeId],
     /// How far the neighbourhood branch expands: 1 or 2.
     pub depth: i32,
+    /// The weights of the ranked lists.
     pub weights: SearchWeights,
 }
 
@@ -168,10 +180,12 @@ pub struct SignalRank {
 /// One result of a Search.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchResult {
+    /// What the result is.
     pub hit: SearchHit,
     /// For a Community, the ID that lasts across its rows, which `hit` does
     /// not hold (ADR-0022). `None` for any other result.
     pub lasting_community: Option<LastingCommunityId>,
+    /// The result's Scope.
     pub scope: Scope,
     /// The reciprocal rank fusion score, with k = 60 and the query's weights.
     pub score: f64,
@@ -185,6 +199,8 @@ pub struct SearchResult {
     /// The depth, 1 or 2, at which the neighbourhood branch reached it, and
     /// its rank.
     pub neighbourhood: Option<BranchRank<i32>>,
+    /// What the mentions signal counted.
     pub mentions: SignalRank,
+    /// What the connectedness signal counted.
     pub connectedness: SignalRank,
 }

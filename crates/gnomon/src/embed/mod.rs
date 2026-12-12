@@ -33,6 +33,7 @@ pub enum InputKind {
 /// Vectors, in the order of the texts they embed, with what the call used.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Embedded {
+    /// One vector for each text, in the order of the texts.
     pub vectors: Vec<Vec<f32>>,
     /// What the endpoint reported the call or calls used, when it reported
     /// anything. `output_tokens` is zero.

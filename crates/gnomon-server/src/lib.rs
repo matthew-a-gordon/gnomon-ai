@@ -104,6 +104,8 @@
 //!   25000 by default, at most 120000).
 //! - Logs and OTLP export are in [`telemetry`].
 
+#![forbid(unsafe_code)]
+
 mod app;
 mod cap;
 pub mod health;

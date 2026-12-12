@@ -134,6 +134,8 @@
 //! database in reach, can send a request that is then refused for its own
 //! reason, and expect `invalid_request`.
 
+#![forbid(unsafe_code)]
+
 pub mod endpoint;
 pub mod isolation;
 pub mod script;
@@ -272,7 +274,11 @@ pub fn load_cases(dir: &Path) -> Result<Vec<(String, Case)>, String> {
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let case =
                 serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            let file = path
+                .file_name()
+                .expect("a path read from a directory ends in a file name")
+                .to_string_lossy()
+                .into_owned();
             Ok((file, case))
         })
         .collect()

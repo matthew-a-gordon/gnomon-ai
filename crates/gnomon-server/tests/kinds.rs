@@ -2,6 +2,8 @@
 //! registry and writes one flattened JSON Schema per Kind, to standard
 //! output as one object or into a directory as one file each.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../gnomon/tests/support/mod.rs"]
 mod support;
 

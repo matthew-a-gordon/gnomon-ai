@@ -2,6 +2,8 @@
 //! name, the call count, the tokens and the provider's reported cost, and
 //! never text.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};

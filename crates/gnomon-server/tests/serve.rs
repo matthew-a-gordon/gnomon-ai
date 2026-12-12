@@ -2,6 +2,8 @@
 //! file and `GNOMON_DATABASE_URL`, listens, answers the HTTP API as the
 //! verified caller, and stops on SIGTERM.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 #[path = "../../gnomon/tests/support/mod.rs"]

@@ -41,28 +41,38 @@ impl fmt::Display for EdgeId {
 pub struct NewEdge {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
+    /// The Scope of the Edge.
     pub scope: Scope,
     /// The root Kind [`ROOT_EDGE_KIND`](crate::ROOT_EDGE_KIND), a reserved
     /// Edge Kind such as [`SAME_AS_KIND`](crate::SAME_AS_KIND), or an Edge
     /// Kind the Tenant registered.
     pub kind: String,
+    /// The Node the Edge is from.
     pub source: NodeId,
+    /// The Node the Edge is to.
     pub target: NodeId,
 }
 
 /// One Version of an Edge.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EdgeVersion {
+    /// The Version's ID.
     pub id: VersionId,
+    /// The Edge's ID.
     pub edge: EdgeId,
+    /// The Edge's Scope.
     pub scope: Scope,
+    /// The Edge's Kind.
     pub kind: String,
+    /// The source Node.
     pub source: NodeId,
+    /// The target Node.
     pub target: NodeId,
     /// `{property: value}` of the Edge Kind's properties, with no nulls. It
     /// may be empty: an Edge holds over its Valid time whether or not any
     /// write stated a property value.
     pub values: Map<String, Value>,
+    /// When the Version was true in the world.
     pub valid_time: ValidTime,
     /// When gnomon began to hold this Version as its belief.
     pub recorded_from: Timestamp,
@@ -84,10 +94,15 @@ pub struct EdgeVersion {
 /// written from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopeEdge {
+    /// The Version's ID.
     pub version: VersionId,
+    /// The Edge's ID.
     pub edge: EdgeId,
+    /// The Edge's Kind.
     pub kind: String,
+    /// The source Node.
     pub source: NodeId,
+    /// The target Node.
     pub target: NodeId,
     /// When gnomon began to hold this Version as its belief.
     pub recorded_from: Timestamp,
@@ -132,6 +147,7 @@ impl Direction {
 /// What a traversal follows from a Node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Traversal {
+    /// Which of the Node's Edges to follow.
     pub direction: Direction,
     /// Only Edges of these Edge Kinds or of Kinds below them. Empty follows
     /// every Edge.

@@ -16,6 +16,8 @@
 //! Node has an unknown Valid time (`ValidTime::UNKNOWN`), so all the values
 //! the workers state for the shared account overlap over the whole of time.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::collections::{HashMap, HashSet};

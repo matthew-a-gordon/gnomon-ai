@@ -4,6 +4,8 @@
 //! minimum number of changes. The chat model and the embedder are scripted,
 //! so the suite needs no network and no key.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};

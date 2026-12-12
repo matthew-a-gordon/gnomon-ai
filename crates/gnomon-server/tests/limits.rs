@@ -5,6 +5,8 @@
 //! reaches the handler fails with a database error, which tells it apart
 //! from one the limiter stopped.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 mod running;

@@ -8,6 +8,8 @@
 //! membership table through a definer function of their own work for reads,
 //! writes and Erasure.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{

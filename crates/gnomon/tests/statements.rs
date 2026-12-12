@@ -6,6 +6,8 @@
 //! or bound statement among them, is refused so the caller runs it again
 //! (#259, ADR-0026). The adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{

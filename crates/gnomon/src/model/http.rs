@@ -23,10 +23,15 @@ pub enum HttpError {
     /// The request did not reach the endpoint, or its response did not come
     /// back whole.
     #[error("the endpoint could not be reached: {reason}")]
-    Network { reason: String },
+    Network {
+        /// What failed. It holds no key and nothing the request or the response
+        /// carried.
+        reason: String,
+    },
     /// The endpoint answered with an HTTP status that is not a success.
     #[error("the endpoint answered with status {status}{}", code.as_ref().map_or_else(String::new, |c| format!(" ({c})")))]
     Status {
+        /// The HTTP status.
         status: u16,
         /// The vendor's name for the error, when it gave one that is an
         /// identifier.

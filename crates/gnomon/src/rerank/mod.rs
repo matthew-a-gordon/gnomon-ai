@@ -104,6 +104,7 @@ pub struct Limited<R> {
 }
 
 impl<R> Limited<R> {
+    /// `inner`, kept within `limits`.
     pub fn new(inner: R, limits: Limits) -> Limited<R> {
         Limited { inner, limits }
     }

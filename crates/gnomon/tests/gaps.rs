@@ -5,6 +5,8 @@
 //! core's Store API against real Postgres. The listing is paged by key, in
 //! one order on every call. The adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::collections::HashSet;

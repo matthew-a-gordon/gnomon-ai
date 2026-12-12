@@ -16,6 +16,8 @@
 //! and runs them with `--run-ignored only`. They never touch a hosted
 //! project.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use serde_json::Value;

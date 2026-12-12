@@ -6,6 +6,8 @@
 //! with the label the model gave when it followed the text. The model is a
 //! scripted client, so the suite needs no network and no key.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};

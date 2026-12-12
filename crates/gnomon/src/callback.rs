@@ -68,6 +68,7 @@ pub type CallbackFuture = Pin<Box<dyn Future<Output = Result<Value, CallbackErro
 /// A function in a binding's language. It gets the call's arguments in
 /// order, each as JSON, and returns its result as JSON.
 pub trait Callback: Send + Sync {
+    /// Calls the function with `arguments`, in order, and returns its result.
     fn call(&self, arguments: Vec<Value>) -> CallbackFuture;
 }
 
@@ -162,6 +163,7 @@ pub struct CallbackModel {
 }
 
 impl CallbackModel {
+    /// A chat model that calls `callback` and gives each call `deadline`.
     pub fn new(callback: Arc<dyn Callback>, deadline: Duration) -> CallbackModel {
         CallbackModel { callback, deadline }
     }
@@ -262,6 +264,7 @@ pub struct CallbackReranker {
 }
 
 impl CallbackReranker {
+    /// A reranker that calls `callback` and gives each call `deadline`.
     pub fn new(callback: Arc<dyn Callback>, deadline: Duration) -> CallbackReranker {
         CallbackReranker { callback, deadline }
     }

@@ -3,6 +3,8 @@
 //! Recorded time, through the Rust core's Store API against real Postgres
 //! (ADR-0007). The adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{

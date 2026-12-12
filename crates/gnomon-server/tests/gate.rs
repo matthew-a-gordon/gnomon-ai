@@ -4,6 +4,8 @@
 //! these tests needs a database: the server's Store points at nothing, so a
 //! call that gets past the gate fails with `unavailable`.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 mod running;

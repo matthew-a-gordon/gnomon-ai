@@ -74,6 +74,7 @@ impl EmbeddingDimension {
     /// The largest dimension pgvector's `vector` type stores.
     pub const MAX: u16 = 16_000;
 
+    /// `dimension`, when it is from 1 to [`MAX`](Self::MAX).
     pub fn new(dimension: u32) -> Result<Self, InvalidEmbeddingDimension> {
         match u16::try_from(dimension) {
             Ok(d) if (1..=Self::MAX).contains(&d) => Ok(Self(d)),
@@ -81,6 +82,7 @@ impl EmbeddingDimension {
         }
     }
 
+    /// The number of dimensions.
     pub fn get(self) -> u16 {
         self.0
     }

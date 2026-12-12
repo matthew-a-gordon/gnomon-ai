@@ -147,8 +147,10 @@ pub enum AuthError {
     /// The signature does not verify.
     #[error("the token's signature is not valid")]
     Signature,
+    /// The token's `exp` has passed, beyond [`CLOCK_SKEW`].
     #[error("the token has expired")]
     Expired,
+    /// The token's `nbf` is further ahead than [`CLOCK_SKEW`].
     #[error("the token is not valid yet")]
     NotYetValid,
     /// The token's `aud` names no audience the route accepts.

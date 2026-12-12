@@ -73,7 +73,9 @@ impl<'a> Mention<'a> {
 pub struct FullTextNameMatch {
     /// The Version the name belongs to.
     pub version: VersionId,
+    /// The name or Alias.
     pub name: String,
+    /// Whether it is an Alias rather than the Node's name.
     pub alias: bool,
     /// The name's BM25 score for the mention, from the word counts of the
     /// caller's allowed Scopes only and the name's own length.
@@ -87,7 +89,9 @@ pub struct FullTextNameMatch {
 pub struct VectorNameMatch {
     /// The Version the name belongs to.
     pub version: VersionId,
+    /// The name or Alias.
     pub name: String,
+    /// Whether it is an Alias rather than the Node's name.
     pub alias: bool,
     /// The cosine distance from the mention's embedding to the name's, at
     /// full precision.
@@ -99,7 +103,9 @@ pub struct VectorNameMatch {
 /// A Node a Resolution proposes for a mention.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolutionCandidate {
+    /// The proposed Node.
     pub node: NodeId,
+    /// The Node's Scope.
     pub scope: Scope,
     /// The name or Alias that matched, from the half that ranked the Node
     /// higher, the full-text half's on a tie.

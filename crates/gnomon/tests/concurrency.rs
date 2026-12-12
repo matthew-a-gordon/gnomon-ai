@@ -10,6 +10,8 @@
 //! a role or claims left on a server connection would reach another
 //! client's transaction (ADR-0001, ADR-0020).
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};

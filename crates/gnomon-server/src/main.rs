@@ -30,6 +30,8 @@
 //! else (ADR-0018). It signs with the worker issuer's private key, PEM in
 //! `GNOMON_WORKER_SIGNING_KEY`, which the server itself never reads.
 
+#![forbid(unsafe_code)]
+
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

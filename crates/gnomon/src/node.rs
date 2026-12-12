@@ -39,9 +39,13 @@ impl fmt::Display for VersionId {
 /// coarsest, is [`Bound::Unknown`], so it is not listed here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Precision {
+    /// The source names a year.
     Year,
+    /// The source names a month.
     Month,
+    /// The source names a day.
     Day,
+    /// The source states an instant.
     Instant,
 }
 
@@ -77,7 +81,12 @@ pub enum Bound {
     /// A period the source names, such as "March 2024". A write may give any
     /// instant inside the period. The Store keeps the start of the period in
     /// UTC, and a read returns that start.
-    Period { at: Timestamp, precision: Precision },
+    Period {
+        /// The start of the period, or, in a write, any instant inside it.
+        at: Timestamp,
+        /// The length of the period.
+        precision: Precision,
+    },
 }
 
 impl Bound {
@@ -96,7 +105,9 @@ impl Bound {
 /// `[from, to)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidTime {
+    /// The start, which the interval includes.
     pub from: Bound,
+    /// The end, which the interval leaves out.
     pub to: Bound,
 }
 
@@ -143,6 +154,7 @@ impl ValidTime {
 pub struct NewNode {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
+    /// The Scope of the Node.
     pub scope: Scope,
     /// The root Kind [`ROOT_NODE_KIND`](crate::ROOT_NODE_KIND) or a Node Kind
     /// the Tenant registered.
@@ -156,6 +168,7 @@ pub struct Patch {
     /// The Episode the write cites. It must be in the Scope of the Node or
     /// Edge.
     pub episode: EpisodeId,
+    /// The Valid time the values are stated over.
     pub valid_time: ValidTime,
     /// `{property: value}`. A JSON null ends the property over the Valid
     /// time. Every other value must satisfy the Kind's rule for its
@@ -196,6 +209,7 @@ pub enum WriteStatus {
 /// The result of one write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteOutcome {
+    /// Whether the write changed the Versions.
     pub status: WriteStatus,
     /// The write's Recorded time: when its transaction started. Every write
     /// in one transaction shares it.
@@ -235,19 +249,24 @@ impl AsOf {
 /// One Version of a Node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeVersion {
+    /// The Version's ID.
     pub id: VersionId,
+    /// The Node's ID.
     pub node: NodeId,
+    /// The Node's Scope.
     pub scope: Scope,
+    /// The Node's Kind.
     pub kind: String,
     /// `{property: value}`, with no nulls.
     pub values: Map<String, Value>,
+    /// When the Version was true in the world.
     pub valid_time: ValidTime,
     /// When gnomon began to hold this Version as its belief.
     pub recorded_from: Timestamp,
     /// When it stopped, or `None` while it is current.
     pub recorded_to: Option<Timestamp>,
-    /// Whether the read's valid-at instant falls inside the period of one of
-    /// this Version's imprecise bounds, so that the Version may not yet have
+    /// Whether the read's valid-at instant falls inside the period of this
+    /// Version's imprecise start bound, so that the Version may not yet have
     /// held (ADR-0008).
     pub uncertain: bool,
     /// The rule that chose this Version's values. A change to a Kind's rule
@@ -258,7 +277,9 @@ pub struct NodeVersion {
 /// Which bound of a Version's Valid time a statement is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundSide {
+    /// The start of the Valid time.
     Start,
+    /// The end of the Valid time.
     End,
 }
 
@@ -270,6 +291,7 @@ pub struct BoundStatement {
     pub episode: EpisodeId,
     /// The current Version whose bound is stated.
     pub version: VersionId,
+    /// Which bound is stated.
     pub side: BoundSide,
     /// The stated bound, which must be [`Bound::At`] or [`Bound::Period`].
     pub bound: Bound,
@@ -291,6 +313,7 @@ pub enum BoundChange {
 /// The result of one [`BoundStatement`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundOutcome {
+    /// How the Store recorded the statement.
     pub change: BoundChange,
     /// The statement's Recorded time: when its transaction started.
     pub recorded_at: Timestamp,
@@ -311,6 +334,7 @@ pub struct NodeEpisode {
 /// The link from a Version to an Episode it was derived from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Citation {
+    /// The Episode cited.
     pub episode: EpisodeId,
     /// The property whose value the Episode stated.
     pub property: String,
@@ -361,6 +385,7 @@ pub enum StatementKind {
 /// it. A statement that lost on Authority is held and listed all the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement {
+    /// Whether it is a Correction, an End of validity or a Retraction.
     pub kind: StatementKind,
     /// The Episode that made the statement.
     pub episode: EpisodeId,

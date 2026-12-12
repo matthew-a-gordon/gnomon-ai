@@ -6,6 +6,8 @@
 //! parameters, so neither Alembic nor the driver reads a `%` or `:` in the
 //! SQL as a placeholder. The README shows the same revision.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use support::install::{Extensions, assert_installed, prepare};

@@ -24,14 +24,21 @@ use crate::config::{ChatAdapter, ChatModelConfig, ConfigError, ModelsConfig};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Call {
+    /// Finds the mentions in an Episode.
     MentionExtraction,
+    /// Judges which candidate Node, if any, each doubtful mention names.
     ResolutionJudgement,
+    /// Extracts the property values an Episode states for its Nodes.
     NodePropertyExtraction,
     /// Edges, with their Valid time.
     EdgeExtraction,
+    /// Labels how new Edges stand against the current ones.
     ContradictionLabelling,
+    /// Writes the Sentences of Edge Versions.
     Sentence,
+    /// Writes a Node's Summary.
     NodeSummary,
+    /// Writes a Community's Summary.
     CommunitySummary,
 }
 

@@ -61,6 +61,8 @@
 //! 10 connections, so above 10 workers the rest queue for a connection
 //! before they reach the lock, and at most 10 writes run at once.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::Arc;

@@ -6,6 +6,8 @@
 //! against real Postgres, and a search is the one Search call with every
 //! other branch weighted 0. The adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{

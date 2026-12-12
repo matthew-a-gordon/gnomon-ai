@@ -3,6 +3,8 @@
 //! database or a network. Each test passes its own variables, except the one
 //! that reads a process's, which starts a process to set them in.
 
+#![allow(clippy::unwrap_used)]
+
 use std::collections::BTreeMap;
 use std::process::Command;
 

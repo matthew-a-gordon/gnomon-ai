@@ -1,6 +1,8 @@
 //! Formatters (#42): the text of a Context in each built-in format, from a
 //! small graph. These tests need no database.
 
+#![allow(clippy::unwrap_used)]
+
 use gnomon::pipeline::{
     BoundPrecision, BoundRow, CitationRow, ContextRow, EdgeRow, Format, Formatter, NodeRow,
     SummaryRow, UnknownFormat,

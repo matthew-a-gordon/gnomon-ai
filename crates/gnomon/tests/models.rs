@@ -2,6 +2,8 @@
 //! [`ModelClient`], and its reply comes back typed. A recorded client stands
 //! in for the model, so nothing here needs a database, a key or a network.
 
+#![allow(clippy::unwrap_used)]
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;

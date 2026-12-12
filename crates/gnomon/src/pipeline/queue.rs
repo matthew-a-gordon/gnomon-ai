@@ -103,6 +103,7 @@ pub struct QueueReport {
     pub abandoned: usize,
     /// What a claim would take after the call, in the worker's Scopes.
     pub left_due: DueCount,
+    /// Why the call returned.
     pub stopped: QueueStop,
 }
 
@@ -121,6 +122,7 @@ struct StopInner {
 }
 
 impl Stop {
+    /// A flag that is not set.
     pub fn new() -> Stop {
         Stop::default()
     }
@@ -132,6 +134,7 @@ impl Stop {
         self.inner.notify.notify_waiters();
     }
 
+    /// Whether the flag is set.
     pub fn is_stopped(&self) -> bool {
         self.inner.stopped.load(Ordering::SeqCst)
     }
@@ -176,11 +179,17 @@ impl Default for WorkerSettings {
 /// What [`Pipeline::work`] did in all, when its [`Stop`] was set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WorkerReport {
+    /// The stages run to the end of an attempt, over every call.
     pub stages: usize,
+    /// Of those, how many committed.
     pub succeeded: usize,
+    /// Of those, how many failed and were due again after a backoff.
     pub retried: usize,
+    /// Of those, how many failed for the last time.
     pub failed: usize,
+    /// The `maintain` runs made.
     pub maintained: usize,
+    /// The stages and `maintain` runs given up on when the grace ended.
     pub abandoned: usize,
     /// The calls of `run_queue` that ended in an error, which the loop logged
     /// and went on from.
