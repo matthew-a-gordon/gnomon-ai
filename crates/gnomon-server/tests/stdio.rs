@@ -181,7 +181,8 @@ async fn gnomon_mcp_runs_the_tools_as_the_caller_in_the_token() {
 /// `gnomon mcp` verifies its token as MCP over HTTP does, before it reads a
 /// message: a worker token, a token for the HTTP API and an expired one are
 /// refused, and so is a start with no token. The message names the variable
-/// and not the token.
+/// and the reason, because its reader is the operator (ADR-0030), and not
+/// the token.
 #[tokio::test]
 async fn gnomon_mcp_refuses_a_worker_token() {
     let issuer = TestIssuer::start().await;
@@ -193,14 +194,20 @@ async fn gnomon_mcp_refuses_a_worker_token() {
         (
             "a worker token",
             issuer.worker_token("worker", &tenant, "support"),
+            "the token is not accepted on this route",
         ),
-        ("an API token", issuer.token("valid", &tenant, &scopes)),
+        (
+            "an API token",
+            issuer.token("valid", &tenant, &scopes),
+            "the token's audience is not accepted",
+        ),
         (
             "an expired token",
             issuer.mcp_token("expired", &tenant, &scopes),
+            "the token has expired",
         ),
     ];
-    for (what, token) in refused {
+    for (what, token, reason) in refused {
         let out = spawn(&config, NO_DATABASE, Some(&token))
             .wait_with_output()
             .await
@@ -211,6 +218,7 @@ async fn gnomon_mcp_refuses_a_worker_token() {
             stderr.contains("the token in GNOMON_MCP_TOKEN is refused"),
             "{what}: {stderr}"
         );
+        assert!(stderr.contains(reason), "{what}: {stderr}");
         assert!(!stderr.contains(&token), "{what}: {stderr}");
         assert!(out.stdout.is_empty(), "{what}");
     }

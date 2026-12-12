@@ -67,14 +67,38 @@
 //!   Both take no token and are served whichever components run.
 //! - `gnomon serve` refuses to start when the database cannot be reached or
 //!   answers with a schema version this build does not accept
-//!   ([`App::check`]). `/readyz` runs the same check on each probe.
+//!   ([`App::check`]). `/readyz` runs that check too, but answers from a
+//!   result that ended no more than one second ago and runs one check at a
+//!   time, so a flood of probes holds one pool connection at most.
 //! - On SIGTERM the server takes no new connection and the worker claims no
 //!   new stage. Requests in flight and the running stage get
 //!   `server.shutdown_grace_seconds` (20) to finish. A stage still running
 //!   then is abandoned to its lease (ADR-0011).
+//! - A worker loop that panics is logged at `error` with its Scope, and the
+//!   server shuts down as on SIGTERM. No log line or error holds the panic's
+//!   message, which could hold a stored value: the panic hook in `main`
+//!   logs its file and line only. [`serve`] then returns
+//!   [`ServeError::WorkerPanicked`] and `gnomon serve` exits non-zero, so the
+//!   orchestrator restarts it (ADR-0030). `/readyz` does not change.
 //! - A body over `server.max_body_bytes` (2 MiB) is refused with 413, on the
 //!   HTTP API and on MCP. At most `server.max_model_calls` (16) model,
 //!   embedder and reranker calls run at once; the rest wait.
+//! - A client that sends no complete request header within 30 seconds is
+//!   disconnected (hyper's header read timeout, fixed). At most
+//!   `server.max_requests_in_flight` (256) requests run at once over the
+//!   HTTP API and MCP together; a request over it is refused at once with
+//!   503, `unavailable` and `Retry-After: 1`. `/healthz` and `/readyz` do not
+//!   count. A panic in a handler is logged, with its file and line and not its
+//!   message, and answered with a 500 problem details response. The process
+//!   and the other requests go on (ADR-0030).
+//! - An Operation with no bound of its own ends after
+//!   `server.request_deadline_seconds` (60) and answers `unavailable`, with
+//!   503, on the HTTP API, each MCP tool and `gnomon mcp`. What the call had
+//!   not committed is rolled back. Each entry of [`OPERATIONS`] names its
+//!   [`DeadlineClass`]: `maintain` and `run_queue` keep their own deadlines,
+//!   `add_episode` and the four Erasures have none for now, and every other
+//!   Operation is bounded. An MCP tool takes the class of the Operation it
+//!   runs.
 //! - `maintain` refuses a caller that cannot write the Scope before any
 //!   model call, and ends with `unavailable` at its deadline (`deadline_ms`,
 //!   25000 by default, at most 120000).
@@ -92,9 +116,9 @@ pub mod problem;
 mod serve;
 pub mod telemetry;
 
-pub use app::{App, StartError};
+pub use app::{App, DeadlineClass, StartError};
 pub use health::{DatabaseState, Readiness};
 pub use http::{OPERATIONS, Operation, router};
 pub use limits::{Identity, RateLimiter, Unlimited, Verdict, VerdictFuture};
 pub use mcp::serve_stdio;
-pub use serve::{Components, serve};
+pub use serve::{Components, ServeError, serve};

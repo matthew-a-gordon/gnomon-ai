@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use gnomon::auth::{IssuerConfig, Verifier};
 use gnomon::config::{McpConfig, WorkerConfig};
+use gnomon::embed::Embedder;
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
 use gnomon_conformance::script::scripted_reply;
-use gnomon_server::{App, Components, RateLimiter};
+use gnomon_server::{App, Components, RateLimiter, ServeError};
 use serde_json::Value;
 
 use crate::issuer::TestIssuer;
@@ -32,7 +33,7 @@ pub struct Running {
     pub base: String,
     pub issuer: TestIssuer,
     pub http: reqwest::Client,
-    server: tokio::task::JoinHandle<()>,
+    server: tokio::task::JoinHandle<Result<(), ServeError>>,
 }
 
 impl Drop for Running {
@@ -46,6 +47,7 @@ pub struct Reply {
     pub status: u16,
     pub content_type: String,
     pub www_authenticate: Option<String>,
+    pub retry_after: Option<String>,
     pub body: Value,
 }
 
@@ -110,23 +112,66 @@ impl Running {
         configure: impl FnOnce(App) -> App,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> Running {
+        Running::start_with_embedder(url, components, model, None, configure, shutdown).await
+    }
+
+    /// As [`start_custom`](Running::start_custom), with `embedder` as the
+    /// Pipeline's embedder when there is one.
+    pub async fn start_with_embedder(
+        url: &str,
+        components: Components,
+        model: Arc<dyn ModelClient>,
+        embedder: Option<Arc<dyn Embedder>>,
+        configure: impl FnOnce(App) -> App,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Running {
+        let pool = ConnectOptions::default();
+        Running::start_pooled(url, components, model, embedder, pool, configure, shutdown).await
+    }
+
+    /// A server with every component on whose Store keeps one connection and
+    /// waits `wait` for it, so a call that queues behind others fails.
+    pub async fn start_with_one_connection(url: &str, wait: std::time::Duration) -> Running {
+        let pool = ConnectOptions::default()
+            .max_connections(1)
+            .wait_timeout(wait);
+        let model = Arc::new(Scripted);
+        let shutdown = std::future::pending();
+        let all = Components::all();
+        Running::start_pooled(url, all, model, None, pool, |app| app, shutdown).await
+    }
+
+    /// As [`start_with_embedder`](Running::start_with_embedder), with the
+    /// Store's pool as `pool` says.
+    async fn start_pooled(
+        url: &str,
+        components: Components,
+        model: Arc<dyn ModelClient>,
+        embedder: Option<Arc<dyn Embedder>>,
+        pool: ConnectOptions,
+        configure: impl FnOnce(App) -> App,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Running {
         let issuer = TestIssuer::start().await;
         // The user issuer and the worker issuer.
         let issuers: Vec<IssuerConfig> = serde_json::from_value(issuer.entries()).unwrap();
         let verifier = Verifier::with_env(&issuers, |_| None).unwrap();
-        let store = Store::connect(url, &ConnectOptions::default().tls(Tls::plaintext()))
+        let store = Store::connect(url, &pool.tls(Tls::plaintext()))
             .await
             .unwrap();
         let models = Models::new(model.clone(), model);
         let pipeline = Pipeline::new(models, Ontology::default());
+        let pipeline = match embedder {
+            Some(embedder) => pipeline.with_embedder(embedder),
+            None => pipeline,
+        };
         let app = Arc::new(configure(App::new(store, pipeline, verifier)));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            gnomon_server::serve(listener, app, components, shutdown)
-                .await
-                .unwrap();
-        });
+        let server =
+            tokio::spawn(
+                async move { gnomon_server::serve(listener, app, components, shutdown).await },
+            );
         Running {
             base,
             issuer,
@@ -137,7 +182,16 @@ impl Running {
 
     /// Whether `serve` returned within `limit`.
     pub async fn stops_within(&mut self, limit: std::time::Duration) -> bool {
-        tokio::time::timeout(limit, &mut self.server).await.is_ok()
+        self.result_within(limit).await.is_some()
+    }
+
+    /// What `serve` returned, if it returned within `limit`.
+    pub async fn result_within(
+        &mut self,
+        limit: std::time::Duration,
+    ) -> Option<Result<(), ServeError>> {
+        let joined = tokio::time::timeout(limit, &mut self.server).await.ok()?;
+        Some(joined.expect("serve did not panic"))
     }
 
     /// `GET <path>`: its status and body.
@@ -182,12 +236,14 @@ impl Reply {
         };
         let content_type = header("content-type").unwrap_or_default();
         let www_authenticate = header("www-authenticate");
+        let retry_after = header("retry-after");
         let text = response.text().await.unwrap();
         let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
         Reply {
             status,
             content_type,
             www_authenticate,
+            retry_after,
             body,
         }
     }

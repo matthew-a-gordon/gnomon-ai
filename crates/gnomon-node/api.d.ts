@@ -426,6 +426,18 @@ export interface EraseScopeRequest {
  * The stable string code of every [`ApiError`]. HTTP puts it in the `code`
  * member of the problem details, and a binding puts it on its exception.
  * A code is never renamed or reused: a new error adds one.
+ *
+ * # What a Surface shows
+ *
+ * [`ApiError::public_detail`] decides the text any Surface may show for an
+ * error. Four codes get a fixed text, because the text of the error can
+ * name a host, a table, a function, a policy or a value from a request:
+ * `database` and `invalid_connection` ("the call could not be completed"),
+ * `forbidden` (the caller may not make this call) and `conflict` (a
+ * concurrent transaction conflicted, nothing was saved and the call can run
+ * again). Every other code keeps the text of its error. A Surface that
+ * wants the full text of a redacted error keeps it apart from the public
+ * one, as the bindings do on `private_detail`, and logs it on purpose.
  */
 export type ErrorCode = "schema_version" | "invalid_embedding_dimension" | "invalid_kind" | "kind_conflict" | "invalid_write" | "tenant_required" | "tenant_mismatch" | "invalid_connection" | "stage_claim_lost" | "conflict" | "unavailable" | "rolled_back" | "database" | "background_unreadable" | "background_other_scope" | "too_much_background" | "invalid_request" | "forbidden" | "episode_id_reused" | "rate_limited" | "unauthenticated"
 

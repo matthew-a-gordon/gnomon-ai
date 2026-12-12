@@ -205,6 +205,225 @@ async fn gnomon_serve_runs_the_worker_by_default() {
     }
 }
 
+/// A string that only a panic's message holds. The tests below make the
+/// Store return it where the Store expects one of a few fixed words, and the
+/// Store panics with a message that quotes what it got.
+const MARKER: &str = "zq_marker_7f3a";
+
+/// The log of `gnomon serve` and how it ended, read to its end.
+struct Ended {
+    exit: std::process::ExitStatus,
+    log: Vec<String>,
+}
+
+impl Ended {
+    fn text(&self) -> String {
+        self.log.join("\n")
+    }
+
+    /// The marker is nowhere in the log, and no line is the default panic
+    /// hook's, which prints the message and the thread.
+    fn assert_no_panic_text(&self) {
+        let log = self.text();
+        assert!(
+            !log.contains(MARKER),
+            "the panic's message reached the log:\n{log}"
+        );
+        assert!(
+            !log.contains("thread '"),
+            "the default panic hook printed to standard error:\n{log}"
+        );
+    }
+
+    /// An `ERROR` line holds `message` and every one of `fields`.
+    fn assert_error(&self, message: &str, fields: &[&str]) {
+        assert!(
+            self.log.iter().any(|line| line.contains("ERROR")
+                && line.contains(message)
+                && fields.iter().all(|field| line.contains(field))),
+            "no error line has {message:?} with {fields:?}:\n{}",
+            self.text()
+        );
+    }
+}
+
+/// A configuration file for `issuer`, with `extra` after it.
+fn write_config(dir: &tempfile::TempDir, issuer: &TestIssuer, extra: &str) -> std::path::PathBuf {
+    let file = dir.path().join("gnomon.toml");
+    std::fs::write(&file, format!("{}\n{extra}", config(issuer))).unwrap();
+    file
+}
+
+/// Spawns `gnomon serve` with `args` and the info log on standard error.
+fn spawn_serve(file: &std::path::Path, url: &str, args: &[&str]) -> Child {
+    Command::new(BINARY)
+        .arg("serve")
+        .arg("--config")
+        .arg(file)
+        .args(args)
+        .env("GNOMON_DATABASE_URL", url)
+        .env("RUST_LOG", "info")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+/// Reads the log of `child` to its end, which comes when the process exits.
+async fn read_to_the_end(mut child: Child, within: Duration) -> Ended {
+    let mut reader = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut log = Vec::new();
+    tokio::time::timeout(within, async {
+        while let Some(line) = reader.next_line().await.unwrap() {
+            log.push(line);
+        }
+    })
+    .await
+    .expect("the server did not stop in time");
+    let exit = child.wait().await.unwrap();
+    Ended { exit, log }
+}
+
+/// Replaces the function `name` of the gnomon schema, which takes
+/// `parameters`, with one that returns `columns` and the row `row`.
+async fn replace_function(db: &TestDb, name: &str, parameters: &str, columns: &str, row: &str) {
+    let types: Vec<&str> = parameters
+        .split(',')
+        .map(|p| p.split_whitespace().last().unwrap())
+        .collect();
+    db.admin()
+        .await
+        .batch_execute(&format!(
+            "alter function gnomon.{name}({types}) rename to {name}_real;
+             create function gnomon.{name}({parameters})
+               returns table ({columns}) language sql as $$ select {row} $$;",
+            types = types.join(", "),
+        ))
+        .await
+        .unwrap();
+}
+
+/// A worker loop that panics stops `gnomon serve` with a non-zero exit code,
+/// and the log names the loop's Scope and holds none of the panic's text
+/// (#288, ADR-0030).
+///
+/// The binary's models are real adapters, which do not panic, so the panic
+/// comes from the database: the stage claim answers with a status that no
+/// stage has, and the Store panics with a message that quotes it.
+#[tokio::test]
+async fn gnomon_serve_exits_non_zero_after_a_worker_panic() {
+    let db = TestDb::migrated().await;
+    replace_function(
+        &db,
+        "claim_stage",
+        "p_tenant_id uuid, p_episode_id uuid, p_lease interval",
+        "tenant_id uuid, scope text, episode_id uuid, stage text,
+         status text, attempts integer, last_error_code text,
+         last_error_status integer, retry_at timestamptz,
+         lease_until timestamptz, created_at timestamptz,
+         updated_at timestamptz",
+        &format!(
+            "gen_random_uuid(), 'support', gen_random_uuid(), 'extract', '{MARKER}', 0,
+             null::text, null::integer, null::timestamptz, null::timestamptz,
+             now(), now()"
+        ),
+    )
+    .await;
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = write_config(&dir, &issuer, "[server.worker]\nscopes = [\"support\"]\n");
+    let child = spawn_serve(&file, &db.login_url(), &[]);
+
+    let ended = read_to_the_end(child, Duration::from_secs(60)).await;
+
+    assert!(!ended.exit.success(), "{}\n{}", ended.exit, ended.text());
+    ended.assert_error("a worker loop panicked", &["scope=support"]);
+    ended.assert_error("a thread panicked", &["file=", "line="]);
+    assert!(
+        ended.log.iter().any(|l| l.contains("shutting down")),
+        "the server did not drain:\n{}",
+        ended.text()
+    );
+    ended.assert_no_panic_text();
+}
+
+/// A panic in a handler is a 500 with the fixed detail, and the log names the
+/// panic's file and line and holds none of its text (ADR-0030, SECURITY.md).
+///
+/// The read of a Kind answers with a kind that no Kind has, and the Store
+/// panics with a message that quotes it.
+#[tokio::test]
+async fn a_handler_panic_leaves_none_of_its_text_in_the_log() {
+    let db = TestDb::migrated().await;
+    replace_function(
+        &db,
+        "read_kind",
+        "p_tenant_id uuid, p_name text",
+        "name text, kind_of text, parent text, ancestors text[], properties jsonb,
+         rules jsonb, search text[], source_kinds text[], target_kinds text[],
+         is_symmetric boolean",
+        &format!(
+            "'thing', '{MARKER}', null::text, '{{}}'::text[], '{{}}'::jsonb, '{{}}'::jsonb,
+             '{{}}'::text[], '{{}}'::text[], '{{}}'::text[], false"
+        ),
+    )
+    .await;
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = write_config(&dir, &issuer, "");
+    let mut child = spawn_serve(&file, &db.login_url(), &["--no-worker"]);
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut log = Vec::new();
+    let base = loop {
+        let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
+            .await
+            .expect("the server listens within 30 s")
+            .unwrap()
+            .expect("the server ended before it listened");
+        let address = line
+            .split_once("listening on ")
+            .map(|(_, rest)| rest.split_whitespace().next().unwrap().to_owned());
+        log.push(line);
+        if let Some(address) = address {
+            break address;
+        }
+    };
+    let reader = tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            log.push(line);
+        }
+        log
+    });
+
+    let tenant = db.default_tenant().await.to_string();
+    let token = issuer.token("valid", &tenant, &["support".to_owned()]);
+    let (status, problem) = post(&base, "read_kind", &token, &json!({"name": "thing"})).await;
+    assert_eq!(status, 500, "{problem}");
+    assert_eq!(problem["code"], "database");
+    assert!(!problem.to_string().contains(MARKER), "{problem}");
+
+    let pid = child.id().unwrap().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let exit = tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .expect("the server stops within 30 s of SIGTERM")
+        .unwrap();
+    let ended = Ended {
+        exit,
+        log: reader.await.unwrap(),
+    };
+    assert!(ended.exit.success(), "{}\n{}", ended.exit, ended.text());
+    ended.assert_error("a handler panicked", &[]);
+    ended.assert_error("a thread panicked", &["file=", "line="]);
+    ended.assert_no_panic_text();
+}
+
 #[tokio::test]
 async fn the_flags_turn_the_http_api_off() {
     let db = TestDb::migrated().await;
@@ -258,7 +477,9 @@ async fn it_refuses_to_start_against_a_schema_version_it_does_not_accept() {
 }
 
 /// The log holds no key, no token and no Episode text, even with every
-/// target at `trace` (#49, story 49).
+/// target at `trace` (#49, story 49). Each refused token is logged once at
+/// `info` with its reason, route and operation, and with no claim of the
+/// token (#289, ADR-0030).
 #[tokio::test]
 async fn the_log_holds_no_key_token_or_episode_text_at_trace() {
     let db = TestDb::migrated().await;
@@ -361,6 +582,37 @@ async fn the_log_holds_no_key_token_or_episode_text_at_trace() {
             .unwrap();
     }
 
+    // Four refusals: three on the HTTP API and one at MCP's guard.
+    let scopes = ["support".to_owned()];
+    let expired = issuer.token("expired", &tenant, &scopes);
+    let (status, problem) = post(&base, "get_as_of", &expired, &json!({})).await;
+    assert_eq!(status, 401);
+    assert_eq!(problem["code"], "unauthenticated");
+    let elsewhere = issuer.token("unknown_issuer", &tenant, &scopes);
+    let (status, problem) = post(&base, "search", &elsewhere, &json!({"query": query})).await;
+    assert_eq!(status, 401);
+    assert_eq!(problem["code"], "unauthenticated");
+    let missing = reqwest::Client::new()
+        .post(format!("{base}/v1/retract_episode"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 401);
+    let problem: Value = missing.json().await.unwrap();
+    assert_eq!(problem["code"], "unauthenticated");
+    let mcp_expired = issuer.mcp_token("expired", &tenant, &scopes);
+    let refused = reqwest::Client::new()
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&mcp_expired)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 401);
+    let problem: Value = refused.json().await.unwrap();
+    assert_eq!(problem["code"], "unauthenticated");
+
     let pid = child.id().unwrap().to_string();
     std::process::Command::new("kill")
         .args(["-TERM", &pid])
@@ -373,8 +625,46 @@ async fn the_log_holds_no_key_token_or_episode_text_at_trace() {
     let log = reader.await.unwrap().join("\n");
     assert!(log.contains("listening on"), "{log}");
     let signature = token.rsplit('.').next().unwrap();
-    for secret in [key, text, query, &token, signature, &mcp_token] {
+    let secrets = [
+        key,
+        text,
+        query,
+        &token,
+        signature,
+        &mcp_token,
+        &expired,
+        &elsewhere,
+        &mcp_expired,
+    ];
+    for secret in secrets {
         assert!(!log.contains(secret), "the log holds {secret:?}:\n{log}");
+    }
+
+    let refusals: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("a call was refused"))
+        .collect();
+    let expected = [
+        r#"reason=Expired route=Api operation="get_as_of""#,
+        r#"reason=UnknownIssuer route=Api operation="search""#,
+        r#"reason=NoBearerToken route=Api operation="retract_episode""#,
+        "reason=Expired route=Mcp",
+    ];
+    assert_eq!(refusals.len(), expected.len(), "{refusals:#?}");
+    for (line, fields) in refusals.iter().zip(expected) {
+        assert!(line.contains(" INFO "), "{line}");
+        assert!(line.ends_with(fields), "{line}");
+    }
+    // No claim of a refused token: its subject, or its issuer, whether
+    // configured or not.
+    let subject = issuer::claims(&issuer.iss, "", &tenant, &[])["sub"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for line in &refusals {
+        for claim in [subject.as_str(), &issuer.iss, "elsewhere.test"] {
+            assert!(!line.contains(claim), "{line}");
+        }
     }
 }
 

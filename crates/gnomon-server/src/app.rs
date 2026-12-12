@@ -1,18 +1,28 @@
 //! What every request and the worker share: the Store, the Pipeline and the
 //! verifier.
 
+use std::future::Future;
+use std::num::NonZeroUsize;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gnomon::Store;
-use gnomon::api::ApiError;
-use gnomon::auth::{Verified, Verifier};
+use axum::body::Bytes;
+use axum::extract::{FromRequest, Request};
+use axum::http::StatusCode;
+use futures_util::FutureExt;
+use gnomon::api::{self, ApiError, ErrorCode};
+use gnomon::auth::{AuthError, Route, Verified, Verifier};
 use gnomon::config::{Config, ConfigError, McpConfig, ServerConfig, WorkerConfig};
 use gnomon::pipeline::{Callbacks, Pipeline, Roles};
+use gnomon::{Caller, Store, TenantId};
+use serde_json::Value;
+use tokio::sync::Semaphore;
 
 use crate::cap::CallCap;
-use crate::health::{DatabaseState, Readiness};
+use crate::health::{DatabaseState, Readiness, ReadyCache};
 use crate::limits::{Identity, RateLimiter, Unlimited, Verdict};
+use crate::problem::Problem;
 
 /// The server's state, built once at start.
 pub struct App {
@@ -25,7 +35,14 @@ pub struct App {
     pub(crate) grace: Duration,
     /// The largest request body the server reads.
     pub(crate) max_body_bytes: usize,
+    /// How long a call of a [`DeadlineClass::Bounded`] Operation runs.
+    request_deadline: Duration,
     limiter: Arc<dyn RateLimiter>,
+    /// The last readiness result, kept for one second (ADR-0030).
+    ready: ReadyCache,
+    /// One permit for each request the server may run at once, over the API
+    /// routes and MCP (ADR-0030).
+    pub(crate) in_flight: Arc<Semaphore>,
 }
 
 /// Why the server did not start. It repeats no secret: a configuration
@@ -68,7 +85,10 @@ impl App {
             mcp: McpConfig::default(),
             grace: Duration::from_secs(ServerConfig::DEFAULT_SHUTDOWN_GRACE_SECONDS),
             max_body_bytes: ServerConfig::DEFAULT_MAX_BODY_BYTES,
+            request_deadline: Duration::from_secs(ServerConfig::DEFAULT_REQUEST_DEADLINE_SECONDS),
             limiter: Arc::new(Unlimited),
+            ready: ReadyCache::default(),
+            in_flight: Arc::new(Semaphore::new(ServerConfig::DEFAULT_MAX_REQUESTS_IN_FLIGHT)),
         }
     }
 
@@ -86,22 +106,56 @@ impl App {
         self
     }
 
+    /// Sets how many requests the server runs at once, over the HTTP API and
+    /// MCP together. A request over it is refused with 503 at once. The
+    /// probes do not count.
+    pub fn with_max_requests_in_flight(mut self, requests: NonZeroUsize) -> App {
+        self.in_flight = Arc::new(Semaphore::new(requests.get()));
+        self
+    }
+
+    /// Sets how long a call of an Operation with no bound of its own runs
+    /// before the gate ends it with `unavailable` (ADR-0030).
+    pub fn with_request_deadline(mut self, deadline: Duration) -> App {
+        self.request_deadline = deadline;
+        self
+    }
+
     /// Whether the server can take traffic: the database answers with a
     /// schema version this build accepts, and every JWKS issuer has loaded
-    /// its keys at least once. An issuer whose keys never loaded is asked
-    /// for them again here, within its refresh cooldown.
+    /// its keys at least once.
+    ///
+    /// The answer is the result of one check that ended no more than a second
+    /// ago. A probe that arrives while a check runs waits for that check
+    /// rather than start another or take the one before it, so a flood of
+    /// probes holds at most one pool connection (ADR-0030).
     pub async fn readiness(&self) -> Readiness {
-        if !self.verifier.is_loaded() {
-            self.verifier.warm().await;
-        }
-        // The check `gnomon serve` runs at start, bounded so a probe answers.
-        let database = match tokio::time::timeout(READY_CHECK_TIMEOUT, self.check()).await {
-            Ok(Ok(())) => DatabaseState::Ok,
-            Ok(Err(StartError::Check(
-                gnomon::Error::SchemaVersion { .. } | gnomon::Error::InvalidEmbeddingDimension(_),
-            ))) => DatabaseState::SchemaVersion,
-            Ok(Err(_)) | Err(_) => DatabaseState::Unavailable,
+        self.ready.get(|| self.ready_check()).await
+    }
+
+    /// One readiness check. An issuer whose keys never loaded is asked for
+    /// them again here, within its refresh cooldown, beside the database
+    /// check, so the warm-up of a probe flood is this one too. Both end
+    /// within [`READY_CHECK_TIMEOUT`], and a JWKS host that hangs never shows
+    /// as a database that does.
+    async fn ready_check(&self) -> Readiness {
+        let warm = async {
+            if !self.verifier.is_loaded() {
+                let _ = tokio::time::timeout(READY_CHECK_TIMEOUT, self.verifier.warm()).await;
+            }
         };
+        // The check `gnomon serve` runs at start.
+        let database = async {
+            match tokio::time::timeout(READY_CHECK_TIMEOUT, self.check()).await {
+                Ok(Ok(())) => DatabaseState::Ok,
+                Ok(Err(StartError::Check(
+                    gnomon::Error::SchemaVersion { .. }
+                    | gnomon::Error::InvalidEmbeddingDimension(_),
+                ))) => DatabaseState::SchemaVersion,
+                Ok(Err(_)) | Err(_) => DatabaseState::Unavailable,
+            }
+        };
+        let ((), database) = tokio::join!(warm, database);
         Readiness {
             database,
             keys_loaded: self.verifier.is_loaded(),
@@ -126,14 +180,148 @@ impl App {
         self
     }
 
-    /// Asks the rate limiter whether `verified` may run `operation` now. HTTP
-    /// and MCP both call this after verification and before the handler
-    /// reads the request (ADR-0017).
-    pub(crate) async fn admit(&self, verified: &Verified, operation: &str) -> Result<(), ApiError> {
+    /// The gate every call passes, the same for the HTTP API, each MCP tool
+    /// and `gnomon mcp` over standard input and output (ADR-0030). In this
+    /// order, it verifies `token` for `route`, asks the rate limiter, reads
+    /// `body` as JSON, checks a Tenant the body names against the token or
+    /// fills a left-out one with the token's (ADR-0005), builds the caller
+    /// and runs `handler` as that caller. A queue route runs as the worker
+    /// its token describes, and every other route as the user (ADR-0018).
+    ///
+    /// A call whose token is missing or refused never has its body read, and
+    /// neither does one the rate limiter refuses.
+    ///
+    /// A call of an Operation in [`DeadlineClass::Bounded`] ends after the
+    /// request deadline (`server.request_deadline_seconds`) with
+    /// `unavailable`, wherever it is in the steps above. Dropping what it was
+    /// running closes the connection of a Store call that was in a
+    /// transaction, so what the call had not committed rolls back (the
+    /// Store's cancellation tests, `tests/pool.rs`). A COMMIT already sent
+    /// when the deadline falls may still land, as it may when a connection is
+    /// lost during commit (`UnavailableReason::LostDuringCommit`).
+    pub(crate) async fn invoke<H: Handler>(
+        &self,
+        route: Route,
+        token: Token<'_>,
+        handler: &H,
+        body: Body,
+    ) -> Result<H::Output, Problem> {
+        let call = self.pass(route, token, handler, body);
+        match handler.deadline() {
+            DeadlineClass::Bounded => match tokio::time::timeout(self.request_deadline, call).await
+            {
+                Ok(done) => done,
+                Err(_) => {
+                    tracing::warn!(
+                        operation = handler.name(),
+                        deadline = ?self.request_deadline,
+                        "a call ended at the request deadline"
+                    );
+                    Err(deadline_passed(self.request_deadline))
+                }
+            },
+            DeadlineClass::ExemptOwnDeadline | DeadlineClass::ExemptForNow => call.await,
+        }
+    }
+
+    /// The steps of the gate, with no deadline of the request's.
+    async fn pass<H: Handler>(
+        &self,
+        route: Route,
+        token: Token<'_>,
+        handler: &H,
+        body: Body,
+    ) -> Result<H::Output, Problem> {
+        let operation = handler.name();
+        let verified = match token {
+            Token::Verified(verified) => verified,
+            Token::Bearer(token) => self.authenticate(route, token, Some(operation)).await?,
+        };
+        self.admit(&verified, operation).await?;
+        let mut body = self.read_body(body).await?;
+        // A `tenant` that is not a UUID string names no Tenant here, and the
+        // handler's reading of the body refuses it next.
+        let named = body
+            .get("tenant")
+            .and_then(Value::as_str)
+            .and_then(|t| t.parse().ok())
+            .map(TenantId);
+        let tenant = verified
+            .call_tenant(named)
+            .map_err(|error| refusal(error, route, Some(operation)))?;
+        api::fill_tenant(&mut body, tenant);
+        let caller = match route {
+            Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
+            Route::Api | Route::Mcp => self.store.as_user(verified.into_claims()),
+        };
+        // A panic in the call ends this call and no other. MCP runs a tool
+        // in a task of rmcp's own, where no layer of the router sees a
+        // panic and the request would never be answered.
+        match AssertUnwindSafe(handler.run(self, &caller, body))
+            .catch_unwind()
+            .await
+        {
+            Ok(result) => result.map_err(Problem::from),
+            Err(_panic) => Err(Problem::from_panic()),
+        }
+    }
+
+    /// Verifies `token` for `route`: the gate's first step, and the check
+    /// MCP's guard makes before rmcp reads a request. A missing token gets
+    /// [`Problem::no_bearer_token`] and every token whose code is
+    /// `unauthenticated` gets [`Problem::token_refused`], so the response
+    /// never names the check that failed. Each refusal is logged at `info`
+    /// with its reason, `route` and `operation` (ADR-0030). `operation` is
+    /// `None` at MCP's guard, which refuses before the request, and so the
+    /// Operation it names, is read.
+    pub(crate) async fn authenticate(
+        &self,
+        route: Route,
+        token: Option<&str>,
+        operation: Option<&str>,
+    ) -> Result<Verified, Problem> {
+        let Some(token) = token else {
+            tracing::info!(reason = %"NoBearerToken", ?route, operation, "a call was refused");
+            return Err(Problem::no_bearer_token());
+        };
+        self.verifier
+            .verify(token, route)
+            .await
+            .map_err(|error| refusal(error, route, operation))
+    }
+
+    /// Asks the rate limiter whether `verified` may run `operation` now:
+    /// after verification and before the body is read (ADR-0017).
+    async fn admit(&self, verified: &Verified, operation: &str) -> Result<(), ApiError> {
         match self.limiter.check(&Identity::of(verified), operation).await {
             Verdict::Allow => Ok(()),
             Verdict::Deny { retry_after } => Err(ApiError::RateLimited { retry_after }),
         }
+    }
+
+    /// The body as JSON. An HTTP body is read here, at most
+    /// `server.max_body_bytes` of it: the limit is the one `DefaultBodyLimit`
+    /// on the router puts on the request, so a request that did not pass the
+    /// router would get axum's default limit instead.
+    async fn read_body(&self, body: Body) -> Result<Value, Problem> {
+        let bytes = match body {
+            Body::Json(value) => return Ok(value),
+            Body::Unread(request) => match Bytes::from_request(*request, &()).await {
+                Ok(bytes) => bytes,
+                Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                    return Err(Problem::too_large(self.max_body_bytes));
+                }
+                Err(_) => {
+                    let error = ApiError::InvalidRequest("the body could not be read".into());
+                    return Err(Problem::from(error));
+                }
+            },
+        };
+        serde_json::from_slice(&bytes).map_err(|e| {
+            Problem::from(ApiError::InvalidRequest(format!(
+                "the body is not JSON: {e}"
+            )))
+        })
     }
 
     /// Connects and checks the database's schema version and embedding
@@ -167,11 +355,102 @@ impl App {
             .with_worker(server.worker.clone())
             .with_mcp(config.mcp.clone())
             .with_shutdown_grace(Duration::from_secs(server.shutdown_grace_seconds))
-            .with_max_body_bytes(server.max_body_bytes.get()))
+            .with_max_body_bytes(server.max_body_bytes.get())
+            .with_max_requests_in_flight(server.max_requests_in_flight)
+            .with_request_deadline(Duration::from_secs(server.request_deadline_seconds.get())))
     }
 }
 
-/// How long a readiness probe waits for the database.
+/// The token a call presents to the gate ([`App::invoke`]).
+pub(crate) enum Token<'a> {
+    /// A bearer token the gate verifies for the route, or `None` when the
+    /// request carries none.
+    Bearer(Option<&'a str>),
+    /// A token MCP's guard verified for [`Route::Mcp`] before rmcp read the
+    /// request, so the token itself never reaches a tool.
+    Verified(Verified),
+}
+
+/// A call's body, which the gate reads only after it has verified and
+/// admitted the caller.
+pub(crate) enum Body {
+    /// An HTTP request whose body is not read yet.
+    Unread(Box<Request>),
+    /// An MCP tool's arguments, which rmcp read once MCP's guard had
+    /// verified the token.
+    Json(Value),
+}
+
+/// How the server bounds an Operation in time (ADR-0030). Each entry of
+/// [`OPERATIONS`](crate::OPERATIONS) names one, and the type has no default,
+/// so an Operation cannot be added without a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadlineClass {
+    /// The Operation has no bound of its own, so the call ends after
+    /// `server.request_deadline_seconds` and answers `unavailable`.
+    Bounded,
+    /// The Operation carries its own deadline, as `maintain` and `run_queue`
+    /// do, and a second clock would cut it short.
+    ExemptOwnDeadline,
+    /// The Operation has no bound yet, and a request deadline would roll
+    /// back a long `add_episode` or Erasure every time. Bounding it in time
+    /// is the work of the later spec on timeouts and resource bounds (#281).
+    ExemptForNow,
+}
+
+/// The Operation the gate runs once it has a caller and a body, as one
+/// Surface serves it: an entry of the HTTP API's table, or the MCP tool of
+/// an Operation. [`App::invoke`] takes it as an argument, so an operation
+/// registry can take the table's place here.
+pub(crate) trait Handler: Sync {
+    /// What a call returns when it succeeds.
+    type Output;
+
+    /// The operation's name, which the rate limiter is asked about.
+    fn name(&self) -> &'static str;
+
+    /// The Operation's deadline class. It has no default, so a new Handler
+    /// states one.
+    fn deadline(&self) -> DeadlineClass;
+
+    /// Runs the call as `caller`, with a body whose Tenant the gate has
+    /// checked or filled.
+    fn run<'a>(
+        &'a self,
+        app: &'a App,
+        caller: &'a Caller<'a>,
+        body: Value,
+    ) -> impl Future<Output = Result<Self::Output, ApiError>> + Send + 'a;
+}
+
+/// The answer to a call the gate refuses for `error`, logged at `info` with
+/// the [`AuthError`] variant, `route` and `operation`, and never the token or
+/// a claim from it. A refusal whose code is `unauthenticated` gets one fixed
+/// detail. `tenant_mismatch` and `unavailable` keep theirs: the first names
+/// the caller's own Tenant check, and the second is the server's trouble,
+/// which the caller should retry rather than re-authenticate.
+fn refusal(error: AuthError, route: Route, operation: Option<&str>) -> Problem {
+    tracing::info!(reason = ?error, ?route, operation, "a call was refused");
+    let error = ApiError::Auth(error);
+    match error.code() {
+        ErrorCode::Unauthenticated => Problem::token_refused(),
+        _ => Problem::from(error),
+    }
+}
+
+/// The answer to a call the request deadline ended: `unavailable`, which the
+/// caller can retry. It names the deadline and no part of the request.
+fn deadline_passed(deadline: Duration) -> Problem {
+    Problem::new(
+        ErrorCode::Unavailable,
+        format!(
+            "the call did not end within the server's request deadline of {deadline:?}; \
+             what it had not committed was rolled back"
+        ),
+    )
+}
+
+/// How long one readiness check waits for the database, and for the keys.
 const READY_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The Pipeline `config` describes: its models, and the embedder and

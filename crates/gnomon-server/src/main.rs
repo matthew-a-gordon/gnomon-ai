@@ -17,7 +17,9 @@
 //! or the variables alone when no file is named (`gnomon::config`). The
 //! database's connection string is in `GNOMON_DATABASE_URL`, never in the
 //! file or on the command line, because it holds a password. Logs go to
-//! standard error, filtered by `RUST_LOG` (default `info`).
+//! standard error, filtered by `RUST_LOG` (default `info`). A panic is logged
+//! with its file and line and with no message, because a message can hold a
+//! stored value or a value from a request ([`log_panic_location`]).
 //!
 //! `kinds export` reads the Kinds a Tenant registered and prints one JSON
 //! object on standard output that holds the flattened JSON Schema of each
@@ -42,7 +44,9 @@ use gnomon::config::{
     Config, DATABASE_URL_VARIABLE, MCP_TOKEN_VARIABLE, WORKER_SIGNING_KEY_VARIABLE, process_env,
 };
 use gnomon::{Scope, TenantId};
-use gnomon_server::{App, Components, StartError, kinds, serve, serve_stdio, telemetry};
+use gnomon_server::{
+    App, Components, ServeError, StartError, kinds, serve, serve_stdio, telemetry,
+};
 
 /// What `gnomon --version` prints after the name: the release, and the
 /// range of `gnomon.schema_version` it runs against (#69), so an operator
@@ -169,7 +173,27 @@ struct ServeArgs {
     no_worker: bool,
 }
 
+/// Replaces the default panic hook, which prints the panic's message to
+/// standard error. A message can hold a stored value, such as an Episode's
+/// text, and a log must hold none (SECURITY.md, ADR-0030). The new hook logs
+/// the panic's file and line at `error` and nothing it carried. Every
+/// command runs through `main`, so it covers `gnomon mcp` over stdio too.
+fn log_panic_location() {
+    std::panic::set_hook(Box::new(|info| {
+        let (file, line) = info
+            .location()
+            .map_or(("unknown", 0), |at| (at.file(), at.line()));
+        if tracing::dispatcher::has_been_set() {
+            tracing::error!(file, line, "a thread panicked");
+        } else {
+            // Before the subscriber exists there is no log to write to.
+            eprintln!("gnomon: a thread panicked at {file}:{line}");
+        }
+    }));
+}
+
 fn main() -> ExitCode {
+    log_panic_location();
     // ADR-0021: aws-lc-rs is the one crypto provider. The library never
     // installs a process default, so the binary does, before any client or
     // verifier is built. Each call fails only if a default is already set,
@@ -300,7 +324,7 @@ fn serve_command(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     let served = runtime.block_on(run_serve(args, config));
     drop(runtime);
     telemetry.shutdown();
-    Ok(served?)
+    served
 }
 
 /// `gnomon mcp`, with the log on standard error and no export.
@@ -326,7 +350,12 @@ async fn run_mcp(config: Config) -> Result<(), StartError> {
     serve_stdio(app, token).await
 }
 
-async fn run_serve(args: ServeArgs, config: Config) -> Result<(), StartError> {
+/// `gnomon serve`, from the checks at start-up to the end of the drain.
+///
+/// A worker loop that panics ends the serve, after its drain, with an error,
+/// so the process exits non-zero and the orchestrator restarts it (#288,
+/// ADR-0030).
+async fn run_serve(args: ServeArgs, config: Config) -> Result<(), Box<dyn Error>> {
     let app = load(&config).await?;
     // A database that cannot be reached, or answers with a schema this
     // build does not accept, stops the start (#49, story 50).
@@ -355,7 +384,10 @@ async fn run_serve(args: ServeArgs, config: Config) -> Result<(), StartError> {
     );
     serve(listener, app, components, shutdown())
         .await
-        .map_err(|source| StartError::Listen { address, source })?;
+        .map_err(|error| match error {
+            ServeError::Io(source) => StartError::Listen { address, source }.into(),
+            panicked @ ServeError::WorkerPanicked { .. } => Box::<dyn Error>::from(panicked),
+        })?;
     tracing::info!("stopped");
     Ok(())
 }

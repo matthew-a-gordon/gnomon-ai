@@ -61,7 +61,7 @@ Each call is a method of a `Caller` that returns a Promise.
 - The Store calls beside them: `getAsOf`, `traverse`, `search`, `citations`, `listNodeEpisodes`, `retractEpisode`, the Erasure calls, Kind registration, and `kindSchemas` for generating your own types from the Kinds.
 - The queue: `client.asWorker(tenant, scope)` gives a caller for `runQueue` and `countDue`.
 
-A request is the matching HTTP request body, with the same snake_case keys, and the result is the response body. `OPERATIONS` maps each method to its operation. A failed call throws a `GnomonError` whose `code` is the stable error code.
+A request is the matching HTTP request body, with the same snake_case keys, and the result is the response body. `OPERATIONS` maps each method to its operation. A failed call throws a `GnomonError` whose `code` is the stable error code. Its `message` is a public detail that is safe to show to your own users: for the codes `database`, `invalid_connection`, `forbidden` and `conflict` it is a fixed text, and the full text, which can name a host, a table or a value from a request, is on `private_detail` for you to log. Only the server's Surfaces raise `unauthenticated` and `rate_limited`, so this binding never throws them.
 
 Dropping a Promise does not cancel the call: the Rust work runs to its end. Bound long work with the deadlines the calls take, such as `deadline_ms` on `runQueue`.
 

@@ -7,25 +7,27 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::body::Body as AxumBody;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use gnomon::Caller;
 use gnomon::api::{
-    self, AddEpisodeRequest, AddEpisodeResponse, ApiError, ErrorCode, GetAsOfRequest,
-    GetAsOfResponse,
+    self, AddEpisodeRequest, AddEpisodeResponse, ApiError, GetAsOfRequest, GetAsOfResponse,
 };
-use gnomon::auth::{AuthError, Route};
-use gnomon::{Caller, TenantId};
+use gnomon::auth::Route;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio::sync::Semaphore;
+use tower_http::catch_panic::CatchPanicLayer;
 use tracing::Instrument;
 
 use crate::App;
+use crate::app::{Body, DeadlineClass, Handler, Token};
 use crate::problem::Problem;
 use crate::serve::Components;
 
@@ -46,8 +48,33 @@ pub struct Operation {
     /// it runs as with `Store::as_worker_with_claims`. A token of the other
     /// trust set is refused (ADR-0018).
     pub route: Route,
+    /// How the server bounds the call in time. Every entry names a class,
+    /// and the type has no default, so an Operation cannot be added without
+    /// one (ADR-0030).
+    pub deadline: DeadlineClass,
     /// Reads the body and runs the call as the verified caller.
     run: for<'a> fn(&'a App, &'a Caller<'a>, Value) -> Answer<'a>,
+}
+
+impl Handler for Operation {
+    type Output = Value;
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn deadline(&self) -> DeadlineClass {
+        self.deadline
+    }
+
+    fn run<'a>(
+        &'a self,
+        app: &'a App,
+        caller: &'a Caller<'a>,
+        body: Value,
+    ) -> impl Future<Output = Result<Value, ApiError>> + Send + 'a {
+        (self.run)(app, caller, body)
+    }
 }
 
 fn schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
@@ -55,17 +82,18 @@ fn schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
 }
 
 /// The entry of a Store operation: `api::<NAME>`, its two types from
-/// `gnomon::api`, and `api::<function>(caller, &request)`.
+/// `gnomon::api`, `api::<function>(caller, &request)` and its deadline class.
 macro_rules! store_operation {
-    ($name:ident, $request:ident, $response:ident, $function:ident) => {
-        store_operation!($name, $request, $response, $function, Route::Api)
+    ($name:ident, $request:ident, $response:ident, $function:ident, $deadline:expr) => {
+        store_operation!($name, $request, $response, $function, $deadline, Route::Api)
     };
-    ($name:ident, $request:ident, $response:ident, $function:ident, $route:expr) => {
+    ($name:ident, $request:ident, $response:ident, $function:ident, $deadline:expr, $route:expr) => {
         Operation {
             name: api::$name,
             request: schema::<api::$request>,
             response: schema::<api::$response>,
             route: $route,
+            deadline: $deadline,
             run: |_, caller, body| {
                 Box::pin(async move {
                     let request: api::$request = read(body)?;
@@ -79,15 +107,16 @@ macro_rules! store_operation {
 /// The entry of a Pipeline operation: as [`store_operation!`], with the
 /// server's Pipeline as the function's first argument.
 macro_rules! pipeline_operation {
-    ($name:ident, $request:ident, $response:ident, $function:ident) => {
-        pipeline_operation!($name, $request, $response, $function, Route::Api)
+    ($name:ident, $request:ident, $response:ident, $function:ident, $deadline:expr) => {
+        pipeline_operation!($name, $request, $response, $function, $deadline, Route::Api)
     };
-    ($name:ident, $request:ident, $response:ident, $function:ident, $route:expr) => {
+    ($name:ident, $request:ident, $response:ident, $function:ident, $deadline:expr, $route:expr) => {
         Operation {
             name: api::$name,
             request: schema::<api::$request>,
             response: schema::<api::$response>,
             route: $route,
+            deadline: $deadline,
             run: |app, caller, body| {
                 Box::pin(async move {
                     let request: api::$request = read(body)?;
@@ -99,13 +128,22 @@ macro_rules! pipeline_operation {
 }
 
 /// Every operation the HTTP API serves. Adding an operation adds an entry:
-/// its name, its two types and a function that runs it.
+/// its name, its two types, a deadline class and a function that runs it.
+///
+/// The deadline classes (ADR-0030):
+///
+/// - [`DeadlineClass::Bounded`], every operation with no bound of its own.
+/// - [`DeadlineClass::ExemptOwnDeadline`], `maintain` and `run_queue`.
+/// - [`DeadlineClass::ExemptForNow`], `add_episode` and the four Erasures,
+///   which the later spec on timeouts and resource bounds bounds.
 pub static OPERATIONS: &[Operation] = &[
     Operation {
         name: api::ADD_EPISODE,
         request: schema::<AddEpisodeRequest>,
         response: schema::<AddEpisodeResponse>,
         route: Route::Api,
+        // `wait` runs every stage inline, so no deadline fits it yet.
+        deadline: DeadlineClass::ExemptForNow,
         run: |app, caller, body| {
             Box::pin(async move {
                 let request: AddEpisodeRequest = read(body)?;
@@ -118,6 +156,7 @@ pub static OPERATIONS: &[Operation] = &[
         request: schema::<GetAsOfRequest>,
         response: schema::<GetAsOfResponse>,
         route: Route::Api,
+        deadline: DeadlineClass::Bounded,
         run: |_, caller, body| {
             Box::pin(async move {
                 let request: GetAsOfRequest = read(body)?;
@@ -125,8 +164,20 @@ pub static OPERATIONS: &[Operation] = &[
             })
         },
     },
-    pipeline_operation!(CONTEXT, ContextRequest, ContextResponse, context),
-    pipeline_operation!(MAINTAIN, MaintainRequest, MaintainResponse, maintain),
+    pipeline_operation!(
+        CONTEXT,
+        ContextRequest,
+        ContextResponse,
+        context,
+        DeadlineClass::Bounded
+    ),
+    pipeline_operation!(
+        MAINTAIN,
+        MaintainRequest,
+        MaintainResponse,
+        maintain,
+        DeadlineClass::ExemptOwnDeadline
+    ),
     // The queue routes take a worker token, and run as the worker in the
     // Tenant and Scope its claims name (ADR-0018).
     pipeline_operation!(
@@ -134,23 +185,51 @@ pub static OPERATIONS: &[Operation] = &[
         RunQueueRequest,
         RunQueueResponse,
         run_queue,
+        DeadlineClass::ExemptOwnDeadline,
         Route::Queue
     ),
-    store_operation!(COUNT_DUE, CountDueRequest, DueView, count_due, Route::Queue),
-    store_operation!(TRAVERSE, TraverseRequest, TraverseResponse, traverse),
-    store_operation!(SEARCH, SearchRequest, SearchResponse, search),
-    store_operation!(CITATIONS, CitationsRequest, CitationsResponse, citations),
+    store_operation!(
+        COUNT_DUE,
+        CountDueRequest,
+        DueView,
+        count_due,
+        DeadlineClass::Bounded,
+        Route::Queue
+    ),
+    store_operation!(
+        TRAVERSE,
+        TraverseRequest,
+        TraverseResponse,
+        traverse,
+        DeadlineClass::Bounded
+    ),
+    store_operation!(
+        SEARCH,
+        SearchRequest,
+        SearchResponse,
+        search,
+        DeadlineClass::Bounded
+    ),
+    store_operation!(
+        CITATIONS,
+        CitationsRequest,
+        CitationsResponse,
+        citations,
+        DeadlineClass::Bounded
+    ),
     store_operation!(
         LIST_NODE_EPISODES,
         ListNodeEpisodesRequest,
         ListNodeEpisodesResponse,
-        list_node_episodes
+        list_node_episodes,
+        DeadlineClass::Bounded
     ),
     store_operation!(
         RETRACT_EPISODE,
         RetractEpisodeRequest,
         RetractEpisodeResponse,
-        retract_episode
+        retract_episode,
+        DeadlineClass::Bounded
     ),
     // The Erasures and Kind registration run for any verified caller: the
     // database refuses them with `forbidden` unless the deployment granted
@@ -159,33 +238,50 @@ pub static OPERATIONS: &[Operation] = &[
         ERASE_EPISODE,
         EraseEpisodeRequest,
         EraseEpisodeResponse,
-        erase_episode
+        erase_episode,
+        DeadlineClass::ExemptForNow
     ),
     store_operation!(
         ERASE_NODE,
         EraseNodeRequest,
         GraphErasureResponse,
-        erase_node
+        erase_node,
+        DeadlineClass::ExemptForNow
     ),
     store_operation!(
         ERASE_EDGE,
         EraseEdgeRequest,
         GraphErasureResponse,
-        erase_edge
+        erase_edge,
+        DeadlineClass::ExemptForNow
     ),
     store_operation!(
         ERASE_SCOPE,
         EraseScopeRequest,
         GraphErasureResponse,
-        erase_scope
+        erase_scope,
+        DeadlineClass::ExemptForNow
     ),
-    store_operation!(REGISTER_KIND, RegisterKindRequest, KindView, register_kind),
-    store_operation!(READ_KIND, ReadKindRequest, ReadKindResponse, read_kind),
+    store_operation!(
+        REGISTER_KIND,
+        RegisterKindRequest,
+        KindView,
+        register_kind,
+        DeadlineClass::Bounded
+    ),
+    store_operation!(
+        READ_KIND,
+        ReadKindRequest,
+        ReadKindResponse,
+        read_kind,
+        DeadlineClass::Bounded
+    ),
     store_operation!(
         KIND_SCHEMAS,
         KindSchemasRequest,
         KindSchemasResponse,
-        kind_schemas
+        kind_schemas,
+        DeadlineClass::Bounded
     ),
 ];
 
@@ -207,25 +303,21 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
     if components.api {
         for operation in OPERATIONS {
             let route = post(
-                move |State(app): State<Arc<App>>,
-                      headers: HeaderMap,
-                      body: Result<Bytes, BytesRejection>| async move {
-                    // `DefaultBodyLimit` below sets the size limit.
-                    let body = match body {
-                        Ok(body) => body,
-                        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                            return Problem::too_large(app.max_body_bytes).into_response();
-                        }
-                        Err(_) => {
-                            let problem =
-                                ApiError::InvalidRequest("the body could not be read".into());
-                            return Problem::from(problem).into_response();
-                        }
-                    };
+                move |State(app): State<Arc<App>>, request: Request| async move {
+                    let token = bearer(request.headers()).map(str::to_owned);
+                    let token = Token::Bearer(token.as_deref());
                     // The span carries the operation's name and nothing from
                     // the request, so a trace holds no token and no text.
                     let span = tracing::info_span!("request", operation = operation.name);
-                    match call(&app, operation, &headers, &body)
+                    // The gate reads the body only once it has verified the
+                    // token and the rate limiter has admitted the call.
+                    match app
+                        .invoke(
+                            operation.route,
+                            token,
+                            operation,
+                            Body::Unread(Box::new(request)),
+                        )
                         .instrument(span)
                         .await
                     {
@@ -251,8 +343,42 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
     }
     router
         .fallback(|uri: Uri| async move { Problem::no_route(uri.path()) })
+        // The size limit of the body the gate reads (`App::invoke`).
         .layer(DefaultBodyLimit::max(app.max_body_bytes))
         .with_state(app)
+}
+
+/// Caps the requests `routes` runs at once at `server.max_requests_in_flight`
+/// (ADR-0030). A request over the cap is refused at once with 503 and is not
+/// queued, because a queued request would only wait on the database pool.
+/// Routes merged in after this call are not counted: the probes are merged in
+/// afterwards, so a busy replica still answers its liveness probe.
+pub(crate) fn limit_in_flight(routes: Router, app: &App) -> Router {
+    routes.layer(middleware::from_fn_with_state(
+        app.in_flight.clone(),
+        |State(permits): State<Arc<Semaphore>>, request: Request, next: Next| async move {
+            // The permit comes back when the answer is ready, or when the
+            // client goes and the request is dropped.
+            let Ok(_permit) = permits.try_acquire_owned() else {
+                return Problem::at_capacity().into_response();
+            };
+            next.run(request).await
+        },
+    ))
+}
+
+/// Answers a panic that reaches the router with a 500 problem details
+/// response and logs it, so the connection, the other requests and the
+/// process go on (ADR-0030). It is the outer net: a call that passes the gate
+/// has its panic caught there, which MCP needs because rmcp runs a tool in a
+/// task of its own. The permit of a request that panics is dropped as it
+/// unwinds.
+pub(crate) fn catch_panics(routes: Router) -> Router {
+    routes.layer(CatchPanicLayer::custom(
+        |_panic: Box<dyn std::any::Any + Send>| -> Response<AxumBody> {
+            Problem::from_panic().into_response()
+        },
+    ))
 }
 
 fn json(body: Value) -> Response {
@@ -264,60 +390,6 @@ fn json(body: Value) -> Response {
     response
 }
 
-/// Verifies the token for the operation's route, asks the rate limiter,
-/// checks a named Tenant against the token or fills a left-out one with the
-/// token's, reads the body and runs the call
-/// as the verified caller, in that order (ADR-0017, ADR-0018). A queue route
-/// runs as the worker its token describes, and every other route as the
-/// user.
-async fn call(
-    app: &App,
-    operation: &Operation,
-    headers: &HeaderMap,
-    body: &[u8],
-) -> Result<Value, Problem> {
-    let token = bearer(headers).ok_or_else(|| {
-        Problem::new(
-            ErrorCode::Unauthenticated,
-            "the request has no bearer token in Authorization",
-        )
-    })?;
-    let verified = app
-        .verifier
-        .verify(token, operation.route)
-        .await
-        .map_err(refused)?;
-    app.admit(&verified, operation.name)
-        .await
-        .map_err(Problem::from)?;
-    let mut body: Value = serde_json::from_slice(body).map_err(|e| {
-        Problem::from(ApiError::InvalidRequest(format!(
-            "the body is not JSON: {e}"
-        )))
-    })?;
-    // A `tenant` that is not a UUID string names no Tenant here, and reading
-    // the body refuses it next. A Tenant left out is the token's, as over
-    // MCP (ADR-0005).
-    let named = body
-        .get("tenant")
-        .and_then(Value::as_str)
-        .and_then(|t| t.parse().ok())
-        .map(TenantId);
-    let tenant = verified.call_tenant(named).map_err(refused)?;
-    api::fill_tenant(&mut body, tenant);
-    let caller = match operation.route {
-        Route::Queue => app.store.as_worker_with_claims(verified.into_claims()),
-        Route::Api | Route::Mcp => app.store.as_user(verified.into_claims()),
-    };
-    (operation.run)(app, &caller, body)
-        .await
-        .map_err(Problem::from)
-}
-
-fn refused(error: AuthError) -> Problem {
-    Problem::from(ApiError::Auth(error))
-}
-
 /// The token of an `Authorization: Bearer <token>` header. The scheme is
 /// case-insensitive (RFC 9110 section 11.1).
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -325,4 +397,56 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) = value.split_once(' ')?;
     let token = token.trim();
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names of the table's entries in `class`, sorted.
+    fn in_class(class: DeadlineClass) -> Vec<&'static str> {
+        let mut names: Vec<_> = OPERATIONS
+            .iter()
+            .filter(|operation| operation.deadline == class)
+            .map(|operation| operation.name)
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// The classes the spec names (#281, ADR-0030). An entry has to name
+    /// one to compile, and this says which.
+    #[test]
+    fn each_operation_has_the_deadline_class_the_spec_gives_it() {
+        assert_eq!(
+            in_class(DeadlineClass::ExemptOwnDeadline),
+            [api::MAINTAIN, api::RUN_QUEUE]
+        );
+        assert_eq!(
+            in_class(DeadlineClass::ExemptForNow),
+            [
+                api::ADD_EPISODE,
+                api::ERASE_EDGE,
+                api::ERASE_EPISODE,
+                api::ERASE_NODE,
+                api::ERASE_SCOPE
+            ]
+        );
+        assert_eq!(
+            in_class(DeadlineClass::Bounded),
+            [
+                api::CITATIONS,
+                api::CONTEXT,
+                api::COUNT_DUE,
+                api::GET_AS_OF,
+                api::KIND_SCHEMAS,
+                api::LIST_NODE_EPISODES,
+                api::READ_KIND,
+                api::REGISTER_KIND,
+                api::RETRACT_EPISODE,
+                api::SEARCH,
+                api::TRAVERSE
+            ]
+        );
+    }
 }

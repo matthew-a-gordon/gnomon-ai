@@ -1,15 +1,23 @@
 //! Running the server: the listener, the worker and the shutdown.
 
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::io::ErrorKind;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use gnomon::pipeline::{Stop, WorkerSettings};
+use axum::Router;
+use gnomon::pipeline::{Stop, WorkerReport, WorkerSettings};
 use gnomon::{Scope, TenantId};
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::service::TowerToHyperService;
 use tokio::net::TcpListener;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 
 use crate::App;
-use crate::http::router;
+use crate::http::{catch_panics, limit_in_flight, router};
 
 /// Which parts of the server run. `gnomon serve` runs all three, and each
 /// has a flag that turns it off, so API-only replicas and a worker-only
@@ -37,12 +45,37 @@ impl Components {
     }
 }
 
-/// Serves `app` on `listener` until `shutdown` resolves. Then it takes no
-/// new connection and the worker claims no new stage. It waits for the
-/// requests in flight and the stage the worker is running for the grace
-/// period ([`App::with_shutdown_grace`]), and returns. A request or a stage
-/// still running then is dropped: the stage record stays running until its
-/// lease runs out, and another worker claims it again (ADR-0011).
+/// Why [`serve`] ended in an error.
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    /// The listener failed.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// A worker loop panicked. The server drained as on SIGTERM and then
+    /// stopped, so the orchestrator restarts it (ADR-0030).
+    ///
+    /// The error carries no message from the panic, because a message can
+    /// hold a stored value and the error reaches the log.
+    #[error("the worker loop for Scope {scope} panicked")]
+    WorkerPanicked {
+        /// The Scope that loop worked.
+        scope: Scope,
+    },
+}
+
+/// Serves `app` on `listener` until `shutdown` resolves, or until a worker
+/// loop panics. Then it takes no new connection and the worker claims no new
+/// stage. It waits for the requests in flight and the stage the worker is
+/// running for the grace period ([`App::with_shutdown_grace`]), and returns.
+/// A request or a stage still running then is dropped: the stage record stays
+/// running until its lease runs out, and another worker claims it again
+/// (ADR-0011).
+///
+/// A worker loop that ends with a panic is logged at `error` with its Scope,
+/// and with none of the panic's message, and starts the same drain. Once the drain ends,
+/// or its grace period has, `serve` returns [`ServeError::WorkerPanicked`]
+/// where a signal makes it return `Ok`, so the process can exit non-zero and
+/// its orchestrator restart it (ADR-0030). Readiness does not change.
 ///
 /// The listener stays open with every component off, so a worker-only
 /// replica still answers its health probes. Dropping the returned future
@@ -52,23 +85,28 @@ pub async fn serve(
     app: Arc<App>,
     components: Components,
     shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
+) -> Result<(), ServeError> {
     let grace = app.grace;
-    let (signalled, drain_started) = tokio::sync::oneshot::channel::<()>();
-    let shutdown = async move {
-        shutdown.await;
-        tracing::info!("shutting down: draining for at most {grace:?}");
-        let _ = signalled.send(());
-    };
-    let drained = drain(listener, app, components, shutdown);
+    let (drain_began, drain_started) = tokio::sync::oneshot::channel::<()>();
+    // The first worker loop to panic, kept outside the drain so that the
+    // grace period, which drops the drain, still reports it.
+    let first_panic = Arc::new(Mutex::new(None));
+    let drained = drain(
+        listener,
+        app,
+        components,
+        shutdown,
+        drain_began,
+        first_panic.clone(),
+    );
     let grace_ended = async move {
         match drain_started.await {
             Ok(()) => tokio::time::sleep(grace).await,
-            // The server ended without a signal: nothing to time.
+            // The server ended without a drain: nothing to time.
             Err(_) => std::future::pending().await,
         }
     };
-    tokio::select! {
+    let served = tokio::select! {
         served = drained => served,
         () = grace_ended => {
             // Dropping the drain closes the connections still open and
@@ -76,19 +114,33 @@ pub async fn serve(
             tracing::warn!("the grace period ended; abandoning the requests and the stage still running");
             Ok(())
         }
+    };
+    served?;
+    match first_panic.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        Some(panic) => Err(panic),
+        None => Ok(()),
     }
 }
 
-/// Serves until `shutdown` resolves, then waits, with no time limit, for the
-/// requests in flight and the worker's running stage.
+/// Serves until `shutdown` resolves or a worker loop panics, then waits, with
+/// no time limit, for the requests in flight and the worker's running stage.
+/// It sends on `drain_began` when the drain begins, for whatever reason, and
+/// keeps the first panic of a loop in `first_panic`.
 async fn drain(
     listener: TcpListener,
     app: Arc<App>,
     components: Components,
     shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
+    drain_began: tokio::sync::oneshot::Sender<()>,
+    first_panic: Arc<Mutex<Option<ServeError>>>,
+) -> Result<(), ServeError> {
+    let grace = app.grace;
     let stop = Stop::new();
-    let mut workers = JoinSet::new();
+    let mut workers = Workers {
+        loops: JoinSet::new(),
+        scopes: HashMap::new(),
+        first_panic,
+    };
     if components.worker {
         if app.worker.scopes.is_empty() {
             tracing::warn!(
@@ -97,31 +149,154 @@ async fn drain(
         }
         let tenant = app.worker.tenant.map(TenantId);
         for scope in app.worker.scopes.clone() {
-            let (app, stop) = (app.clone(), stop.clone());
-            workers.spawn(async move {
-                let caller = app.store.as_worker(tenant, Scope::new(scope), None);
+            let scope = Scope::new(scope);
+            let (app, stop, worked) = (app.clone(), stop.clone(), scope.clone());
+            let handle = workers.loops.spawn(async move {
+                let caller = app.store.as_worker(tenant, worked, None);
                 app.pipeline
                     .work(&caller, tenant, &WorkerSettings::default(), &stop)
                     .await
             });
+            workers.scopes.insert(handle.id(), scope);
         }
     }
-    let mut routes = router(app.clone(), components).merge(crate::health::router(app.clone()));
+    let mut routes = router(app.clone(), components);
     if components.mcp {
         routes = routes.merge(crate::mcp::router(
-            app,
+            app.clone(),
             listener.local_addr()?,
             components.worker,
         ));
     }
+    // The cap counts the API routes and MCP, and the probes, merged in after
+    // it, answer whatever the cap holds. The panic layer covers them all.
+    let routes = limit_in_flight(routes, &app).merge(crate::health::router(app));
+    let routes = catch_panics(routes);
     let draining = stop.clone();
-    let served = axum::serve(listener, routes)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            draining.stop();
-        })
-        .await;
+    let served = serve_connections(listener, routes, async {
+        tokio::select! {
+            () = shutdown => {}
+            () = workers.until_one_panics() => {}
+        }
+        tracing::info!("shutting down: draining for at most {grace:?}");
+        let _ = drain_began.send(());
+        draining.stop();
+    })
+    .await;
     stop.stop();
-    while workers.join_next().await.is_some() {}
-    served
+    // The loops finish their running stage. One that panics now is logged
+    // like the first, and the first is the one `serve` returns.
+    workers.finished().await;
+    served.map_err(ServeError::from)
+}
+
+/// The worker loops, and the Scope each one works.
+struct Workers {
+    loops: JoinSet<WorkerReport>,
+    scopes: HashMap<tokio::task::Id, Scope>,
+    /// The first loop to panic, which [`serve`] returns.
+    first_panic: Arc<Mutex<Option<ServeError>>>,
+}
+
+impl Workers {
+    /// Records a loop that ended. One that panicked is logged at `error` with
+    /// its Scope, and kept if it is the first. The panic's message is not
+    /// logged, because it can hold a stored value. It returns whether the loop
+    /// panicked.
+    fn record(&self, ended: Result<(tokio::task::Id, WorkerReport), JoinError>) -> bool {
+        let Err(error) = ended else { return false };
+        if !error.is_panic() {
+            // A loop is cancelled only when its JoinSet is dropped, and that
+            // ends the whole drain, so this is not news.
+            return false;
+        }
+        // Every loop's Scope is stored when it is spawned.
+        let scope = self.scopes[&error.id()].clone();
+        tracing::error!(scope = %scope, "a worker loop panicked");
+        self.first_panic
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_or_insert(ServeError::WorkerPanicked { scope });
+        true
+    }
+
+    /// Resolves when a loop panics. A loop that ends without one is no news,
+    /// and with no loop left it never resolves.
+    async fn until_one_panics(&mut self) {
+        while let Some(ended) = self.loops.join_next_with_id().await {
+            if self.record(ended) {
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
+    }
+
+    /// Waits for every loop to end.
+    async fn finished(&mut self) {
+        while let Some(ended) = self.loops.join_next_with_id().await {
+            self.record(ended);
+        }
+    }
+}
+
+/// How long a client has to send a complete request header before the
+/// listener closes its connection. It is hyper's default, set here so it
+/// does not change with hyper, and it is not configurable (ADR-0030).
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Serves `routes` on `listener` over HTTP/1 until `shutdown` resolves, then
+/// takes no new connection and waits for the requests in flight.
+///
+/// This is `axum::serve` with a timer. `axum::serve` gives hyper none, so its
+/// header read timeout never fires and a client that sends nothing holds its
+/// connection for as long as it likes.
+async fn serve_connections(
+    listener: TcpListener,
+    routes: Router,
+    shutdown: impl Future<Output = ()>,
+) -> std::io::Result<()> {
+    let graceful = GracefulShutdown::new();
+    let mut shutdown = std::pin::pin!(shutdown);
+    loop {
+        let stream = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    // A client that went away before accept is not the
+                    // server's trouble, so the loop goes on at once. Any
+                    // other error, such as a full descriptor table, gets a
+                    // pause so a table that stays full does not spin the
+                    // loop, and the pause gives way to the shutdown.
+                    if !matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionRefused
+                            | ErrorKind::ConnectionAborted
+                            | ErrorKind::ConnectionReset
+                    ) {
+                        tracing::warn!(%error, "the listener could not accept a connection");
+                        tokio::select! {
+                            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                            () = &mut shutdown => break,
+                        }
+                    }
+                    continue;
+                }
+            },
+            () = &mut shutdown => break,
+        };
+        let service = TowerToHyperService::new(routes.clone());
+        let connection = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(HEADER_READ_TIMEOUT)
+            .serve_connection(TokioIo::new(stream), service);
+        let connection = graceful.watch(connection);
+        tokio::spawn(async move {
+            if let Err(error) = connection.await {
+                tracing::debug!(%error, "a connection ended with an error");
+            }
+        });
+    }
+    drop(listener);
+    graceful.shutdown().await;
+    Ok(())
 }

@@ -241,16 +241,20 @@ async fn a_body_over_the_limit_is_refused_with_413() {
 
 /// A body that cannot be read is `invalid_request` with a 400, not the 413
 /// of a body over the limit: only the limit says the body is too large.
-/// The chunk size here is not hexadecimal, so the body cannot be read.
+/// The chunk size here is not hexadecimal, so the body cannot be read. The
+/// token is valid, because the gate reads no body before it has verified
+/// one (#283).
 #[tokio::test]
 async fn a_body_that_cannot_be_read_is_refused_with_400() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let server = Running::without_database().await;
+    let token = server.token(&support::tenant().to_string(), &["support"]);
     let address = server.base.trim_start_matches("http://");
     let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
     let request = format!(
         "POST /v1/add_episode HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
+         Authorization: Bearer {token}\r\n\
          Transfer-Encoding: chunked\r\nConnection: close\r\n\r\nzz\r\n{{}}\r\n0\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await.unwrap();
@@ -265,6 +269,18 @@ async fn a_body_that_cannot_be_read_is_refused_with_400() {
         body["detail"], "invalid request: the body could not be read",
         "{body}"
     );
+}
+
+/// Longer than the second a readiness result is kept (ADR-0030), so the next
+/// probe runs a new check.
+const AFTER_THE_CACHE: Duration = Duration::from_millis(1100);
+
+impl Running {
+    /// `GET <path>` once the last readiness result has gone stale.
+    async fn get_after_the_cache(&self, path: &str) -> running::Reply {
+        tokio::time::sleep(AFTER_THE_CACHE).await;
+        self.get(path).await
+    }
 }
 
 #[tokio::test]
@@ -291,8 +307,14 @@ async fn readyz_needs_the_database_the_schema_version_and_each_issuers_keys() {
     assert_eq!(reply.body["database"], "ok");
     assert_eq!(reply.body["keys"], "not_loaded");
 
+    // The keys come back, and a probe within the second still has the
+    // answer of the last check.
     server.issuer.rotate();
     let reply = server.get("/readyz").await;
+    assert_eq!(reply.status, 503, "{}", reply.body);
+    assert_eq!(reply.body["keys"], "not_loaded");
+    assert_eq!(reply.body["database"], "ok");
+    let reply = server.get_after_the_cache("/readyz").await;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(reply.body["status"], "ready");
 
@@ -308,7 +330,7 @@ async fn readyz_needs_the_database_the_schema_version_and_each_issuers_keys() {
     ));
     let reply = server.post("get_as_of", Some(&unknown_kid), "{}").await;
     assert_eq!(reply.status, 401, "{}", reply.body);
-    let reply = server.get("/readyz").await;
+    let reply = server.get_after_the_cache("/readyz").await;
     assert_eq!(reply.status, 200, "{}", reply.body);
 
     // A schema from a later release is not one this binary accepts.
@@ -320,7 +342,7 @@ async fn readyz_needs_the_database_the_schema_version_and_each_issuers_keys() {
         ))
         .await
         .unwrap();
-    let reply = server.get("/readyz").await;
+    let reply = server.get_after_the_cache("/readyz").await;
     assert_eq!(reply.status, 503, "{}", reply.body);
     assert_eq!(reply.body["database"], "schema_version");
 }

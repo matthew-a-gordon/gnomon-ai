@@ -45,6 +45,19 @@ test('the error codes are the core codes', () => {
   assert.deepEqual([...GnomonError.CODES], errorCodes())
 })
 
+test('an error keeps a private detail apart from its message', () => {
+  const error = new GnomonError('forbidden', 'the caller may not make this call', 'permission denied for table episodes')
+  assert.equal(error.message, 'the caller may not make this call')
+  assert.equal(error.private_detail, 'permission denied for table episodes')
+  // The stack, which a consumer may log or show, starts with the public message.
+  assert.ok(!String(error.stack).includes('episodes'))
+  // Nor does serializing the error, which a consumer may send to its users.
+  assert.ok(!JSON.stringify(error).includes('episodes'))
+  assert.ok(!JSON.stringify({ ...error }).includes('episodes'))
+  // Built with a message alone, the private detail is that message.
+  assert.equal(new GnomonError('database', 'boom').private_detail, 'boom')
+})
+
 test('the package states its release and the schema versions it accepts', () => {
   // One version for the npm packages and the core they hold (#69).
   assert.equal(version, require('gnomon-ai/package.json').version)
@@ -226,6 +239,34 @@ test('a connection string that does not parse fails with invalid_connection', ()
   assert.throws(() => new Client(NO_MODEL, { databaseUrl: 'postgres://a b c:x/' }), {
     name: 'GnomonError',
     code: 'invalid_connection',
+  })
+})
+
+test('a database-class error has the public detail as its message and the full text apart', () => {
+  assert.throws(
+    () => new Client(NO_MODEL, { databaseUrl: 'postgres://a b c:x/' }),
+    (e) => {
+      assert.equal(e.code, 'invalid_connection')
+      assert.equal(e.message, 'the call could not be completed')
+      assert.match(e.private_detail, /^invalid connection settings: /)
+      return true
+    },
+  )
+})
+
+test('a forbidden error has the public detail as its message and the full text apart', async () => {
+  const url = needsDatabase()
+  await withModel({}, async (model) => {
+    const client = new Client(model.config(), { databaseUrl: url, tls: 'plaintext' })
+    const tenant = crypto.randomUUID()
+    const caller = client.asUser(claims(tenant, ['support']))
+    // Kind registration needs a grant this database lacks.
+    await assert.rejects(caller.registerKind({ tenant, name: 'person', of: { type: 'node' } }), (e) => {
+      assert.equal(e.code, 'forbidden')
+      assert.equal(e.message, 'the caller may not make this call')
+      assert.match(e.private_detail, /^forbidden: /)
+      return true
+    })
   })
 })
 

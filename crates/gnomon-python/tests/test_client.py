@@ -136,6 +136,21 @@ def test_each_exception_carries_its_code_and_is_a_gnomon_error():
         assert raised.value is error
 
 
+def test_an_exception_keeps_a_private_detail_apart_from_its_message():
+    error = gnomon.ForbiddenError("the caller may not make this call", "permission denied for table episodes")
+    assert error.message == "the caller may not make this call"
+    assert str(error) == "the caller may not make this call"
+    assert error.private_detail == "permission denied for table episodes"
+    # The text a consumer shows to its own users, in str and in repr, is the
+    # public one.
+    assert "episodes" not in repr(error)
+    # Nor do the arguments, which a logger or a pickle reads.
+    assert "episodes" not in repr(error.args)
+    # Raised with a message alone, the private detail is that message.
+    assert gnomon.DatabaseError("boom").private_detail == "boom"
+    assert gnomon.GnomonError().private_detail == ""
+
+
 def test_a_python_subclass_of_an_exception_keeps_its_code():
     class Mine(gnomon.ForbiddenError):
         pass
@@ -313,6 +328,20 @@ def test_errors_are_typed_exceptions_with_the_stable_code(model):
             await caller.add_episode(**other, tenant=tenant, episode_id=episode_id)
 
     asyncio.run(scenario())
+
+
+@needs_database
+def test_a_forbidden_error_shows_the_public_detail_and_keeps_the_full_text_private(model):
+    caller, tenant = as_new_tenant(model)
+    # Kind registration needs a grant this database lacks, so Postgres refuses
+    # it and the message of that refusal names what it refused.
+    with pytest.raises(gnomon.ForbiddenError) as refused:
+        caller.register_kind_sync("person", {"type": "node"}, tenant=tenant)
+    error = refused.value
+    assert error.message == "the caller may not make this call"
+    assert str(error) == error.message
+    assert error.private_detail.startswith("forbidden: ")
+    assert error.private_detail != error.message
 
 
 @needs_database
