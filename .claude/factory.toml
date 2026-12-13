@@ -1,0 +1,94 @@
+# spec-factory's settings for this repository. Reference:
+# https://github.com/matthew-a-gordon/mattg-skills/blob/main/plugins/spec-factory/docs/config.md
+# The scripts read this file from the default branch, so a change takes effect once it is merged.
+
+[gate]
+# The checks every commit passes: CI's lint job, less the notices check.
+commands = [
+  "scripts/check-migration-freeze.sh",
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+  "cargo deny --all-features --locked check bans licenses sources",
+  "for t in release_notes migration_freeze coverage_map mutants sql_mutants; do python3 scripts/test_$t.py || exit 1; done",
+]
+
+# The suite on pg17. Each worktree names its own containers, so two workers never share one.
+# The lean/ guards keep these commands working once the Lean model is gone (#354).
+[[gate.when]]
+changed = ["crates/**", "lean/**", "scripts/**", ".github/**", ".cargo/**", ".config/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]
+commands = [
+  "if [ -d lean ]; then cd lean && lake build --wfail; fi",
+  "GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" cargo nextest run --workspace",
+]
+
+[[gate.when]]
+changed = ["lean/**"]
+commands = ["if [ -d lean ]; then scripts/check-lean-axioms.sh; fi"]
+
+# The second image, for what the two images treat differently. CI runs both on every PR.
+[[gate.when]]
+changed = ["crates/gnomon/migrations/**", "crates/gnomon/tests/support/**"]
+commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" GNOMON_TEST_IMAGE=supabase cargo nextest run --workspace"]
+
+[[gate.when]]
+changed = ["crates/gnomon-python/**", "crates/gnomon-conformance/**"]
+commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-python.sh"]
+
+[[gate.when]]
+changed = ["crates/gnomon-node/**", "crates/gnomon-conformance/**"]
+commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-node.sh"]
+
+[[gate.when]]
+changed = ["Cargo.lock", "Cargo.toml", "crates/*/Cargo.toml", "scripts/notices/**", "THIRD-PARTY-NOTICES"]
+commands = ["scripts/notices/generate.sh --check"]
+
+[worktree]
+# Nothing to copy: .env holds an API key that no check needs.
+copy = []
+setup = ["if [ -d lean ]; then cd lean && lake build --wfail; fi"]
+
+[sensitive]
+# Tenant isolation and RLS, JWT verification and token issuers (ADR-0018), Erasure and Vacuum
+# (ADR-0003), invoker-mode Store functions (ADR-0009), migration files (ADR-0006). Also what
+# decides TLS, and the workflows that publish a release, which cannot be taken back.
+paths = [
+  "crates/gnomon/migrations/**",
+  "crates/gnomon/src/auth/**",
+  "crates/gnomon/src/transaction/mod.rs",
+  "crates/gnomon/src/connect.rs",
+  ".github/workflows/release.yml",
+  ".github/workflows/packages.yml",
+]
+line_patterns = [
+  "set_config",
+  "request\\.jwt",
+  "security (definer|invoker)",
+  "row level security",
+  "create policy",
+  "tenant_mismatch",
+  "erase_?episode",
+  "\\bvacuum\\b",
+]
+model = "opus"
+effort = "high"
+build_model = "sonnet"
+
+[integration]
+# A push deploys and bills nothing: CI runs on pull requests, and a release needs a v* tag.
+push = true
+
+# A worker's issue comment lists what the mutation run left alive, or says none.
+[[evidence]]
+when_changed = ["crates/gnomon/**", "crates/gnomon-server/**"]
+comment_must_include = "Mutant-survivors:"
+
+# Lanes 3 and 4 use fixed port blocks, so one worktree at a time runs each.
+[stacks.lane3]
+running = "docker ps -aq --filter name=gnomon-t3"
+down = "docker rm -f the gnomon-t3 containers"
+mcp_config = ".claude/mcp-stack.json"
+
+[stacks.lane4]
+running = "docker ps -aq --filter name=gnomon-t5"
+down = "docker rm -f the gnomon-t5 containers"
+mcp_config = ".claude/mcp-stack.json"
