@@ -12,7 +12,7 @@ weekly. ADR-0020 records why.
 | `test-pg17` | `cargo nextest run --workspace` on `pgvector/pgvector:pg17` |
 | `test-supabase` | The same on `supabase/postgres` 17.x (`GNOMON_TEST_IMAGE=supabase`) |
 | `test-python` | `scripts/test-python.sh` on `pgvector/pgvector:pg17`: the conformance cases and the pytest suite through the built wheel, on Python 3.12 |
-| `test-node` | `scripts/test-node.sh` on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 20.17.0 |
+| `test-node` | `scripts/test-node.sh` on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 24.0.0 |
 | `lint` | the migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, the release notes script's tests, the migration freeze check's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, `scripts/notices/generate.sh --check`, which fails when `THIRD-PARTY-NOTICES` no longer matches `Cargo.lock`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
 | `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`; advisory, see below |
@@ -123,9 +123,9 @@ the owner's step.
 runs on a pull request that changes what it builds, on demand, and from
 `.github/workflows/release.yml` on a version tag. `docs/releasing.md` describes both.
 
-To run the dependency checks on your machine, install the version CI runs,
-`cargo install cargo-deny --version 0.21.0 --locked`, then run `cargo deny check`. Version 0.22
-needs a newer Rust than the pinned toolchain to build. `deny.toml` holds the rules. When the
+To run the dependency checks on your machine, run `mise exec -- cargo deny check`, which uses the
+version CI runs, as `mise.toml` pins it. `mise run lint` runs the lint job's checks. Stay on
+cargo-deny 0.21, because 0.22 needs a newer Rust than the pinned toolchain to build. `deny.toml` holds the rules. When the
 advisory check in the weekly workflow does not succeed, the workflow opens an issue, or comments on
 the open one.
 
@@ -145,11 +145,14 @@ leave out debug information (`CARGO_PROFILE_DEV_DEBUG=0`).
 CI. It is also the minimum supported Rust version: change `rust-version` in `Cargo.toml` with it.
 `ci.yml` sets the versions of cargo-nextest and uv on the steps that install them. The commit of
 `scripts/install-cargo-deny.sh` pins the version of cargo-deny and checks the release archive against
-`.github/cargo-deny.sha256`, so a new version changes `VERSION` in the script, the checksum file, and
-the command above. `scripts/install-cargo-about.sh` and `.github/cargo-about.sha256` pin cargo-about
+`.github/cargo-deny.sha256`, so a new version changes `VERSION` in the script and the checksum file. `scripts/install-cargo-about.sh` and `.github/cargo-about.sha256` pin cargo-about
 the same way. `scripts/install-elan.sh` and `.github/elan.sha256` pin elan the same way.
 `lean/lean-toolchain` pins the Lean toolchain, and `.github/lean-toolchain.sha256` its archive's checksum, so a new pin
 changes both ([The Lean reference model](lean-model.md)).
 
 Lanes 3 and 4 and the performance suite run on demand. Only the performance suite asserts a time
 budget.
+
+The workflows do not read `mise.toml`, which pins the same tools for development. So a new version of
+cargo-nextest, uv, cargo-deny, cargo-about, elan, the Supabase CLI, the napi-rs CLI or the oldest
+supported Node also changes `mise.toml`, followed by `mise install && mise lock`.

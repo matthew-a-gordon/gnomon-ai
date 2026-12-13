@@ -262,8 +262,9 @@ jobs:
       - name: Start the database
         id: db
         run: echo "url=$(scripts/smoke/database.sh start)" >> "$GITHUB_OUTPUT"
-      # Amazon Linux 2023 has glibc 2.34; its oldest packaged Node is 20, the
-      # oldest the npm package supports. The musl artifacts run on Alpine.
+      # Amazon Linux 2023 has glibc 2.34, and packages Node 24, the oldest the
+      # npm package supports. The musl artifacts run on Alpine, whose 3.23 is
+      # the first release whose nodejs package is Node 24.
       - name: Install and call run_queue (Amazon Linux 2023)
         if: matrix.libc == 'gnu'
         run: |
@@ -271,7 +272,7 @@ jobs:
             -e SMOKE_PYTHON="python$SMOKE_PYTHON_VERSION" -e SMOKE_PYTHON_VERSION \
             amazonlinux:2023@sha256:3d8551cc614021b91b8079a8924cc32b8e95c556da686740db2ac38dec438987 sh -euc '
               dnf install -y -q "python$SMOKE_PYTHON_VERSION" "python$SMOKE_PYTHON_VERSION-pip" \
-                nodejs20 nodejs20-npm openssl tar gzip findutils >/dev/null
+                nodejs24 nodejs24-npm openssl tar gzip findutils >/dev/null
               scripts/smoke/run.sh dist "$0" "$1"' "$VERSION" "$URL"
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -280,7 +281,7 @@ jobs:
         if: matrix.libc == 'musl'
         run: |
           docker run --rm --network host -v "$PWD:/src:ro" -w /src \
-            "python:$SMOKE_PYTHON_VERSION-alpine3.22" sh -euc '
+            "python:$SMOKE_PYTHON_VERSION-alpine3.23" sh -euc '
               apk add --no-cache bash nodejs npm openssl curl >/dev/null
               scripts/smoke/run.sh dist "$0" "$1"' "$VERSION" "$URL"
         env:
@@ -302,7 +303,7 @@ jobs:
           python-version: ${{ env.SMOKE_PYTHON_VERSION }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "20"
+          node-version: "24"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheel-*
@@ -353,7 +354,7 @@ jobs:
           python-version: ${{ env.SMOKE_PYTHON_VERSION }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "20"
+          node-version: "24"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheel-*

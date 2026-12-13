@@ -6,7 +6,7 @@
 crates/gnomon/tests/support/supabase/run-lane-3.sh
 ```
 
-The script needs Docker and `npx`. It:
+The script needs Docker and `npx`, which comes with the Node that mise installs. It:
 
 1. checks that ports 30030 to 30039 are free in every socket state, and that no container of
    `gnomon-t3` exists, running or not. If either check fails it stops before it starts or removes

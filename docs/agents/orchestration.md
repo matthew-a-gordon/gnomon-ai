@@ -23,6 +23,12 @@ need a decision stops and asks.
 A worker follows its brief, which leaves code review to a second session, started when the checks
 ask for one.
 
+## Tools
+
+`mise.toml` pins the tools (see Development in the README). A worker runs `mise run setup` once in
+its worktree, and runs each command through `mise exec --` or as a task from `mise tasks`, because
+its shell may not have mise active.
+
 ## Before a ticket starts
 
 The coordinator settles these before it launches the ticket's worker:

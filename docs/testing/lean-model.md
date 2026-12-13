@@ -7,12 +7,9 @@ what the model covers and what its theorems say.
 
 ## Installing elan
 
-elan installs and selects Lean toolchains, as rustup does for Rust. Install it once, as its README
-says (<https://github.com/leanprover/elan>):
-
-```sh
-curl https://elan.lean-lang.org/elan-init.sh -sSf | sh
-```
+elan installs and selects Lean toolchains, as rustup does for Rust. `mise run setup` installs it
+when the machine has none, at the version `mise.toml` pins, and builds the model
+(see Development in the README). `mise run lean` builds the model again.
 
 CI installs it with `scripts/install-elan.sh` instead. The script checks elan's release archive
 against the SHA-256 in `.github/elan.sha256` and the pinned toolchain's archive against the one in

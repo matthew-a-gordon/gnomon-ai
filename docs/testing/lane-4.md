@@ -7,7 +7,7 @@ default settings (ADR-0001, ADR-0020, #63).
 crates/gnomon/tests/support/pooler/run-lane-4.sh [extra cargo nextest arguments]
 ```
 
-The script needs Docker, `npx`, and what `scripts/test-node.sh` and `scripts/test-python.sh` need.
+The script needs Docker, `npx` (which comes with the Node that mise installs), and what `scripts/test-node.sh` and `scripts/test-python.sh` need.
 For each pooler in `LANE4_POOLERS` (default `pgbouncer supavisor`) it:
 
 1. starts the pooler. PgBouncer 1.26.1, pinned by digest, runs in front of a plain

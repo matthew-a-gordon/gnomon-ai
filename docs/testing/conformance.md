@@ -91,6 +91,7 @@ the binding waited for it at exit. A failed run's message names its exit code or
 tests need the wheel, so they are ignored in a plain `cargo nextest run`. `scripts/test-python.sh` builds the wheel with
 `uvx maturin`, installs it with pytest in a throwaway environment, and runs them with
 `GNOMON_TEST_PYTHON` set to that interpreter. It takes the usual `GNOMON_TEST_CONTAINER_PREFIX`.
+`mise run test:python` runs the script with the pinned uv and Python 3.12.
 
 `scripts/test-python.sh stubs` runs only the stub checks (#58), which need no Docker: the checked-in
 `python/gnomon/_gnomon.pyi` must equal what `maturin generate-stubs` writes, mypy's `stubtest` must
@@ -117,6 +118,8 @@ tarballs with `npm install --offline` into a throwaway directory, and runs the t
 two, and `crates/gnomon-node/scripts/api-types.js` for `api.d.ts`, which holds the request and
 response types from the server's OpenAPI document. `scripts/test-node.sh types` runs only those
 checks, with no Docker. It takes the usual `GNOMON_TEST_CONTAINER_PREFIX`.
+`mise run test:node` runs the script with the pinned napi-rs CLI on Node 24.0.0, the oldest Node
+the package supports. CI's `test-node` job runs on the same version.
 
 ## The HTTP runner
 
