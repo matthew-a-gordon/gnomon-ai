@@ -2,9 +2,13 @@
 
 You need Docker. The harness starts the server itself with testcontainers.
 
-You also need elan, Lean's toolchain manager, and the Lean model built with `lake build` in `lean/`.
-The Erasure oracle test runs the model's executable and fails without it
-([The Lean reference model](lean-model.md), ADR-0031).
+mise installs the other tools at the versions the repository pins (see Development in the README).
+Run `mise run setup` once in a new checkout or worktree. It installs elan, Lean's toolchain manager,
+when the machine has none, and builds the Lean model. The Erasure oracle test runs the model's
+executable and fails without it ([The Lean reference model](lean-model.md), ADR-0031).
+
+The commands below assume mise is active in your shell. Otherwise prefix each with `mise exec --`.
+`mise run test` and `mise run test:all` run the first and the last, and build the Lean model first.
 
 ```sh
 cargo nextest run                            # pgvector/pgvector:pg17

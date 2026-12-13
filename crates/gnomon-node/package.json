@@ -20,7 +20,7 @@
     "native.d.ts"
   ],
   "engines": {
-    "node": ">=20.17.0"
+    "node": ">=24.0.0"
   },
   "napi": {
     "binaryName": "gnomon",

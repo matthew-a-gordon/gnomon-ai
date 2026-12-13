@@ -1,0 +1,102 @@
+# The development environment. On a new machine:
+#
+#   mise trust && mise install && mise run setup
+#
+# mise cannot provide these, so the machine needs them first: git, curl, a C
+# compiler and Docker (the database suites start their own Postgres containers).
+#
+# Rust is not listed here. mise reads rust-toolchain.toml, which CI and the
+# release builds read too. Lean's version is in lean/lean-toolchain, which elan
+# reads.
+#
+# The versions below that CI also uses are stated again in .github/workflows,
+# scripts/install-cargo-*.sh and crates/gnomon/tests/support/mod.rs. Change them
+# together, then run `mise install && mise lock`.
+min_version = "2026.12.0"
+
+[settings]
+idiomatic_version_file_enable_tools = ["rust"]
+# mise.lock records each tool's exact version, URL and checksum.
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
+
+[tools]
+# The current LTS, for development. The test:node task below runs on the oldest
+# Node the package supports.
+node = "26"
+"npm:@napi-rs/cli" = "3.11.1"
+# The oldest Python the wheel supports.
+python = "3.12"
+uv = "0.13.7"
+
+cargo-nextest = "0.9.152"
+cargo-deny = "0.21.0"
+"github:EmbarkStudios/cargo-about" = "0.9.3"
+# Built from source where no binary exists, as on arm64.
+"cargo:cargo-mutants" = "27.1.0"
+"github:taiki-e/cargo-llvm-cov" = "0.9.4"
+
+# The release holds only elan-init. `mise run setup` runs it once.
+"github:leanprover/elan" = "4.5.0"
+supabase = "3.2.0"
+gh = "latest"
+
+[env]
+_.path = ["{{ env.HOME }}/.elan/bin"]
+# As CI sets it: build and test the wheel on the oldest Python it supports.
+UV_PYTHON = "3.12"
+# The test harness runs this CLI instead of fetching one with npx.
+GNOMON_TEST_SUPABASE_CLI = "supabase"
+# .env is left out on purpose: scripts/prompt-set.sh reads the model key
+# itself, so that the key stays out of the shell's environment.
+
+[tasks.setup]
+description = "Install the project's dependencies and build the Lean oracle"
+run = [
+  # An elan that is already installed is left as it is.
+  '[ -x "${ELAN_HOME:-$HOME/.elan}/bin/elan" ] || elan-init -y --no-modify-path --default-toolchain none',
+  "cargo fetch --locked",
+  "npm ci --prefix crates/gnomon-node --ignore-scripts --no-audit --no-fund",
+  { task = "lean" },
+]
+
+[tasks.lean]
+description = "Build the Lean model, which checks every proof"
+dir = "lean"
+run = "lake build --wfail"
+
+[tasks.lint]
+description = "The checks of CI's lint job"
+run = [
+  "scripts/check-migration-freeze.sh",
+  "cargo fmt --all --check",
+  "python3 scripts/test_release_notes.py",
+  "python3 scripts/test_migration_freeze.py",
+  "python3 scripts/test_coverage_map.py",
+  "python3 scripts/test_mutants.py",
+  "python3 scripts/test_sql_mutants.py",
+  "cargo deny --all-features --locked check bans licenses sources",
+  "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+  "scripts/notices/generate.sh --check",
+]
+
+[tasks.test]
+description = "The Rust suite on pgvector/pgvector:pg17"
+depends = ["lean"]
+run = "cargo nextest run --workspace"
+
+[tasks."test:all"]
+description = "The Rust suite on both database images"
+depends = ["lean"]
+run = "scripts/test.sh"
+
+[tasks."test:python"]
+description = "Build the Python wheel and test it"
+run = "scripts/test-python.sh"
+
+[tasks."test:node"]
+description = "Build the Node addon and test it"
+# The oldest Node the npm package supports (engines in
+# crates/gnomon-node/package.json), as in the test-node job.
+tools = { node = "24.0.0" }
+run = "scripts/test-node.sh"

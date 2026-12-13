@@ -44,11 +44,10 @@ is done when every survivor is killed or accepted.
 ## The tools
 
 `cargo-mutants` and `cargo-llvm-cov` are development tools, not dependencies of any crate, so
-`deny.toml` does not cover them. Install them once, with the toolchain's LLVM tools:
+`deny.toml` does not cover them. `mise install` installs both, at the versions `mise.toml` pins.
+The coverage map also needs the toolchain's LLVM tools:
 
 ```sh
-cargo install cargo-mutants --version 27.1.0 --locked
-cargo install cargo-llvm-cov --version 0.9.4 --locked
 rustup component add llvm-tools-preview   # in the checkout, for the pinned toolchain
 ```
 

@@ -42,11 +42,11 @@ The bindings are native modules. They load where the host runs a normal Python o
 - macOS on arm64
 - Windows on x64
 
-The Python package needs Python 3.12 or later. The npm package needs Node 20.17.0 or later.
+The Python package needs Python 3.12 or later. The npm package needs Node 24 or later.
 
 | Host | Use |
 |---|---|
-| AWS Lambda (Python 3.12 or later, Node 22 or later) | a binding. The release smoke tests run the Linux packages inside Amazon Linux 2023, which these runtimes use |
+| AWS Lambda (Python 3.12 or later, Node 24 or later) | a binding. The release smoke tests run the Linux packages inside Amazon Linux 2023, which these runtimes use |
 | Google Cloud Run and Cloud Run functions | a binding, or the server as a container |
 | Vercel Functions (Node, or Python 3.12 or later) | a binding is expected to work. Vercel does not document its function libc or say that native modules load, and no test has run there yet |
 | A container, VM or long-running process | a binding, or the server |

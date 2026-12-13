@@ -15,3 +15,7 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 ## Commits
 
 Commit subjects and PR titles are Conventional Commits: `type(scope): summary`.
+
+## Dev environment
+
+`mise.toml` pins the tools. Run a command with `mise exec --`, or use a task from `mise tasks`, because a shell may not have mise active. In a new checkout or worktree, run `mise run setup` first.

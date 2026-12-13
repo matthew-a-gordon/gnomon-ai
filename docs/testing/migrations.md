@@ -9,7 +9,7 @@
   under timestamped names, after a consumer's own migration, and applies them with the Supabase
   CLI's own runner, `supabase migration up`, to a database of the suite's server, with pgvector in
   the default schema and in `extensions`. It needs `npx`, or an installed CLI that
-  `GNOMON_TEST_SUPABASE_CLI` names. Its other tests are lane 3 only, ignored elsewhere. On the
+  `GNOMON_TEST_SUPABASE_CLI` names, as `mise.toml` does for the CLI it installs. Its other tests are lane 3 only, ignored elsewhere. On the
   Supabase CLI stack they show that the CLI applied every file as `postgres`, that PostgREST reaches
   no gnomon table or function, and that no schema PostgREST exposes holds what the files created.
 - `crates/gnomon/tests/install.rs` installs the files into a second database on the server, as a
