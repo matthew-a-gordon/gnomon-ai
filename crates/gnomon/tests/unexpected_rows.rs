@@ -551,7 +551,9 @@ async fn a_search_that_returns_an_unknown_result_kind_fails_the_search() {
 #[tokio::test]
 async fn a_count_due_that_returns_no_row_fails_the_count_naming_the_function() {
     let w = World::new().await;
-    w.db.operator()
+    // A definer function, which the operator does not own on the Supabase
+    // image.
+    w.db.admin()
         .await
         .batch_execute(
             "create or replace function gnomon.count_due(p_tenant_id uuid)
