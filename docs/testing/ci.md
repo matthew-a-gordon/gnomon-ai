@@ -141,8 +141,8 @@ digest of the mirror (`docker buildx imagetools inspect <ref>` prints it). A tes
 `tests/image_pull.rs` fails when `TEST_IMAGE_REF` and the harness's table disagree. Builds
 leave out debug information (`CARGO_PROFILE_DEV_DEBUG=0`).
 
-`rust-toolchain.toml` pins the Rust version, and rustup installs it on your machine as it does in
-CI. It is also the minimum supported Rust version: change `rust-version` in `Cargo.toml` with it.
+`rust-toolchain.toml` selects stable Rust, and rustup installs it on your machine as it does in
+CI. `rust-version` in `Cargo.toml` is the minimum the project claims; no job tests an older one.
 `ci.yml` sets the versions of cargo-nextest and uv on the steps that install them. The commit of
 `scripts/install-cargo-deny.sh` pins the version of cargo-deny and checks the release archive against
 `.github/cargo-deny.sha256`, so a new version changes `VERSION` in the script and the checksum file. `scripts/install-cargo-about.sh` and `.github/cargo-about.sha256` pin cargo-about

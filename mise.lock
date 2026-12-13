@@ -205,9 +205,9 @@ url = "https://github.com/astral-sh/python-build-standalone/releases/download/20
 provenance = "github-attestations"
 
 [[tools.rust]]
-version = "1.93.1"
+version = "stable"
 backend = "core:rust"
-specifiers = ["1.93.1"]
+specifiers = ["stable"]
 
 [tools.rust.options]
 components = "clippy,rustfmt"

@@ -44,7 +44,7 @@ The repository is public, so the workflow tokens only read the repository, no wo
 
 Only the performance suite asserts a time budget, and CI does not run it, because it needs a quiet machine. CI builds it through Clippy's `--all-features`. The time limits in `.config/nextest.toml` stop a hung test and are not budgets.
 
-`rust-toolchain.toml` pins the toolchain CI uses. That version is also the minimum supported Rust version, so `rust-version` in `Cargo.toml` moves with it. Nothing is released, so a recent minimum costs no consumer anything.
+`rust-toolchain.toml` selects the `stable` channel, so CI, the release builds and developers use the current stable Rust, and a new release can turn `lint` red on a commit that passed before. `rust-version` in `Cargo.toml` is the minimum the project claims. No job builds with an older compiler, so raise it when code needs a newer one. Nothing is released, so a recent minimum costs no consumer anything.
 
 ## Considered options
 

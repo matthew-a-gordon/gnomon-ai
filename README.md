@@ -321,7 +321,7 @@ mise trust && mise install && mise run setup
 
 [Activate mise](https://mise.jdx.dev/getting-started.html) in your shell to have those versions on `PATH` in this directory, or prefix a command with `mise exec --`. `mise tasks` lists the tasks, among them `mise run lint` and `mise run test`. Development uses the current Node LTS, and `mise run test:node` runs on Node 24, the oldest the npm package supports.
 
-`mise.toml` names the versions and `mise.lock` records each download's URL and checksum. `rust-toolchain.toml` pins Rust and `lean/lean-toolchain` pins Lean. After a version change, run `mise install && mise lock` and commit `mise.lock` and `.mise/`.
+`mise.toml` names the versions and `mise.lock` records each download's URL and checksum. `rust-toolchain.toml` selects stable Rust and `lean/lean-toolchain` pins Lean. After a version change, run `mise install && mise lock` and commit `mise.lock` and `.mise/`.
 
 `docs/testing.md` explains how to run the test suites. They need Docker and start their own Postgres containers.
 

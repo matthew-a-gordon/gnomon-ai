@@ -8,7 +8,7 @@ members = ["crates/gnomon", "crates/gnomon-conformance", "crates/gnomon-node", "
 # tag must name it.
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.93.1"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/matthew-a-gordon/gnomon-ai"
 
