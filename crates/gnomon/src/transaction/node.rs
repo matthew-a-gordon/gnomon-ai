@@ -422,4 +422,31 @@ mod tests {
             "gnomon.read_node, column props: a JSON array, where an object of values belongs"
         );
     }
+
+    /// A traversal row holds the neighbour's Node Version after the Edge
+    /// Version's 16 columns, under the names of [`NEIGHBOUR_VERSION`].
+    #[test]
+    fn a_neighbour_version_decodes_from_its_offset_and_names_its_own_columns() {
+        let mut traversal = FakeRow::default();
+        for _ in 0..16 {
+            traversal = traversal.with(&"an Edge Version column", Type::TEXT);
+        }
+        for column in 0..NEIGHBOUR_VERSION.len() {
+            traversal = traversal.copied_from(&row(), column);
+        }
+        let neighbour = |row| Columns::new(row, 16, &NEIGHBOUR_VERSION, "gnomon.traverse");
+
+        assert_eq!(
+            node_version(&neighbour(&traversal)).unwrap(),
+            decode(&row()).unwrap()
+        );
+        assert_eq!(
+            unexpected(node_version(&neighbour(&traversal.clone().replaced(
+                16 + 11,
+                &None::<bool>,
+                Type::BOOL
+            )))),
+            "gnomon.traverse, column neighbour_uncertain: null, which the column cannot hold"
+        );
+    }
 }

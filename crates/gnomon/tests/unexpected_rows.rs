@@ -1,9 +1,9 @@
 //! Seam 1, rows the Store cannot read: a gnomon read function replaced by
 //! hand, in a test's own database, with a copy whose result no longer
-//! matches this build. The Store call fails with an error naming the function
-//! and the column, and never panics, so one bad row fails one call and not
-//! the caller's task (spec #278). Each case runs the call on the test's own
-//! task, so a panic would fail the test.
+//! matches this build. Each Store call here fails with an error naming the
+//! function and the column, and does not panic, so one bad row fails one call
+//! and not the caller's task (spec #278). Each case runs the call on the
+//! test's own task, so a panic would fail the test.
 
 #![allow(clippy::unwrap_used)]
 
@@ -283,6 +283,29 @@ async fn a_read_node_that_returns_a_null_where_none_belongs_fails_the_read_namin
     assert_eq!(
         unexpected(read),
         "gnomon.read_node, column scope: null, which the column cannot hold"
+    );
+}
+
+#[tokio::test]
+async fn a_read_node_that_returns_an_unknown_merge_rule_fails_the_read_naming_it() {
+    let w = World::new().await;
+    let ada = w.node("Ada").await;
+    w.replace(
+        "read_node",
+        READ_NODE_ARGUMENTS,
+        &retyped(READ_NODE_COLUMNS, "merge_rule", "text"),
+        &select(READ_NODE_COLUMNS, &[("merge_rule", "'loudest'::text")]),
+    )
+    .await;
+
+    let read = w
+        .caller()
+        .read_node(w.tenant, ada, AsOf::current(Timestamp::now()))
+        .await;
+
+    assert_eq!(
+        unexpected(read),
+        "gnomon.read_node, column merge_rule::text: no merge rule is named \"loudest\""
     );
 }
 

@@ -3,7 +3,9 @@
 //! A decoder reads a row through [`ColumnSource`] and [`Columns`], so a row
 //! the Store cannot read, whether a column is missing, of the wrong type, or
 //! null where none belongs, fails the call with [`Error::UnexpectedRow`]
-//! naming the function and the column. A decoder never panics on a row.
+//! naming the function and the column. No read through [`Columns`] panics
+//! on a row. The Node and Edge Version decoders read this way, and the row
+//! shapes that still read a [`Row`] directly move here in #296.
 
 use std::fmt::Display;
 
@@ -118,13 +120,13 @@ impl<'r, R: ColumnSource> Columns<'r, R> {
     pub(super) fn bound(&self, at: usize, precision: usize) -> Result<Bound, Error> {
         let time: Option<Timestamp> = self.get(at)?;
         let name: &str = self.get(precision)?;
-        let precision = match name {
+        let stated = match name {
             "unknown" => None,
             name => Some(Precision::from_sql(name).ok_or_else(|| {
                 self.unexpected(precision, format!("no precision is named {name:?}"))
             })?),
         };
-        Ok(match (precision, time) {
+        Ok(match (stated, time) {
             (None, _) | (_, None) => Bound::Unknown,
             (Some(Precision::Instant), Some(t)) => Bound::At(t),
             (Some(precision), Some(at)) => Bound::Period { at, precision },
