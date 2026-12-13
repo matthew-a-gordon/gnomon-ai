@@ -1,6 +1,7 @@
 //! A server running in the test process, on a port of its own, with a model
 //! that follows the conformance script and the test issuer's keys.
 #![allow(dead_code)] // Each test binary uses a different part.
+#![allow(clippy::unwrap_used)]
 
 use std::sync::Arc;
 

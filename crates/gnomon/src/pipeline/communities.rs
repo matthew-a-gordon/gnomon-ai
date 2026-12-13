@@ -64,6 +64,10 @@ pub const DEFAULT_COMMUNITY_SIZE_CAP: usize = 100;
 
 /// One Scope's graph, as a [`CommunityDetector`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to run a CommunityDetector"
+)]
 pub struct CommunityGraph {
     /// The Nodes the Edges join, in order of ID.
     pub nodes: Vec<NodeId>,
@@ -73,6 +77,10 @@ pub struct CommunityGraph {
 
 /// A pair of Nodes that at least one Edge joins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to run a CommunityDetector"
+)]
 pub struct GraphEdge {
     /// The lower of the two IDs.
     pub a: NodeId,
@@ -199,6 +207,7 @@ impl CommunityDetector for LeidenDetector {
 
 /// What a refresh did for one Community.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum CommunityOutcome {
     /// A Community row was written, replacing the matched stored Community if
     /// there was one.
@@ -208,7 +217,12 @@ pub enum CommunityOutcome {
     /// The matched stored Community is stale, and fewer changes than the
     /// minimum have come since it was written, and no Community of its linked
     /// group had to be written.
-    Deferred { changes: usize, minimum: usize },
+    Deferred {
+        /// The changes since the stored Community was written.
+        changes: usize,
+        /// The changes a refresh waits for.
+        minimum: usize,
+    },
     /// No input of the Community carries a Citation of an Episode of the
     /// Scope that still exists, so none was written, and the stored Community
     /// it would have replaced, if any, ended.
@@ -222,14 +236,17 @@ pub enum CommunityOutcome {
 
 /// One Community the new partition holds, and what the refresh did for it.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CommunityReport {
     /// The members, in order of ID.
     pub members: Vec<NodeId>,
+    /// What the refresh did for it.
     pub outcome: CommunityOutcome,
 }
 
 /// The result of [`Pipeline::refresh_communities`].
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CommunityRefresh {
     /// Each Community of the new partition, in order of its lowest member.
     pub communities: Vec<CommunityReport>,

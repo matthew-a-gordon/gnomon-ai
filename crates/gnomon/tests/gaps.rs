@@ -5,6 +5,8 @@
 //! core's Store API against real Postgres. The listing is paged by key, in
 //! one order on every call. The adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::collections::HashSet;
@@ -57,6 +59,7 @@ fn kind_rank(g: &Gap) -> usize {
         Gap::Embedding { .. } => 1,
         Gap::Summary { .. } => 2,
         Gap::Community { .. } => 3,
+        _ => panic!("a gap variant this test does not know: {g:?}"),
     }
 }
 
@@ -66,6 +69,7 @@ fn key(g: &Gap) -> (usize, Uuid, String) {
         Gap::Embedding { text_hash, .. } => (Uuid::nil(), text_hash.clone()),
         Gap::Summary { node } => (node.0, String::new()),
         Gap::Community { community } => (community.0, String::new()),
+        _ => panic!("a gap variant this test does not know: {g:?}"),
     };
     (kind_rank(g), id, hash)
 }
@@ -843,6 +847,7 @@ async fn repair(w: &World, g: &Gap, rng: &mut Rng, episode: EpisodeId) {
             summary(w, *node, &format!("Summary of {}", node.0), episode).await;
         }
         Gap::Community { .. } => unreachable!("no Community gap here"),
+        _ => panic!("a gap variant this test does not know: {g:?}"),
     }
 }
 
@@ -1093,7 +1098,7 @@ async fn a_scope_the_caller_cannot_see_another_tenant_and_a_limit_below_one_are_
             .unwrap_err();
         assert_eq!(
             refused.sqlstate(),
-            Some(&tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE),
+            Some(tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE.code()),
             "{limit}: {refused:?}"
         );
     }
@@ -1265,6 +1270,6 @@ async fn an_episodes_gaps_are_those_of_the_versions_it_cites_and_no_others() {
         .unwrap_err();
     assert_eq!(
         refused.sqlstate(),
-        Some(&tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE)
+        Some(tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE.code())
     );
 }

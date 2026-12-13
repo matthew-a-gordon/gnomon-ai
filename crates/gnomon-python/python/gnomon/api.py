@@ -20,9 +20,12 @@ Json: TypeAlias = None | bool | int | float | str | list["Json"] | dict[str, "Js
 
 class AddEpisodeRequest(TypedDict):
     """Stores an Episode and runs the Pipeline's stages on it (ADR-0011)."""
+    # The rank the consumer gives this Episode, if any. Ranked merge uses it
+    # to choose between values that Episodes state for one property.
     authority: NotRequired[int | None]
     # Earlier Episodes the model reads as background.
     background: NotRequired[list[str]]
+    # The Episode's text.
     content: str
     # The Episode's ID, a UUID. Left out, the call makes one. An ID that
     # exists with the same content, Scope, Reference time and Authority
@@ -31,6 +34,7 @@ class AddEpisodeRequest(TypedDict):
     episode_id: NotRequired[str | None]
     # When the source was produced, as an RFC 3339 time.
     reference_time: str
+    # The Scope of the Episode.
     scope: str
     # The Tenant to write in. Left out, it is the caller's, or the default
     # Tenant of a single-tenant deployment when the claims carry none.
@@ -44,6 +48,7 @@ class AddEpisodeResponse(TypedDict):
     """The Episode `add_episode` stored, and how each stage stands."""
     # Whether every stage is committed.
     complete: bool
+    # The Episode's ID.
     episode_id: str
     # One entry for each stage, in order.
     stages: list[StageView]
@@ -51,18 +56,21 @@ class AddEpisodeResponse(TypedDict):
 
 class AsOfTargetEpisode(TypedDict):
     """An Episode, by ID. `valid_at` does not apply to it."""
+    # The Episode's ID.
     id: str
     type: Literal["episode"]
 
 
 class AsOfTargetNode(TypedDict):
     """A Node, by ID: the Version that held at `valid_at`."""
+    # The Node's ID.
     id: str
     type: Literal["node"]
 
 
 class AsOfTargetEdge(TypedDict):
     """An Edge, by ID: the Version that held at `valid_at`."""
+    # The Edge's ID.
     id: str
     type: Literal["edge"]
 
@@ -71,6 +79,7 @@ class BoundRow(TypedDict):
     """One bound of a row's Valid time."""
     # The bound's instant in RFC 3339, or `None` when it is unknown.
     at: NotRequired[str | None]
+    # How exactly the source states the bound.
     precision: BoundPrecision
 
 
@@ -79,25 +88,33 @@ class BoundView(TypedDict):
     # The bound's instant, the start of its period, as an RFC 3339 time.
     # `null` for an unknown bound.
     at: NotRequired[str | None]
+    # How exactly the source states the bound.
     precision: PrecisionView
 
 
 class BranchRankView_double(TypedDict):
     """Where a branch ranked a result: its own measure and its place, from 1."""
+    # The result's place in the branch's list, from 1.
     rank: int
+    # The branch's own measure.
     value: float
 
 
 class BranchRankView_int32(TypedDict):
     """Where a branch ranked a result: its own measure and its place, from 1."""
+    # The result's place in the branch's list, from 1.
     rank: int
+    # The branch's own measure.
     value: int
 
 
 class CitationRow(TypedDict):
     """An Episode a row was derived from. Its text is never in a row."""
+    # The Episode's ID.
     episode: str
+    # Where in the Episode, if the write said.
     place: NotRequired[str | None]
+    # The property the Episode stated, if the Citation names one.
     property: NotRequired[str | None]
 
 
@@ -105,18 +122,24 @@ class CitationView(TypedDict):
     """The link from a Version to an Episode it was derived from."""
     # The Episode's ID.
     episode: str
+    # When gnomon recorded the Episode, as an RFC 3339 time.
     episode_recorded_at: str
     # Where in the Episode, if the write said.
     place: NotRequired[str | None]
     # The property whose value the Episode stated.
     property: str
+    # When gnomon recorded the Citation, as an RFC 3339 time.
     recorded_at: str
 
 
 class CitationsRequest(TypedDict):
     """Lists the Citations of a Version."""
+    # The `next_cursor` of the page before.
     cursor: NotRequired[str | None]
+    # The most Citations to return, at most 200. Left out, it is 50.
     limit: NotRequired[int | None]
+    # The Tenant to read in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
     # The Version's ID, of a Node or an Edge.
     version_id: str
@@ -127,14 +150,19 @@ class CitationsResponse(TypedDict):
     One page of a Version's Citations, by property, then by when the
     Episode was recorded.
     """
+    # The Citations of this page.
     citations: list[CitationView]
+    # The cursor of the next page, or `null` on the last.
     next_cursor: NotRequired[str | None]
 
 
 class CommunityRow(TypedDict):
     """A Community and its Summary."""
+    # The Episodes the Community was derived from, when the request asks.
     citations: NotRequired[list[CitationRow] | None]
+    # The ID of the Community row.
     community: str
+    # The Community's Summary.
     content: str
     # The names of the members that have one.
     members: list[str]
@@ -142,6 +170,7 @@ class CommunityRow(TypedDict):
 
 class CommunityViewWritten(TypedDict):
     """A new one was written, with this ID."""
+    # The ID of the new Summary or Community row.
     id: str
     outcome: Literal["written"]
 
@@ -156,7 +185,9 @@ class CommunityViewDeferred(TypedDict):
     The stored one is stale, and fewer changes than the minimum have
     come since it was written.
     """
+    # The changes since it was written.
     changes: int
+    # The changes a refresh waits for.
     minimum: int
     outcome: Literal["deferred"]
 
@@ -176,8 +207,10 @@ class CommunityViewSentencesPending(TypedDict):
 
 class CommunityViewFailed(TypedDict):
     """The model call failed, with the code and status a stage records."""
+    # The error code, such as `model.status`.
     code: str
     outcome: Literal["failed"]
+    # The number the error carries, such as the provider's HTTP status.
     status: NotRequired[int | None]
 
 
@@ -220,12 +253,16 @@ class ContextResponse(TypedDict):
     embedded: bool
     # Whether a reranker ordered the rows.
     reranked: bool
+    # The rows that fit the budget, in rank order.
     rows: list[ContextRow]
+    # The rows as text in the format asked for, holding no others.
     text: str
 
 
 class CountDueRequest(TypedDict):
     """Asks how much queued work is due in the caller's writable Scopes."""
+    # The Tenant to count in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
 
 
@@ -240,17 +277,31 @@ class DueView(TypedDict):
 
 class EdgeRow(TypedDict):
     """An Edge's Version, with its endpoints' names."""
+    # The Episodes the Version was derived from, when the request asks.
     citations: NotRequired[list[CitationRow] | None]
+    # The Edge's ID.
     edge: str
+    # The Edge's Kind.
     kind: str
+    # The Version's `{property: value}`.
     properties: dict[str, Json]
+    # What the Version says in plain language, or `None` until the Pipeline
+    # stores it.
     sentence: NotRequired[str | None]
+    # The source Node's ID.
     source: str
+    # The source Node's name at the read's instants, if it has one.
     source_name: NotRequired[str | None]
+    # The target Node's ID.
     target: str
+    # The target Node's name at the read's instants, if it has one.
     target_name: NotRequired[str | None]
+    # Whether the read's valid-at instant falls inside an imprecise start
+    # bound.
     uncertain: bool
+    # The start of the Version's Valid time.
     valid_from: BoundRow
+    # The end of the Version's Valid time.
     valid_to: BoundRow
 
 
@@ -260,10 +311,15 @@ class EdgeVersionView(TypedDict):
     edge: str
     # The Version's ID.
     id: str
+    # The Edge's Kind.
     kind: str
+    # The rule that chose the values.
     merge_rule: MergeRuleView
+    # When gnomon began to hold this Version as its belief.
     recorded_from: str
+    # When it stopped, or `null` while it is current.
     recorded_to: NotRequired[str | None]
+    # The Version's Scope.
     scope: str
     # What the Version says in plain language, or `null` until the
     # Pipeline stores it (ADR-0013).
@@ -272,22 +328,36 @@ class EdgeVersionView(TypedDict):
     source: str
     # The target Node's ID.
     target: str
+    # Whether the read's valid-at instant falls inside an imprecise start
+    # bound.
     uncertain: bool
+    # When the Version was true in the world.
     valid_time: ValidTimeView
+    # `{property: value}` of the Edge Kind's properties, with no nulls. It may
+    # be empty.
     values: dict[str, Json]
 
 
 class EpisodeView(TypedDict):
     """An Episode as the surfaces show it."""
+    # The rank the consumer gave this Episode, if any.
     authority: NotRequired[int | None]
+    # The Episode's text.
     content: str
+    # The Episode's ID.
     id: str
+    # When gnomon recorded the Episode, as an RFC 3339 time.
     recorded_at: str
+    # Who recorded the Episode, as the deployment's `gnomon.user_id()` named
+    # them, or `null`.
     recorded_by: NotRequired[str | None]
+    # When the source was produced, as an RFC 3339 time.
     reference_time: str
     # Set once the Episode is retracted, as of the read.
     retracted: NotRequired[RetractedView | None]
+    # The Episode's Scope.
     scope: str
+    # The Tenant's ID.
     tenant: str
 
 
@@ -296,7 +366,10 @@ class EraseEdgeRequest(TypedDict):
     Erases an Edge and its rows. It needs the deployment's EXECUTE grant on
     `gnomon.erase_edge`.
     """
+    # The ID of the Edge to erase.
     edge_id: str
+    # The Tenant to write in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
 
 
@@ -305,16 +378,27 @@ class EraseEpisodeRequest(TypedDict):
     Erases an Episode and everything derived from it alone (ADR-0003). It
     needs the deployment's EXECUTE grant on `gnomon.erase_episode`.
     """
+    # The ID of the Episode to erase.
     episode_id: str
+    # The Tenant to write in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
 
 
 class EraseEpisodeResponse(TypedDict):
     """What Erase Episode removed and recomputed, each list in order of ID."""
+    # When the Erasure ran, as an RFC 3339 time.
     erased_at: str
+    # The Edges erased because nothing was left of them.
     erased_edges: list[str]
+    # The Nodes erased because nothing was left of them and no Edge joined
+    # them.
     erased_nodes: list[str]
+    # The Edges whose Versions were recomputed from the Contributions that
+    # remain.
     recomputed_edges: list[str]
+    # The Nodes whose Versions were recomputed from the Contributions that
+    # remain.
     recomputed_nodes: list[str]
 
 
@@ -323,7 +407,10 @@ class EraseNodeRequest(TypedDict):
     Erases a Node, every Edge that joins it, and their rows (ADR-0003). It
     needs the deployment's EXECUTE grant on `gnomon.erase_node`.
     """
+    # The ID of the Node to erase.
     node_id: str
+    # The Tenant to write in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
 
 
@@ -332,36 +419,45 @@ class EraseScopeRequest(TypedDict):
     Erases every row of a Scope, its Episodes among them. It needs the
     deployment's EXECUTE grant on `gnomon.erase_scope`.
     """
+    # The Scope to erase.
     scope: str
+    # The Tenant to write in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
 
 
 class GapFailureView(TypedDict):
     """A gap that got a failure record, and the error code recorded."""
+    # The error code the failure record holds.
     code: str
+    # The gap.
     gap: GapView
 
 
 class GapViewSentence(TypedDict):
     """The Edge Version with no Sentence."""
     type: Literal["sentence"]
+    # The Edge Version's ID.
     version: str
 
 
 class GapViewEmbedding(TypedDict):
     """The hash of the text with no embedding."""
+    # SHA-256 of the text, in hex.
     hash: str
     type: Literal["embedding"]
 
 
 class GapViewSummary(TypedDict):
     """The Node with no current Summary."""
+    # The Node's ID.
     node: str
     type: Literal["summary"]
 
 
 class GapViewCommunity(TypedDict):
     """The closed Community that lost its replacement."""
+    # The closed Community's ID.
     community: str
     type: Literal["community"]
 
@@ -375,7 +471,10 @@ class GetAsOfRequest(TypedDict):
     # reads the current belief. An Episode recorded after it is not found,
     # and one retracted after it is not yet retracted.
     known_at: NotRequired[str | None]
+    # What to read.
     target: AsOfTarget
+    # The Tenant to read in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
     # When in the world, as an RFC 3339 time, for a Node or an Edge. Left
     # out, it is now.
@@ -388,8 +487,11 @@ class GetAsOfResponse(TypedDict):
     set, or `null` when it did not exist then, held no Version then, or the
     caller cannot see it. The other two are always `null`.
     """
+    # The Edge's Version, when the target is an Edge.
     edge: NotRequired[EdgeVersionView | None]
+    # The Episode, when the target is one.
     episode: NotRequired[EpisodeView | None]
+    # The Node's Version, when the target is a Node.
     node: NotRequired[NodeVersionView | None]
 
 
@@ -398,48 +500,64 @@ class GraphErasureResponse(TypedDict):
     What the Erasure of a Node, an Edge or a Scope removed, each list in
     order of ID. Only what the caller can read is named.
     """
+    # When the Erasure ran, as an RFC 3339 time.
     erased_at: str
+    # The Edges erased.
     erased_edges: list[str]
+    # The Episodes erased. Only the Erasure of a Scope erases Episodes.
     erased_episodes: list[str]
+    # The Nodes erased.
     erased_nodes: list[str]
 
 
 class HitViewVersion(TypedDict):
     """A Version of a Node or an Edge. `id` is the Node's or the Edge's ID."""
+    # The Node's or the Edge's ID.
     id: str
+    # Whether it is a Node's or an Edge's.
     of: VersionOf
     type: Literal["version"]
+    # The Version's ID.
     version: str
 
 
 class HitViewSummary(TypedDict):
     """A Summary, and the Node it describes."""
+    # The ID of the Node it describes.
     node: str
+    # The Summary's ID.
     summary: str
     type: Literal["summary"]
 
 
 class HitViewCommunity(TypedDict):
     """A Community row, and the ID that lasts across its rows."""
+    # The Community row's ID.
     community: str
+    # The ID that lasts across the Community's rows.
     lasting: NotRequired[str | None]
     type: Literal["community"]
 
 
 class KindOfViewNode(TypedDict):
+    """A Kind of Node."""
     type: Literal["node"]
 
 
 class KindOfViewEdge(TypedDict):
     """When registering, an empty list inherits the parent's."""
+    # The Node Kinds an Edge of this Kind may start at.
     source: NotRequired[list[str]]
+    # The Node Kinds an Edge of this Kind may end at.
     target: NotRequired[list[str]]
     type: Literal["edge"]
 
 
 class KindSchemaView(TypedDict):
     """One Kind's schema."""
+    # The Kind's name.
     name: str
+    # Whether it classes Nodes or Edges.
     of: KindOfView
     # A JSON Schema 2020-12 document for the `values` of a Node or Edge of
     # this Kind, flattened with its ancestors' properties: a `$schema`, the
@@ -454,6 +572,8 @@ class KindSchemasRequest(TypedDict):
     consumer generates its own types from them (ADR-0016). Kind properties
     cross every surface as plain JSON, and these schemas describe that JSON.
     """
+    # The Tenant to read in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
 
 
@@ -463,6 +583,7 @@ class KindSchemasResponse(TypedDict):
     an empty list: the root Kinds and the reserved Edge Kinds declare no
     property.
     """
+    # One schema for each Kind the Tenant registered, by name.
     kinds: list[KindSchemaView]
 
 
@@ -470,7 +591,9 @@ class KindView(TypedDict):
     """A Kind as the Ontology holds it, flattened with its ancestors."""
     # Every ancestor, the root first and the parent last.
     ancestors: list[str]
+    # The Kind's name.
     name: str
+    # Whether it classes Nodes or Edges.
     of: KindOfView
     # `null` only for a root Kind.
     parent: NotRequired[str | None]
@@ -480,27 +603,38 @@ class KindView(TypedDict):
     search: list[str]
     # Whether an Edge of this Kind joins its Nodes in no direction.
     symmetric: bool
+    # The ID of the Tenant whose Ontology holds it.
     tenant: str
 
 
 class ListNodeEpisodesRequest(TypedDict):
     """Lists the Episodes behind a Node that the caller can read."""
+    # The `next_cursor` of the page before.
     cursor: NotRequired[str | None]
+    # The most Episodes to return, at most 200. Left out, it is 50.
     limit: NotRequired[int | None]
+    # The Node's ID.
     node_id: str
+    # The Tenant to read in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
 
 
 class ListNodeEpisodesResponse(TypedDict):
     """One page of the Episodes behind a Node, in order of ID."""
+    # The Episodes of this page.
     episodes: list[NodeEpisodeView]
+    # The cursor of the next page, or `null` on the last.
     next_cursor: NotRequired[str | None]
 
 
 class MaintainFailureView(TypedDict):
     """A step that ended early."""
+    # The code of the error that ended it.
     code: str
+    # The number the error carries, such as the provider's HTTP status.
     status: NotRequired[int | None]
+    # The step that ended early.
     step: MaintainStepView
 
 
@@ -515,6 +649,8 @@ class MaintainRequest(TypedDict):
     deadline_ms: NotRequired[int | None]
     # The Scope to repair. The caller must see and write it.
     scope: str
+    # The Tenant of the Scope. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
     # The valid time Summaries are read and written as of, in RFC 3339.
     # Left out, it is now.
@@ -544,22 +680,33 @@ class MaintainResponse(TypedDict):
 
 class NodeEpisodeView(TypedDict):
     """An Episode behind a Node, and its Scope."""
+    # The Episode's ID.
     episode: str
+    # The Episode's Scope.
     scope: str
 
 
 class NodeRow(TypedDict):
     """A Node's Version."""
+    # The Episodes the Version was derived from, when the request asks.
     citations: NotRequired[list[CitationRow] | None]
+    # The Node's Kind.
     kind: str
+    # The Node's `name` value, if it has one.
     name: NotRequired[str | None]
+    # The Node's ID.
     node: str
+    # The Version's `{property: value}`, its name and Aliases among them.
     properties: dict[str, Json]
     # The names of the Nodes a current `same_as` Edge joins to this one
     # that Search found too, which this entry stands for.
     same_as: NotRequired[list[str]]
+    # Whether the read's valid-at instant falls inside an imprecise start
+    # bound.
     uncertain: bool
+    # The start of the Version's Valid time.
     valid_from: BoundRow
+    # The end of the Version's Valid time.
     valid_to: BoundRow
 
 
@@ -567,7 +714,9 @@ class NodeVersionView(TypedDict):
     """A Node's Version As-of the read's instants."""
     # The Version's ID.
     id: str
+    # The Node's Kind.
     kind: str
+    # The rule that chose the values.
     merge_rule: MergeRuleView
     # The Node's ID.
     node: str
@@ -575,9 +724,12 @@ class NodeVersionView(TypedDict):
     recorded_from: str
     # When it stopped, or `null` while it is current.
     recorded_to: NotRequired[str | None]
+    # The Version's Scope.
     scope: str
-    # Whether the read's valid-at instant falls inside an imprecise bound.
+    # Whether the read's valid-at instant falls inside an imprecise start
+    # bound.
     uncertain: bool
+    # When the Version was true in the world.
     valid_time: ValidTimeView
     # `{property: value}`, with no nulls.
     values: dict[str, Json]
@@ -585,12 +737,16 @@ class NodeVersionView(TypedDict):
 
 class ReadKindRequest(TypedDict):
     """Reads a Kind of the Tenant's Ontology, a root Kind included."""
+    # The Kind's name.
     name: str
+    # The Tenant to read in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
 
 
 class ReadKindResponse(TypedDict):
     """The answer of a Kind read: `null` when the Tenant has no such Kind."""
+    # The Kind.
     kind: NotRequired[KindView | None]
 
 
@@ -602,6 +758,7 @@ class RegisterKindRequest(TypedDict):
     """
     # A letter followed by at most 62 letters, digits or underscores.
     name: str
+    # Whether it classes Nodes or Edges.
     of: KindOfView
     # The Kind this one specializes. Left out, the root Kind.
     parent: NotRequired[str | None]
@@ -610,12 +767,18 @@ class RegisterKindRequest(TypedDict):
     properties: NotRequired[Json]
     # The properties this Kind adds to Search.
     search: NotRequired[list[str]]
+    # The Tenant whose Ontology gets the Kind. Left out, it is the caller's,
+    # or the default Tenant of a single-tenant deployment when the claims
+    # carry none.
     tenant: NotRequired[str | None]
 
 
 class RetractEpisodeRequest(TypedDict):
     """Retracts an Episode: withdraws what it stated, and keeps the history."""
+    # The ID of the Episode to retract.
     episode_id: str
+    # The Tenant to write in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
 
 
@@ -630,7 +793,10 @@ class RetractEpisodeResponse(TypedDict):
 
 class RetractedView(TypedDict):
     """When an Episode was retracted, and by whom."""
+    # When Retract Episode ran, as an RFC 3339 time.
     recorded_at: str
+    # Who ran it, as the deployment's `gnomon.user_id()` named them, or
+    # `null`.
     recorded_by: NotRequired[str | None]
 
 
@@ -648,6 +814,8 @@ class RunQueueRequest(TypedDict):
     # The most stages and `maintain` runs to make. Left out, it is 100; at
     # most 1000.
     max_stages: NotRequired[int | None]
+    # The Tenant to work in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
 
 
@@ -666,6 +834,7 @@ class RunQueueResponse(TypedDict):
     retried: int
     # The stages it ran to the end of an attempt.
     stages: int
+    # Why the call returned.
     stopped: QueueStopView
     # Of those, how many committed.
     succeeded: int
@@ -681,35 +850,49 @@ class SearchRequest(TypedDict):
     # Searched by vector, of the deployment's embedding dimension. Left
     # out, no vector branch runs.
     embedding: NotRequired[list[float] | None]
+    # According to what gnomon believed at this RFC 3339 time. Left out, it
+    # reads the current belief.
     known_at: NotRequired[str | None]
     # The most results, at most 200. Left out, it is 10.
     limit: NotRequired[int | None]
     # The Nodes the neighbourhood branch expands from. Empty takes the
     # Nodes the other branches rank best.
     seeds: NotRequired[list[str]]
+    # The Tenant to search in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
     # Searched by full text. Empty text matches nothing.
     text: NotRequired[str]
+    # When in the world, as an RFC 3339 time. Left out, it is now.
     valid_at: NotRequired[str | None]
+    # The weights of the ranked lists.
     weights: NotRequired[SearchWeightsView]
 
 
 class SearchResponse(TypedDict):
     """A Search's results, best first."""
+    # The results, best first.
     results: list[SearchResultView]
 
 
 class SearchResultView(TypedDict):
     """One result of a Search."""
+    # The Edges joining the Nodes the result is about, other than the Edge
+    # the result is.
     connectedness: SignalRankView
     # The BM25 score and rank of the full-text branch.
     full_text: NotRequired[BranchRankView_double | None]
+    # What the result is.
     hit: HitView
+    # The Episodes that cite what the result is about: a Version's Node or
+    # Edge, through any of its Versions valid at the Search's valid-at
+    # instant, or the Summary or Community itself.
     mentions: SignalRankView
     # The depth and rank of the neighbourhood branch.
     neighbourhood: NotRequired[BranchRankView_int32 | None]
     # The place in the fused list, from 1.
     rank: int
+    # The result's Scope.
     scope: str
     # The reciprocal rank fusion score, with k = 60.
     score: float
@@ -722,10 +905,16 @@ class SearchWeightsView(TypedDict):
     The weights of reciprocal rank fusion. A weight left out keeps its
     default: 1 for each branch and 0.5 for each graph signal.
     """
+    # The weight of the graph signal that counts the Edges joining the Nodes a
+    # result is about, other than the Edge the result is.
     connectedness: NotRequired[float | None]
+    # The weight of the full-text branch.
     full_text: NotRequired[float | None]
+    # The weight of the graph signal that counts the Episodes citing a result.
     mentions: NotRequired[float | None]
+    # The weight of the neighbourhood branch.
     neighbourhood: NotRequired[float | None]
+    # The weight of the vector branch.
     vector: NotRequired[float | None]
 
 
@@ -734,13 +923,18 @@ class SignalRankView(TypedDict):
     What a graph signal counted for a result, and its place, or `null` for
     a count of 0.
     """
+    # The Episodes or Edges the signal counted.
     count: int
+    # The result's place in the signal's list, from 1, or `null` when the
+    # count is 0.
     rank: NotRequired[int | None]
 
 
 class StageView(TypedDict):
     """One stage's name and standing."""
+    # The stage's name, such as `graph`.
     stage: str
+    # How the stage stands.
     status: StageState
 
 
@@ -748,6 +942,7 @@ class StepView(TypedDict):
     """One Edge a traversal followed, with the Node at its other end."""
     # `outgoing` or `incoming`: how the Edge was followed from the Node.
     direction: DirectionView
+    # The Edge's Version at the traversal's instants.
     edge: EdgeVersionView
     # The ID of the Node at the Edge's other end.
     neighbour: str
@@ -758,14 +953,19 @@ class StepView(TypedDict):
 
 class SummaryRow(TypedDict):
     """A Node's Summary."""
+    # The Episodes the Summary was derived from, when the request asks.
     citations: NotRequired[list[CitationRow] | None]
+    # The Summary's text.
     content: str
+    # The ID of the Node the Summary describes.
     node: str
+    # That Node's name, if it has one.
     node_name: NotRequired[str | None]
 
 
 class SummaryViewWritten(TypedDict):
     """A new one was written, with this ID."""
+    # The ID of the new Summary or Community row.
     id: str
     outcome: Literal["written"]
 
@@ -780,7 +980,9 @@ class SummaryViewDeferred(TypedDict):
     The stored one is stale, and fewer changes than the minimum have
     come since it was written.
     """
+    # The changes since it was written.
     changes: int
+    # The changes a refresh waits for.
     minimum: int
     outcome: Literal["deferred"]
 
@@ -800,8 +1002,10 @@ class SummaryViewSentencesPending(TypedDict):
 
 class SummaryViewFailed(TypedDict):
     """The model call failed, with the code and status a stage records."""
+    # The error code, such as `model.status`.
     code: str
     outcome: Literal["failed"]
+    # The number the error carries, such as the provider's HTTP status.
     status: NotRequired[int | None]
 
 
@@ -820,7 +1024,10 @@ class TraverseRequest(TypedDict):
     known_at: NotRequired[str | None]
     # The most steps to return, at most 200. Left out, it is 50.
     limit: NotRequired[int | None]
+    # The ID of the Node to traverse from.
     node_id: str
+    # The Tenant to read in. Left out, it is the caller's, or the default
+    # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
     # When in the world, as an RFC 3339 time. Left out, it is now.
     valid_at: NotRequired[str | None]
@@ -830,17 +1037,22 @@ class TraverseResponse(TypedDict):
     """One page of a traversal's steps, in Edge ID order."""
     # The cursor of the next page, or `null` on the last.
     next_cursor: NotRequired[str | None]
+    # The Edges this page followed.
     steps: list[StepView]
 
 
 class UsageView(TypedDict):
     """One model's usage."""
+    # The calls made.
     calls: int
     # The cost in US dollars the provider reported, or `null` when it
     # reported none.
     cost_usd: NotRequired[float | None]
+    # The input tokens the calls used.
     input_tokens: int
+    # The model's name, as the provider gives it.
     model: str
+    # The output tokens the calls used.
     output_tokens: int
 
 
@@ -848,25 +1060,31 @@ class UsageView(TypedDict):
 ValidTimeView = TypedDict(
     "ValidTimeView",
     {
+        # The start, which the interval includes.
         "from": "BoundView",
+        # The end, which the interval leaves out.
         "to": "BoundView",
     },
 )
 
 
 class ContextRowNode(NodeRow):
+    """A Node's Version."""
     type: Literal["node"]
 
 
 class ContextRowEdge(EdgeRow):
+    """An Edge's Version."""
     type: Literal["edge"]
 
 
 class ContextRowSummary(SummaryRow):
+    """A Node's Summary."""
     type: Literal["summary"]
 
 
 class ContextRowCommunity(CommunityRow):
+    """A Community and its Summary."""
     type: Literal["community"]
 
 
@@ -909,7 +1127,7 @@ DirectionView: TypeAlias = Literal["outgoing"] | Literal["incoming"] | Literal["
 # again). Every other code keeps the text of its error. A Surface that
 # wants the full text of a redacted error keeps it apart from the public
 # one, as the bindings do on `private_detail`, and logs it on purpose.
-ErrorCode: TypeAlias = Literal["schema_version"] | Literal["invalid_embedding_dimension"] | Literal["invalid_kind"] | Literal["kind_conflict"] | Literal["invalid_write"] | Literal["tenant_required"] | Literal["tenant_mismatch"] | Literal["invalid_connection"] | Literal["stage_claim_lost"] | Literal["conflict"] | Literal["unavailable"] | Literal["rolled_back"] | Literal["database"] | Literal["background_unreadable"] | Literal["background_other_scope"] | Literal["too_much_background"] | Literal["invalid_request"] | Literal["forbidden"] | Literal["episode_id_reused"] | Literal["rate_limited"] | Literal["unauthenticated"]
+ErrorCode: TypeAlias = Literal["schema_version"] | Literal["invalid_embedding_dimension"] | Literal["invalid_kind"] | Literal["kind_conflict"] | Literal["invalid_write"] | Literal["tenant_required"] | Literal["tenant_mismatch"] | Literal["invalid_connection"] | Literal["stage_claim_lost"] | Literal["forbidden"] | Literal["conflict"] | Literal["unavailable"] | Literal["rolled_back"] | Literal["database"] | Literal["episode_id_reused"] | Literal["background_unreadable"] | Literal["background_other_scope"] | Literal["too_much_background"] | Literal["invalid_request"] | Literal["rate_limited"] | Literal["unauthenticated"]
 
 
 # A gap: what is missing, and of what.

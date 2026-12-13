@@ -36,24 +36,33 @@ use crate::{AsOf, CommunityId, EdgeId, LastingCommunityId, NodeId, Scope, Summar
 
 /// What a Version is a Version of: a Node or an Edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Versioned {
+    /// A Node.
     Node(NodeId),
+    /// An Edge.
     Edge(EdgeId),
 }
 
 /// What a Search result is: a Version, a Summary or a Community.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum SearchHit {
     /// A Version of a Node or an Edge.
     Version {
+        /// The Version's ID.
         version: VersionId,
+        /// The Node or Edge it is a Version of.
         of: Versioned,
     },
     /// A Summary, and the Node it describes.
     Summary {
+        /// The Summary's ID.
         summary: SummaryId,
+        /// The Node it describes.
         node: NodeId,
     },
+    /// A Community row.
     Community(CommunityId),
 }
 
@@ -64,14 +73,23 @@ pub enum SearchHit {
 /// request names none. A signal weighted 0 adds nothing to a score, and its
 /// count is still reported.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct SearchWeights {
+    /// The weight of the vector branch.
     pub vector: f64,
+    /// The weight of the full-text branch.
     pub full_text: f64,
+    /// The weight of the neighbourhood branch.
     pub neighbourhood: f64,
-    /// The graph signal that counts the Episodes citing a result.
+    /// The graph signal that counts the Episodes citing a result. For a
+    /// Node or Edge Version it counts the Citations of every Version of that
+    /// Node or Edge valid at the valid-at instant, not only the result's own.
     pub mentions: f64,
     /// The graph signal that counts the Edges joining the Nodes a result is
-    /// about.
+    /// about. For an Edge Version it leaves out the result's own Edge.
     pub connectedness: f64,
 }
 
@@ -92,18 +110,24 @@ impl Default for SearchWeights {
 /// What one Search matches (ADR-0010): text, an embedding, or both, As-of a
 /// valid-at and a known-at instant.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct SearchRequest<'a> {
     /// Searched by full text. Empty text matches nothing. A common word may
     /// be left out of scoring (see [`Caller::search`](crate::Caller::search)).
     pub text: &'a str,
     /// Searched by vector. `None` runs no vector branch.
     pub embedding: Option<&'a [f32]>,
+    /// The instants to search As-of.
     pub as_of: AsOf,
     /// The Nodes the neighbourhood branch expands from. Empty takes the ten
     /// Nodes the vector and full-text branches rank best together.
     pub seeds: &'a [NodeId],
     /// How far the neighbourhood branch expands: 1 or 2.
     pub depth: i32,
+    /// The weights of the ranked lists.
     pub weights: SearchWeights,
 }
 
@@ -147,6 +171,7 @@ impl<'a> SearchRequest<'a> {
 
 /// Where a branch ranked a result.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct BranchRank<T> {
     /// The branch's own measure: a cosine distance, a BM25 score, or a depth.
     pub value: T,
@@ -156,9 +181,12 @@ pub struct BranchRank<T> {
 
 /// What a graph signal counted for a result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SignalRank {
     /// The Episodes or Edges it counted, among the rows the caller sees at
-    /// the As-of instants.
+    /// the As-of instants. Mentions count the Episodes citing every Version
+    /// of a Node or an Edge valid at the valid-at instant, not only the
+    /// result's own. Connectedness leaves out an Edge Version's own Edge.
     pub count: i64,
     /// The result's place in the signal's list, from 1, with equal counts
     /// sharing a place, or `None` when the count is 0.
@@ -167,11 +195,14 @@ pub struct SignalRank {
 
 /// One result of a Search.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SearchResult {
+    /// What the result is.
     pub hit: SearchHit,
     /// For a Community, the ID that lasts across its rows, which `hit` does
     /// not hold (ADR-0022). `None` for any other result.
     pub lasting_community: Option<LastingCommunityId>,
+    /// The result's Scope.
     pub scope: Scope,
     /// The reciprocal rank fusion score, with k = 60 and the query's weights.
     pub score: f64,
@@ -185,6 +216,8 @@ pub struct SearchResult {
     /// The depth, 1 or 2, at which the neighbourhood branch reached it, and
     /// its rank.
     pub neighbourhood: Option<BranchRank<i32>>,
+    /// What the mentions signal counted.
     pub mentions: SignalRank,
+    /// What the connectedness signal counted.
     pub connectedness: SignalRank,
 }

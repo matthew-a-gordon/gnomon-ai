@@ -3,6 +3,8 @@
 //! scripted, and the chat models fail the test if they are called, because a
 //! request makes no model call but those two.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -160,6 +162,7 @@ fn names(rows: &[ContextRow]) -> Vec<String> {
             ContextRow::Edge(e) => e.sentence.clone().unwrap(),
             ContextRow::Summary(s) => s.content.clone(),
             ContextRow::Community(c) => c.content.clone(),
+            _ => panic!("a row type this test does not know: {r:?}"),
         })
         .collect()
 }

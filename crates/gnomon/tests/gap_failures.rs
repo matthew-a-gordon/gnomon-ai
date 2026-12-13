@@ -3,6 +3,8 @@
 //! the gap listing until its record is reset, repairing the gap ends its
 //! record, and no record outlives what it names, an Erasure included.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{
@@ -615,7 +617,11 @@ async fn a_record_of_a_gap_that_does_not_exist_is_refused() {
         )
         .await
         .unwrap_err();
-    assert_eq!(e.sqlstate(), Some(&SqlState::CHECK_VIOLATION), "{e:?}");
+    assert_eq!(
+        e.sqlstate(),
+        Some(SqlState::CHECK_VIOLATION.code()),
+        "{e:?}"
+    );
     assert!(failures(&w).await.is_empty());
 }
 

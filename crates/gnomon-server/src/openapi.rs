@@ -57,6 +57,9 @@ pub fn document() -> Value {
         let security = match operation.route {
             Route::Queue => "worker",
             Route::Api | Route::Mcp => "bearer",
+            // `Route` is non-exhaustive. The test of the document builds it
+            // from every operation, so a new route fails there.
+            _ => unreachable!("an operation's route is one the server knows"),
         };
         paths.insert(
             format!("/v1/{}", operation.name),

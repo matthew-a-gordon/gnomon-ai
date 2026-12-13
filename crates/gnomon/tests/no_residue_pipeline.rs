@@ -19,6 +19,8 @@
 //! The suite runs on the same images as the Store's no-residue suite, because
 //! it uses the same `TestDb` and `World`.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};

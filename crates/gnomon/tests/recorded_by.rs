@@ -5,6 +5,8 @@
 //! `gnomon.user_id()` is used, and an Erasure that rebuilds history leaves
 //! it as it was on the Episodes that survive.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{EpisodeId, NewEpisode, Scope, ValidTime};

@@ -491,6 +491,25 @@ impl World {
         records
     }
 
+    /// Makes the Store refuse every usage count with
+    /// `gnomon::USAGE_REJECTED`, as a rule of its own would, so a stage
+    /// record is written without its counts (ADR-0032).
+    pub async fn refuse_usage_counts(&self) {
+        self.db
+            .admin()
+            .await
+            .batch_execute(
+                "create function public.refuse_usage() returns trigger language plpgsql as $$
+                   begin
+                     raise exception using errcode = '9GU01', message = 'forced usage refusal';
+                   end $$;
+                 create trigger refuse_usage before insert on gnomon.stage_usage
+                   for each row execute function public.refuse_usage();",
+            )
+            .await
+            .unwrap();
+    }
+
     /// An Episode's stage records, as the worker of `scope` reads them.
     pub async fn stage_records_of(&self, scope: &str, episode: EpisodeId) -> Vec<StageRecord> {
         self.worker_in(scope)

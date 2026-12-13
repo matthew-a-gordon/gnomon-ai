@@ -4,6 +4,8 @@
 //! Store API against real Postgres. The adversarial cases live in
 //! sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{

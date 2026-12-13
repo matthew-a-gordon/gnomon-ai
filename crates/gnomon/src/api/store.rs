@@ -86,50 +86,69 @@ pub const DEFAULT_SEARCH_LIMIT: u32 = 10;
 /// has no `at`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum PrecisionView {
+    /// The source did not state the bound.
     Unknown,
+    /// The source names a year.
     Year,
+    /// The source names a month.
     Month,
+    /// The source names a day.
     Day,
+    /// The bound is an instant.
     Instant,
 }
 
 /// One bound of a Valid time (ADR-0008).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct BoundView {
     /// The bound's instant, the start of its period, as an RFC 3339 time.
     /// `null` for an unknown bound.
     #[schemars(extend("format" = "date-time"))]
     pub at: Option<String>,
+    /// How exactly the source states the bound.
     pub precision: PrecisionView,
 }
 
 /// When a Version was true in the world, half-open: `[from, to)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct ValidTimeView {
+    /// The start, which the interval includes.
     pub from: BoundView,
+    /// The end, which the interval leaves out.
     pub to: BoundView,
 }
 
 /// The rule that chose a Version's values (ADR-0007).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum MergeRuleView {
+    /// The latest Reference time wins, then the latest Recorded time.
     Recency,
+    /// The highest Authority wins, then the latest Reference time, then the
+    /// latest Recorded time.
     Ranked,
 }
 
 /// A Node's Version As-of the read's instants.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct NodeVersionView {
     /// The Version's ID.
     pub id: Uuid,
     /// The Node's ID.
     pub node: Uuid,
+    /// The Version's Scope.
     pub scope: String,
+    /// The Node's Kind.
     pub kind: String,
     /// `{property: value}`, with no nulls.
     pub values: Map<String, Value>,
+    /// When the Version was true in the world.
     pub valid_time: ValidTimeView,
     /// When gnomon began to hold this Version as its belief.
     #[schemars(extend("format" = "date-time"))]
@@ -137,31 +156,44 @@ pub struct NodeVersionView {
     /// When it stopped, or `null` while it is current.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_to: Option<String>,
-    /// Whether the read's valid-at instant falls inside an imprecise bound.
+    /// Whether the read's valid-at instant falls inside an imprecise start
+    /// bound.
     pub uncertain: bool,
+    /// The rule that chose the values.
     pub merge_rule: MergeRuleView,
 }
 
 /// An Edge's Version As-of the read's instants.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct EdgeVersionView {
     /// The Version's ID.
     pub id: Uuid,
     /// The Edge's ID.
     pub edge: Uuid,
+    /// The Version's Scope.
     pub scope: String,
+    /// The Edge's Kind.
     pub kind: String,
     /// The source Node's ID.
     pub source: Uuid,
     /// The target Node's ID.
     pub target: Uuid,
+    /// `{property: value}` of the Edge Kind's properties, with no nulls. It may
+    /// be empty.
     pub values: Map<String, Value>,
+    /// When the Version was true in the world.
     pub valid_time: ValidTimeView,
+    /// When gnomon began to hold this Version as its belief.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_from: String,
+    /// When it stopped, or `null` while it is current.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_to: Option<String>,
+    /// Whether the read's valid-at instant falls inside an imprecise start
+    /// bound.
     pub uncertain: bool,
+    /// The rule that chose the values.
     pub merge_rule: MergeRuleView,
     /// What the Version says in plain language, or `null` until the
     /// Pipeline stores it (ADR-0013).
@@ -323,6 +355,7 @@ fn offset_of(cursor: Option<&str>) -> Result<Cursor, ApiError> {
 /// Which Edges of a Node a traversal follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DirectionView {
     /// Edges whose source is the Node.
     Outgoing,
@@ -336,9 +369,16 @@ pub enum DirectionView {
 /// Traverses the Edges of a Node As-of a valid-at and a known-at instant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct TraverseRequest {
+    /// The Tenant to read in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// The ID of the Node to traverse from.
     pub node_id: Uuid,
     /// Left out, it is `both`.
     #[serde(default)]
@@ -367,9 +407,11 @@ pub struct TraverseRequest {
 
 /// One Edge a traversal followed, with the Node at its other end.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct StepView {
     /// `outgoing` or `incoming`: how the Edge was followed from the Node.
     pub direction: DirectionView,
+    /// The Edge's Version at the traversal's instants.
     pub edge: EdgeVersionView,
     /// The ID of the Node at the Edge's other end.
     pub neighbour: Uuid,
@@ -380,7 +422,9 @@ pub struct StepView {
 
 /// One page of a traversal's steps, in Edge ID order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct TraverseResponse {
+    /// The Edges this page followed.
     pub steps: Vec<StepView>,
     /// The cursor of the next page, or `null` on the last.
     pub next_cursor: Option<String>,
@@ -444,15 +488,25 @@ pub async fn traverse(
 /// default: 1 for each branch and 0.5 for each graph signal.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it in a search request"
+)]
 pub struct SearchWeightsView {
+    /// The weight of the vector branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector: Option<f64>,
+    /// The weight of the full-text branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_text: Option<f64>,
+    /// The weight of the neighbourhood branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neighbourhood: Option<f64>,
+    /// The weight of the graph signal that counts the Episodes citing a result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentions: Option<f64>,
+    /// The weight of the graph signal that counts the Edges joining the Nodes a
+    /// result is about, other than the Edge the result is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connectedness: Option<f64>,
 }
@@ -461,7 +515,13 @@ pub struct SearchWeightsView {
 /// instant (ADR-0010).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct SearchRequest {
+    /// The Tenant to search in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
     /// Searched by full text. Empty text matches nothing.
@@ -471,9 +531,12 @@ pub struct SearchRequest {
     /// out, no vector branch runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<Vec<f32>>,
+    /// When in the world, as an RFC 3339 time. Left out, it is now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("format" = "date-time"))]
     pub valid_at: Option<String>,
+    /// According to what gnomon believed at this RFC 3339 time. Left out, it
+    /// reads the current belief.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("format" = "date-time"))]
     pub known_at: Option<String>,
@@ -484,6 +547,7 @@ pub struct SearchRequest {
     /// How far the neighbourhood branch expands: 1 or 2. Left out, it is 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<i32>,
+    /// The weights of the ranked lists.
     #[serde(default)]
     pub weights: SearchWeightsView,
     /// The most results, at most 200. Left out, it is 10.
@@ -494,26 +558,40 @@ pub struct SearchRequest {
 /// What a Version is a Version of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum VersionOf {
+    /// A Node.
     Node,
+    /// An Edge.
     Edge,
 }
 
 /// What a Search result is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum HitView {
     /// A Version of a Node or an Edge. `id` is the Node's or the Edge's ID.
     Version {
+        /// The Version's ID.
         version: Uuid,
+        /// Whether it is a Node's or an Edge's.
         of: VersionOf,
+        /// The Node's or the Edge's ID.
         id: Uuid,
     },
     /// A Summary, and the Node it describes.
-    Summary { summary: Uuid, node: Uuid },
+    Summary {
+        /// The Summary's ID.
+        summary: Uuid,
+        /// The ID of the Node it describes.
+        node: Uuid,
+    },
     /// A Community row, and the ID that lasts across its rows.
     Community {
+        /// The Community row's ID.
         community: Uuid,
+        /// The ID that lasts across the Community's rows.
         lasting: Option<Uuid>,
     },
 }
@@ -521,23 +599,33 @@ pub enum HitView {
 /// Where a branch ranked a result: its own measure and its place, from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BranchRankView_{T}")]
+#[non_exhaustive]
 pub struct BranchRankView<T> {
+    /// The branch's own measure.
     pub value: T,
+    /// The result's place in the branch's list, from 1.
     pub rank: i64,
 }
 
 /// What a graph signal counted for a result, and its place, or `null` for
 /// a count of 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct SignalRankView {
+    /// The Episodes or Edges the signal counted.
     pub count: i64,
+    /// The result's place in the signal's list, from 1, or `null` when the
+    /// count is 0.
     pub rank: Option<i64>,
 }
 
 /// One result of a Search.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct SearchResultView {
+    /// What the result is.
     pub hit: HitView,
+    /// The result's Scope.
     pub scope: String,
     /// The reciprocal rank fusion score, with k = 60.
     pub score: f64,
@@ -549,13 +637,20 @@ pub struct SearchResultView {
     pub full_text: Option<BranchRankView<f64>>,
     /// The depth and rank of the neighbourhood branch.
     pub neighbourhood: Option<BranchRankView<i32>>,
+    /// The Episodes that cite what the result is about: a Version's Node or
+    /// Edge, through any of its Versions valid at the Search's valid-at
+    /// instant, or the Summary or Community itself.
     pub mentions: SignalRankView,
+    /// The Edges joining the Nodes the result is about, other than the Edge
+    /// the result is.
     pub connectedness: SignalRankView,
 }
 
 /// A Search's results, best first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct SearchResponse {
+    /// The results, best first.
     pub results: Vec<SearchResultView>,
 }
 
@@ -644,19 +739,28 @@ pub async fn search(
 /// Lists the Citations of a Version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct CitationsRequest {
+    /// The Tenant to read in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
     /// The Version's ID, of a Node or an Edge.
     pub version_id: Uuid,
+    /// The most Citations to return, at most 200. Left out, it is 50.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The `next_cursor` of the page before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
 
 /// The link from a Version to an Episode it was derived from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct CitationView {
     /// The Episode's ID.
     pub episode: Uuid,
@@ -664,8 +768,10 @@ pub struct CitationView {
     pub property: String,
     /// Where in the Episode, if the write said.
     pub place: Option<String>,
+    /// When gnomon recorded the Citation, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_at: String,
+    /// When gnomon recorded the Episode, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub episode_recorded_at: String,
 }
@@ -673,8 +779,11 @@ pub struct CitationView {
 /// One page of a Version's Citations, by property, then by when the
 /// Episode was recorded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct CitationsResponse {
+    /// The Citations of this page.
     pub citations: Vec<CitationView>,
+    /// The cursor of the next page, or `null` on the last.
     pub next_cursor: Option<String>,
 }
 
@@ -707,27 +816,42 @@ pub async fn citations(
 /// Lists the Episodes behind a Node that the caller can read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct ListNodeEpisodesRequest {
+    /// The Tenant to read in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// The Node's ID.
     pub node_id: Uuid,
+    /// The most Episodes to return, at most 200. Left out, it is 50.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The `next_cursor` of the page before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
 
 /// An Episode behind a Node, and its Scope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct NodeEpisodeView {
+    /// The Episode's ID.
     pub episode: Uuid,
+    /// The Episode's Scope.
     pub scope: String,
 }
 
 /// One page of the Episodes behind a Node, in order of ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct ListNodeEpisodesResponse {
+    /// The Episodes of this page.
     pub episodes: Vec<NodeEpisodeView>,
+    /// The cursor of the next page, or `null` on the last.
     pub next_cursor: Option<String>,
 }
 
@@ -760,14 +884,22 @@ pub async fn list_node_episodes(
 /// Retracts an Episode: withdraws what it stated, and keeps the history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct RetractEpisodeRequest {
+    /// The Tenant to write in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// The ID of the Episode to retract.
     pub episode_id: Uuid,
 }
 
 /// What Retract Episode retracted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct RetractEpisodeResponse {
     /// When the Retractions were recorded.
     #[schemars(extend("format" = "date-time"))]
@@ -795,20 +927,36 @@ pub async fn retract_episode(
 /// needs the deployment's EXECUTE grant on `gnomon.erase_episode`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct EraseEpisodeRequest {
+    /// The Tenant to write in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// The ID of the Episode to erase.
     pub episode_id: Uuid,
 }
 
 /// What Erase Episode removed and recomputed, each list in order of ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct EraseEpisodeResponse {
+    /// When the Erasure ran, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub erased_at: String,
+    /// The Nodes whose Versions were recomputed from the Contributions that
+    /// remain.
     pub recomputed_nodes: Vec<Uuid>,
+    /// The Edges whose Versions were recomputed from the Contributions that
+    /// remain.
     pub recomputed_edges: Vec<Uuid>,
+    /// The Nodes erased because nothing was left of them and no Edge joined
+    /// them.
     pub erased_nodes: Vec<Uuid>,
+    /// The Edges erased because nothing was left of them.
     pub erased_edges: Vec<Uuid>,
 }
 
@@ -837,9 +985,16 @@ pub async fn erase_episode(
 /// needs the deployment's EXECUTE grant on `gnomon.erase_node`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct EraseNodeRequest {
+    /// The Tenant to write in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// The ID of the Node to erase.
     pub node_id: Uuid,
 }
 
@@ -847,9 +1002,16 @@ pub struct EraseNodeRequest {
 /// `gnomon.erase_edge`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct EraseEdgeRequest {
+    /// The Tenant to write in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// The ID of the Edge to erase.
     pub edge_id: Uuid,
 }
 
@@ -857,20 +1019,32 @@ pub struct EraseEdgeRequest {
 /// deployment's EXECUTE grant on `gnomon.erase_scope`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct EraseScopeRequest {
+    /// The Tenant to write in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// The Scope to erase.
     pub scope: String,
 }
 
 /// What the Erasure of a Node, an Edge or a Scope removed, each list in
 /// order of ID. Only what the caller can read is named.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct GraphErasureResponse {
+    /// When the Erasure ran, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub erased_at: String,
+    /// The Episodes erased. Only the Erasure of a Scope erases Episodes.
     pub erased_episodes: Vec<Uuid>,
+    /// The Nodes erased.
     pub erased_nodes: Vec<Uuid>,
+    /// The Edges erased.
     pub erased_edges: Vec<Uuid>,
 }
 
@@ -922,12 +1096,16 @@ pub async fn erase_scope(
 /// Kinds it may join.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum KindOfView {
+    /// A Kind of Node.
     Node,
     /// When registering, an empty list inherits the parent's.
     Edge {
+        /// The Node Kinds an Edge of this Kind may start at.
         #[serde(default)]
         source: Vec<String>,
+        /// The Node Kinds an Edge of this Kind may end at.
         #[serde(default)]
         target: Vec<String>,
     },
@@ -938,11 +1116,19 @@ pub enum KindOfView {
 /// changes nothing and returns it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct RegisterKindRequest {
+    /// The Tenant whose Ontology gets the Kind. Left out, it is the caller's,
+    /// or the default Tenant of a single-tenant deployment when the claims
+    /// carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
     /// A letter followed by at most 62 letters, digits or underscores.
     pub name: String,
+    /// Whether it classes Nodes or Edges.
     pub of: KindOfView,
     /// The Kind this one specializes. Left out, the root Kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -963,17 +1149,28 @@ fn no_properties() -> Value {
 /// Reads a Kind of the Tenant's Ontology, a root Kind included.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct ReadKindRequest {
+    /// The Tenant to read in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// The Kind's name.
     pub name: String,
 }
 
 /// A Kind as the Ontology holds it, flattened with its ancestors.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct KindView {
+    /// The ID of the Tenant whose Ontology holds it.
     pub tenant: Uuid,
+    /// The Kind's name.
     pub name: String,
+    /// Whether it classes Nodes or Edges.
     pub of: KindOfView,
     /// `null` only for a root Kind.
     pub parent: Option<String>,
@@ -989,7 +1186,9 @@ pub struct KindView {
 
 /// The answer of a Kind read: `null` when the Tenant has no such Kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct ReadKindResponse {
+    /// The Kind.
     pub kind: Option<KindView>,
 }
 
@@ -1052,15 +1251,24 @@ pub const KIND_SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/sch
 /// cross every surface as plain JSON, and these schemas describe that JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct KindSchemasRequest {
+    /// The Tenant to read in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
 }
 
 /// One Kind's schema.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct KindSchemaView {
+    /// The Kind's name.
     pub name: String,
+    /// Whether it classes Nodes or Edges.
     pub of: KindOfView,
     /// A JSON Schema 2020-12 document for the `values` of a Node or Edge of
     /// this Kind, flattened with its ancestors' properties: a `$schema`, the
@@ -1073,7 +1281,9 @@ pub struct KindSchemaView {
 /// an empty list: the root Kinds and the reserved Edge Kinds declare no
 /// property.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct KindSchemasResponse {
+    /// One schema for each Kind the Tenant registered, by name.
     pub kinds: Vec<KindSchemaView>,
 }
 

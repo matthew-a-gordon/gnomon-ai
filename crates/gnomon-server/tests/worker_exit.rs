@@ -2,6 +2,8 @@
 //! it does on SIGTERM, lets the requests in flight and the other Scopes'
 //! running stages finish, and `serve` returns an error once the drain ends.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 mod running;

@@ -2,6 +2,8 @@
 //! `timestamptz` and back, through the Rust core's Store API against real
 //! Postgres. SQL appears only to write a time the Rust API cannot express.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::time::Duration;

@@ -4,6 +4,8 @@
 //! refuses, a worker token among them. A real MCP client, rmcp's, drives it
 //! through the child's pipes.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 #[path = "../../gnomon/tests/support/mod.rs"]

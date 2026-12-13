@@ -30,8 +30,10 @@ use serde_json::json;
 /// The media type of a problem details body.
 pub const CONTENT_TYPE: &str = "application/problem+json";
 
-/// The HTTP status of each code. The match has no wildcard, so a new code
-/// cannot ship without a status.
+/// The HTTP status of each code. `ErrorCode` is non-exhaustive, so a new code
+/// builds without being named here, as `500`. The test of every code's status
+/// compares each code of `ErrorCode::ALL` with a literal table, so it fails
+/// until someone gives the new code its status there.
 pub fn status(code: ErrorCode) -> StatusCode {
     match code {
         ErrorCode::InvalidRequest | ErrorCode::TenantRequired => StatusCode::BAD_REQUEST,
@@ -50,9 +52,10 @@ pub fn status(code: ErrorCode) -> StatusCode {
         ErrorCode::Unavailable | ErrorCode::RolledBack | ErrorCode::SchemaVersion => {
             StatusCode::SERVICE_UNAVAILABLE
         }
-        ErrorCode::InvalidEmbeddingDimension
-        | ErrorCode::InvalidConnection
-        | ErrorCode::Database => StatusCode::INTERNAL_SERVER_ERROR,
+        // The server's own failures, `invalid_embedding_dimension`,
+        // `invalid_connection` and `database`, and, `ErrorCode` being
+        // non-exhaustive, a code this match does not name.
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -160,39 +163,13 @@ impl From<ApiError> for Problem {
         // (spec #281) and the log gets the code and the SQLSTATE, and no text
         // that could hold a value from a request.
         let sqlstate = match &error {
-            ApiError::Store(e) => e.sqlstate().map(|s| s.code().to_owned()),
+            ApiError::Store(e) => e.sqlstate().map(str::to_owned),
             _ => None,
         };
-        // Every code is named, so a new code needs a decision about whether
-        // its text is redacted, as `ErrorCode::fixed_detail` does.
-        match code {
-            // The server's own trouble.
-            ErrorCode::Database | ErrorCode::InvalidConnection => {
-                tracing::error!(code = code.as_str(), sqlstate, "a call failed");
-            }
-            // A caller's refusal or a race the caller can run again.
-            ErrorCode::Forbidden | ErrorCode::Conflict => {
-                tracing::warn!(code = code.as_str(), sqlstate, "a call failed");
-            }
-            // These show their own text, so none of it is redacted and
-            // there is no private part to log.
-            ErrorCode::SchemaVersion
-            | ErrorCode::InvalidEmbeddingDimension
-            | ErrorCode::InvalidKind
-            | ErrorCode::KindConflict
-            | ErrorCode::InvalidWrite
-            | ErrorCode::TenantRequired
-            | ErrorCode::TenantMismatch
-            | ErrorCode::StageClaimLost
-            | ErrorCode::Unavailable
-            | ErrorCode::RolledBack
-            | ErrorCode::EpisodeIdReused
-            | ErrorCode::BackgroundUnreadable
-            | ErrorCode::BackgroundOtherScope
-            | ErrorCode::TooMuchBackground
-            | ErrorCode::InvalidRequest
-            | ErrorCode::RateLimited
-            | ErrorCode::Unauthenticated => {}
+        match logged(code) {
+            Logged::Warn => tracing::warn!(code = code.as_str(), sqlstate, "a call failed"),
+            Logged::Error => tracing::error!(code = code.as_str(), sqlstate, "a call failed"),
+            Logged::Not => {}
         }
         let detail = error.public_detail();
         let mut problem = Problem::new(code, detail);
@@ -202,6 +179,56 @@ impl From<ApiError> for Problem {
                 Some(retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0));
         }
         problem
+    }
+}
+
+/// How the server logs a failed call: the private part of a redacted error,
+/// at the level [`chosen_level`] gives its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Logged {
+    Warn,
+    Error,
+    /// The response shows the error's own text, so none of it is redacted
+    /// and there is no private part to log.
+    Not,
+}
+
+/// The level a failed call of `code` is logged at.
+fn logged(code: ErrorCode) -> Logged {
+    // `ErrorCode` is non-exhaustive. A code the core adds later has no level
+    // chosen until it is listed in `chosen_level`, and is logged at `error`
+    // until then, so its private part is never lost.
+    chosen_level(code).unwrap_or(Logged::Error)
+}
+
+/// The level chosen for each code, one by one, or `None` for a code no one
+/// has chosen one for. Which codes are redacted is
+/// `ErrorCode::fixed_detail`'s to say. The table test below fails on a
+/// code with no level, and on a redacted code that is not logged.
+fn chosen_level(code: ErrorCode) -> Option<Logged> {
+    match code {
+        // A caller's refusal or a race the caller can run again.
+        ErrorCode::Forbidden | ErrorCode::Conflict => Some(Logged::Warn),
+        // The server's own trouble.
+        ErrorCode::Database | ErrorCode::InvalidConnection => Some(Logged::Error),
+        ErrorCode::SchemaVersion
+        | ErrorCode::InvalidEmbeddingDimension
+        | ErrorCode::InvalidKind
+        | ErrorCode::KindConflict
+        | ErrorCode::InvalidWrite
+        | ErrorCode::TenantRequired
+        | ErrorCode::TenantMismatch
+        | ErrorCode::StageClaimLost
+        | ErrorCode::Unavailable
+        | ErrorCode::RolledBack
+        | ErrorCode::EpisodeIdReused
+        | ErrorCode::BackgroundUnreadable
+        | ErrorCode::BackgroundOtherScope
+        | ErrorCode::TooMuchBackground
+        | ErrorCode::InvalidRequest
+        | ErrorCode::RateLimited
+        | ErrorCode::Unauthenticated => Some(Logged::Not),
+        _ => None,
     }
 }
 
@@ -237,14 +264,22 @@ mod tests {
     use super::*;
 
     /// The statuses and the redacted details are part of the API: this table
-    /// is the literal, so a change fails here and not in a client. The last
+    /// is the literal, so a change fails here and not in a client. The third
     /// member is the fixed public detail of a code, or `None` where the
-    /// error shows its own text.
+    /// error shows its own text, and the last is the level its private part
+    /// is logged at, chosen for each redacted code.
     #[test]
-    fn each_code_has_its_status_and_its_public_detail() {
-        let table: Vec<(&str, u16, Option<&str>)> = ErrorCode::ALL
+    fn each_code_has_its_status_its_public_detail_and_its_log_level() {
+        let table: Vec<(&str, u16, Option<&str>, Option<Logged>)> = ErrorCode::ALL
             .iter()
-            .map(|c| (c.as_str(), status(*c).as_u16(), c.fixed_detail()))
+            .map(|c| {
+                (
+                    c.as_str(),
+                    status(*c).as_u16(),
+                    c.fixed_detail(),
+                    chosen_level(*c),
+                )
+            })
             .collect();
         let redacted = Some("the call could not be completed");
         let conflict = Some(
@@ -255,29 +290,38 @@ mod tests {
         assert_eq!(
             table,
             [
-                ("schema_version", 503, None),
-                ("invalid_embedding_dimension", 500, None),
-                ("invalid_kind", 422, None),
-                ("kind_conflict", 409, None),
-                ("invalid_write", 422, None),
-                ("tenant_required", 400, None),
-                ("tenant_mismatch", 403, None),
-                ("invalid_connection", 500, redacted),
-                ("stage_claim_lost", 409, None),
-                ("forbidden", 403, forbidden),
-                ("conflict", 409, conflict),
-                ("unavailable", 503, None),
-                ("rolled_back", 503, None),
-                ("database", 500, redacted),
-                ("episode_id_reused", 409, None),
-                ("background_unreadable", 422, None),
-                ("background_other_scope", 422, None),
-                ("too_much_background", 422, None),
-                ("invalid_request", 400, None),
-                ("rate_limited", 429, None),
-                ("unauthenticated", 401, None),
+                ("schema_version", 503, None, Some(Logged::Not)),
+                ("invalid_embedding_dimension", 500, None, Some(Logged::Not)),
+                ("invalid_kind", 422, None, Some(Logged::Not)),
+                ("kind_conflict", 409, None, Some(Logged::Not)),
+                ("invalid_write", 422, None, Some(Logged::Not)),
+                ("tenant_required", 400, None, Some(Logged::Not)),
+                ("tenant_mismatch", 403, None, Some(Logged::Not)),
+                ("invalid_connection", 500, redacted, Some(Logged::Error)),
+                ("stage_claim_lost", 409, None, Some(Logged::Not)),
+                ("forbidden", 403, forbidden, Some(Logged::Warn)),
+                ("conflict", 409, conflict, Some(Logged::Warn)),
+                ("unavailable", 503, None, Some(Logged::Not)),
+                ("rolled_back", 503, None, Some(Logged::Not)),
+                ("database", 500, redacted, Some(Logged::Error)),
+                ("episode_id_reused", 409, None, Some(Logged::Not)),
+                ("background_unreadable", 422, None, Some(Logged::Not)),
+                ("background_other_scope", 422, None, Some(Logged::Not)),
+                ("too_much_background", 422, None, Some(Logged::Not)),
+                ("invalid_request", 400, None, Some(Logged::Not)),
+                ("rate_limited", 429, None, Some(Logged::Not)),
+                ("unauthenticated", 401, None, Some(Logged::Not)),
             ]
         );
+        // A redacted code's private part is logged, and only a redacted one
+        // has a private part.
+        for code in ErrorCode::ALL {
+            assert_eq!(
+                logged(code) == Logged::Not,
+                code.fixed_detail().is_none(),
+                "{code:?}"
+            );
+        }
     }
 
     /// A database error can quote a table, a function, a policy or a value
@@ -285,15 +329,19 @@ mod tests {
     /// none of the error's own.
     #[test]
     fn a_response_carries_the_public_detail_and_none_of_the_private_text() {
-        let postgres = || {
-            "secret_table=1"
-                .parse::<tokio_postgres::Config>()
-                .unwrap_err()
-        };
+        let postgres = || gnomon::DatabaseError::unknown_setting("secret_table");
         let private = postgres().to_string();
         for (error, code, fixed) in [
             (
                 gnomon::Error::Database(postgres()),
+                ErrorCode::Database,
+                "the call could not be completed",
+            ),
+            (
+                gnomon::Error::UnexpectedRow(format!(
+                    "gnomon.read_node, column scope: {}",
+                    postgres()
+                )),
                 ErrorCode::Database,
                 "the call could not be completed",
             ),
@@ -359,12 +407,11 @@ mod tests {
             let bytes = buffer.0.lock().unwrap().clone();
             String::from_utf8(bytes).unwrap()
         };
-        let postgres = || {
-            "secret_table=1"
-                .parse::<tokio_postgres::Config>()
-                .unwrap_err()
-        };
+        let postgres = || gnomon::DatabaseError::unknown_setting("secret_table");
         let private = postgres().to_string();
+
+        // A code that shows its own text has no private part to log.
+        assert_eq!(logged(gnomon::Error::RolledBack), "");
 
         let line = logged(gnomon::Error::Database(postgres()));
         assert!(

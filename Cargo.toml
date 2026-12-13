@@ -13,6 +13,9 @@ license = "Apache-2.0"
 repository = "https://github.com/matthew-a-gordon/gnomon-ai"
 
 # Every crate inherits this table. A bare `assert!(x.is_err())` passes on any
-# error, so a test asserts the variant or code it expects (ADR-0027).
+# error, so a test asserts the variant or code it expects (ADR-0027). Outside
+# tests, a panic states its invariant with `expect`, or the call returns an
+# error; `clippy.toml` lets tests `unwrap`.
 [workspace.lints.clippy]
 assertions_on_result_states = "deny"
+unwrap_used = "deny"

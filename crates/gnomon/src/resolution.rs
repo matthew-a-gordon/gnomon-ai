@@ -20,6 +20,10 @@ use crate::{NodeId, Scope, VersionId};
 
 /// A mention to resolve: its text, an embedding of it, or both.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct Mention<'a> {
     /// Searched by full text against each name and Alias. Empty text
     /// matches nothing.
@@ -70,10 +74,13 @@ impl<'a> Mention<'a> {
 
 /// The name or Alias the full-text half matched for a candidate.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct FullTextNameMatch {
     /// The Version the name belongs to.
     pub version: VersionId,
+    /// The name or Alias.
     pub name: String,
+    /// Whether it is an Alias rather than the Node's name.
     pub alias: bool,
     /// The name's BM25 score for the mention, from the word counts of the
     /// caller's allowed Scopes only and the name's own length.
@@ -84,10 +91,13 @@ pub struct FullTextNameMatch {
 
 /// The name or Alias the vector half matched for a candidate.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct VectorNameMatch {
     /// The Version the name belongs to.
     pub version: VersionId,
+    /// The name or Alias.
     pub name: String,
+    /// Whether it is an Alias rather than the Node's name.
     pub alias: bool,
     /// The cosine distance from the mention's embedding to the name's, at
     /// full precision.
@@ -98,8 +108,11 @@ pub struct VectorNameMatch {
 
 /// A Node a Resolution proposes for a mention.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ResolutionCandidate {
+    /// The proposed Node.
     pub node: NodeId,
+    /// The Node's Scope.
     pub scope: Scope,
     /// The name or Alias that matched, from the half that ranked the Node
     /// higher, the full-text half's on a tie.

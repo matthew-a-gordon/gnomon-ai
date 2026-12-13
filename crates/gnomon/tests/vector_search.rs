@@ -6,6 +6,8 @@
 //! against real Postgres, and a search is the one Search call with every
 //! other branch weighted 0. The adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{
@@ -609,6 +611,7 @@ async fn a_row_a_race_leaves_without_bits_is_a_gap_and_the_next_call_attaches_th
         of.sort_by_key(|of| match of {
             Versioned::Node(n) => n.0,
             Versioned::Edge(e) => e.0,
+            _ => unreachable!("a result variant this test does not know"),
         });
         of
     };
@@ -1100,25 +1103,17 @@ async fn an_embedding_or_a_query_of_the_wrong_length_zero_length_or_not_finite_i
     infinite[5] = f32::INFINITY;
     for bad in [&short, &zero, &nan, &infinite, &vec![]] {
         let stored = embed_text(&w, SCOPE, "Ada", bad).await.unwrap_err();
-        assert_eq!(
-            stored.sqlstate().map(|s| s.code()),
-            Some("22023"),
-            "{stored:?}"
-        );
+        assert_eq!(stored.sqlstate(), Some("22023"), "{stored:?}");
         let searched = branches::vector(&w.caller(), w.tenant, bad, now(), 10)
             .await
             .unwrap_err();
-        assert_eq!(
-            searched.sqlstate().map(|s| s.code()),
-            Some("22023"),
-            "{searched:?}"
-        );
+        assert_eq!(searched.sqlstate(), Some("22023"), "{searched:?}");
     }
     for limit in [0, -1] {
         let refused = branches::vector(&w.caller(), w.tenant, &good, now(), limit)
             .await
             .unwrap_err();
-        assert_eq!(refused.sqlstate().map(|s| s.code()), Some("22023"));
+        assert_eq!(refused.sqlstate(), Some("22023"));
     }
     // A text of a Scope the caller cannot see, though its own has the same.
     let refused = w
@@ -1407,6 +1402,7 @@ async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_toge
                     SearchHit::Version { version, .. } => (ResultType::Version, version.0),
                     SearchHit::Summary { summary, .. } => (ResultType::Summary, summary.0),
                     SearchHit::Community(community) => (ResultType::Community, community.0),
+                    _ => unreachable!("a result variant this test does not know"),
                 })
                 .collect();
             assert_eq!(found.len(), 10);
@@ -2042,6 +2038,371 @@ async fn an_embedding_stored_while_its_stored_vector_is_deleted_is_stored_again(
     );
 }
 
+/// Renames both foreign keys to a full vector in this test's database, so
+/// a test of a conflict on them shows that no code reads their names
+/// (ADR-0032).
+async fn rename_the_full_vector_keys(w: &World) {
+    w.db.admin()
+        .await
+        .batch_execute(
+            "alter table gnomon.search_text
+               rename constraint search_text_embedding to search_text_vector_renamed;
+             alter table gnomon.node_name
+               rename constraint node_name_embedding to node_name_vector_renamed;",
+        )
+        .await
+        .unwrap();
+}
+
+/// Writes an `account` with `values` in the Scope `billing`, and stores a
+/// vector of `text`, its Version's text, in that Scope. The message of a
+/// conflict in another Scope names the text all the same: a vector is
+/// stored per Scope.
+async fn elsewhere(w: &World, values: Value, text: &str, rng: &mut Rng) {
+    let e = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    w.node_in("billing", "account", e, values).await;
+    embed_text(w, "billing", text, &rng.unit()).await.unwrap();
+}
+
+/// Drives `call` until a backend whose statement holds `waiting` waits for a
+/// lock that a backend whose last statement holds `holding` has, and returns
+/// the call's output if it finished first.
+async fn until_blocked_by<F: Future + Unpin>(
+    w: &World,
+    waiting: &str,
+    holding: &str,
+    call: &mut F,
+) -> Option<F::Output> {
+    let admin = w.db.admin().await;
+    loop {
+        tokio::select! {
+            done = &mut *call => return Some(done),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+        }
+        let found: i64 = admin
+            .query_typed(
+                "select count(*) from pg_stat_activity a
+                 where a.datname = current_database() and a.query like '%' || $1 || '%'
+                   and exists (select from unnest(pg_blocking_pids(a.pid)) b(pid)
+                               join pg_stat_activity h on h.pid = b.pid
+                               where h.query like '%' || $2 || '%')",
+                &[(&waiting, Type::TEXT), (&holding, Type::TEXT)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        if found > 0 {
+            return None;
+        }
+    }
+}
+
+/// Asserts that a call that ran into a full vector's foreign key failed as a
+/// conflict that can run again, and returns Postgres's message.
+fn assert_full_vector_conflict(
+    result: Result<impl std::fmt::Debug, gnomon::Error>,
+    what: &str,
+) -> String {
+    match result {
+        Err(gnomon::Error::Conflict(e)) => {
+            assert_eq!(
+                e.code(),
+                Some(tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE.code()),
+                "{what}"
+            );
+            e.message().unwrap().to_owned()
+        }
+        other => panic!("{what}: expected a conflict, got {other:?}"),
+    }
+}
+
+/// The end of the message of a write whose search texts or name rows took
+/// a full vector another transaction deleted: each text of the call that
+/// has none stored now, by hash.
+fn none_stored_now(hashes: &[&str]) -> String {
+    let listed: Vec<String> = hashes
+        .iter()
+        .map(|h| format!("{h} in Scope {SCOPE}"))
+        .collect();
+    format!("which have none stored now: {}", listed.join(", "))
+}
+
+#[tokio::test]
+async fn a_raw_sql_write_that_takes_a_vector_another_transaction_deletes_fails_with_40001() {
+    // A Sentence alone uses a vector, and a transaction replaces it, which
+    // deletes the vector. Raw SQL stores the same text as another Edge's
+    // Sentence, so its search text takes the vector's bits, and the foreign
+    // key waits for the transaction. When that commits, the vector is gone.
+    // The call fails with the standard serialization failure, which a raw
+    // caller's retry loop knows, and the message names the vector.
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let (_, dropped) = edge_saying(&w, e, "Shared").await;
+    let (_, taking) = edge_saying(&w, e, "Other").await;
+    embed_text(&w, SCOPE, "Shared", &Rng::new(95).unit())
+        .await
+        .unwrap();
+
+    let caller = w.caller();
+    let mut dropping = caller.transaction(w.tenant).await.unwrap();
+    dropping.store_sentence(dropped, "Another").await.unwrap();
+    let mut client = w.db.login().await;
+    let raw = w.raw(&mut client).await;
+    let arguments: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
+        [(&w.tenant.0, Type::UUID), (&taking.0, Type::UUID)];
+    let mut writing =
+        Box::pin(raw.query_typed("select gnomon.store_sentence($1, $2, 'Shared')", &arguments));
+    let done = until_done_or_waiting(&w, &mut writing).await;
+    assert!(done.is_none(), "the write waits for the delete: {done:?}");
+    dropping.commit().await.unwrap();
+    let err = writing.await.unwrap_err();
+    assert_eq!(
+        err.code(),
+        Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE),
+        "{err:?}"
+    );
+    let message = err.as_db_error().unwrap().message();
+    let hash = text_hash(&w, "Shared").await;
+    assert!(message.ends_with(&none_stored_now(&[&hash])), "{message}");
+}
+
+#[tokio::test]
+async fn a_search_text_that_takes_a_vector_another_transaction_deletes_is_a_conflict_whatever_the_key_is_named()
+ {
+    // As above, through the Store, in a transaction the caller holds, so
+    // nothing runs it again and the conflict comes back.
+    let w = World::new().await;
+    rename_the_full_vector_keys(&w).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let node = named(&w, e, "Acme").await;
+    let (_, version) = edge_saying(&w, e, "Shared").await;
+    embed_text(&w, SCOPE, "Shared", &Rng::new(96).unit())
+        .await
+        .unwrap();
+
+    let caller = w.caller();
+    let mut dropping = caller.transaction(w.tenant).await.unwrap();
+    dropping.store_sentence(version, "Another").await.unwrap();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let summary = NewSummary {
+        scope: Scope::new(SCOPE),
+        node,
+        content: "Shared".into(),
+        as_of_valid: at(2024, 3, 1),
+        citations: vec![DerivedCitation::of(e)],
+    };
+    let mut writing = Box::pin(tx.write_summary(&summary));
+    let done = until_done_or_waiting(&w, &mut writing).await;
+    assert!(done.is_none(), "the write waits for the delete: {done:?}");
+    dropping.commit().await.unwrap();
+    let message = assert_full_vector_conflict(writing.await, "the Summary's search text");
+    let hash = text_hash(&w, "Shared").await;
+    assert!(message.ends_with(&none_stored_now(&[&hash])), "{message}");
+}
+
+#[tokio::test]
+async fn a_name_that_takes_a_vector_another_transaction_deletes_is_a_conflict_whatever_the_key_is_named()
+ {
+    // The Alias alone has the text, so only its name row takes the vector:
+    // the Version's text is its name and Alias on two lines.
+    let w = World::new().await;
+    rename_the_full_vector_keys(&w).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let node = named(&w, e, "Holder").await;
+    let (_, version) = edge_saying(&w, e, "Shared").await;
+    let mut rng = Rng::new(97);
+    for text in ["Shared", "Holder"] {
+        embed_text(&w, SCOPE, text, &rng.unit()).await.unwrap();
+    }
+    // Another Scope the writer sees keeps a vector of the Alias's text.
+    elsewhere(&w, json!({ "name": "Shared" }), "Shared", &mut rng).await;
+
+    let caller = w.caller();
+    let mut dropping = caller.transaction(w.tenant).await.unwrap();
+    dropping.store_sentence(version, "Another").await.unwrap();
+    let mut tx = w
+        .seeing(&[SCOPE, "billing"])
+        .transaction(w.tenant)
+        .await
+        .unwrap();
+    let patch = Patch::new(
+        e,
+        ValidTime::UNKNOWN,
+        values(json!({ "aliases": ["Shared"] })),
+    );
+    let mut writing = Box::pin(tx.write_node(node, &patch));
+    let done = until_done_or_waiting(&w, &mut writing).await;
+    assert!(done.is_none(), "the write waits for the delete: {done:?}");
+    dropping.commit().await.unwrap();
+    let message = assert_full_vector_conflict(writing.await, "the Alias's name row");
+    // The name keeps its vector, so the message names the Alias alone.
+    let shared = text_hash(&w, "Shared").await;
+    assert!(message.ends_with(&none_stored_now(&[&shared])), "{message}");
+}
+
+#[tokio::test]
+async fn a_write_of_several_search_texts_names_only_the_text_whose_vector_was_deleted() {
+    // A patch over part of a Node's Valid time writes three Versions in one
+    // statement: two with the name alone, whose text has a vector, and one
+    // with an Alias too, whose text another transaction's Sentence alone
+    // used, and which that transaction deletes. A name without a vector
+    // takes none, so the name rows go in. The search texts fail on the key,
+    // and the message names the one text with no vector stored.
+    let w = World::new().await;
+    rename_the_full_vector_keys(&w).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let node = named(&w, e, "Holder").await;
+    let (_, version) = edge_saying(&w, e, "Holder\nShared").await;
+    let mut rng = Rng::new(100);
+    for text in ["Holder\nShared", "Holder"] {
+        embed_text(&w, SCOPE, text, &rng.unit()).await.unwrap();
+    }
+    // Another Scope the writer sees keeps a vector of the deleted text.
+    elsewhere(
+        &w,
+        json!({ "name": "Holder", "aliases": ["Shared"] }),
+        "Holder\nShared",
+        &mut rng,
+    )
+    .await;
+
+    let caller = w.caller();
+    let mut dropping = caller.transaction(w.tenant).await.unwrap();
+    dropping.store_sentence(version, "Another").await.unwrap();
+    let mut tx = w
+        .seeing(&[SCOPE, "billing"])
+        .transaction(w.tenant)
+        .await
+        .unwrap();
+    let patch = Patch::new(
+        e,
+        ValidTime::between(at(2024, 3, 1), at(2024, 4, 1)),
+        values(json!({ "aliases": ["Shared"] })),
+    );
+    let mut writing = Box::pin(tx.write_node(node, &patch));
+    let done = until_done_or_waiting(&w, &mut writing).await;
+    assert!(done.is_none(), "the write waits for the delete: {done:?}");
+    dropping.commit().await.unwrap();
+    let message = assert_full_vector_conflict(writing.await, "the Versions' search texts");
+    let deleted = text_hash(&w, "Holder\nShared").await;
+    assert!(
+        message.ends_with(&none_stored_now(&[&deleted])),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_delete_of_a_vector_another_transaction_took_is_a_conflict_whatever_the_key_is_named() {
+    // A transaction writes a Summary that takes the vector of the one
+    // Sentence. Then a transaction the caller holds replaces the Sentence,
+    // sees no other use, and its delete of the vector waits. When the first
+    // commits, the Summary uses the vector.
+    let w = World::new().await;
+    rename_the_full_vector_keys(&w).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let node = named(&w, e, "Acme").await;
+    let (_, version) = edge_saying(&w, e, "Shared").await;
+    embed_text(&w, SCOPE, "Shared", &Rng::new(98).unit())
+        .await
+        .unwrap();
+
+    let caller = w.caller();
+    let mut writing = caller.transaction(w.tenant).await.unwrap();
+    writing
+        .write_summary(&NewSummary {
+            scope: Scope::new(SCOPE),
+            node,
+            content: "Shared".into(),
+            as_of_valid: at(2024, 3, 1),
+            citations: vec![DerivedCitation::of(e)],
+        })
+        .await
+        .unwrap();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let mut dropping = Box::pin(tx.store_sentence(version, "Another"));
+    let done = until_done_or_waiting(&w, &mut dropping).await;
+    assert!(done.is_none(), "the delete waits for the write: {done:?}");
+    writing.commit().await.unwrap();
+    let message = assert_full_vector_conflict(dropping.await, "the delete of the vector");
+    let hash = text_hash(&w, "Shared").await;
+    assert!(
+        message.contains(&format!(
+            "the full vector of the text {hash} in Scope {SCOPE}"
+        )),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn bits_given_from_a_vector_another_transaction_deletes_are_a_conflict_whatever_the_key_is_named()
+ {
+    // A race left a Summary of the Sentence's text without bits. A
+    // transaction the caller holds stores the text's embedding: it finds the
+    // vector stored and waits to give the Summary its bits, because the
+    // operator holds the Summary's search text. Meanwhile a transaction
+    // replaces the Sentence and deletes the vector, which nothing else uses.
+    // When the operator lets go, the bits come from the vector, and their
+    // foreign key waits for the delete, which then commits.
+    let w = World::new().await;
+    rename_the_full_vector_keys(&w).await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let node = named(&w, e, "Acme").await;
+    let (_, version) = edge_saying(&w, e, "Shared").await;
+    let caller = w.caller();
+    let mut writing = caller.transaction(w.tenant).await.unwrap();
+    let summary = writing
+        .write_summary(&NewSummary {
+            scope: Scope::new(SCOPE),
+            node,
+            content: "Shared".into(),
+            as_of_valid: at(2024, 3, 1),
+            citations: vec![DerivedCitation::of(e)],
+        })
+        .await
+        .unwrap();
+    let mut rng = Rng::new(99);
+    embed_text(&w, SCOPE, "Shared", &rng.unit()).await.unwrap();
+    writing.commit().await.unwrap();
+    assert!(
+        missing_texts(&w, SCOPE)
+            .await
+            .contains(&"Shared".to_owned())
+    );
+
+    let mut operator = w.db.admin().await;
+    let holding = operator.transaction().await.unwrap();
+    holding
+        .query_typed(
+            "select from gnomon.search_text t where t.summary_id = $1 for update",
+            &[(&summary.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    let hash = text_hash(&w, "Shared").await;
+    let again = rng.unit();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let scope = Scope::new(SCOPE);
+    let mut storing = Box::pin(tx.store_embedding(&scope, &hash, &again));
+    let done = until_done_or_waiting(&w, &mut storing).await;
+    assert!(
+        done.is_none(),
+        "the call waits for the Summary's row: {done:?}"
+    );
+    let mut dropping = caller.transaction(w.tenant).await.unwrap();
+    dropping.store_sentence(version, "Another").await.unwrap();
+    holding.commit().await.unwrap();
+    let done = until_blocked_by(&w, "store_embedding", "store_sentence", &mut storing).await;
+    assert!(done.is_none(), "the bits wait for the delete: {done:?}");
+    dropping.commit().await.unwrap();
+    let message = assert_full_vector_conflict(storing.await, "the Summary's bits");
+    assert!(
+        message.contains(&format!(
+            "the full vector of the text {hash} in Scope {SCOPE}"
+        )),
+        "{message}"
+    );
+}
+
 /// The first of `stem 0`, `stem 1` and so on whose hash is after that of
 /// `text`, so an Erasure checks its full vector after that of `text`.
 async fn checked_after(w: &World, stem: &str, text: &str) -> String {
@@ -2149,11 +2510,7 @@ async fn an_erasure_that_waits_for_a_vector_has_deleted_none_that_a_replay_takes
     let (a, b) = tokio::join!(a, b);
     a.unwrap();
     let refused = b.unwrap_err();
-    assert_eq!(
-        refused.sqlstate().map(|c| c.code()),
-        Some("40001"),
-        "{refused:?}"
-    );
+    assert_eq!(refused.sqlstate(), Some("40001"), "{refused:?}");
     caller.erase_node(w.tenant, q).await.unwrap();
     assert_eq!(full_vectors_of(&w, amy).await, 1);
     assert_eq!(full_vectors_of(&w, &zed).await, 0);

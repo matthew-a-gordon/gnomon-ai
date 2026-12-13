@@ -13,6 +13,8 @@
 //! calls and once through the sync calls, each on a fresh database with the
 //! migration files applied and the case's `grants` given to `authenticated`.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::path::{Path, PathBuf};

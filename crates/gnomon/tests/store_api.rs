@@ -4,6 +4,8 @@
 //! gnomon only through the crate's public methods. The suite runs on
 //! `pgvector/pgvector:pg17` and `supabase/postgres` 17.x; see docs/testing/running.md.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{Error, Store};
@@ -139,7 +141,7 @@ async fn a_schema_check_refused_a_privilege_is_forbidden_and_not_a_missing_schem
     match refused {
         Err(e @ Error::Forbidden(_)) => assert_eq!(
             e.sqlstate(),
-            Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+            Some(tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE.code())
         ),
         other => panic!("expected a refused privilege, got {other:?}"),
     }
@@ -245,7 +247,7 @@ fn assert_denied(result: Result<EpisodeId, Error>) {
             assert!(matches!(e, Error::Forbidden(_)), "{e:?}");
             assert_eq!(
                 e.sqlstate(),
-                Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+                Some(SqlState::INSUFFICIENT_PRIVILEGE.code()),
                 "expected an RLS refusal, got {e:?}"
             )
         }

@@ -253,6 +253,11 @@ impl App {
         let caller = match route {
             Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
             Route::Api | Route::Mcp => self.store.as_user(verified.into_claims()),
+            // `Route` is non-exhaustive. No operation names a route the
+            // server does not know, since the OpenAPI document's test builds
+            // a path for each one. A call on such a route is refused, and
+            // logged, as a token not for its route is.
+            _ => return Err(refusal(AuthError::NotForRoute, route, Some(operation))),
         };
         // A panic in the call ends this call and no other. MCP runs a tool
         // in a task of rmcp's own, where no layer of the router sees a

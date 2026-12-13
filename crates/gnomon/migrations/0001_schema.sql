@@ -268,7 +268,7 @@ create function gnomon.uuid_v7() returns uuid
 -- held the lock committed. A higher level reads with the snapshot of the
 -- transaction's first statement and misses it. READ UNCOMMITTED is let
 -- through, because PostgreSQL runs it as READ COMMITTED. The SQLSTATE is
--- GNI01, not 40001 or 40P01: running the same transaction again at the same
+-- 9GI01, not 40001 or 40P01: running the same transaction again at the same
 -- level fails again, so the Store must not retry it as a conflict. Reads do
 -- not call it and run at any level. It is not one of the functions a
 -- deployment replaces.
@@ -279,7 +279,7 @@ create function gnomon.require_read_committed() returns void
     v_level text := pg_catalog.current_setting('transaction_isolation');
   begin
     if v_level not in ('read committed', 'read uncommitted') then
-      raise exception using errcode = 'GNI01',
+      raise exception using errcode = '9GI01',
         message = pg_catalog.format(
           'gnomon writes and Erasures run at READ COMMITTED, and this transaction is at %s',
           pg_catalog.upper(v_level)),
@@ -436,9 +436,9 @@ create function gnomon.default_tenant() returns uuid
 -- call names or null:
 --
 --   - a call that names no Tenant uses the default Tenant in single-tenant
---     mode, and fails with GNT01 in multi-tenant mode;
+--     mode, and fails with 9GT01 in multi-tenant mode;
 --   - the call's Tenant must then be the Tenant the claims bind, as
---     `gnomon.tenant_id()` returns it, or the call fails with GNT02.
+--     `gnomon.tenant_id()` returns it, or the call fails with 9GT02.
 --
 -- The Store functions themselves still take the Tenant and check it under
 -- RLS, so a direct SQL caller that names another Tenant still reaches
@@ -454,18 +454,18 @@ create function gnomon.call_tenant(p_tenant_id uuid) returns uuid
     select t.mode, t.default_tenant_id into strict v_mode, v_default from gnomon.tenancy t;
     if p_tenant_id is null then
       if v_mode <> 'single' then
-        raise exception using errcode = 'GNT01',
+        raise exception using errcode = '9GT01',
           message = 'this deployment is multi-tenant, so every call names its Tenant';
       end if;
       p_tenant_id := v_default;
     end if;
     if v_claims is null then
-      raise exception using errcode = 'GNT02',
+      raise exception using errcode = '9GT02',
         message = format('the call names Tenant %s, but the caller''s claims bind no Tenant',
                          p_tenant_id);
     end if;
     if v_claims <> p_tenant_id then
-      raise exception using errcode = 'GNT02',
+      raise exception using errcode = '9GT02',
         message = format('the call names Tenant %s, but the caller''s claims bind Tenant %s',
                          p_tenant_id, v_claims);
     end if;
@@ -1328,7 +1328,8 @@ create table gnomon.node_name (
   foreign key (tenant_id, scope, version_id, recorded_to)
     references gnomon.version (tenant_id, scope, id, recorded_to)
     on update cascade on delete cascade,
-  -- The Store runs a call again that this key fails (see 0004).
+  -- A statement this key fails raises 40001 in its place, so the Store runs
+  -- the call again (see 0004, ADR-0032).
   constraint node_name_embedding foreign key (tenant_id, scope, embedded_hash)
     references gnomon.embedding (tenant_id, scope, text_hash)
 );
@@ -1401,7 +1402,8 @@ create table gnomon.search_text (
   foreign key (tenant_id, scope, community_id, recorded_to)
     references gnomon.community (tenant_id, scope, id, recorded_to)
     on update cascade on delete cascade,
-  -- The Store runs a call again that this key fails (see 0004).
+  -- A statement this key fails raises 40001 in its place, so the Store runs
+  -- the call again (see 0004, ADR-0032).
   constraint search_text_embedding foreign key (tenant_id, scope, embedded_hash)
     references gnomon.embedding (tenant_id, scope, text_hash),
   constraint search_text_one_source

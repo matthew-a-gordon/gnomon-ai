@@ -27,7 +27,8 @@
 //! - `deadlock`: the change in `pg_stat_database.deadlocks`;
 //! - `raised`: the conflicts the server logged while the case ran, that is
 //!   deadlocks (40P01), serialization failures (40001), a full vector's
-//!   foreign key failing (23503) and the Scope lock's timeout (55P03). It is
+//!   foreign key failing, which the SQL raises as 40001 (ADR-0032), and the
+//!   Scope lock's timeout (55P03). It is
 //!   read from `docker logs` of the harness's container, and is `-` when the
 //!   server is not one (`GNOMON_TEST_DATABASE_URL`) or `docker` fails. Each
 //!   needs the case to run alone on the server;
@@ -59,6 +60,8 @@
 //! seeded before `hold_of_each_write`. The Store's pool keeps its default of
 //! 10 connections, so above 10 workers the rest queue for a connection
 //! before they reach the lock, and at most 10 writes run at once.
+
+#![allow(clippy::unwrap_used)]
 
 mod support;
 
@@ -332,7 +335,7 @@ fn conflicts_logged(since: SystemTime, until: SystemTime) -> Option<usize> {
                 l.contains("deadlock detected")
                     || l.contains("could not serialize access")
                     || l.contains("canceling statement due to lock timeout")
-                    || (l.contains("violates foreign key constraint") && l.contains("embedding"))
+                    || l.contains("full vector")
             })
             .count(),
     )

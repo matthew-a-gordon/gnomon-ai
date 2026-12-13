@@ -5,6 +5,8 @@
 //! Rust core's Store API against real Postgres. The oracle test is
 //! erase_oracle.rs, and the adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::time::Duration;
@@ -1547,7 +1549,7 @@ async fn without_the_deployments_grant_erasure_fails_and_an_erased_episode_canno
     let err = as_user.erase_episode(w.tenant, e).await.unwrap_err();
     assert_eq!(
         err.sqlstate(),
-        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+        Some(tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE.code()),
         "{err:?}"
     );
     assert!(w.read(acct, at(2024, 1, 1)).await.is_some());

@@ -280,7 +280,7 @@
 -- By reading, and not by a test, a transaction at REPEATABLE READ would look
 -- with its old snapshot and could leave the full vector, which may come from
 -- an erased value. The Store opens every transaction at READ COMMITTED, and
--- every write function and Erasure refuses a higher level with GNI01 (see
+-- every write function and Erasure refuses a higher level with 9GI01 (see
 -- `gnomon.require_read_committed` in 0001, ADR-0026, #132).
 --
 -- The locks come after the Node locks of ADR-0007. A call takes all of its
@@ -291,7 +291,14 @@
 --
 -- A write can also take a full vector while another transaction deletes it,
 -- in either order. The later of the two waits, and the foreign key then fails
--- it. The Store treats that as a conflict, and runs a single call again.
+-- it. Each statement that can fail so runs in a block of its own that catches
+-- the foreign key's failure and raises the serialization failure, 40001, in
+-- its place, with a message that names the vector. The Store treats 40001 as
+-- a conflict and runs a single call again, a raw caller's retry loop knows
+-- it, and nothing reads the key's name (ADR-0032). Each block costs a
+-- subtransaction, on the write path only where the statement runs. These are
+-- the inserts of search texts and name rows, the updates of their bits in
+-- `gnomon.store_embedding`, and the deletes of a full vector.
 --
 -- Those waits are in no fixed order, so they can deadlock. These were run on
 -- both images, and each deadlocked:
@@ -772,27 +779,50 @@ create function gnomon.index_search_text(
         ) t on true
         where t.indexed is null);
     end if;
-    with texts as materialized (
-      select x.*,
-             (select coalesce(pg_catalog.sum(pg_catalog.cardinality(u.positions)), 0)::integer
-              from pg_catalog.unnest(x.words) u) as length
-      from gnomon.search_texts(p_tenant_id, p_source, p_ids) x
-      order by coalesce(x.version_id, x.summary_id, x.community_id)
-    ),
-    written as (
-      insert into gnomon.search_text (tenant_id, scope, version_id, summary_id, community_id,
-                                      words, text_hash,
-                                      valid_from, valid_to, recorded_from, recorded_to)
-        select x.tenant_id, x.scope, x.version_id, x.summary_id, x.community_id,
-               x.length, gnomon.text_hash(x.embed_text),
-               x.valid_from, x.valid_to, x.recorded_from, x.recorded_to
+    -- A search text that takes a full vector another transaction deletes
+    -- fails on its key (see the header). Its keys to its source do not fail
+    -- here: the source is this transaction's own row, or a Version whose
+    -- Sentence row this transaction holds.
+    begin
+      with texts as materialized (
+        select x.*,
+               (select coalesce(pg_catalog.sum(pg_catalog.cardinality(u.positions)), 0)::integer
+                from pg_catalog.unnest(x.words) u) as length
+        from gnomon.search_texts(p_tenant_id, p_source, p_ids) x
+        order by coalesce(x.version_id, x.summary_id, x.community_id)
+      ),
+      written as (
+        insert into gnomon.search_text (tenant_id, scope, version_id, summary_id, community_id,
+                                        words, text_hash,
+                                        valid_from, valid_to, recorded_from, recorded_to)
+          select x.tenant_id, x.scope, x.version_id, x.summary_id, x.community_id,
+                 x.length, gnomon.text_hash(x.embed_text),
+                 x.valid_from, x.valid_to, x.recorded_from, x.recorded_to
+          from texts x
+      )
+      insert into gnomon.search_token (tenant_id, scope, token, text_id, tf, dl)
+        select x.tenant_id, x.scope, w.lexeme,
+               coalesce(x.version_id, x.summary_id, x.community_id),
+               pg_catalog.cardinality(w.positions), x.length
         from texts x
-    )
-    insert into gnomon.search_token (tenant_id, scope, token, text_id, tf, dl)
-      select x.tenant_id, x.scope, w.lexeme, coalesce(x.version_id, x.summary_id, x.community_id),
-             pg_catalog.cardinality(w.positions), x.length
-      from texts x
-      cross join lateral pg_catalog.unnest(x.words) w;
+        cross join lateral pg_catalog.unnest(x.words) w;
+    exception when foreign_key_violation then
+      -- The error does not say which vector, so the message names each text
+      -- of these sources that has none stored now. The deleted one is among
+      -- them. A source with no text to embed has a null hash, which the
+      -- list leaves out.
+      raise exception using errcode = 'serialization_failure',
+        message = pg_catalog.format(
+          'another transaction deleted a full vector that this write took, and committed '
+          'first; run the transaction again. It is the vector of one of these texts, which '
+          'have none stored now: %s',
+          (select pg_catalog.string_agg(
+                    distinct gnomon.text_hash(x.embed_text) || ' in Scope ' || x.scope, ', ')
+           from gnomon.search_texts(p_tenant_id, p_source, p_ids) x
+           where not exists (select from gnomon.embedding e
+                             where e.tenant_id = x.tenant_id and e.scope = x.scope
+                               and e.text_hash = gnomon.text_hash(x.embed_text))));
+    end;
   end
   $$;
 
@@ -872,8 +902,18 @@ create function gnomon.delete_unused_embeddings(
              from unnest(v_texts, v_locked) with ordinality x(scope, text_hash, locked, i)
              order by x.i loop
       if not gnomon.embedding_in_use(p_tenant_id, d.scope, d.text_hash) then
-        delete from gnomon.embedding e
-          where e.tenant_id = p_tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+        -- Another transaction may have taken it since that look, and the
+        -- delete then fails on the key (see the header).
+        begin
+          delete from gnomon.embedding e
+            where e.tenant_id = p_tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+        exception when foreign_key_violation then
+          raise exception using errcode = 'serialization_failure',
+            message = pg_catalog.format(
+              'another transaction took the full vector of the text %s in Scope %s while this '
+              'one deleted its last use, and committed first; run it again',
+              d.text_hash, d.scope);
+        end;
       elsif not d.locked then
         raise exception using errcode = 'serialization_failure',
           message = 'another transaction took an embedding while this one deleted its last '
@@ -948,8 +988,19 @@ create function gnomon.maintain_search_index() returns trigger
             'not show it';
       end if;
       if not gnomon.embedding_in_use(d.tenant_id, d.scope, d.text_hash) then
-        delete from gnomon.embedding e
-          where e.tenant_id = d.tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+        -- As in `gnomon.delete_unused_embeddings`. No test makes it fail:
+        -- no schedule was found in which another transaction takes the
+        -- vector while this commit finds it unused.
+        begin
+          delete from gnomon.embedding e
+            where e.tenant_id = d.tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+        exception when foreign_key_violation then
+          raise exception using errcode = 'serialization_failure',
+            message = pg_catalog.format(
+              'another transaction took the full vector of the text %s in Scope %s while this '
+              'one deleted its last use, and committed first; run it again',
+              d.text_hash, d.scope);
+        end;
       end if;
       return null;
     end if;
@@ -1705,19 +1756,29 @@ create function gnomon.store_embedding(
        and not exists (select from gnomon.node_name n
                        where n.tenant_id = p_tenant_id and n.scope = p_scope
                          and n.embedded_hash = p_text_hash) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format('no text of Scope %s has the hash %s', p_scope, p_text_hash);
     end if;
     insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
       values (p_tenant_id, p_scope, p_text_hash, v_vector)
       on conflict (tenant_id, scope, text_hash) do nothing;
-    -- The trigger sets the bits from the stored full vector.
-    update gnomon.search_text t set q = null
-      where t.tenant_id = p_tenant_id and t.scope = p_scope and t.text_hash = p_text_hash
-        and t.q is null;
-    update gnomon.node_name n set q = null
-      where n.tenant_id = p_tenant_id and n.scope = p_scope and n.text_hash = p_text_hash
-        and n.q is null;
+    -- The trigger sets the bits from the stored full vector. Another
+    -- transaction may delete it before they are written, and their key
+    -- then fails (see the header).
+    begin
+      update gnomon.search_text t set q = null
+        where t.tenant_id = p_tenant_id and t.scope = p_scope and t.text_hash = p_text_hash
+          and t.q is null;
+      update gnomon.node_name n set q = null
+        where n.tenant_id = p_tenant_id and n.scope = p_scope and n.text_hash = p_text_hash
+          and n.q is null;
+    exception when foreign_key_violation then
+      raise exception using errcode = 'serialization_failure',
+        message = pg_catalog.format(
+          'another transaction deleted the full vector of the text %s in Scope %s while this '
+          'one gave it to a row, and committed first; run the transaction again',
+          p_text_hash, p_scope);
+    end;
     -- The gap is repaired, so a failure recorded for it ends (#39).
     delete from gnomon.gap_failure f
       where f.tenant_id = p_tenant_id and f.scope = p_scope and f.text_hash = p_text_hash;
@@ -1862,15 +1923,32 @@ create function gnomon.node_names(p_tenant_id uuid, p_versions uuid[])
     order by v.id, h.text_hash, x.alias
   $$;
 
--- Writes the name rows of these Versions that have none.
+-- Writes the name rows of these Versions that have none. A name row that
+-- takes a full vector another transaction deletes fails on its key (see the
+-- header), and its key to its Version does not fail here, since the Version
+-- is this transaction's own row.
 create function gnomon.index_node_names(p_tenant_id uuid, p_versions uuid[])
   returns void
-  language sql volatile security invoker set search_path = pg_catalog, pg_temp
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
+  begin
     insert into gnomon.node_name (tenant_id, scope, version_id, node_id, text_hash, name, alias,
                                   valid_from, valid_to, recorded_to)
       select * from gnomon.node_names(p_tenant_id, p_versions)
-      on conflict (tenant_id, scope, version_id, text_hash) do nothing
+      on conflict (tenant_id, scope, version_id, text_hash) do nothing;
+  exception when foreign_key_violation then
+    -- As in `gnomon.index_search_text`.
+    raise exception using errcode = 'serialization_failure',
+      message = pg_catalog.format(
+        'another transaction deleted a full vector that this write took, and committed '
+        'first; run the transaction again. It is the vector of one of these names, which '
+        'have none stored now: %s',
+        (select pg_catalog.string_agg(distinct n.text_hash || ' in Scope ' || n.scope, ', ')
+         from gnomon.node_names(p_tenant_id, p_versions) n
+         where not exists (select from gnomon.embedding e
+                           where e.tenant_id = n.tenant_id and e.scope = n.scope
+                             and e.text_hash = n.text_hash)));
+  end
   $$;
 
 -- The full-text half of Resolution: the Nodes whose current names and
@@ -2719,7 +2797,7 @@ create function gnomon.store_sentence(
         where v.tenant_id = p_tenant_id and v.id = p_version_id and v.edge_id is not null;
     end if;
     if not found then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'a Sentence states what an Edge Version says, and %s is not an Edge Version the '
           'caller can see', p_version_id);
@@ -2786,7 +2864,7 @@ create function gnomon.list_gaps(
         message = 'the gaps are listed only in the caller''s own Tenant';
     end if;
     if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
     end if;
     return query
@@ -2941,7 +3019,7 @@ create function gnomon.list_episode_gaps(
         message = 'the gaps are listed only in the caller''s own Tenant';
     end if;
     if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
     end if;
     return query
@@ -3046,7 +3124,7 @@ create function gnomon.record_gap_failure(
       if not exists (select from gnomon.version v
                      where v.tenant_id = p_tenant_id and v.scope = p_scope and v.id = p_id
                        and v.edge_id is not null) then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = pg_catalog.format('%s is not an Edge Version of Scope %s the caller sees',
                                       p_id, p_scope);
       end if;
@@ -3057,7 +3135,7 @@ create function gnomon.record_gap_failure(
     elsif p_kind = 'summary' then
       if not exists (select from gnomon.node n
                      where n.tenant_id = p_tenant_id and n.scope = p_scope and n.id = p_id) then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = pg_catalog.format('%s is not a Node of Scope %s the caller sees',
                                       p_id, p_scope);
       end if;
@@ -3068,7 +3146,7 @@ create function gnomon.record_gap_failure(
     elsif p_kind = 'community' then
       if not exists (select from gnomon.community c
                      where c.tenant_id = p_tenant_id and c.scope = p_scope and c.id = p_id) then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = pg_catalog.format('%s is not a Community of Scope %s the caller sees',
                                       p_id, p_scope);
       end if;
@@ -3083,7 +3161,7 @@ create function gnomon.record_gap_failure(
          and not exists (select from gnomon.node_name n
                          where n.tenant_id = p_tenant_id and n.scope = p_scope
                            and n.text_hash = p_text_hash) then
-        raise exception using errcode = 'GNW01',
+        raise exception using errcode = '9GW01',
           message = pg_catalog.format('no text of Scope %s has the hash %s', p_scope, p_text_hash);
       end if;
       insert into gnomon.gap_failure as f (tenant_id, scope, text_hash, error_code)
@@ -3148,7 +3226,7 @@ create function gnomon.read_gap_failures(p_tenant_id uuid, p_scope text)
         message = 'the failure records are read only in the caller''s own Tenant';
     end if;
     if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = 'GNW01',
+      raise exception using errcode = '9GW01',
         message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
     end if;
     return query

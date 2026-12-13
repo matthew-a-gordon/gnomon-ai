@@ -21,6 +21,8 @@
 //! `GNOMON_TEST_MIGRATIONS_DIR` names one, as the SQL mutation script's lanes
 //! do (#226).
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use support::{Server, TestDb, quote_ident};

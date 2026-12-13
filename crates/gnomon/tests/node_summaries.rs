@@ -4,6 +4,8 @@
 //! Search at a valid-at before the one it was written for. The model is a
 //! scripted client, so the suite needs no network and no key.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};

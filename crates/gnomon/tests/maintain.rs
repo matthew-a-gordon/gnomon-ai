@@ -4,6 +4,8 @@
 //! minimum number of changes. The chat model and the embedder are scripted,
 //! so the suite needs no network and no key.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -14,14 +16,8 @@ use gnomon::model::{
     AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
     ReplyUsage,
 };
-use gnomon::pipeline::{
-    CommunityOutcome, CommunityRefresh, CommunityReport, MaintainReport, MaintainStep, Pipeline,
-    SummaryOutcome, SummaryRefresh,
-};
-use gnomon::{
-    AsOf, CommunityId, EpisodeId, Gap, GapKey, NewEdge, NodeId, Patch, Scope, SummaryId, ValidTime,
-    VersionId,
-};
+use gnomon::pipeline::{CommunityOutcome, MaintainReport, MaintainStep, Pipeline, SummaryOutcome};
+use gnomon::{AsOf, EpisodeId, Gap, GapKey, NewEdge, NodeId, Patch, Scope, ValidTime};
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at, values};
 
@@ -436,113 +432,6 @@ async fn it_ignores_the_minimum_number_of_changes() {
     assert_eq!(after[0].lasting_id, community_before[0].lasting_id);
     assert!(after[0].content.contains("free") || after[0].content != community_before[0].content);
     assert!(again_is_quiet(&p, &w).await);
-}
-
-#[test]
-fn a_report_is_empty_only_when_the_run_wrote_or_recorded_nothing() {
-    let id = || uuid::Uuid::new_v4();
-    let node = NodeId(id());
-    let community = |outcome| CommunityReport {
-        members: vec![node],
-        outcome,
-    };
-    assert!(MaintainReport::default().is_empty());
-    // A Node or Community that was looked at and left as it was is no work.
-    let looked_at = MaintainReport {
-        summaries: SummaryRefresh {
-            nodes: vec![
-                (node, SummaryOutcome::Fresh),
-                (node, SummaryOutcome::SentencesPending),
-            ],
-            usage: vec![],
-        },
-        communities: CommunityRefresh {
-            communities: vec![community(CommunityOutcome::Fresh)],
-            ..CommunityRefresh::default()
-        },
-        ..MaintainReport::default()
-    };
-    assert!(looked_at.is_empty(), "{looked_at:?}");
-
-    let refused = || ModelError::Refused {
-        reason: "no".into(),
-    };
-    let each: Vec<(&str, MaintainReport)> = vec![
-        (
-            "a Sentence",
-            MaintainReport {
-                sentences: vec![VersionId(id())],
-                ..MaintainReport::default()
-            },
-        ),
-        (
-            "an embedding",
-            MaintainReport {
-                embeddings: vec!["a hash".into()],
-                ..MaintainReport::default()
-            },
-        ),
-        (
-            "a failure record",
-            MaintainReport {
-                failed_permanently: vec![(GapKey::Summary(node), "model.refused".into())],
-                ..MaintainReport::default()
-            },
-        ),
-        (
-            "a Node Summary",
-            MaintainReport {
-                summaries: SummaryRefresh {
-                    nodes: vec![(node, SummaryOutcome::Written(SummaryId(id())))],
-                    usage: vec![],
-                },
-                ..MaintainReport::default()
-            },
-        ),
-        (
-            "a failed Node Summary",
-            MaintainReport {
-                summaries: SummaryRefresh {
-                    nodes: vec![(node, SummaryOutcome::Failed(refused()))],
-                    usage: vec![],
-                },
-                ..MaintainReport::default()
-            },
-        ),
-        (
-            "an ended Community",
-            MaintainReport {
-                communities: CommunityRefresh {
-                    ended: vec![CommunityId(id())],
-                    ..CommunityRefresh::default()
-                },
-                ..MaintainReport::default()
-            },
-        ),
-        (
-            "a Community",
-            MaintainReport {
-                communities: CommunityRefresh {
-                    communities: vec![community(CommunityOutcome::Written(CommunityId(id())))],
-                    ..CommunityRefresh::default()
-                },
-                ..MaintainReport::default()
-            },
-        ),
-        (
-            "a failed Community",
-            MaintainReport {
-                communities: CommunityRefresh {
-                    communities: vec![community(CommunityOutcome::Failed(refused()))],
-                    ..CommunityRefresh::default()
-                },
-                ..MaintainReport::default()
-            },
-        ),
-    ];
-    for (what, report) in each {
-        assert!(!report.is_empty(), "a report with {what} is not empty");
-    }
 }
 
 async fn again_is_quiet(p: &Pipeline, w: &World) -> bool {

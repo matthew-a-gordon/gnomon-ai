@@ -7,6 +7,8 @@
 //! The conformance cases in `cases/tokens` cover the same refusals through
 //! the error code `unauthenticated`, on every surface that verifies a JWT.
 
+#![allow(clippy::unwrap_used)]
+
 mod issuer;
 
 use std::time::Duration;

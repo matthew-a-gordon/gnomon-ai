@@ -37,16 +37,27 @@ pub const DEFAULT_JWKS_REFRESH_COOLDOWN_SECONDS: u64 = 30;
 /// HMAC family has only HS256, which only an issuer with a shared secret
 /// may list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[non_exhaustive]
 pub enum SigningAlgorithm {
+    /// ECDSA on P-256 with SHA-256.
     ES256,
+    /// ECDSA on P-384 with SHA-384.
     ES384,
+    /// EdDSA on Ed25519 (RFC 8037).
     EdDSA,
+    /// RSASSA-PKCS1-v1_5 with SHA-256.
     RS256,
+    /// RSASSA-PKCS1-v1_5 with SHA-384.
     RS384,
+    /// RSASSA-PKCS1-v1_5 with SHA-512.
     RS512,
+    /// RSASSA-PSS with SHA-256.
     PS256,
+    /// RSASSA-PSS with SHA-384.
     PS384,
+    /// RSASSA-PSS with SHA-512.
     PS512,
+    /// HMAC with SHA-256, under the issuer's shared secret.
     HS256,
 }
 
@@ -99,6 +110,7 @@ impl SigningAlgorithm {
 pub struct JwksUrl(String);
 
 impl JwksUrl {
+    /// The URL, as it was written.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -195,6 +207,10 @@ fn is_loopback(url: &reqwest::Url) -> bool {
 /// [`MAX_WORKER_TOKEN_SECONDS`](super::MAX_WORKER_TOKEN_SECONDS) later.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct IssuerConfig {
     /// The `iss` claim of the tokens this entry accepts, matched exactly.
     pub iss: String,

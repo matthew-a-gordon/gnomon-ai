@@ -7,6 +7,8 @@
 //! anything, so a caller of raw SQL cannot run one there either. Reads run at
 //! any level.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{NewEpisode, NewNode, Patch, Scope, Store, ValidTime};

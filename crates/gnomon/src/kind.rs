@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::TenantId;
+use crate::{Error, TenantId};
 
 /// The root Kind for Nodes, which every Ontology has.
 pub const ROOT_NODE_KIND: &str = "node";
@@ -29,7 +29,9 @@ pub const DIFFERENT_FROM_KIND: &str = "different_from";
 /// Whether a Kind classes Nodes or Edges, and for an Edge Kind, which Node
 /// Kinds it may join.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KindOf {
+    /// A Kind of Node.
     Node,
     /// An Edge Kind joins a Node of a `source` Kind to a Node of a `target`
     /// Kind. A Node of a Kind below one of these qualifies too.
@@ -38,7 +40,9 @@ pub enum KindOf {
     /// named must be equal to or below one the parent allows. A Kind read
     /// back holds the lists in effect.
     Edge {
+        /// The Node Kinds an Edge of this Kind may start at.
         source: Vec<String>,
+        /// The Node Kinds an Edge of this Kind may end at.
         target: Vec<String>,
     },
 }
@@ -56,6 +60,7 @@ impl KindOf {
 /// The rule that chooses a Version's values from its Contributions
 /// (ADR-0007).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MergeRule {
     /// The latest Reference time wins, then the latest Recorded time. This is
     /// the rule of every Kind until it turns ranked merge on.
@@ -74,18 +79,30 @@ impl MergeRule {
             MergeRule::Ranked => "ranked",
         }
     }
+}
 
-    pub(crate) fn from_sql(s: &str) -> MergeRule {
-        match s {
-            "recency" => MergeRule::Recency,
-            "ranked" => MergeRule::Ranked,
-            other => panic!("the Store returned merge rule {other:?}"),
+impl TryFrom<&str> for MergeRule {
+    type Error = Error;
+
+    /// A merge rule by its name in SQL: `recency` or `ranked`. Any other
+    /// name fails with [`Error::UnexpectedRow`].
+    fn try_from(name: &str) -> Result<MergeRule, Error> {
+        match name {
+            "recency" => Ok(MergeRule::Recency),
+            "ranked" => Ok(MergeRule::Ranked),
+            other => Err(Error::UnexpectedRow(format!(
+                "no merge rule is named {other:?}"
+            ))),
         }
     }
 }
 
 /// A Kind to register in one Tenant's Ontology.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct NewKind {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
@@ -93,6 +110,7 @@ pub struct NewKind {
     /// and `edge` are the root Kinds, and `same_as` and `different_from` the
     /// reserved Edge Kinds, which cannot be registered.
     pub name: String,
+    /// Whether it classes Nodes or Edges.
     pub of: KindOf,
     /// The Kind this one specializes, a Kind of Node for a Kind of Node and
     /// of Edge for a Kind of Edge. `None` is the root Kind, [`ROOT_NODE_KIND`]
@@ -114,9 +132,13 @@ pub struct NewKind {
 
 /// A Kind as the Ontology holds it: flattened with its ancestors.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Kind {
+    /// The Tenant whose Ontology holds it.
     pub tenant: TenantId,
+    /// The Kind's name.
     pub name: String,
+    /// Whether it classes Nodes or Edges.
     pub of: KindOf,
     /// `None` only for a root Kind.
     pub parent: Option<String>,
@@ -141,7 +163,30 @@ pub struct Kind {
 }
 
 impl Kind {
+    /// Whether this is a root Kind, which has no parent.
     pub fn is_root(&self) -> bool {
         self.parent.is_none()
+    }
+}
+
+#[cfg(test)]
+mod merge_rule_tests {
+    use super::*;
+
+    #[test]
+    fn each_merge_rule_parses_from_its_name() {
+        for rule in [MergeRule::Recency, MergeRule::Ranked] {
+            assert_eq!(MergeRule::try_from(rule.as_sql()).unwrap(), rule);
+        }
+    }
+
+    #[test]
+    fn an_unknown_merge_rule_is_an_unexpected_row() {
+        match MergeRule::try_from("loudest") {
+            Err(Error::UnexpectedRow(why)) => {
+                assert_eq!(why, "no merge rule is named \"loudest\"");
+            }
+            other => panic!("expected an unexpected row, got {other:?}"),
+        }
     }
 }

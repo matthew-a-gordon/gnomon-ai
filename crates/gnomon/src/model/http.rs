@@ -19,14 +19,20 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 /// what it stored before and tries again later. An error leaves out what the
 /// endpoint wrote, because it can repeat the texts or the key that was sent.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum HttpError {
     /// The request did not reach the endpoint, or its response did not come
     /// back whole.
     #[error("the endpoint could not be reached: {reason}")]
-    Network { reason: String },
+    Network {
+        /// What failed. It holds no key and nothing the request or the response
+        /// carried.
+        reason: String,
+    },
     /// The endpoint answered with an HTTP status that is not a success.
     #[error("the endpoint answered with status {status}{}", code.as_ref().map_or_else(String::new, |c| format!(" ({c})")))]
     Status {
+        /// The HTTP status.
         status: u16,
         /// The vendor's name for the error, when it gave one that is an
         /// identifier.

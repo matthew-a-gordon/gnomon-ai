@@ -5,6 +5,7 @@
 //! The conformance runner and `jwt.rs` share it. Each test crate includes it
 //! with `mod issuer;`, so an item one of them does not use is not an error.
 #![allow(dead_code)]
+#![allow(clippy::unwrap_used)]
 
 use std::sync::{Arc, Mutex};
 

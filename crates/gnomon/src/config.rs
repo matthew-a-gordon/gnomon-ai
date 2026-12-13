@@ -117,8 +117,14 @@ pub const WORKER_SIGNING_KEY_VARIABLE: &str = "GNOMON_WORKER_SIGNING_KEY";
 /// The configuration of one deployment.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct Config {
+    /// The chat models, the embedder and the reranker.
     pub models: ModelsConfig,
+    /// The Pipeline's settings.
     pub pipeline: PipelineConfig,
     /// The issuers whose tokens the server accepts (ADR-0018). With none,
     /// the server accepts no token.
@@ -153,6 +159,10 @@ pub const BINDING_MAX_CONNECTIONS: usize = 2;
 /// keepalive or reaper task, whatever these say.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct PoolConfig {
     /// The most connections open at once. Left out, a binding keeps
     /// [`BINDING_MAX_CONNECTIONS`] and the server
@@ -226,6 +236,10 @@ impl PoolConfig {
 /// here and changes no other.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct LimitsConfig {}
 
 /// The settings of the MCP endpoint, `/mcp` (ADR-0019).
@@ -238,6 +252,10 @@ pub struct LimitsConfig {}
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct McpConfig {
     /// The URL clients connect to, which the protected resource metadata
     /// names as the resource (RFC 9728 section 3.3). Left out, it is
@@ -298,6 +316,7 @@ impl McpConfig {
 pub struct ResourceUrl(String);
 
 impl ResourceUrl {
+    /// The URL, as it was written.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -397,6 +416,10 @@ impl TryFrom<String> for AllowedOrigin {
 /// The settings of `gnomon serve` (ADR-0017).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct ServerConfig {
     /// The address and port the server listens on. The default,
     /// `127.0.0.1:8080`, takes no connection from another host, so a server
@@ -478,6 +501,10 @@ impl Default for ServerConfig {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct OtlpConfig {
     /// The collector's base URL. Traces go to `<endpoint>/v1/traces`.
     pub endpoint: BaseUrl,
@@ -493,6 +520,7 @@ impl OtlpConfig {
 /// How a connection to the database uses TLS.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DatabaseTls {
     /// TLS, with the server's certificate checked against the platform's
     /// roots.
@@ -520,10 +548,15 @@ impl DatabaseTls {
 /// nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct WorkerConfig {
     /// The Tenant to work in. Left out, it is the default Tenant of a
     /// single-tenant deployment.
     pub tenant: Option<uuid::Uuid>,
+    /// The Scopes the worker claims work in.
     pub scopes: Vec<String>,
     /// Whether a worker runs in another process, such as a worker-only
     /// replica, and claims the Scopes this replica's callers write. An
@@ -538,6 +571,10 @@ pub struct WorkerConfig {
 /// The Pipeline's settings.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct PipelineConfig {
     /// One string appended to the prompt of each stage, to add rules without
     /// replacing the Pipeline's prompts.
@@ -638,6 +675,10 @@ impl Default for PipelineConfig {
 /// The chat models, and the calls that do not use their default role.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct ModelsConfig {
     /// [`ModelRole::Main`], or `None` when gnomon calls no model.
     pub main: Option<ChatModelConfig>,
@@ -667,7 +708,12 @@ pub struct ModelsConfig {
 /// from a configuration that sets none.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct EmbedderConfig {
+    /// The API the endpoint has.
     pub adapter: EmbedAdapter,
     /// The URL that `embeddings` is added to, such as
     /// `https://api.openai.com/v1` or `https://openrouter.ai/api/v1`.
@@ -704,6 +750,7 @@ pub struct EmbedderConfig {
 /// The API an embedder endpoint has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum EmbedAdapter {
     /// OpenAI's Embeddings, which OpenRouter and most local servers also
     /// have. It posts to `<base_url>/embeddings`, so the base URL ends in the
@@ -717,7 +764,12 @@ pub enum EmbedAdapter {
 /// configuration gives them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct RerankerConfig {
+    /// The API the endpoint has.
     pub adapter: RerankAdapter,
     /// The URL that `rerank` is added to, such as `https://api.cohere.com/v2`
     /// or `https://openrouter.ai/api/v1`.
@@ -739,10 +791,13 @@ pub struct RerankerConfig {
 /// The API a reranker endpoint has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RerankAdapter {
     /// Cohere's Rerank v2, which OpenRouter also has: set the base URL.
     Cohere,
+    /// Voyage AI's Rerank.
     Voyage,
+    /// Jina AI's Rerank.
     Jina,
     /// Hugging Face's text-embeddings-inference.
     Tei,
@@ -754,8 +809,15 @@ pub enum RerankAdapter {
 /// The model of one chat role, and where it is reached.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: the deployment's configuration, which a consumer may build"
+)]
 pub struct ChatModelConfig {
+    /// The API the endpoint has.
     pub adapter: ChatAdapter,
+    /// The URL the adapter adds its path to. [`ChatAdapter`] says what each one
+    /// needs.
     pub base_url: BaseUrl,
     /// The model's name, as the endpoint knows it.
     pub model: String,
@@ -768,6 +830,7 @@ pub struct ChatModelConfig {
 /// The API a chat endpoint has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ChatAdapter {
     /// OpenAI's Chat Completions, which OpenRouter and most local servers
     /// also have. It posts to `<base_url>/chat/completions`, so the base URL
@@ -785,6 +848,7 @@ pub enum ChatAdapter {
 pub struct BaseUrl(String);
 
 impl BaseUrl {
+    /// The URL, as it was written.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -822,6 +886,7 @@ impl TryFrom<String> for BaseUrl {
 pub struct KeyVariable(String);
 
 impl KeyVariable {
+    /// The variable's name.
     pub fn as_str(&self) -> &str {
         &self.0
     }

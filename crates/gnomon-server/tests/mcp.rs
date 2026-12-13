@@ -7,6 +7,8 @@
 //! `mcp_audience`, refuses a request from an Origin it does not trust, and
 //! runs each tool as `Store::as_user` with the verified claims.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 mod running;

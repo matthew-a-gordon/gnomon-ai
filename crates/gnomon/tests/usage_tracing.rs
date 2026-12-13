@@ -8,6 +8,8 @@
 //! callsite first, with none set, left it disabled for this one. The binary
 //! holds this test alone, so no other thread reaches the callsite.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};

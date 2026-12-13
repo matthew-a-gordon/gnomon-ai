@@ -13,6 +13,10 @@
 //! With the `otlp` feature, `server.otlp` sends the spans and their events
 //! to a collector over OTLP/HTTP. Without it, nothing leaves the process,
 //! and a configuration that sets `server.otlp` is refused.
+//!
+//! A panic is logged with its file and line and with no message
+//! ([`log_panic_location`]), because a message can hold a stored value or a
+//! value from a request.
 
 use gnomon::config::OtlpConfig;
 use tracing_subscriber::EnvFilter;
@@ -40,6 +44,26 @@ impl Telemetry {
             eprintln!("gnomon: the last traces were not exported: {e}");
         }
     }
+}
+
+/// Replaces the default panic hook, which prints the panic's message to
+/// standard error. A message can hold a stored value, such as an Episode's
+/// text, and a log must hold none (SECURITY.md, ADR-0030). The new hook logs
+/// the panic's file and line at `error` and nothing it carried, or, before
+/// [`init`] has run, writes them to standard error. `main` installs it before
+/// anything else, so it covers every command, `gnomon mcp` over stdio too.
+pub fn log_panic_location() {
+    std::panic::set_hook(Box::new(|info| {
+        let (file, line) = info
+            .location()
+            .map_or(("unknown", 0), |at| (at.file(), at.line()));
+        if tracing::dispatcher::has_been_set() {
+            tracing::error!(file, line, "a thread panicked");
+        } else {
+            // Before the subscriber exists there is no log to write to.
+            eprintln!("gnomon: a thread panicked at {file}:{line}");
+        }
+    }));
 }
 
 /// Installs the process's subscriber: the log on standard error and, when

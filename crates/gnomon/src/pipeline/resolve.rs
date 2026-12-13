@@ -30,6 +30,10 @@ use crate::{
 
 /// How Resolution proposes and records.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a setting a consumer builds"
+)]
 pub struct ResolutionSettings {
     /// The candidates a mention is judged against.
     pub candidates: usize,

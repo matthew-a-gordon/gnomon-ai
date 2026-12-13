@@ -8,18 +8,22 @@
 //! The tests that count connections or cut them run through the recording
 //! proxy of `support::wire`, so they see what each connection carried.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::future::Future;
 use std::time::Duration;
 
 use gnomon::{
-    EpisodeId, Error, NewEpisode, Patch, Scope, Store, TenantId, UnavailableReason, ValidTime,
+    DatabaseError, EpisodeId, Error, NewEpisode, Patch, Scope, Store, TenantId, UnavailableReason,
+    ValidTime,
 };
 use serde_json::json;
 use support::erasure::{World, at, values};
 use support::wire::{self, Sent};
 use support::{LOGIN_ROLE, TestDb, tenant, user};
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
 fn episode(tenant: TenantId, content: &str) -> NewEpisode {
@@ -483,18 +487,20 @@ async fn a_deadlock_in_a_transaction_is_a_conflict_its_holder_can_run_again() {
     assert!(lost.can_run_again());
     assert_eq!(
         lost.sqlstate(),
-        Some(&tokio_postgres::error::SqlState::T_R_DEADLOCK_DETECTED)
+        Some(SqlState::T_R_DEADLOCK_DETECTED.code())
     );
     assert!(matches!(loser.commit().await, Err(Error::RolledBack)));
     winner.commit().await.unwrap();
 }
 
-/// What a server error becomes, by its SQLSTATE and the object it names:
-/// a connection exception (class 08) or a shutdown (57P01 to 57P03) is a
-/// lost connection, whatever the client saw of the socket; a refused
-/// privilege is `Forbidden` and a lost full vector a `Conflict`, each with
-/// Postgres's message; and a foreign key that is not a full vector's, or
-/// any other error, is the call's own `Database` error.
+/// What a server error becomes, by its SQLSTATE alone: a connection
+/// exception (class 08) or a shutdown (57P01 to 57P03) is a lost
+/// connection, whatever the client saw of the socket; a refused privilege
+/// is `Forbidden` and a serialization failure a `Conflict`, each with
+/// Postgres's message; and any other error is the call's own `Database`
+/// error. The object an error names changes nothing: a foreign key failure
+/// is `Database` even when it names a full vector's key, which gnomon's SQL
+/// raises as 40001 itself (ADR-0032).
 ///
 /// Every call runs `gnomon.tenant_id()` as it starts, and a deployment may
 /// replace it. Here it raises the error the caller's claims name.
@@ -544,18 +550,22 @@ async fn a_server_error_becomes_the_variant_its_sqlstate_names_with_postgres_mes
             ),
             "{code}: {failed:?}"
         );
+        assert_eq!(failed.unwrap_err().sqlstate(), Some(code));
     }
 
     let forbidden = call("42501", None).await.unwrap_err();
-    assert!(matches!(forbidden, Error::Forbidden(_)), "{forbidden:?}");
+    let Error::Forbidden(cause) = &forbidden else {
+        panic!("expected forbidden, got {forbidden:?}");
+    };
+    assert_database_error(&forbidden, cause, "42501");
     assert_eq!(forbidden.to_string(), "forbidden: the refusal");
 
-    for key in ["search_text_embedding", "node_name_embedding"] {
-        let conflict = call("23503", Some(key)).await.unwrap_err();
-        assert!(
-            matches!(conflict, Error::Conflict(_)),
-            "{key}: {conflict:?}"
-        );
+    for key in [None, Some("search_text_embedding")] {
+        let conflict = call("40001", key).await.unwrap_err();
+        let Error::Conflict(cause) = &conflict else {
+            panic!("{key:?}: expected a conflict, got {conflict:?}");
+        };
+        assert_database_error(&conflict, cause, "40001");
         assert!(
             conflict
                 .to_string()
@@ -565,16 +575,50 @@ async fn a_server_error_becomes_the_variant_its_sqlstate_names_with_postgres_mes
     }
 
     for (code, constraint) in [
+        ("23503", Some("search_text_embedding")),
+        ("23503", Some("node_name_embedding")),
         ("23503", Some("version_edge")),
         ("P0001", Some("search_text_embedding")),
         ("P0001", None),
     ] {
         let failed = call(code, constraint).await.unwrap_err();
-        assert!(
-            matches!(&failed, Error::Database(e) if e.code().map(|c| c.code()) == Some(code)),
-            "{code}: {failed:?}"
-        );
+        let Error::Database(cause) = &failed else {
+            panic!("{code}: expected a database error, got {failed:?}");
+        };
+        assert_database_error(&failed, cause, code);
+        // `Database` is transparent: its source is the driver's error, with
+        // no `DatabaseError` between them.
+        let source = std::error::Error::source(&failed).expect("a database error has a source");
+        assert!(source.is::<tokio_postgres::Error>(), "{source:?}");
+        // What it prints is the driver's error's own text, unchanged, and
+        // Postgres's message is in the chain under it.
+        assert_eq!(failed.to_string(), source.to_string());
+        let chain = support::chain(&failed);
+        assert!(chain.contains("the refusal"), "{chain}");
+        // A caller that wraps the error as the source of `Unavailable` still
+        // reads its SQLSTATE.
+        let Error::Database(cause) = failed else {
+            unreachable!("matched above")
+        };
+        let wrapped = Error::Unavailable {
+            reason: UnavailableReason::Connect,
+            source: Box::new(cause),
+        };
+        assert_eq!(wrapped.sqlstate(), Some(code), "{wrapped:?}");
     }
+}
+
+/// What a database variant holds: the SQLSTATE as a string, Postgres's
+/// message, and the driver's error as its source.
+fn assert_database_error(error: &Error, cause: &DatabaseError, code: &str) {
+    assert_eq!(error.sqlstate(), Some(code), "{error:?}");
+    assert_eq!(cause.code(), Some(code), "{error:?}");
+    assert_eq!(cause.message(), Some("the refusal"), "{error:?}");
+    let driver = std::error::Error::source(cause)
+        .and_then(|s| s.downcast_ref::<tokio_postgres::Error>())
+        .expect("the driver's error is the source");
+    assert_eq!(driver.code().map(SqlState::code), Some(code));
+    assert_eq!(cause.to_string(), driver.to_string());
 }
 
 #[tokio::test]

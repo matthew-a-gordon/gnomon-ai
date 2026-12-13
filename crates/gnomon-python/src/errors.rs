@@ -10,8 +10,9 @@
 //! full text is on `private_detail`, for a consumer that logs the cause on
 //! purpose.
 //!
-//! The list below names a class for every [`ErrorCode`]. The match in
-//! [`to_py_err`] has no wildcard, so a new code cannot ship without a class.
+//! The list below names a class for every [`ErrorCode`]. `ErrorCode` is
+//! non-exhaustive, so a new code builds without a class, as [`GnomonError`].
+//! The test of each exception's code then fails until the list names it.
 
 use gnomon::api::{ApiError, ErrorCode};
 use pyo3::PyTypeInfo;
@@ -122,6 +123,10 @@ macro_rules! exceptions {
         fn class(py: Python<'_>, code: ErrorCode) -> Bound<'_, PyType> {
             match code {
                 $(ErrorCode::$variant => py.get_type::<$class>(),)*
+                // `ErrorCode` is non-exhaustive. A code without a class of
+                // its own is the base class, and the test that each code has
+                // its class fails until it has one.
+                _ => py.get_type::<GnomonError>(),
             }
         }
     };

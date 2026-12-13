@@ -7,6 +7,8 @@
 //! of stage records is covered in erase_episode.rs and erase_graph.rs, and
 //! the cross-Tenant and cross-Scope attempts in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::collections::HashSet;
@@ -201,7 +203,7 @@ async fn a_failed_call_rolls_back_its_transaction_and_a_refused_stage_record_rol
     let aborted = tx.write_stages(&[finish()]).await.unwrap_err();
     assert_eq!(
         aborted.sqlstate(),
-        Some(&SqlState::IN_FAILED_SQL_TRANSACTION),
+        Some(SqlState::IN_FAILED_SQL_TRANSACTION.code()),
         "{aborted:?}"
     );
     let commit = tx.commit().await;
@@ -868,11 +870,18 @@ async fn a_stage_name_model_name_or_error_code_that_is_not_an_identifier_is_refu
         .caller()
         .write_stages(w.tenant, &[StageWrite::pending(e, "extract the graph")])
         .await;
-    assert_check_violation(refused, "a stage name with spaces");
+    assert_refused_with(
+        refused,
+        SqlState::CHECK_VIOLATION,
+        "a stage name with spaces",
+    );
     w.pending(e, "graph").await;
 
+    // Usage is refused by `gnomon.add_stage_usage` before its table's
+    // checks, with its own SQLSTATE (ADR-0032).
     let claim = w.claim(Some(e), HOUR).await.unwrap();
-    for (what, outcome, usage) in [
+    let usage_rejected = SqlState::from_code(gnomon::USAGE_REJECTED);
+    for (what, outcome, usage, code) in [
         (
             "an error message for a code",
             StageOutcome::Failed {
@@ -882,11 +891,13 @@ async fn a_stage_name_model_name_or_error_code_that_is_not_an_identifier_is_refu
                 ),
             },
             vec![],
+            &SqlState::CHECK_VIOLATION,
         ),
         (
             "a model name holding text",
             StageOutcome::Succeeded,
             vec![usage("the model said hello", 1, 1, 1, None)],
+            &usage_rejected,
         ),
         (
             "a code longer than 63",
@@ -894,24 +905,21 @@ async fn a_stage_name_model_name_or_error_code_that_is_not_an_identifier_is_refu
                 error: error(&"a".repeat(64), None),
             },
             vec![],
+            &SqlState::CHECK_VIOLATION,
         ),
     ] {
         let refused = w
             .caller()
             .write_stages(w.tenant, &[StageWrite::finish(&claim, outcome, usage)])
             .await;
-        assert_check_violation(refused, what);
+        assert_refused_with(refused, code.clone(), what);
     }
     assert_eq!(w.stages(e).await[0].status, StageStatus::Running);
 }
 
-fn assert_check_violation(result: Result<(), Error>, what: &str) {
+fn assert_refused_with(result: Result<(), Error>, code: SqlState, what: &str) {
     match result {
-        Err(e) => assert_eq!(
-            e.sqlstate(),
-            Some(&SqlState::CHECK_VIOLATION),
-            "{what}: {e:?}"
-        ),
+        Err(e) => assert_eq!(e.sqlstate(), Some(code.code()), "{what}: {e:?}"),
         Ok(()) => panic!("{what} was accepted"),
     }
 }

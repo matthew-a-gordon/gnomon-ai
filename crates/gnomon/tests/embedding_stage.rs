@@ -4,6 +4,8 @@
 //! The chat model and the embedder are scripted, so the suite needs no
 //! network and no key.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -659,14 +661,7 @@ async fn the_stage_embeds_this_episodes_texts_and_leaves_the_rest_of_the_scope_t
 #[tokio::test]
 async fn a_store_that_refuses_the_usage_counts_still_gets_the_embeddings_and_their_record() {
     let w = World::new().await;
-    w.db.admin()
-        .await
-        .batch_execute(
-            "alter table gnomon.stage_usage
-               add constraint stage_usage_refused check (calls < 0)",
-        )
-        .await
-        .unwrap();
+    w.refuse_usage_counts().await;
     let embedder = Script::new(100);
 
     let result = pipeline(&embedder)

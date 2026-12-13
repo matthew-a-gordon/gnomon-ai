@@ -130,6 +130,23 @@ original = "t.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only gnomon_definer runs it, for the caller's own Tenant, and its policy on search_text repeats the Tenant term."
 
+# The message of a full-vector conflict lists the texts of the write that
+# have no vector stored now. Its lookup runs as gnomon_definer too, whose
+# policy on embedding holds every row to the caller's Tenant (ADR-0032).
+[[accepted]]
+function = "gnomon.index_search_text"
+operator = "drop term"
+original = "e.tenant_id = x.tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer runs it, for the caller's own Tenant, and its policy on embedding repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.index_node_names"
+operator = "drop term"
+original = "e.tenant_id = n.tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_definer runs it, for the caller's own Tenant, and its policy on embedding repeats the Tenant term."
+
 [[accepted]]
 function = "gnomon.embedding_in_use"
 operator = "drop term"
@@ -407,8 +424,11 @@ reason = "Equivalent: gnomon_writer's policy on node_name repeats the Tenant ter
 
 # `embedded_hash` is generated as the text hash when the row has bits, so a
 # search text with the hash and bits is one with that `embedded_hash`, which
-# the next check finds. In the update, a row that has bits already gets the
-# same bits again from the same stored full vector.
+# the next check finds. The update's copy of the term is killed: without it
+# the update locks rows that have bits, and waits for another transaction
+# that holds one (`an_embedding_stored_while_its_stored_vector_is_deleted_is_stored_again`
+# in crates/gnomon/tests/vector_search.rs), so a run notes that one as
+# accepted but killed. The entry stays for the check.
 [[accepted]]
 function = "gnomon.store_embedding"
 operator = "drop term"

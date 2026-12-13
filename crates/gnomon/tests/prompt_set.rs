@@ -33,6 +33,8 @@
 //! embedded before the Episode is added. Embedding calls cost a few
 //! thousandths of a cent and are not counted against the budget.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 #[path = "prompt_set/grade.rs"]

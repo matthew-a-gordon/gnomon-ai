@@ -109,12 +109,19 @@ impl Stage {
 /// The Store keeps no description of a Kind, so the Pipeline takes it here
 /// (see [`Ontology`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct KindBrief {
+    /// The Kind's name.
     pub name: String,
+    /// What to tell the model about the Kind, if anything.
     pub description: Option<String>,
 }
 
 impl KindBrief {
+    /// A Kind with a description.
     pub fn new(name: impl Into<String>, description: impl Into<String>) -> KindBrief {
         KindBrief {
             name: name.into(),
@@ -138,13 +145,23 @@ impl KindBrief {
 /// list stands for the root Kind, [`ROOT_NODE_KIND`](crate::ROOT_NODE_KIND)
 /// or [`ROOT_EDGE_KIND`](crate::ROOT_EDGE_KIND).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct Ontology {
+    /// The Node Kinds to extract.
     pub node_kinds: Vec<KindBrief>,
+    /// The Edge Kinds to extract.
     pub edge_kinds: Vec<KindBrief>,
 }
 
 /// How long a stage may take, and how the Pipeline waits and retries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a setting a consumer builds"
+)]
 pub struct Timing {
     /// The longest a stage may run. A stage that runs longer fails.
     pub stage_deadline: Duration,
@@ -183,9 +200,13 @@ impl Timing {
 /// How long graph writes waited for a Scope's lock since the Pipeline was
 /// built (#32). A wait that timed out counts too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct ScopeLockWaits {
+    /// The waits for a Scope's lock, those that timed out among them.
     pub waits: u64,
+    /// The time all the waits took.
     pub total: Duration,
+    /// The longest wait.
     pub longest: Duration,
 }
 
@@ -199,11 +220,14 @@ pub struct ScopeLockWaits {
 /// writes Contributions, statements and Citations inside each Node or Edge
 /// call, so they are not split further.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScopeLockHold {
     /// The repeated Resolution lookup for the mentions that resolved to new
     /// Nodes.
     pub lookup: Duration,
+    /// Writing the Nodes and what goes with them.
     pub nodes: Duration,
+    /// Writing the Edges and what goes with them.
     pub edges: Duration,
     /// The stage record, and the pending record of the next stage.
     pub stage: Duration,
@@ -213,6 +237,7 @@ pub struct ScopeLockHold {
     pub total: Duration,
     /// The Nodes the write created, 0 if it did not commit.
     pub nodes_created: usize,
+    /// How the write ended.
     pub outcome: HoldOutcome,
 }
 
@@ -225,7 +250,9 @@ impl ScopeLockHold {
 
 /// How a graph write that held its Scope's lock ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HoldOutcome {
+    /// The write committed.
     Committed,
     /// The lookup found new candidates, and the write rolled back to send
     /// mentions to the judgement again.
@@ -294,14 +321,22 @@ pub struct Pipeline {
 
 /// One Episode to add.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct AddEpisode {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
+    /// The Scope of the Episode.
     pub scope: Scope,
     /// The Episode's ID. `None` generates one, which the result returns.
     pub id: Option<EpisodeId>,
+    /// The Episode's text.
     pub content: String,
+    /// When the source was produced, not when gnomon records it.
     pub reference_time: Timestamp,
+    /// The rank the consumer gives this Episode, if any.
     pub authority: Option<i32>,
     /// `false` stores the Episode and returns its ID without running the
     /// stages.
@@ -334,8 +369,11 @@ const DEFAULT_SENTENCE_BATCH: usize = 20;
 
 /// What the graph stage wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct GraphWrite {
+    /// Each Node written to, and whether its Versions changed.
     pub nodes: Vec<(NodeId, WriteStatus)>,
+    /// Each Edge written to, and whether its Versions changed.
     pub edges: Vec<(EdgeId, WriteStatus)>,
     /// The background Episodes the model read, in the order given.
     pub background_read: Vec<EpisodeId>,
@@ -343,6 +381,7 @@ pub struct GraphWrite {
 
 /// What the Sentence stage wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct SentenceWrite {
     /// The Edge Versions that gained a Sentence in this call.
     pub versions: Vec<VersionId>,
@@ -350,6 +389,7 @@ pub struct SentenceWrite {
 
 /// What the embeddings stage wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct EmbeddingWrite {
     /// The hash of each text that gained a vector in this call, as the
     /// Store's gap listing gives it: SHA-256 of the text, in hex.
@@ -358,6 +398,7 @@ pub struct EmbeddingWrite {
 
 /// How one stage stands after the call.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum StageReport {
     /// This call ran the stage and committed what it lists.
     Written(GraphWrite),
@@ -376,14 +417,19 @@ pub enum StageReport {
 
 /// One stage's name and report.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct StageResult {
+    /// The stage's name, such as [`GRAPH_STAGE`].
     pub stage: String,
+    /// How the stage stands.
     pub report: StageReport,
 }
 
 /// The result of [`Pipeline::add_episode`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct AddEpisodeResult {
+    /// The Episode's ID.
     pub episode: EpisodeId,
     /// One entry for each stage, in order.
     pub stages: Vec<StageResult>,
@@ -407,7 +453,9 @@ impl AddEpisodeResult {
 /// Why `add_episode` failed as a whole. A stage that fails is reported in
 /// the result instead.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum PipelineError {
+    /// A Store call failed.
     #[error(transparent)]
     Store(#[from] Error),
     /// The Episode ID exists with other content, Scope, Reference time or
@@ -420,11 +468,20 @@ pub enum PipelineError {
     /// A background Episode is in a Scope other than the new Episode's.
     #[error("background Episode {0} is in another Scope than the new Episode")]
     BackgroundOtherScope(EpisodeId),
+    /// More background Episodes were given than the deployment allows.
     #[error("{given} background Episodes given, and at most {limit} are allowed")]
-    TooMuchBackground { limit: usize, given: usize },
+    TooMuchBackground {
+        /// The most the deployment allows.
+        limit: usize,
+        /// How many the call gave.
+        given: usize,
+    },
 }
 
 impl Pipeline {
+    /// A Pipeline that makes its chat calls through `models` and extracts the
+    /// Kinds of `ontology`, with the default settings and no embedder or
+    /// reranker.
     pub fn new(models: Models, ontology: Ontology) -> Pipeline {
         Pipeline {
             lock_stats: LockStats::default(),
@@ -528,6 +585,8 @@ impl Pipeline {
         holds.iter().copied().collect()
     }
 
+    /// Sets the stage deadline, lease margin, poll interval, attempts,
+    /// conflict reruns and the wait before the first rerun.
     pub fn with_timing(mut self, timing: Timing) -> Pipeline {
         self.timing = timing;
         self
@@ -849,10 +908,9 @@ impl Pipeline {
             .await
             .map(Written::Sentences),
             EMBEDDING_STAGE => {
-                let embedder = self
-                    .embedder
-                    .as_deref()
-                    .expect("only a Pipeline with an embedder queues the stage");
+                // A Pipeline with an embedder queued the stage, and one with
+                // none may claim it (`graph::Failure::NoEmbedder`).
+                let embedder = self.embedder.as_deref().ok_or(graph::Failure::NoEmbedder)?;
                 embeddings::run(
                     embeddings::Context {
                         models,
@@ -868,7 +926,9 @@ impl Pipeline {
                 .await
                 .map(Written::Embeddings)
             }
-            other => unreachable!("no stage is named {other}"),
+            // Any caller may queue a stage of any name of the right shape
+            // (`graph::Failure::UnknownStage`).
+            _ => Err(graph::Failure::UnknownStage),
         }
     }
 }
@@ -963,7 +1023,7 @@ async fn store_episode(
 }
 
 fn is_unique_violation(e: &Error) -> bool {
-    e.sqlstate() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
+    e.sqlstate() == Some(tokio_postgres::error::SqlState::UNIQUE_VIOLATION.code())
 }
 
 /// Whether a stored Episode is the one `new` describes. The Store keeps a

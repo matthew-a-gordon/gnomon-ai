@@ -4,6 +4,8 @@
 //! API against real Postgres (ADR-0004, ADR-0007, ADR-0008). The adversarial
 //! cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{
@@ -858,8 +860,8 @@ fn assert_overtaken<T: std::fmt::Debug>(r: Result<T, gnomon::Error>) {
         panic!("not a conflict: {e:?}")
     };
     assert!(e.can_run_again(), "{e:?}");
-    assert_eq!(e.sqlstate().map(|c| c.code()), Some("40001"), "{e:?}");
-    let message = pg.as_db_error().map(|d| d.message()).unwrap_or_default();
+    assert_eq!(e.sqlstate(), Some("40001"), "{e:?}");
+    let message = pg.message().unwrap_or_default();
     assert!(
         message.contains("a later transaction wrote") && message.contains("retry the write"),
         "{message}"

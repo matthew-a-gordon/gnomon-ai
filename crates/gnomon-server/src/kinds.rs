@@ -67,17 +67,25 @@ pub fn write_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gnomon::api::{KindOfView, KindSchemaView};
+
+    /// The response as the Store's side would give it, for these Kinds. The
+    /// type is non-exhaustive, so a test outside the core reads it from JSON.
+    fn response(names: &[&str]) -> KindSchemasResponse {
+        let kinds: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "name": name,
+                    "of": { "type": "node" },
+                    "schema": { "title": name, "type": "object" },
+                })
+            })
+            .collect();
+        serde_json::from_value(json!({ "kinds": kinds })).expect("a response")
+    }
 
     fn schemas() -> KindSchemasResponse {
-        let view = |name: &str| KindSchemaView {
-            name: name.into(),
-            of: KindOfView::Node,
-            schema: json!({ "title": name, "type": "object" }),
-        };
-        KindSchemasResponse {
-            kinds: vec![view("account"), view("person")],
-        }
+        response(&["account", "person"])
     }
 
     #[test]
@@ -89,7 +97,7 @@ mod tests {
                 "person": { "title": "person", "type": "object" },
             })
         );
-        assert_eq!(document(&KindSchemasResponse { kinds: vec![] }), json!({}));
+        assert_eq!(document(&response(&[])), json!({}));
     }
 
     #[test]

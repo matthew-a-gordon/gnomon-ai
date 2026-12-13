@@ -14,10 +14,16 @@ use jiff::Timestamp;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::{EpisodeId, MergeRule, NodeId, NodeVersion, Scope, TenantId, ValidTime, VersionId};
+use crate::{
+    EpisodeId, Error, MergeRule, NodeId, NodeVersion, Scope, TenantId, ValidTime, VersionId,
+};
 
 /// The ID of an Edge, a UUID v7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: built from a UUID the caller holds"
+)]
 pub struct EdgeId(pub Uuid);
 
 impl fmt::Display for EdgeId {
@@ -38,31 +44,46 @@ impl fmt::Display for EdgeId {
 /// lower Node ID as its source, so creating it from B to A after it was
 /// created from A to B addresses the same Edge.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct NewEdge {
     /// `None` names no Tenant: the default Tenant in single-tenant mode.
     pub tenant: Option<TenantId>,
+    /// The Scope of the Edge.
     pub scope: Scope,
     /// The root Kind [`ROOT_EDGE_KIND`](crate::ROOT_EDGE_KIND), a reserved
     /// Edge Kind such as [`SAME_AS_KIND`](crate::SAME_AS_KIND), or an Edge
     /// Kind the Tenant registered.
     pub kind: String,
+    /// The Node the Edge is from.
     pub source: NodeId,
+    /// The Node the Edge is to.
     pub target: NodeId,
 }
 
 /// One Version of an Edge.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct EdgeVersion {
+    /// The Version's ID.
     pub id: VersionId,
+    /// The Edge's ID.
     pub edge: EdgeId,
+    /// The Edge's Scope.
     pub scope: Scope,
+    /// The Edge's Kind.
     pub kind: String,
+    /// The source Node.
     pub source: NodeId,
+    /// The target Node.
     pub target: NodeId,
     /// `{property: value}` of the Edge Kind's properties, with no nulls. It
     /// may be empty: an Edge holds over its Valid time whether or not any
     /// write stated a property value.
     pub values: Map<String, Value>,
+    /// When the Version was true in the world.
     pub valid_time: ValidTime,
     /// When gnomon began to hold this Version as its belief.
     pub recorded_from: Timestamp,
@@ -83,11 +104,17 @@ pub struct EdgeVersion {
 /// Community detector reads, and the Sentence the Community's Summary is
 /// written from.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScopeEdge {
+    /// The Version's ID.
     pub version: VersionId,
+    /// The Edge's ID.
     pub edge: EdgeId,
+    /// The Edge's Kind.
     pub kind: String,
+    /// The source Node.
     pub source: NodeId,
+    /// The target Node.
     pub target: NodeId,
     /// When gnomon began to hold this Version as its belief.
     pub recorded_from: Timestamp,
@@ -102,6 +129,7 @@ pub struct ScopeEdge {
 /// each of the three follows it from either of its Nodes, and
 /// [`Both`](Direction::Both) follows it once, outgoing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Direction {
     /// Edges whose source is the Node.
     Outgoing,
@@ -119,19 +147,33 @@ impl Direction {
             Direction::Both => "both",
         }
     }
+}
 
-    pub(crate) fn from_sql(s: &str) -> Direction {
-        match s {
-            "out" => Direction::Outgoing,
-            "in" => Direction::Incoming,
-            other => panic!("gnomon.traverse returned direction {other:?}"),
+impl TryFrom<&str> for Direction {
+    type Error = Error;
+
+    /// The direction a traversal followed an Edge in, by its name in SQL:
+    /// `out` or `in`. Any other name fails with [`Error::UnexpectedRow`].
+    /// `both` is a direction to ask for, never one a Step has.
+    fn try_from(name: &str) -> Result<Direction, Error> {
+        match name {
+            "out" => Ok(Direction::Outgoing),
+            "in" => Ok(Direction::Incoming),
+            other => Err(Error::UnexpectedRow(format!(
+                "no Step direction is named {other:?}"
+            ))),
         }
     }
 }
 
 /// What a traversal follows from a Node.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
 pub struct Traversal {
+    /// Which of the Node's Edges to follow.
     pub direction: Direction,
     /// Only Edges of these Edge Kinds or of Kinds below them. Empty follows
     /// every Edge.
@@ -150,6 +192,7 @@ impl Traversal {
 
 /// One Edge a traversal followed, with the Node at its other end.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Step {
     /// [`Direction::Outgoing`] or [`Direction::Incoming`]: how the Edge was
     /// followed from the Node. An Edge of a symmetric Kind has no direction,
@@ -169,6 +212,7 @@ pub struct Step {
 
 /// What Erase Episode removed and recomputed (ADR-0003, ADR-0007).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EpisodeErasure {
     /// When the Erasure ran: when the call's transaction started. History is
     /// rewritten up to this instant from what remains once the Episode's
@@ -191,6 +235,7 @@ pub struct EpisodeErasure {
 /// recomputes nothing: no Version of another Node or Edge was derived from
 /// what it erases.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GraphErasure {
     /// When the Erasure ran: when the call's transaction started.
     pub erased_at: Timestamp,
@@ -207,4 +252,28 @@ pub struct GraphErasure {
     /// joins an erased Node is erased too, but not named, so the caller
     /// learns no ID of that Scope.
     pub erased_edges: Vec<EdgeId>,
+}
+
+#[cfg(test)]
+mod direction_tests {
+    use super::*;
+
+    #[test]
+    fn each_direction_a_step_can_have_parses_from_its_name() {
+        assert_eq!(Direction::try_from("out").unwrap(), Direction::Outgoing);
+        assert_eq!(Direction::try_from("in").unwrap(), Direction::Incoming);
+    }
+
+    /// `both` is a direction to ask for, never one a Step has.
+    #[test]
+    fn an_unknown_direction_is_an_unexpected_row() {
+        for name in ["sideways", "both"] {
+            match Direction::try_from(name) {
+                Err(Error::UnexpectedRow(why)) => {
+                    assert_eq!(why, format!("no Step direction is named {name:?}"));
+                }
+                other => panic!("expected an unexpected row, got {other:?}"),
+            }
+        }
+    }
 }

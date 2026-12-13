@@ -31,6 +31,10 @@ use crate::{Caller, DueCount, Error, MaintainClaim, MaintainOutcome, StageStatus
 /// How the queue backs off, how long it waits for a stage at the deadline,
 /// and when it runs `maintain`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a setting a consumer builds"
+)]
 pub struct QueueSettings {
     /// The wait after a stage's first failed attempt. Each later wait is
     /// twice the one before, up to [`retry_backoff_max`](Self::retry_backoff_max).
@@ -74,6 +78,7 @@ impl QueueSettings {
 
 /// Why [`Pipeline::run_queue`] returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum QueueStop {
     /// Nothing was due.
     Empty,
@@ -85,6 +90,7 @@ pub enum QueueStop {
 
 /// What one call of [`Pipeline::run_queue`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct QueueReport {
     /// The stages it claimed and ran to the end of their attempt, whether the
     /// attempt succeeded, failed or is to be retried.
@@ -103,6 +109,7 @@ pub struct QueueReport {
     pub abandoned: usize,
     /// What a claim would take after the call, in the worker's Scopes.
     pub left_due: DueCount,
+    /// Why the call returned.
     pub stopped: QueueStop,
 }
 
@@ -121,6 +128,7 @@ struct StopInner {
 }
 
 impl Stop {
+    /// A flag that is not set.
     pub fn new() -> Stop {
         Stop::default()
     }
@@ -132,6 +140,7 @@ impl Stop {
         self.inner.notify.notify_waiters();
     }
 
+    /// Whether the flag is set.
     pub fn is_stopped(&self) -> bool {
         self.inner.stopped.load(Ordering::SeqCst)
     }
@@ -153,6 +162,10 @@ impl Stop {
 
 /// How [`Pipeline::work`] polls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a setting a consumer builds"
+)]
 pub struct WorkerSettings {
     /// How long one call of `run_queue` may run before the loop looks at its
     /// [`Stop`] and the clock again.
@@ -175,12 +188,19 @@ impl Default for WorkerSettings {
 
 /// What [`Pipeline::work`] did in all, when its [`Stop`] was set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct WorkerReport {
+    /// The stages run to the end of an attempt, over every call.
     pub stages: usize,
+    /// Of those, how many committed.
     pub succeeded: usize,
+    /// Of those, how many failed and were due again after a backoff.
     pub retried: usize,
+    /// Of those, how many failed for the last time.
     pub failed: usize,
+    /// The `maintain` runs made.
     pub maintained: usize,
+    /// The stages and `maintain` runs given up on when the grace ended.
     pub abandoned: usize,
     /// The calls of `run_queue` that ended in an error, which the loop logged
     /// and went on from.

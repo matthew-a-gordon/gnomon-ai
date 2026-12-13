@@ -5,6 +5,8 @@
 //! against real Postgres. The oracle test is erase_oracle.rs, and the
 //! adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::time::Duration;
@@ -904,7 +906,7 @@ async fn a_write_citing_a_scopes_episode_once_its_erasure_has_locked_the_episode
         matches!(
             &written,
             Err(gnomon::Error::Database(e))
-                if e.code() == Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION)
+                if e.code() == Some(tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION.code())
         ),
         "{written:?}"
     );
@@ -995,7 +997,7 @@ async fn without_the_grant_no_erasure_runs_and_what_is_erased_cannot_be_erased_a
     ] {
         assert_eq!(
             err.sqlstate(),
-            Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+            Some(tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE.code()),
             "{err:?}"
         );
     }

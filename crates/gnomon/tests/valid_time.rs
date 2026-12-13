@@ -4,6 +4,8 @@
 //! replies are recorded in `tests/recordings/valid_time/cases.json`, so the
 //! suite needs no network and no key.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::{Arc, Mutex};

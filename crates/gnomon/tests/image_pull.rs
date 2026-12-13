@@ -4,6 +4,8 @@
 //! these tests need no Docker and no network. The stub logs each call and
 //! fails a pull of any reference named in `STUB_FAIL`.
 
+#![allow(clippy::unwrap_used)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

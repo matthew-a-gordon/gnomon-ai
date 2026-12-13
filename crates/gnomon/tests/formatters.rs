@@ -1,29 +1,23 @@
 //! Formatters (#42): the text of a Context in each built-in format, from a
 //! small graph. These tests need no database.
 
-use gnomon::pipeline::{
-    BoundPrecision, BoundRow, CitationRow, ContextRow, EdgeRow, Format, Formatter, NodeRow,
-    SummaryRow, UnknownFormat,
-};
-use serde_json::{Map, json};
+#![allow(clippy::unwrap_used)]
 
-fn bound(at: Option<&str>, precision: BoundPrecision) -> BoundRow {
-    BoundRow {
-        at: at.map(str::to_owned),
-        precision,
-    }
+use gnomon::pipeline::{ContextRow, Format, Formatter, UnknownFormat};
+use serde_json::{Value, json};
+
+/// A row as a reader of a `context` response gets it. The row types are
+/// non-exhaustive, so a test outside the core reads them from JSON.
+fn row(v: Value) -> ContextRow {
+    serde_json::from_value(v).unwrap()
 }
 
-fn props(v: serde_json::Value) -> Map<String, serde_json::Value> {
-    v.as_object().unwrap().clone()
+fn bound(at: Option<&str>, precision: &str) -> Value {
+    json!({ "at": at, "precision": precision })
 }
 
-fn cite(episode: &str, property: &str) -> Option<Vec<CitationRow>> {
-    Some(vec![CitationRow {
-        episode: episode.to_owned(),
-        property: Some(property.to_owned()),
-        place: None,
-    }])
+fn cite(episode: &str, property: &str) -> Value {
+    json!([{ "episode": episode, "property": property, "place": null }])
 }
 
 /// A small graph:
@@ -33,65 +27,70 @@ fn cite(episode: &str, property: &str) -> Option<Vec<CitationRow>> {
 /// - Jo's lease on a flat ended on 2024-06-30: an End of validity.
 fn graph() -> Vec<ContextRow> {
     vec![
-        ContextRow::Edge(EdgeRow {
-            edge: "e1".into(),
-            kind: "works_at".into(),
-            source: "n1".into(),
-            source_name: Some("Jo".into()),
-            target: "n2".into(),
-            target_name: Some("Acme, Inc.".into()),
-            sentence: Some("Jo works at Acme.".into()),
-            properties: props(json!({ "employment": "contract" })),
-            valid_from: bound(Some("2024-03-01T00:00:00Z"), BoundPrecision::Month),
-            valid_to: bound(None, BoundPrecision::Unknown),
-            uncertain: true,
-            citations: cite("ep1", "employment"),
-        }),
-        ContextRow::Node(NodeRow {
-            node: "n2".into(),
-            kind: "company".into(),
-            name: Some("Acme, Inc.".into()),
-            properties: props(json!({ "name": "Acme, Inc.", "hq_city": "Cork" })),
-            valid_from: bound(None, BoundPrecision::Unknown),
-            valid_to: bound(None, BoundPrecision::Unknown),
-            uncertain: false,
-            same_as: vec![],
-            citations: cite("ep3", "hq_city"),
-        }),
-        ContextRow::Edge(EdgeRow {
-            edge: "e2".into(),
-            kind: "leases".into(),
-            source: "n1".into(),
-            source_name: Some("Jo".into()),
-            target: "n3".into(),
-            target_name: Some("Flat 4".into()),
-            sentence: Some("Jo leased Flat 4.".into()),
-            properties: props(json!({})),
-            valid_from: bound(Some("2023-01-01T00:00:00Z"), BoundPrecision::Year),
-            valid_to: bound(Some("2024-06-30T00:00:00Z"), BoundPrecision::Day),
-            uncertain: false,
-            citations: cite("ep2", "holds"),
-        }),
-        ContextRow::Edge(EdgeRow {
-            edge: "e3".into(),
-            kind: "works_at".into(),
-            source: "n4".into(),
-            source_name: Some("Al".into()),
-            target: "n2".into(),
-            target_name: Some("Acme, Inc.".into()),
-            sentence: None,
-            properties: props(json!({ "employment": "staff", "hours": 37.5 })),
-            valid_from: bound(Some("2020-05-04T09:00:00Z"), BoundPrecision::Instant),
-            valid_to: bound(None, BoundPrecision::Unknown),
-            uncertain: false,
-            citations: cite("ep4", "employment"),
-        }),
-        ContextRow::Summary(SummaryRow {
-            node: "n1".into(),
-            node_name: Some("Jo".into()),
-            content: "Jo | a contractor.\nLikes tea.".into(),
-            citations: cite("ep1", "employment"),
-        }),
+        row(json!({
+            "type": "edge",
+            "edge": "e1",
+            "kind": "works_at",
+            "source": "n1",
+            "source_name": "Jo",
+            "target": "n2",
+            "target_name": "Acme, Inc.",
+            "sentence": "Jo works at Acme.",
+            "properties": { "employment": "contract" },
+            "valid_from": bound(Some("2024-03-01T00:00:00Z"), "month"),
+            "valid_to": bound(None, "unknown"),
+            "uncertain": true,
+            "citations": cite("ep1", "employment"),
+        })),
+        row(json!({
+            "type": "node",
+            "node": "n2",
+            "kind": "company",
+            "name": "Acme, Inc.",
+            "properties": { "name": "Acme, Inc.", "hq_city": "Cork" },
+            "valid_from": bound(None, "unknown"),
+            "valid_to": bound(None, "unknown"),
+            "uncertain": false,
+            "same_as": [],
+            "citations": cite("ep3", "hq_city"),
+        })),
+        row(json!({
+            "type": "edge",
+            "edge": "e2",
+            "kind": "leases",
+            "source": "n1",
+            "source_name": "Jo",
+            "target": "n3",
+            "target_name": "Flat 4",
+            "sentence": "Jo leased Flat 4.",
+            "properties": {},
+            "valid_from": bound(Some("2023-01-01T00:00:00Z"), "year"),
+            "valid_to": bound(Some("2024-06-30T00:00:00Z"), "day"),
+            "uncertain": false,
+            "citations": cite("ep2", "holds"),
+        })),
+        row(json!({
+            "type": "edge",
+            "edge": "e3",
+            "kind": "works_at",
+            "source": "n4",
+            "source_name": "Al",
+            "target": "n2",
+            "target_name": "Acme, Inc.",
+            "sentence": null,
+            "properties": { "employment": "staff", "hours": 37.5 },
+            "valid_from": bound(Some("2020-05-04T09:00:00Z"), "instant"),
+            "valid_to": bound(None, "unknown"),
+            "uncertain": false,
+            "citations": cite("ep4", "employment"),
+        })),
+        row(json!({
+            "type": "summary",
+            "node": "n1",
+            "node_name": "Jo",
+            "content": "Jo | a contractor.\nLikes tea.",
+            "citations": cite("ep1", "employment"),
+        })),
     ]
 }
 
@@ -178,26 +177,25 @@ fn a_format_is_named_by_a_string_that_round_trips() {
     for f in Format::ALL {
         assert_eq!(f.name().parse::<Format>().unwrap(), f);
     }
-    assert_eq!(
-        "yaml".parse::<Format>(),
-        Err(UnknownFormat("yaml".to_owned()))
-    );
+    let refused: UnknownFormat = "yaml".parse::<Format>().unwrap_err();
+    assert_eq!(refused.0, "yaml");
 }
 
 #[test]
 fn toon_quotes_strings_a_decoder_would_misread() {
     let row = |name: &str| {
-        ContextRow::Node(NodeRow {
-            node: "n".into(),
-            kind: "thing".into(),
-            name: None,
-            properties: props(json!({ "v": name })),
-            valid_from: bound(None, BoundPrecision::Unknown),
-            valid_to: bound(None, BoundPrecision::Unknown),
-            uncertain: false,
-            same_as: vec![],
-            citations: None,
-        })
+        row(json!({
+            "type": "node",
+            "node": "n",
+            "kind": "thing",
+            "name": null,
+            "properties": { "v": name },
+            "valid_from": bound(None, "unknown"),
+            "valid_to": bound(None, "unknown"),
+            "uncertain": false,
+            "same_as": [],
+            "citations": null,
+        }))
     };
     let cell = |s: &str| {
         let out = Format::Toon.formatter().format(&[row(s)]);
@@ -220,17 +218,18 @@ fn toon_quotes_strings_a_decoder_would_misread() {
 
 #[test]
 fn a_property_named_like_a_fixed_column_gets_a_prefix() {
-    let row = ContextRow::Node(NodeRow {
-        node: "n1".into(),
-        kind: "thing".into(),
-        name: None,
-        properties: props(json!({ "node": "x" })),
-        valid_from: bound(None, BoundPrecision::Unknown),
-        valid_to: bound(None, BoundPrecision::Unknown),
-        uncertain: false,
-        same_as: vec!["Other".into()],
-        citations: None,
-    });
+    let row = row(json!({
+        "type": "node",
+        "node": "n1",
+        "kind": "thing",
+        "name": null,
+        "properties": { "node": "x" },
+        "valid_from": bound(None, "unknown"),
+        "valid_to": bound(None, "unknown"),
+        "uncertain": false,
+        "same_as": ["Other"],
+        "citations": null,
+    }));
     let out = Format::Toon.formatter().format(&[row]);
     assert_eq!(
         out,
@@ -243,17 +242,18 @@ const DELIMITED: &str = "k,\"q\":[{x}]\n\t\u{1}";
 
 fn nasty_rows(key: &str, kind: &str, value: &str) -> Vec<ContextRow> {
     let row = |v: &str| {
-        ContextRow::Node(NodeRow {
-            node: "n1".into(),
-            kind: kind.into(),
-            name: None,
-            properties: props(json!({ key: v, "after": "z" })),
-            valid_from: bound(None, BoundPrecision::Unknown),
-            valid_to: bound(None, BoundPrecision::Unknown),
-            uncertain: false,
-            same_as: vec![],
-            citations: cite("ep|1\n", "p\\"),
-        })
+        row(json!({
+            "type": "node",
+            "node": "n1",
+            "kind": kind,
+            "name": null,
+            "properties": { key: v, "after": "z" },
+            "valid_from": bound(None, "unknown"),
+            "valid_to": bound(None, "unknown"),
+            "uncertain": false,
+            "same_as": [],
+            "citations": cite("ep|1\n", "p\\"),
+        }))
     };
     vec![row(value), row("second")]
 }
@@ -359,7 +359,8 @@ fn toon_quotes_a_key_that_is_not_a_plain_name() {
     let ContextRow::Node(n) = &mut row else {
         unreachable!("the second row of the graph is a Node")
     };
-    n.properties = props(json!({ "1st": "a", "_hidden": "b", "two words": "c" }));
+    n.properties =
+        serde_json::from_value(json!({ "1st": "a", "_hidden": "b", "two words": "c" })).unwrap();
     let out = Format::Toon.formatter().format(&[row]);
     assert!(
         out.starts_with("company[1]{node,\"1st\",_hidden,\"two words\",valid_from,"),

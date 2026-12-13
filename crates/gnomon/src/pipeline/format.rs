@@ -90,6 +90,7 @@ impl<T: Formatter + ?Sized> Formatter for Arc<T> {
 /// A built-in format, by name. The bindings and the HTTP API choose among
 /// these and nothing else (ADR-0016).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Format {
     /// One flat TOON table per Kind.
     Toon,
@@ -135,6 +136,7 @@ impl Format {
 /// A format name that no built-in has.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown format {0:?}, expected toon, json_compact, markdown or json_pretty")]
+#[non_exhaustive]
 pub struct UnknownFormat(pub String);
 
 impl FromStr for Format {
@@ -150,7 +152,12 @@ impl FromStr for Format {
 
 /// The rows as a JSON array, compact or indented.
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to the Pipeline"
+)]
 pub struct JsonFormatter {
+    /// Whether the array is indented.
     pub pretty: bool,
 }
 
@@ -167,6 +174,10 @@ impl Formatter for JsonFormatter {
 
 /// One flat TOON table per Kind.
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to the Pipeline"
+)]
 pub struct ToonFormatter;
 
 impl Formatter for ToonFormatter {
@@ -181,6 +192,10 @@ impl Formatter for ToonFormatter {
 
 /// One Markdown table per Kind.
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to the Pipeline"
+)]
 pub struct MarkdownFormatter;
 
 impl Formatter for MarkdownFormatter {

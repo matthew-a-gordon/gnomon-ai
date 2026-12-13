@@ -3,6 +3,8 @@
 //! by Tenant, Scope and the As-of instants, through the Rust core's Store API
 //! against real Postgres. The adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{AsOf, Caller, KindOf, NewKind, ValidTime, Versioned};

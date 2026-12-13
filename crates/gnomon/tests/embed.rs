@@ -4,6 +4,8 @@
 //! recorded vendor responses. Nothing here needs a database, a key or a
 //! network.
 
+#![allow(clippy::unwrap_used)]
+
 use gnomon::config::{Config, EmbedAdapter};
 use gnomon::embed::{EmbedError, Embedder, InputKind, embedder};
 use serde_json::{Value, json};

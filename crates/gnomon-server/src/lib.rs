@@ -76,8 +76,9 @@
 //!   then is abandoned to its lease (ADR-0011).
 //! - A worker loop that panics is logged at `error` with its Scope, and the
 //!   server shuts down as on SIGTERM. No log line or error holds the panic's
-//!   message, which could hold a stored value: the panic hook in `main`
-//!   logs its file and line only. [`serve`] then returns
+//!   message, which could hold a stored value: the panic hook `main`
+//!   installs first ([`telemetry::log_panic_location`]) logs its file and
+//!   line only. [`serve`] then returns
 //!   [`ServeError::WorkerPanicked`] and `gnomon serve` exits non-zero, so the
 //!   orchestrator restarts it (ADR-0030). `/readyz` does not change.
 //! - A body over `server.max_body_bytes` (2 MiB) is refused with 413, on the
@@ -103,6 +104,8 @@
 //!   model call, and ends with `unavailable` at its deadline (`deadline_ms`,
 //!   25000 by default, at most 120000).
 //! - Logs and OTLP export are in [`telemetry`].
+
+#![forbid(unsafe_code)]
 
 mod app;
 mod cap;

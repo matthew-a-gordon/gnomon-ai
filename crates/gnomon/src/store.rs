@@ -6,7 +6,7 @@
 //! commits when the call succeeds. `gnomon.call_tenant` checks the call's
 //! Tenant against the claims, or picks the default Tenant for a call that
 //! names none in single-tenant mode, and the call goes on with the Tenant it
-//! returns (ADR-0005). `transaction.rs` holds the calls themselves.
+//! returns (ADR-0005). The `transaction` module holds the calls themselves.
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -17,7 +17,9 @@ use tokio_postgres::types::Type;
 
 use crate::connect::ConnectOptions;
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
-use crate::transaction::{CLAIMS, Conn, Transaction};
+use crate::transaction::{
+    CLAIMS, Conn, SCHEMA_CHECK, Transaction, call_tenant, ledger_and_dimension,
+};
 use crate::{
     AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, EdgeId,
     EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, Gap,
@@ -238,13 +240,7 @@ impl Store {
 /// range this build accepts.
 async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
     conn.begin(CallerRole::User.name()).await?;
-    let row = match conn
-        .query(
-            "select (select max(version) from gnomon.schema_version), gnomon.embedding_dimension()",
-            &[],
-        )
-        .await
-    {
+    let row = match conn.query(SCHEMA_CHECK, &[]).await {
         Ok(rows) => rows.into_iter().next().expect("one row"),
         Err(e) if is_missing_schema(&e) => {
             conn.rollback().await?;
@@ -253,18 +249,17 @@ async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
                 found: None,
             });
         }
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(Error::from_driver(e)),
     };
     conn.commit().await?;
 
-    let found: Option<i32> = row.get(0);
+    let (found, dimension) = ledger_and_dimension(&row)?;
     if !found.is_some_and(|v| ACCEPTED_SCHEMA_VERSIONS.contains(&v)) {
         return Err(Error::SchemaVersion {
             expected: SCHEMA_VERSION,
             found,
         });
     }
-    let dimension: i32 = row.get(1);
     u32::try_from(dimension)
         .ok()
         .and_then(|d| EmbeddingDimension::new(d).ok())
@@ -380,8 +375,9 @@ impl Caller<'_> {
                     (&tenant.map(|t| t.0), Type::UUID),
                 ],
             )
-            .await?;
-        Ok(TenantId(rows[0].get(0)))
+            .await
+            .map_err(Error::from_driver)?;
+        call_tenant(&rows)
     }
 }
 
@@ -956,9 +952,12 @@ impl Caller<'_> {
     /// stage whose output rolled back. A stage that writes output writes its
     /// records in the [`Transaction`] that writes the output, with
     /// [`Transaction::write_stages`]. A pending record is refused with
-    /// [`Error::InvalidWrite`] for an Episode the caller cannot see, and any
-    /// write with a stage name, model name or error code that is not an
-    /// identifier fails with a check violation.
+    /// [`Error::InvalidWrite`] for an Episode the caller cannot see. Usage
+    /// with a stage or model name that is not an identifier, or a count or
+    /// cost below zero, fails with [`Error::Database`] and
+    /// [`USAGE_REJECTED`](crate::USAGE_REJECTED), and any other write with a
+    /// stage name or error code that is not an identifier fails with a check
+    /// violation.
     pub async fn write_stages(
         &self,
         tenant: impl Into<Option<TenantId>>,

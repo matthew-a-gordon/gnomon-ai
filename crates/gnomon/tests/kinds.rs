@@ -5,6 +5,8 @@
 //! `authenticated`, as a deployment would, except where a test shows what
 //! happens without the grant. The adversarial cases live in sql_boundary.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{Error, Kind, KindOf, NewKind, ROOT_EDGE_KIND, ROOT_NODE_KIND, Store, TenantId};
@@ -1185,7 +1187,7 @@ async fn without_the_deployments_grant_registration_fails_with_insufficient_priv
     {
         Err(e) => assert_eq!(
             e.sqlstate(),
-            Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+            Some(tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE.code()),
             "{e:?}"
         ),
         Ok(k) => panic!("registered without the grant: {k:?}"),

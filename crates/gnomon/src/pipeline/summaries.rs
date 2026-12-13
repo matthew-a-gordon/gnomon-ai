@@ -57,6 +57,7 @@ const PAGE: i32 = 200;
 
 /// What a refresh did for one Node.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum SummaryOutcome {
     /// A Summary was written, closing the Node's old one if it had one.
     Written(SummaryId),
@@ -64,7 +65,12 @@ pub enum SummaryOutcome {
     Fresh,
     /// The Node's current Summary is stale, and fewer changes than the
     /// minimum have come since it was written.
-    Deferred { changes: usize, minimum: usize },
+    Deferred {
+        /// The changes since the current Summary was written.
+        changes: usize,
+        /// The changes a refresh waits for.
+        minimum: usize,
+    },
     /// No Episode of the Scope that still exists is cited by what the Node
     /// has, so no Summary can be written, and none is.
     Missing,
@@ -76,6 +82,7 @@ pub enum SummaryOutcome {
 
 /// The result of [`Pipeline::refresh_summaries`].
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SummaryRefresh {
     /// One entry for each Node looked at, in the order they were taken.
     pub nodes: Vec<(NodeId, SummaryOutcome)>,

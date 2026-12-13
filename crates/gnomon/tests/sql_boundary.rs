@@ -5,6 +5,8 @@
 //! cross a Tenant or Scope. Each attempt must fail: RLS, grants and invoker
 //! functions are the barrier, not the Rust core (ADR-0005, ADR-0009).
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{EpisodeId, NewEpisode, Scope, Store, TenantId};
@@ -207,7 +209,7 @@ async fn a_caller_may_run_the_write_check_and_it_refuses_another_tenant_or_scope
                 .expect_err("the check refuses");
             match code {
                 Some(code) => assert_eq!(err.code(), Some(&code), "{role} {scope}"),
-                None => assert_eq!(err.code().map(|c| c.code()), Some("GNW01"), "{role}"),
+                None => assert_eq!(err.code().map(|c| c.code()), Some("9GW01"), "{role}"),
             }
         }
     }
@@ -2937,7 +2939,7 @@ async fn a_caller_cannot_state_a_bound_in_another_tenant_or_scope_or_of_closed_h
             .unwrap_err();
         assert_eq!(
             err.code().map(|c| c.code()),
-            Some("GNW01"),
+            Some("9GW01"),
             "{role}: {err:?}"
         );
     }
@@ -2956,7 +2958,7 @@ async fn a_caller_cannot_state_a_bound_in_another_tenant_or_scope_or_of_closed_h
         )
         .await
         .unwrap_err();
-    assert_eq!(err.code().map(|c| c.code()), Some("GNW01"), "{err:?}");
+    assert_eq!(err.code().map(|c| c.code()), Some("9GW01"), "{err:?}");
 }
 
 #[tokio::test]
@@ -2988,7 +2990,7 @@ async fn a_direct_bound_statement_needs_a_side_a_finite_instant_and_a_precision(
             .unwrap_err();
         assert_eq!(
             err.code().map(|c| c.code()),
-            Some("GNW01"),
+            Some("9GW01"),
             "{args}: {err:?}"
         );
         assert_eq!(err.as_db_error().unwrap().message(), message, "{args}");
@@ -3197,7 +3199,7 @@ async fn a_write_whose_bounds_or_places_do_not_fit_is_refused() {
             .unwrap_err();
         assert_eq!(
             err.code().map(|c| c.code()),
-            Some("GNW01"),
+            Some("9GW01"),
             "{what}: {err:?}"
         );
     }
@@ -4342,7 +4344,7 @@ async fn a_caller_cannot_end_or_retract_in_another_tenant_or_scope_or_a_version_
             .unwrap_err();
         assert_eq!(
             err.code().map(|c| c.code()),
-            Some("GNW01"),
+            Some("9GW01"),
             "{role}: {err:?}"
         );
 
@@ -4365,7 +4367,7 @@ async fn a_caller_cannot_end_or_retract_in_another_tenant_or_scope_or_a_version_
                 .unwrap_err();
             assert_eq!(
                 err.code().map(|c| c.code()),
-                Some("GNW01"),
+                Some("9GW01"),
                 "{role}: {err:?}"
             );
         }
@@ -4689,7 +4691,7 @@ async fn a_caller_with_the_grant_cannot_erase_in_another_tenant_or_a_scope_it_ca
             assert_refused(r, what);
         } else {
             match r {
-                Err(e) => assert_eq!(e.code().map(|c| c.code()), Some("GNW01"), "{what}: {e:?}"),
+                Err(e) => assert_eq!(e.code().map(|c| c.code()), Some("9GW01"), "{what}: {e:?}"),
                 Ok(v) => panic!("erasing {what} was allowed: {v:?}"),
             }
         }
@@ -4935,7 +4937,7 @@ async fn an_erasure_refuses_a_transaction_that_already_wrote_what_the_episode_to
         )
         .await;
     match r {
-        Err(e) => assert_eq!(e.code().map(|c| c.code()), Some("GNW01"), "{e:?}"),
+        Err(e) => assert_eq!(e.code().map(|c| c.code()), Some("9GW01"), "{e:?}"),
         Ok(v) => panic!("an Erasure after a write in its own transaction was allowed: {v:?}"),
     }
 }
@@ -5219,7 +5221,7 @@ async fn a_caller_with_the_grant_cannot_erase_another_tenants_node_edge_or_scope
             assert_refused(r, what);
         } else {
             match r {
-                Err(e) => assert_eq!(e.code().map(|c| c.code()), Some("GNW01"), "{what}: {e:?}"),
+                Err(e) => assert_eq!(e.code().map(|c| c.code()), Some("9GW01"), "{what}: {e:?}"),
                 Ok(v) => panic!("erasing {what} was allowed: {v:?}"),
             }
         }
@@ -5296,7 +5298,7 @@ async fn no_caller_calls_erasures_parts_and_an_erasure_widens_nothing_after_it()
         )
         .await;
     match r {
-        Err(e) => assert_eq!(e.code().map(|c| c.code()), Some("GNW01"), "{e:?}"),
+        Err(e) => assert_eq!(e.code().map(|c| c.code()), Some("9GW01"), "{e:?}"),
         Ok(v) => panic!("an Erasure widened what the caller may erase: {v:?}"),
     }
     attempt.rollback().await.unwrap();
@@ -5428,14 +5430,14 @@ async fn a_caller_cannot_write_another_tenants_or_scopes_stage_records() {
     // The stage functions, for another Tenant's or Scope's Episode.
     for (tenant, episode) in [(w.t1, w.t1_billing), (w.t2, w.t2_support)] {
         for (sql, code) in [
-            ("select gnomon.stage_pending($1, $2, 'forged')", "GNW01"),
+            ("select gnomon.stage_pending($1, $2, 'forged')", "9GW01"),
             (
                 "select gnomon.add_stage_usage($1, $2, 'graph', 'forged', 1, 1, 1, null)",
-                "GNW01",
+                "9GW01",
             ),
             (
                 "select gnomon.finish_stage($1, $2, 'graph', 1, 'succeeded', null, null, null)",
-                "GNS01",
+                "9GS01",
             ),
         ] {
             let tx = as_caller(&mut client, WORKER, &caller).await;
@@ -9128,7 +9130,7 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
 async fn every_read_returns_nothing_to_a_direct_call_naming_another_tenant() {
     // Each read names its Tenant explicitly and RLS repeats it, so either
     // keeps a direct call that names another Tenant empty (#200). The Store
-    // refuses such a call before it reaches SQL (GNT02); a caller with SQL
+    // refuses such a call before it reaches SQL (9GT02); a caller with SQL
     // access is held only by the functions themselves.
     let db = TestDb::migrated().await;
     db.grant_kind_registration(WORKER).await;
@@ -9182,10 +9184,10 @@ async fn every_read_returns_nothing_to_a_direct_call_naming_another_tenant() {
 
     // A call naming the caller's own Tenant returns rows. One naming another
     // returns none, or is refused: as a write check or a gap listing refuses
-    // it (42501), or as `gnomon.call_tenant` does (GNT02).
+    // it (42501), or as `gnomon.call_tenant` does (9GT02).
     let refusals = [
         SqlState::INSUFFICIENT_PRIVILEGE,
-        SqlState::from_code("GNT02"),
+        SqlState::from_code("9GT02"),
     ];
     let mut wrong = Vec::new();
     for role in [USER, WORKER] {

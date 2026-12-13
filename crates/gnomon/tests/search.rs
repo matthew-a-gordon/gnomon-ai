@@ -6,6 +6,8 @@
 //! The adversarial cases live in sql_boundary.rs, and the no-residue test in
 //! erase_episode.rs covers the new tables.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{
@@ -100,6 +102,12 @@ fn node_hit(version: VersionId, node: NodeId) -> SearchHit {
         version,
         of: Versioned::Node(node),
     }
+}
+
+/// A signal's count and rank, to compare with: `SignalRank` is
+/// non-exhaustive, so a test cannot build one.
+fn counted(signal: gnomon::SignalRank) -> (i64, Option<i64>) {
+    (signal.count, signal.rank)
 }
 
 #[tokio::test]
@@ -304,9 +312,7 @@ fn edges_of(results: &[SearchResult]) -> Vec<EdgeId> {
 
 fn sqlstate<T: std::fmt::Debug>(r: Result<T, gnomon::Error>) -> String {
     match r {
-        Err(gnomon::Error::Database(e)) => {
-            e.code().map(|c| c.code().to_owned()).unwrap_or_default()
-        }
+        Err(gnomon::Error::Database(e)) => e.code().map(str::to_owned).unwrap_or_default(),
         other => panic!("expected a database error, got {other:?}"),
     }
 }
@@ -1143,22 +1149,13 @@ async fn a_retracted_episode_is_a_mention_only_at_a_known_at_before_its_retracti
     };
     // Before the Retractions were recorded, all three Episodes mention A.
     assert_eq!(
-        mentions(AsOf::at(now(), before_retraction)).await,
-        gnomon::SignalRank {
-            count: 3,
-            rank: Some(1)
-        }
+        counted(mentions(AsOf::at(now(), before_retraction)).await),
+        (3, Some(1))
     );
     // Now e1 and e2 are retracted, and only e3 mentions it, from the
     // instant the last Retraction was recorded.
     for as_of in [current(), AsOf::at(now(), retracted_at)] {
-        assert_eq!(
-            mentions(as_of).await,
-            gnomon::SignalRank {
-                count: 1,
-                rank: Some(1)
-            }
-        );
+        assert_eq!(counted(mentions(as_of).await), (1, Some(1)));
     }
 }
 
@@ -1465,20 +1462,8 @@ async fn a_result_no_episode_mentions_has_no_mentions_rank() {
             .unwrap_or_else(|| panic!("{summary:?} is not in {results:#?}"))
             .mentions
     };
-    assert_eq!(
-        mentions(cited, acme),
-        gnomon::SignalRank {
-            count: 1,
-            rank: Some(1)
-        }
-    );
-    assert_eq!(
-        mentions(uncited, bolt),
-        gnomon::SignalRank {
-            count: 0,
-            rank: None
-        }
-    );
+    assert_eq!(counted(mentions(cited, acme)), (1, Some(1)));
+    assert_eq!(counted(mentions(uncited, bolt)), (0, None));
 }
 
 #[tokio::test]

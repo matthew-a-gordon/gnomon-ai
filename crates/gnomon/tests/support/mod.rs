@@ -16,6 +16,7 @@
 //! The same tests run against every server. Nothing here assumes a port.
 
 #![allow(dead_code)] // Each test binary uses a different part of the harness.
+#![allow(clippy::unwrap_used)]
 
 pub mod alembic;
 pub mod bm25;
@@ -34,6 +35,7 @@ pub mod tls;
 pub mod upgrade;
 pub mod vectors;
 pub mod wire;
+pub mod wrong_shape;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

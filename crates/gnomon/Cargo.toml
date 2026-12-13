@@ -19,6 +19,9 @@ performance = []
 # Builds the on-demand prompt set, tests/prompt_set.rs. It calls live models and
 # needs a key, so it is off by default (#47, docs/testing/prompt-set.md).
 prompt-set = []
+# `DatabaseError::unknown_setting`, for a dependent crate's tests that need a
+# database error and have no database. Not part of a release build.
+test-util = []
 
 [[test]]
 name = "performance"

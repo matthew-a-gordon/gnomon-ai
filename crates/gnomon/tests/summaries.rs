@@ -6,6 +6,8 @@
 //! Scope. The adversarial cases live in sql_boundary.rs, and the no-residue
 //! test in erase_episode.rs covers all five tables.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{

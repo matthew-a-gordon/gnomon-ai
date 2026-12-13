@@ -8,6 +8,8 @@
 //! stage ends as a retryable failure with nothing written. The model is a
 //! scripted client, so the suite needs no network and no key.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::sync::Arc;

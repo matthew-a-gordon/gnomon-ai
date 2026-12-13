@@ -7,6 +7,8 @@
 //! its block is free to what that check must catch. They run no database and
 //! start no container: the script runs with stand-ins for `ss` and `docker`.
 
+#![allow(clippy::unwrap_used)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

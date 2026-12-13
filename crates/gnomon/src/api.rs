@@ -56,6 +56,10 @@ pub const DEFAULT_CONTEXT_LIMIT: usize = 10;
 /// within a token budget, as of a valid time and a known time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct ContextRequest {
     /// The Tenant to read in. Left out, it is the caller's, or the default
     /// Tenant of a single-tenant deployment when the claims carry none.
@@ -102,6 +106,7 @@ fn default_context_max_tokens() -> usize {
 /// A built-in format of Context's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ContextFormat {
     /// One flat TOON table per Kind.
     Toon,
@@ -127,8 +132,11 @@ impl From<ContextFormat> for Format {
 /// Context: the rows in rank order, and the same rows as text. MCP returns
 /// only the text (ADR-0016).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct ContextResponse {
+    /// The rows that fit the budget, in rank order.
     pub rows: Vec<ContextRow>,
+    /// The rows as text in the format asked for, holding no others.
     pub text: String,
     /// Whether the query was embedded. When it was not, Search used the text
     /// alone.
@@ -140,16 +148,24 @@ pub struct ContextResponse {
 /// Stores an Episode and runs the Pipeline's stages on it (ADR-0011).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct AddEpisodeRequest {
     /// The Tenant to write in. Left out, it is the caller's, or the default
     /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// The Scope of the Episode.
     pub scope: String,
+    /// The Episode's text.
     pub content: String,
     /// When the source was produced, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub reference_time: String,
+    /// The rank the consumer gives this Episode, if any. Ranked merge uses it
+    /// to choose between values that Episodes state for one property.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<i32>,
     /// The Episode's ID, a UUID. Left out, the call makes one. An ID that
@@ -173,7 +189,9 @@ fn wait_by_default() -> bool {
 
 /// The Episode `add_episode` stored, and how each stage stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct AddEpisodeResponse {
+    /// The Episode's ID.
     pub episode_id: Uuid,
     /// Whether every stage is committed.
     pub complete: bool,
@@ -183,14 +201,18 @@ pub struct AddEpisodeResponse {
 
 /// One stage's name and standing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct StageView {
+    /// The stage's name, such as `graph`.
     pub stage: String,
+    /// How the stage stands.
     pub status: StageState,
 }
 
 /// How a stage stands after the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum StageState {
     /// This call ran the stage and committed it.
     Written,
@@ -206,22 +228,39 @@ pub enum StageState {
 /// What an As-of read reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum AsOfTarget {
     /// An Episode, by ID. `valid_at` does not apply to it.
-    Episode { id: Uuid },
+    Episode {
+        /// The Episode's ID.
+        id: Uuid,
+    },
     /// A Node, by ID: the Version that held at `valid_at`.
-    Node { id: Uuid },
+    Node {
+        /// The Node's ID.
+        id: Uuid,
+    },
     /// An Edge, by ID: the Version that held at `valid_at`.
-    Edge { id: Uuid },
+    Edge {
+        /// The Edge's ID.
+        id: Uuid,
+    },
 }
 
 /// Reads an Episode, a Node or an Edge As-of a valid-at and a known-at
 /// instant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
 pub struct GetAsOfRequest {
+    /// The Tenant to read in. Left out, it is the caller's, or the default
+    /// Tenant of a single-tenant deployment when the claims carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Uuid>,
+    /// What to read.
     pub target: AsOfTarget,
     /// When in the world, as an RFC 3339 time, for a Node or an Edge. Left
     /// out, it is now.
@@ -240,24 +279,38 @@ pub struct GetAsOfRequest {
 /// set, or `null` when it did not exist then, held no Version then, or the
 /// caller cannot see it. The other two are always `null`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct GetAsOfResponse {
+    /// The Episode, when the target is one.
     pub episode: Option<EpisodeView>,
+    /// The Node's Version, when the target is a Node.
     pub node: Option<NodeVersionView>,
+    /// The Edge's Version, when the target is an Edge.
     pub edge: Option<EdgeVersionView>,
 }
 
 /// An Episode as the surfaces show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct EpisodeView {
+    /// The Episode's ID.
     pub id: Uuid,
+    /// The Tenant's ID.
     pub tenant: Uuid,
+    /// The Episode's Scope.
     pub scope: String,
+    /// The Episode's text.
     pub content: String,
+    /// When the source was produced, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub reference_time: String,
+    /// The rank the consumer gave this Episode, if any.
     pub authority: Option<i32>,
+    /// When gnomon recorded the Episode, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_at: String,
+    /// Who recorded the Episode, as the deployment's `gnomon.user_id()` named
+    /// them, or `null`.
     pub recorded_by: Option<String>,
     /// Set once the Episode is retracted, as of the read.
     pub retracted: Option<RetractedView>,
@@ -265,9 +318,13 @@ pub struct EpisodeView {
 
 /// When an Episode was retracted, and by whom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct RetractedView {
+    /// When Retract Episode ran, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_at: String,
+    /// Who ran it, as the deployment's `gnomon.user_id()` named them, or
+    /// `null`.
     pub recorded_by: Option<String>,
 }
 
@@ -288,29 +345,55 @@ pub struct RetractedView {
 /// one, as the bindings do on `private_detail`, and logs it on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ErrorCode {
+    /// The database's gnomon schema is not at the version this build expects.
     SchemaVersion,
+    /// The schema reports an embedding dimension that pgvector cannot store.
     InvalidEmbeddingDimension,
+    /// Kind registration refused the definition.
     InvalidKind,
+    /// The Kind's name is already registered with another definition.
     KindConflict,
+    /// The Store refused a write.
     InvalidWrite,
+    /// The call names no Tenant, and the deployment is multi-tenant.
     TenantRequired,
+    /// The Tenant the call names is not the one the caller, its token or its
+    /// transaction is bound to.
     TenantMismatch,
+    /// The connection settings are invalid or contradict each other.
     InvalidConnection,
+    /// Another claim took a stage record, or a `maintain` request, that this
+    /// call went to finish.
     StageClaimLost,
     /// Row-level security or a missing grant refused the call, or the MCP
     /// endpoint refused the request's Origin (ADR-0019).
     Forbidden,
+    /// A concurrent transaction conflicted and nothing was saved. The call can
+    /// run again.
     Conflict,
+    /// The database or an issuer's keys could not be reached, or a bounded call
+    /// did not end within its deadline.
     Unavailable,
+    /// A call in a transaction failed or was cancelled, so the whole
+    /// transaction rolled back and saved nothing.
     RolledBack,
+    /// The database refused or failed the call for a reason no other code
+    /// names.
     Database,
     /// An Episode ID that exists with other content, Scope, Reference time
     /// or Authority.
     EpisodeIdReused,
+    /// A background Episode of `add_episode` does not exist, or the caller
+    /// cannot read it.
     BackgroundUnreadable,
+    /// A background Episode is in another Scope than the new Episode.
     BackgroundOtherScope,
+    /// More background Episodes were given than the deployment allows.
     TooMuchBackground,
+    /// The API cannot read the request, such as a time that is not RFC 3339 or
+    /// a `limit` of 0.
     InvalidRequest,
     /// Reserved for a rate limiter; HTTP maps it to 429 (ADR-0017). Only
     /// the server's Surfaces, HTTP and MCP, raise it: the bindings run in
@@ -417,19 +500,29 @@ impl ErrorCode {
 /// of a request, a request the API cannot read, or a rate limit. Each has a
 /// stable [`ErrorCode`].
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ApiError {
+    /// A Store call failed.
     #[error(transparent)]
     Store(#[from] Error),
     /// The Episode ID exists with other content, Scope, Reference time or
     /// Authority.
     #[error("Episode {0} exists with different content, Scope, Reference time or Authority")]
     EpisodeIdReused(EpisodeId),
+    /// A background Episode does not exist, or the caller cannot read it.
     #[error("background Episode {0} is not readable by the caller")]
     BackgroundUnreadable(EpisodeId),
+    /// A background Episode is in another Scope than the new Episode.
     #[error("background Episode {0} is in another Scope than the new Episode")]
     BackgroundOtherScope(EpisodeId),
+    /// More background Episodes were given than the deployment allows.
     #[error("{given} background Episodes given, and at most {limit} are allowed")]
-    TooMuchBackground { limit: usize, given: usize },
+    TooMuchBackground {
+        /// The most the deployment allows.
+        limit: usize,
+        /// How many the call gave.
+        given: usize,
+    },
     /// A request the API cannot read, such as a time that is not RFC 3339.
     #[error("invalid request: {0}")]
     InvalidRequest(String),
@@ -438,7 +531,10 @@ pub enum ApiError {
     /// with `Retry-After`. The code is reserved so that enabling a limit
     /// changes no error.
     #[error("rate limited: retry after {retry_after:?}")]
-    RateLimited { retry_after: std::time::Duration },
+    RateLimited {
+        /// How long to wait before the call can run.
+        retry_after: std::time::Duration,
+    },
     /// The verifier refused the token, or refused a Tenant the token does
     /// not carry (ADR-0018).
     #[error(transparent)]
@@ -544,7 +640,7 @@ impl Error {
             Error::Conflict(_) => ErrorCode::Conflict,
             Error::Unavailable { .. } => ErrorCode::Unavailable,
             Error::RolledBack => ErrorCode::RolledBack,
-            Error::Database(_) => ErrorCode::Database,
+            Error::UnexpectedRow(_) | Error::Database(_) => ErrorCode::Database,
         }
     }
 }
@@ -777,6 +873,7 @@ pub async fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DatabaseError;
 
     #[test]
     fn a_context_request_needs_only_a_query() {
@@ -854,6 +951,40 @@ mod tests {
         assert_eq!(filled(json!([1]), Some(mine)), json!([1]));
     }
 
+    /// `ErrorCode` is non-exhaustive, so a Surface outside this crate walks
+    /// `ALL` in a test to check that it decides each code. A code left out of
+    /// `ALL` would pass every one of those tests. The schema is derived from
+    /// the type, so it lists every code there is.
+    #[test]
+    fn all_holds_every_error_code() {
+        fn constants(v: &serde_json::Value, into: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Object(o) => {
+                    let one = o.get("const").into_iter();
+                    let many = o.get("enum").and_then(|e| e.as_array());
+                    into.extend(
+                        one.chain(many.into_iter().flatten())
+                            .filter_map(|c| c.as_str())
+                            .map(str::to_owned),
+                    );
+                    o.values().for_each(|v| constants(v, into));
+                }
+                serde_json::Value::Array(a) => a.iter().for_each(|v| constants(v, into)),
+                _ => {}
+            }
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(ErrorCode)).unwrap();
+        let mut listed = vec![];
+        constants(&schema, &mut listed);
+        listed.sort_unstable();
+        let mut all: Vec<String> = ErrorCode::ALL
+            .iter()
+            .map(|c| c.as_str().to_owned())
+            .collect();
+        all.sort_unstable();
+        assert_eq!(listed, all);
+    }
+
     /// The codes are a public contract: this list is the literal, so a
     /// rename fails here and not in a consumer.
     #[test]
@@ -907,15 +1038,19 @@ mod tests {
         assert_eq!(reused.code().as_str(), "episode_id_reused");
         let store: ApiError = Error::RolledBack.into();
         assert_eq!(store.code().as_str(), "rolled_back");
+        let unreadable: ApiError = Error::UnexpectedRow("a row".into()).into();
+        assert_eq!(unreadable.code().as_str(), "database");
     }
 
     /// A database error with no text a test cares about: the configuration
     /// error of a connection string that does not parse. Its text is
     /// Postgres client text, which is what a Surface must not show.
-    fn a_postgres_error() -> tokio_postgres::Error {
-        "not a setting"
-            .parse::<tokio_postgres::Config>()
-            .unwrap_err()
+    fn a_postgres_error() -> DatabaseError {
+        DatabaseError(
+            "not a setting"
+                .parse::<tokio_postgres::Config>()
+                .unwrap_err(),
+        )
     }
 
     /// The code decides what a Surface may show. The table is the literal:
@@ -952,6 +1087,9 @@ mod tests {
     fn a_redacted_error_shows_its_fixed_detail_and_keeps_its_text_private() {
         for error in [
             ApiError::Store(Error::Database(a_postgres_error())),
+            ApiError::Store(Error::UnexpectedRow(
+                "gnomon.read_node, column merge_rule::text: no merge rule is named \"x\"".into(),
+            )),
             ApiError::Store(Error::Forbidden(a_postgres_error())),
             ApiError::Store(Error::Conflict(a_postgres_error())),
             ApiError::Store(Error::InvalidConnection(

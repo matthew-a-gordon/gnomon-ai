@@ -16,6 +16,8 @@
 //! Node has an unknown Valid time (`ValidTime::UNKNOWN`), so all the values
 //! the workers state for the shared account overlap over the whole of time.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use std::collections::{HashMap, HashSet};
@@ -810,6 +812,7 @@ async fn context_returns_no_row_cited_only_by_retracted_episodes(
             }
             ContextRow::Summary(s) => &s.citations,
             ContextRow::Community(c) => &c.citations,
+            _ => panic!("a row type this test does not know: {row:?}"),
         };
         let episodes: HashSet<String> = citations
             .as_ref()

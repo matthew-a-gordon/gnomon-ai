@@ -5,6 +5,8 @@
 //! Version at commit. A replaced Sentence's old embedding goes with it. The
 //! adversarial cases live in sql_boundary.rs, and the gap listing in gaps.rs.
 
+#![allow(clippy::unwrap_used)]
+
 mod support;
 
 use gnomon::{AsOf, Error, StageWrite, ValidTime, VersionId, Versioned};
@@ -435,7 +437,7 @@ async fn a_node_version_a_version_the_caller_cannot_see_and_an_empty_sentence_ar
             .unwrap_err();
         assert_eq!(
             refused.sqlstate(),
-            Some(&tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE),
+            Some(tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE.code()),
             "{empty:?}: {refused:?}"
         );
     }
