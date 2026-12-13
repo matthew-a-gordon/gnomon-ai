@@ -586,13 +586,15 @@ async fn a_server_error_becomes_the_variant_its_sqlstate_names_with_postgres_mes
             panic!("{code}: expected a database error, got {failed:?}");
         };
         assert_database_error(&failed, cause, code);
-        // What it prints is the driver's, unchanged: Postgres's message is in
-        // the chain under it.
-        assert_eq!(failed.to_string(), cause.to_string());
         // `Database` is transparent: its source is the driver's error, with
         // no `DatabaseError` between them.
         let source = std::error::Error::source(&failed).expect("a database error has a source");
         assert!(source.is::<tokio_postgres::Error>(), "{source:?}");
+        // What it prints is the driver's error's own text, unchanged, and
+        // Postgres's message is in the chain under it.
+        assert_eq!(failed.to_string(), source.to_string());
+        let chain = support::chain(&failed);
+        assert!(chain.contains("the refusal"), "{chain}");
         // A caller that wraps the error as the source of `Unavailable` still
         // reads its SQLSTATE.
         let Error::Database(cause) = failed else {

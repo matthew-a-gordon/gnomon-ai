@@ -17,7 +17,9 @@ use tokio_postgres::types::Type;
 
 use crate::connect::ConnectOptions;
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
-use crate::transaction::{CLAIMS, Conn, SCHEMA_CHECK, Transaction, call_tenant, schema_check};
+use crate::transaction::{
+    CLAIMS, Conn, SCHEMA_CHECK, Transaction, call_tenant, ledger_and_dimension,
+};
 use crate::{
     AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, EdgeId,
     EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, Gap,
@@ -251,7 +253,7 @@ async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
     };
     conn.commit().await?;
 
-    let (found, dimension) = schema_check(&row)?;
+    let (found, dimension) = ledger_and_dimension(&row)?;
     if !found.is_some_and(|v| ACCEPTED_SCHEMA_VERSIONS.contains(&v)) {
         return Err(Error::SchemaVersion {
             expected: SCHEMA_VERSION,

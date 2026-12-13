@@ -183,7 +183,7 @@ impl From<ApiError> for Problem {
 }
 
 /// How the server logs a failed call: the private part of a redacted error,
-/// at the level [`logged`] chose for its code.
+/// at the level [`chosen_level`] gives its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Logged {
     Warn,
@@ -193,19 +193,42 @@ enum Logged {
     Not,
 }
 
-/// The level each code is logged at. Which codes are redacted is
-/// `ErrorCode::fixed_detail`'s to say, and the level of each redacted code
-/// is chosen here, one by one. `ErrorCode` is non-exhaustive, so a redacted
-/// code added later and not listed is logged at `error`, and the table test
-/// below fails until someone chooses its level.
+/// The level a failed call of `code` is logged at.
 fn logged(code: ErrorCode) -> Logged {
+    // `ErrorCode` is non-exhaustive. A code the core adds later has no level
+    // chosen until it is listed in `chosen_level`, and is logged at `error`
+    // until then, so its private part is never lost.
+    chosen_level(code).unwrap_or(Logged::Error)
+}
+
+/// The level chosen for each code, one by one, or `None` for a code no one
+/// has chosen one for. Which codes are redacted is
+/// `ErrorCode::fixed_detail`'s to say. The table test below fails on a
+/// code with no level, and on a redacted code that is not logged.
+fn chosen_level(code: ErrorCode) -> Option<Logged> {
     match code {
         // A caller's refusal or a race the caller can run again.
-        ErrorCode::Forbidden | ErrorCode::Conflict => Logged::Warn,
+        ErrorCode::Forbidden | ErrorCode::Conflict => Some(Logged::Warn),
         // The server's own trouble.
-        ErrorCode::Database | ErrorCode::InvalidConnection => Logged::Error,
-        _ if code.fixed_detail().is_none() => Logged::Not,
-        _ => Logged::Error,
+        ErrorCode::Database | ErrorCode::InvalidConnection => Some(Logged::Error),
+        ErrorCode::SchemaVersion
+        | ErrorCode::InvalidEmbeddingDimension
+        | ErrorCode::InvalidKind
+        | ErrorCode::KindConflict
+        | ErrorCode::InvalidWrite
+        | ErrorCode::TenantRequired
+        | ErrorCode::TenantMismatch
+        | ErrorCode::StageClaimLost
+        | ErrorCode::Unavailable
+        | ErrorCode::RolledBack
+        | ErrorCode::EpisodeIdReused
+        | ErrorCode::BackgroundUnreadable
+        | ErrorCode::BackgroundOtherScope
+        | ErrorCode::TooMuchBackground
+        | ErrorCode::InvalidRequest
+        | ErrorCode::RateLimited
+        | ErrorCode::Unauthenticated => Some(Logged::Not),
+        _ => None,
     }
 }
 
@@ -247,14 +270,14 @@ mod tests {
     /// is logged at, chosen for each redacted code.
     #[test]
     fn each_code_has_its_status_its_public_detail_and_its_log_level() {
-        let table: Vec<(&str, u16, Option<&str>, Logged)> = ErrorCode::ALL
+        let table: Vec<(&str, u16, Option<&str>, Option<Logged>)> = ErrorCode::ALL
             .iter()
             .map(|c| {
                 (
                     c.as_str(),
                     status(*c).as_u16(),
                     c.fixed_detail(),
-                    logged(*c),
+                    chosen_level(*c),
                 )
             })
             .collect();
@@ -267,29 +290,38 @@ mod tests {
         assert_eq!(
             table,
             [
-                ("schema_version", 503, None, Logged::Not),
-                ("invalid_embedding_dimension", 500, None, Logged::Not),
-                ("invalid_kind", 422, None, Logged::Not),
-                ("kind_conflict", 409, None, Logged::Not),
-                ("invalid_write", 422, None, Logged::Not),
-                ("tenant_required", 400, None, Logged::Not),
-                ("tenant_mismatch", 403, None, Logged::Not),
-                ("invalid_connection", 500, redacted, Logged::Error),
-                ("stage_claim_lost", 409, None, Logged::Not),
-                ("forbidden", 403, forbidden, Logged::Warn),
-                ("conflict", 409, conflict, Logged::Warn),
-                ("unavailable", 503, None, Logged::Not),
-                ("rolled_back", 503, None, Logged::Not),
-                ("database", 500, redacted, Logged::Error),
-                ("episode_id_reused", 409, None, Logged::Not),
-                ("background_unreadable", 422, None, Logged::Not),
-                ("background_other_scope", 422, None, Logged::Not),
-                ("too_much_background", 422, None, Logged::Not),
-                ("invalid_request", 400, None, Logged::Not),
-                ("rate_limited", 429, None, Logged::Not),
-                ("unauthenticated", 401, None, Logged::Not),
+                ("schema_version", 503, None, Some(Logged::Not)),
+                ("invalid_embedding_dimension", 500, None, Some(Logged::Not)),
+                ("invalid_kind", 422, None, Some(Logged::Not)),
+                ("kind_conflict", 409, None, Some(Logged::Not)),
+                ("invalid_write", 422, None, Some(Logged::Not)),
+                ("tenant_required", 400, None, Some(Logged::Not)),
+                ("tenant_mismatch", 403, None, Some(Logged::Not)),
+                ("invalid_connection", 500, redacted, Some(Logged::Error)),
+                ("stage_claim_lost", 409, None, Some(Logged::Not)),
+                ("forbidden", 403, forbidden, Some(Logged::Warn)),
+                ("conflict", 409, conflict, Some(Logged::Warn)),
+                ("unavailable", 503, None, Some(Logged::Not)),
+                ("rolled_back", 503, None, Some(Logged::Not)),
+                ("database", 500, redacted, Some(Logged::Error)),
+                ("episode_id_reused", 409, None, Some(Logged::Not)),
+                ("background_unreadable", 422, None, Some(Logged::Not)),
+                ("background_other_scope", 422, None, Some(Logged::Not)),
+                ("too_much_background", 422, None, Some(Logged::Not)),
+                ("invalid_request", 400, None, Some(Logged::Not)),
+                ("rate_limited", 429, None, Some(Logged::Not)),
+                ("unauthenticated", 401, None, Some(Logged::Not)),
             ]
         );
+        // A redacted code's private part is logged, and only a redacted one
+        // has a private part.
+        for code in ErrorCode::ALL {
+            assert_eq!(
+                logged(code) == Logged::Not,
+                code.fixed_detail().is_none(),
+                "{code:?}"
+            );
+        }
     }
 
     /// A database error can quote a table, a function, a policy or a value

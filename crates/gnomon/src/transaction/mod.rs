@@ -57,15 +57,14 @@ pub(crate) fn call_tenant<R: ColumnSource>(rows: &[R]) -> Result<TenantId, Error
 pub(crate) const SCHEMA_CHECK: &str =
     "select (select max(version) from gnomon.schema_version), gnomon.embedding_dimension()";
 
+/// The columns of [`SCHEMA_CHECK`], in the order [`ledger_and_dimension`]
+/// reads them.
+const SCHEMA_CHECK_COLUMNS: [&str; 2] = ["max(version)", "gnomon.embedding_dimension()"];
+
 /// The ledger's highest version and the embedding dimension, from the row
 /// of [`SCHEMA_CHECK`].
-pub(crate) fn schema_check<R: ColumnSource>(row: &R) -> Result<(Option<i32>, i32), Error> {
-    let columns = Columns::new(
-        row,
-        0,
-        &["max(version)", "gnomon.embedding_dimension()"],
-        "the schema check",
-    );
+pub(crate) fn ledger_and_dimension<R: ColumnSource>(row: &R) -> Result<(Option<i32>, i32), Error> {
+    let columns = Columns::new(row, 0, &SCHEMA_CHECK_COLUMNS, "the schema check");
     Ok((columns.get(0)?, columns.get(1)?))
 }
 
@@ -407,14 +406,14 @@ mod tests {
             .with(&Some(5_i32), Type::INT4)
             .with(&1536_i32, Type::INT4);
 
-        assert_eq!(schema_check(&row).unwrap(), (Some(5), 1536));
+        assert_eq!(ledger_and_dimension(&row).unwrap(), (Some(5), 1536));
         assert_refuses(
             &row,
             "the schema check",
-            &["max(version)", "gnomon.embedding_dimension()"],
+            &SCHEMA_CHECK_COLUMNS,
             &[0],
             &[],
-            schema_check,
+            ledger_and_dimension,
         );
     }
 
@@ -424,7 +423,7 @@ mod tests {
             .with(&None::<i32>, Type::INT4)
             .with(&1536_i32, Type::INT4);
 
-        assert_eq!(schema_check(&row).unwrap(), (None, 1536));
+        assert_eq!(ledger_and_dimension(&row).unwrap(), (None, 1536));
     }
 
     #[test]
