@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::TenantId;
+use crate::{Error, TenantId};
 
 /// The root Kind for Nodes, which every Ontology has.
 pub const ROOT_NODE_KIND: &str = "node";
@@ -79,12 +79,20 @@ impl MergeRule {
             MergeRule::Ranked => "ranked",
         }
     }
+}
 
-    pub(crate) fn from_sql(s: &str) -> MergeRule {
-        match s {
-            "recency" => MergeRule::Recency,
-            "ranked" => MergeRule::Ranked,
-            other => panic!("the Store returned merge rule {other:?}"),
+impl TryFrom<&str> for MergeRule {
+    type Error = Error;
+
+    /// A merge rule by its name in SQL: `recency` or `ranked`. Any other
+    /// name fails with [`Error::UnexpectedRow`].
+    fn try_from(name: &str) -> Result<MergeRule, Error> {
+        match name {
+            "recency" => Ok(MergeRule::Recency),
+            "ranked" => Ok(MergeRule::Ranked),
+            other => Err(Error::UnexpectedRow(format!(
+                "no merge rule is named {other:?}"
+            ))),
         }
     }
 }

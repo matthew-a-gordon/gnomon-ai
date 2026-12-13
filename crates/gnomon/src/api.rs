@@ -640,7 +640,7 @@ impl Error {
             Error::Conflict(_) => ErrorCode::Conflict,
             Error::Unavailable { .. } => ErrorCode::Unavailable,
             Error::RolledBack => ErrorCode::RolledBack,
-            Error::Database(_) => ErrorCode::Database,
+            Error::UnexpectedRow(_) | Error::Database(_) => ErrorCode::Database,
         }
     }
 }
@@ -1038,6 +1038,8 @@ mod tests {
         assert_eq!(reused.code().as_str(), "episode_id_reused");
         let store: ApiError = Error::RolledBack.into();
         assert_eq!(store.code().as_str(), "rolled_back");
+        let unreadable: ApiError = Error::UnexpectedRow("a row".into()).into();
+        assert_eq!(unreadable.code().as_str(), "database");
     }
 
     /// A database error with no text a test cares about: the configuration
@@ -1085,6 +1087,9 @@ mod tests {
     fn a_redacted_error_shows_its_fixed_detail_and_keeps_its_text_private() {
         for error in [
             ApiError::Store(Error::Database(a_postgres_error())),
+            ApiError::Store(Error::UnexpectedRow(
+                "gnomon.read_node, column merge_rule::text: no merge rule is named \"x\"".into(),
+            )),
             ApiError::Store(Error::Forbidden(a_postgres_error())),
             ApiError::Store(Error::Conflict(a_postgres_error())),
             ApiError::Store(Error::InvalidConnection(

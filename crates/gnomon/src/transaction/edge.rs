@@ -1,17 +1,16 @@
 //! Edges: their writes, reads, traversal, statements and Sentences, and
 //! the Edge Version decoder.
 
-use tokio_postgres::Row;
 use tokio_postgres::types::Type;
 
 use super::Transaction;
-use super::columns::{bound, object, optional_time, time};
+use super::columns::{ColumnSource, Columns, time};
 use super::graph::{Ending, Target};
-use super::node::node_version;
+use super::node::{NEIGHBOUR_VERSION, node_version};
 use crate::{
     AsOf, BoundOutcome, BoundStatement, Direction, EdgeId, EdgeVersion, EndOfValidity, Error,
-    GraphErasure, MergeRule, NewEdge, NodeId, Patch, Retraction, Scope, ScopeEdge, Step, Traversal,
-    ValidTime, VersionId, Versioned, WriteOutcome,
+    GraphErasure, NewEdge, NodeId, Patch, Retraction, Scope, ScopeEdge, Step, Traversal, ValidTime,
+    VersionId, Versioned, WriteOutcome,
 };
 
 /// Edge writes and statements.
@@ -131,12 +130,10 @@ impl Transaction {
         let call = self.call();
         let rows = self
             .query(
-                "select id, edge_id, scope, kind, source_id, target_id, props,
-                        nullif(valid_from, '-infinity'), valid_from_precision::text,
-                        nullif(valid_to, 'infinity'), valid_to_precision::text,
-                        recorded_from, nullif(recorded_to, 'infinity'), uncertain,
-                        merge_rule::text, sentence
-                 from gnomon.read_edge($1, $2, $3, $4)",
+                &format!(
+                    "select {} from gnomon.read_edge($1, $2, $3, $4)",
+                    EDGE_VERSION.join(", ")
+                ),
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&edge.0, Type::UUID),
@@ -145,7 +142,10 @@ impl Transaction {
                 ],
             )
             .await?;
-        let version = rows.first().map(|r| edge_version(r, 0)).transpose()?;
+        let version = rows
+            .first()
+            .map(|r| edge_version(&Columns::new(r, 0, &EDGE_VERSION, "gnomon.read_edge")))
+            .transpose()?;
         self.done(call, version)
     }
 
@@ -158,16 +158,24 @@ impl Transaction {
         let call = self.call();
         let rows = self
             .query(
-                "select id, edge_id, scope, kind, source_id, target_id, props,
-                        nullif(valid_from, '-infinity'), valid_from_precision::text,
-                        nullif(valid_to, 'infinity'), valid_to_precision::text,
-                        recorded_from, nullif(recorded_to, 'infinity'), uncertain,
-                        merge_rule::text, sentence
-                 from gnomon.read_edge_version($1, $2)",
+                &format!(
+                    "select {} from gnomon.read_edge_version($1, $2)",
+                    EDGE_VERSION.join(", ")
+                ),
                 &[(&self.tenant.0, Type::UUID), (&version.0, Type::UUID)],
             )
             .await?;
-        let version = rows.first().map(|r| edge_version(r, 0)).transpose()?;
+        let version = rows
+            .first()
+            .map(|r| {
+                edge_version(&Columns::new(
+                    r,
+                    0,
+                    &EDGE_VERSION,
+                    "gnomon.read_edge_version",
+                ))
+            })
+            .transpose()?;
         self.done(call, version)
     }
 
@@ -183,21 +191,11 @@ impl Transaction {
         let direction = traversal.direction.as_sql();
         let rows = self
             .query(
-                "select id, edge_id, scope, kind, source_id, target_id, props,
-                        nullif(valid_from, '-infinity'), valid_from_precision::text,
-                        nullif(valid_to, 'infinity'), valid_to_precision::text,
-                        recorded_from, nullif(recorded_to, 'infinity'), uncertain,
-                        merge_rule::text, sentence,
-                        neighbour_version_id, neighbour_id, neighbour_scope, neighbour_kind,
-                        neighbour_props,
-                        nullif(neighbour_valid_from, '-infinity'),
-                        neighbour_valid_from_precision::text,
-                        nullif(neighbour_valid_to, 'infinity'),
-                        neighbour_valid_to_precision::text,
-                        neighbour_recorded_from, nullif(neighbour_recorded_to, 'infinity'),
-                        neighbour_uncertain, neighbour_merge_rule::text,
-                        direction
-                 from gnomon.traverse($1, $2, $3, $4, $5, $6)",
+                &format!(
+                    "select {}, {}, direction from gnomon.traverse($1, $2, $3, $4, $5, $6)",
+                    EDGE_VERSION.join(", "),
+                    NEIGHBOUR_VERSION.join(", ")
+                ),
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&node.0, Type::UUID),
@@ -211,13 +209,18 @@ impl Transaction {
         let steps = rows
             .iter()
             .map(|r| {
+                let edge = Columns::new(r, 0, &EDGE_VERSION, "gnomon.traverse");
+                let neighbour =
+                    Columns::new(r, EDGE_VERSION.len(), &NEIGHBOUR_VERSION, "gnomon.traverse");
                 Ok(Step {
-                    direction: Direction::from_sql(r.get(29)),
-                    edge: edge_version(r, 0)?,
-                    neighbour: NodeId(r.get(17)),
-                    neighbour_version: r
-                        .get::<_, Option<uuid::Uuid>>(16)
-                        .map(|_| node_version(r, 16))
+                    direction: Direction::from_sql(
+                        r.get(EDGE_VERSION.len() + NEIGHBOUR_VERSION.len()),
+                    ),
+                    edge: edge_version(&edge)?,
+                    neighbour: NodeId(neighbour.get(1)?),
+                    neighbour_version: neighbour
+                        .get::<Option<uuid::Uuid>>(0)?
+                        .map(|_| node_version(&neighbour))
                         .transpose()?,
                 })
             })
@@ -295,26 +298,198 @@ impl Transaction {
     }
 }
 
-/// An Edge Version from the 16 columns of `row` from `at` on: ID, Edge,
-/// Scope, Kind, source, target, then as [`node_version`] from the values on,
-/// and last the Sentence.
-pub(super) fn edge_version(row: &Row, at: usize) -> Result<EdgeVersion, Error> {
+/// The columns of an Edge Version, as `gnomon.read_edge`,
+/// `gnomon.read_edge_version` and `gnomon.traverse` return them, in the order
+/// [`edge_version`] reads them: ID, Edge, Scope, Kind, source, target, then
+/// the columns of a Node Version from the values on, and last the Sentence.
+/// Open bounds read as nulls.
+const EDGE_VERSION: [&str; 16] = [
+    "id",
+    "edge_id",
+    "scope",
+    "kind",
+    "source_id",
+    "target_id",
+    "props",
+    "nullif(valid_from, '-infinity')",
+    "valid_from_precision::text",
+    "nullif(valid_to, 'infinity')",
+    "valid_to_precision::text",
+    "recorded_from",
+    "nullif(recorded_to, 'infinity')",
+    "uncertain",
+    "merge_rule::text",
+    "sentence",
+];
+
+/// An Edge Version from `columns`, a shape of [`EDGE_VERSION`] at its offset
+/// in the row.
+fn edge_version<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<EdgeVersion, Error> {
     Ok(EdgeVersion {
-        id: VersionId(row.get(at)),
-        edge: EdgeId(row.get(at + 1)),
-        scope: Scope::new(row.get::<_, String>(at + 2)),
-        kind: row.get(at + 3),
-        source: NodeId(row.get(at + 4)),
-        target: NodeId(row.get(at + 5)),
-        values: object(row.get(at + 6)),
+        id: VersionId(columns.get(0)?),
+        edge: EdgeId(columns.get(1)?),
+        scope: Scope::new(columns.get::<String>(2)?),
+        kind: columns.get(3)?,
+        source: NodeId(columns.get(4)?),
+        target: NodeId(columns.get(5)?),
+        values: columns.object(6)?,
         valid_time: ValidTime {
-            from: bound(optional_time(row, at + 7)?, row.get(at + 8)),
-            to: bound(optional_time(row, at + 9)?, row.get(at + 10)),
+            from: columns.bound(7, 8)?,
+            to: columns.bound(9, 10)?,
         },
-        recorded_from: time(row, at + 11)?,
-        recorded_to: optional_time(row, at + 12)?,
-        uncertain: row.get(at + 13),
-        merge_rule: MergeRule::from_sql(row.get(at + 14)),
-        sentence: row.get(at + 15),
+        recorded_from: columns.get(11)?,
+        recorded_to: columns.get(12)?,
+        uncertain: columns.get(13)?,
+        merge_rule: columns.parse(14)?,
+        sentence: columns.get(15)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+    use serde_json::json;
+    use tokio_postgres::types::Type;
+
+    use super::*;
+    use crate::transaction::columns::FakeRow;
+    use crate::{Bound, MergeRule, Precision};
+
+    fn at(text: &str) -> Timestamp {
+        text.parse().unwrap()
+    }
+
+    fn id(n: u128) -> uuid::Uuid {
+        uuid::Uuid::from_u128(n)
+    }
+
+    /// A row of `gnomon.read_edge`: an Edge Version valid from an instant
+    /// to the year 2030, recorded on 2 April 2024 and ended on 3 April,
+    /// under the recency merge rule, with its Sentence.
+    fn row() -> FakeRow {
+        FakeRow::default()
+            .with(&id(1), Type::UUID)
+            .with(&id(2), Type::UUID)
+            .with(&"people", Type::TEXT)
+            .with(&"works_at", Type::TEXT)
+            .with(&id(3), Type::UUID)
+            .with(&id(4), Type::UUID)
+            .with(&json!({ "role": "engineer" }), Type::JSONB)
+            .with(&Some(at("2024-03-14T09:30:00Z")), Type::TIMESTAMPTZ)
+            .with(&"instant", Type::TEXT)
+            .with(&Some(at("2030-01-01T00:00:00Z")), Type::TIMESTAMPTZ)
+            .with(&"year", Type::TEXT)
+            .with(&at("2024-04-02T10:00:00Z"), Type::TIMESTAMPTZ)
+            .with(&Some(at("2024-04-03T10:00:00Z")), Type::TIMESTAMPTZ)
+            .with(&false, Type::BOOL)
+            .with(&"recency", Type::TEXT)
+            .with(&Some("Ada works at Acme as an engineer."), Type::TEXT)
+    }
+
+    fn decode(row: &FakeRow) -> Result<EdgeVersion, Error> {
+        edge_version(&Columns::new(row, 0, &EDGE_VERSION, "gnomon.read_edge"))
+    }
+
+    /// The message of an [`Error::UnexpectedRow`], which `read` must be.
+    fn unexpected(read: Result<EdgeVersion, Error>) -> String {
+        match read {
+            Err(Error::UnexpectedRow(message)) => message,
+            other => panic!("expected an unexpected row, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_well_formed_row_decodes_to_its_edge_version() {
+        let mut values = serde_json::Map::new();
+        values.insert("role".into(), json!("engineer"));
+        assert_eq!(
+            decode(&row()).unwrap(),
+            EdgeVersion {
+                id: VersionId(id(1)),
+                edge: EdgeId(id(2)),
+                scope: Scope::new("people"),
+                kind: "works_at".into(),
+                source: NodeId(id(3)),
+                target: NodeId(id(4)),
+                values,
+                valid_time: ValidTime {
+                    from: Bound::At(at("2024-03-14T09:30:00Z")),
+                    to: Bound::Period {
+                        at: at("2030-01-01T00:00:00Z"),
+                        precision: Precision::Year,
+                    },
+                },
+                recorded_from: at("2024-04-02T10:00:00Z"),
+                recorded_to: Some(at("2024-04-03T10:00:00Z")),
+                uncertain: false,
+                merge_rule: MergeRule::Recency,
+                sentence: Some("Ada works at Acme as an engineer.".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn nulls_where_the_columns_allow_them_decode() {
+        let row = row()
+            .replaced(7, &None::<Timestamp>, Type::TIMESTAMPTZ)
+            .replaced(9, &None::<Timestamp>, Type::TIMESTAMPTZ)
+            .replaced(12, &None::<Timestamp>, Type::TIMESTAMPTZ)
+            .replaced(15, &None::<String>, Type::TEXT);
+
+        let version = decode(&row).unwrap();
+
+        assert_eq!(
+            version.valid_time,
+            ValidTime {
+                from: Bound::Unknown,
+                to: Bound::Unknown,
+            }
+        );
+        assert_eq!(version.recorded_to, None);
+        assert_eq!(version.sentence, None);
+    }
+
+    #[test]
+    fn a_row_one_column_short_names_the_missing_column() {
+        let message = unexpected(decode(&row().short()));
+
+        assert_eq!(
+            message,
+            "gnomon.read_edge, column sentence: the row has no such column"
+        );
+    }
+
+    #[test]
+    fn a_column_of_the_wrong_type_names_the_column() {
+        let message = unexpected(decode(&row().replaced(4, &"Ada", Type::TEXT)));
+
+        assert!(
+            message.starts_with("gnomon.read_edge, column source_id: cannot convert"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_null_in_a_column_that_holds_none_names_the_column() {
+        let message = unexpected(decode(&row().replaced(
+            11,
+            &None::<Timestamp>,
+            Type::TIMESTAMPTZ,
+        )));
+
+        assert_eq!(
+            message,
+            "gnomon.read_edge, column recorded_from: null, which the column cannot hold"
+        );
+    }
+
+    #[test]
+    fn an_unknown_merge_rule_names_the_column_and_the_rule() {
+        let message = unexpected(decode(&row().replaced(14, &"loudest", Type::TEXT)));
+
+        assert_eq!(
+            message,
+            "gnomon.read_edge, column merge_rule::text: no merge rule is named \"loudest\""
+        );
+    }
 }

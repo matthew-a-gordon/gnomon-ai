@@ -1,16 +1,15 @@
 //! Nodes: their writes, reads and statements, and the Node Version
 //! decoder.
 
-use tokio_postgres::Row;
 use tokio_postgres::types::Type;
 
 use super::Transaction;
-use super::columns::{bound, object, optional_time, time};
+use super::columns::{ColumnSource, Columns};
 use super::graph::{Ending, Target};
 use crate::{
-    AsOf, BoundOutcome, BoundStatement, EndOfValidity, EpisodeId, Error, GraphErasure, MergeRule,
-    NewNode, NodeEpisode, NodeId, NodeVersion, Patch, Retraction, Scope, ValidTime, VersionId,
-    Versioned, WriteOutcome,
+    AsOf, BoundOutcome, BoundStatement, EndOfValidity, EpisodeId, Error, GraphErasure, NewNode,
+    NodeEpisode, NodeId, NodeVersion, Patch, Retraction, Scope, ValidTime, VersionId, Versioned,
+    WriteOutcome,
 };
 
 /// Node writes and statements.
@@ -130,12 +129,10 @@ impl Transaction {
         let call = self.call();
         let rows = self
             .query(
-                "select id, node_id, scope, kind, props,
-                        nullif(valid_from, '-infinity'), valid_from_precision::text,
-                        nullif(valid_to, 'infinity'), valid_to_precision::text,
-                        recorded_from, nullif(recorded_to, 'infinity'), uncertain,
-                        merge_rule::text
-                 from gnomon.read_node($1, $2, $3, $4)",
+                &format!(
+                    "select {} from gnomon.read_node($1, $2, $3, $4)",
+                    NODE_VERSION.join(", ")
+                ),
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&node.0, Type::UUID),
@@ -144,7 +141,10 @@ impl Transaction {
                 ],
             )
             .await?;
-        let version = rows.first().map(|r| node_version(r, 0)).transpose()?;
+        let version = rows
+            .first()
+            .map(|r| node_version(&Columns::new(r, 0, &NODE_VERSION, "gnomon.read_node")))
+            .transpose()?;
         self.done(call, version)
     }
 
@@ -159,12 +159,10 @@ impl Transaction {
         let ids: Vec<uuid::Uuid> = nodes.iter().map(|n| n.0).collect();
         let rows = self
             .query(
-                "select id, node_id, scope, kind, props,
-                        nullif(valid_from, '-infinity'), valid_from_precision::text,
-                        nullif(valid_to, 'infinity'), valid_to_precision::text,
-                        recorded_from, nullif(recorded_to, 'infinity'), uncertain,
-                        merge_rule::text
-                 from gnomon.read_nodes($1, $2, $3, $4)",
+                &format!(
+                    "select {} from gnomon.read_nodes($1, $2, $3, $4)",
+                    NODE_VERSION.join(", ")
+                ),
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&ids, Type::UUID_ARRAY),
@@ -175,7 +173,7 @@ impl Transaction {
             .await?;
         let versions = rows
             .iter()
-            .map(|r| node_version(r, 0))
+            .map(|r| node_version(&Columns::new(r, 0, &NODE_VERSION, "gnomon.read_nodes")))
             .collect::<Result<_, _>>()?;
         self.done(call, versions)
     }
@@ -210,24 +208,218 @@ impl Transaction {
     }
 }
 
-/// A Node Version from the 13 columns of `row` from `at` on: ID, Node,
-/// Scope, Kind, values, the four bounds with their precisions, the two
-/// Recorded-time bounds, the `uncertain` marker and the merge rule, with open
-/// bounds as nulls.
-pub(super) fn node_version(row: &Row, at: usize) -> Result<NodeVersion, Error> {
+/// The columns of a Node Version, as `gnomon.read_node` and
+/// `gnomon.read_nodes` return them, in the order [`node_version`] reads them:
+/// ID, Node, Scope, Kind, values, the two Valid-time bounds with their
+/// precisions, the two Recorded-time bounds, the `uncertain` marker and the
+/// merge rule. Open bounds read as nulls.
+const NODE_VERSION: [&str; 13] = [
+    "id",
+    "node_id",
+    "scope",
+    "kind",
+    "props",
+    "nullif(valid_from, '-infinity')",
+    "valid_from_precision::text",
+    "nullif(valid_to, 'infinity')",
+    "valid_to_precision::text",
+    "recorded_from",
+    "nullif(recorded_to, 'infinity')",
+    "uncertain",
+    "merge_rule::text",
+];
+
+/// The same columns of the neighbour's Node Version in a row of
+/// `gnomon.traverse`, which names them apart from the Edge Version's, in the
+/// same order. The neighbour's ID is the Node's whether or not it has a
+/// Version visible, and the rest are null when it has none.
+pub(super) const NEIGHBOUR_VERSION: [&str; 13] = [
+    "neighbour_version_id",
+    "neighbour_id",
+    "neighbour_scope",
+    "neighbour_kind",
+    "neighbour_props",
+    "nullif(neighbour_valid_from, '-infinity')",
+    "neighbour_valid_from_precision::text",
+    "nullif(neighbour_valid_to, 'infinity')",
+    "neighbour_valid_to_precision::text",
+    "neighbour_recorded_from",
+    "nullif(neighbour_recorded_to, 'infinity')",
+    "neighbour_uncertain",
+    "neighbour_merge_rule::text",
+];
+
+/// A Node Version from `columns`, a shape of [`NODE_VERSION`] or
+/// [`NEIGHBOUR_VERSION`] at its offset in the row.
+pub(super) fn node_version<R: ColumnSource>(
+    columns: &Columns<'_, R>,
+) -> Result<NodeVersion, Error> {
     Ok(NodeVersion {
-        id: VersionId(row.get(at)),
-        node: NodeId(row.get(at + 1)),
-        scope: Scope::new(row.get::<_, String>(at + 2)),
-        kind: row.get(at + 3),
-        values: object(row.get(at + 4)),
+        id: VersionId(columns.get(0)?),
+        node: NodeId(columns.get(1)?),
+        scope: Scope::new(columns.get::<String>(2)?),
+        kind: columns.get(3)?,
+        values: columns.object(4)?,
         valid_time: ValidTime {
-            from: bound(optional_time(row, at + 5)?, row.get(at + 6)),
-            to: bound(optional_time(row, at + 7)?, row.get(at + 8)),
+            from: columns.bound(5, 6)?,
+            to: columns.bound(7, 8)?,
         },
-        recorded_from: time(row, at + 9)?,
-        recorded_to: optional_time(row, at + 10)?,
-        uncertain: row.get(at + 11),
-        merge_rule: MergeRule::from_sql(row.get(at + 12)),
+        recorded_from: columns.get(9)?,
+        recorded_to: columns.get(10)?,
+        uncertain: columns.get(11)?,
+        merge_rule: columns.parse(12)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+    use serde_json::json;
+    use tokio_postgres::types::Type;
+
+    use super::*;
+    use crate::transaction::columns::{Columns, FakeRow};
+    use crate::{Bound, MergeRule};
+
+    fn at(text: &str) -> Timestamp {
+        text.parse().unwrap()
+    }
+
+    /// A row of `gnomon.read_node`: a Node Version valid from March 2024 to
+    /// an unknown end, recorded on 2 April 2024 and still current, under the
+    /// ranked merge rule.
+    fn row() -> FakeRow {
+        FakeRow::default()
+            .with(&uuid::Uuid::from_u128(1), Type::UUID)
+            .with(&uuid::Uuid::from_u128(2), Type::UUID)
+            .with(&"people", Type::TEXT)
+            .with(&"person", Type::TEXT)
+            .with(&json!({ "name": "Ada" }), Type::JSONB)
+            .with(&Some(at("2024-03-01T00:00:00Z")), Type::TIMESTAMPTZ)
+            .with(&"month", Type::TEXT)
+            .with(&None::<Timestamp>, Type::TIMESTAMPTZ)
+            .with(&"unknown", Type::TEXT)
+            .with(&at("2024-04-02T10:00:00Z"), Type::TIMESTAMPTZ)
+            .with(&None::<Timestamp>, Type::TIMESTAMPTZ)
+            .with(&true, Type::BOOL)
+            .with(&"ranked", Type::TEXT)
+    }
+
+    fn decode(row: &FakeRow) -> Result<NodeVersion, Error> {
+        node_version(&Columns::new(row, 0, &NODE_VERSION, "gnomon.read_node"))
+    }
+
+    #[test]
+    fn a_well_formed_row_decodes_to_its_node_version() {
+        let mut values = serde_json::Map::new();
+        values.insert("name".into(), json!("Ada"));
+        assert_eq!(
+            decode(&row()).unwrap(),
+            NodeVersion {
+                id: VersionId(uuid::Uuid::from_u128(1)),
+                node: NodeId(uuid::Uuid::from_u128(2)),
+                scope: Scope::new("people"),
+                kind: "person".into(),
+                values,
+                valid_time: ValidTime {
+                    from: Bound::Period {
+                        at: at("2024-03-01T00:00:00Z"),
+                        precision: crate::Precision::Month,
+                    },
+                    to: Bound::Unknown,
+                },
+                recorded_from: at("2024-04-02T10:00:00Z"),
+                recorded_to: None,
+                uncertain: true,
+                merge_rule: MergeRule::Ranked,
+            }
+        );
+    }
+
+    /// The message of an [`Error::UnexpectedRow`], which `read` must be.
+    fn unexpected(read: Result<NodeVersion, Error>) -> String {
+        match read {
+            Err(Error::UnexpectedRow(message)) => message,
+            other => panic!("expected an unexpected row, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_node_version_after_other_columns_decodes_from_its_offset() {
+        let mut prefixed = FakeRow::default()
+            .with(&"out", Type::TEXT)
+            .with(&7_i32, Type::INT4);
+        for column in 0..NODE_VERSION.len() {
+            prefixed = prefixed.copied_from(&row(), column);
+        }
+
+        let read = node_version(&Columns::new(
+            &prefixed,
+            2,
+            &NODE_VERSION,
+            "gnomon.read_node",
+        ));
+
+        assert_eq!(read.unwrap(), decode(&row()).unwrap());
+    }
+
+    #[test]
+    fn a_row_one_column_short_names_the_missing_column() {
+        let message = unexpected(decode(&row().short()));
+
+        assert_eq!(
+            message,
+            "gnomon.read_node, column merge_rule::text: the row has no such column"
+        );
+    }
+
+    #[test]
+    fn a_column_of_the_wrong_type_names_the_column() {
+        let message = unexpected(decode(&row().replaced(11, &"yes", Type::TEXT)));
+
+        assert!(
+            message.starts_with("gnomon.read_node, column uncertain: cannot convert"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_null_in_a_column_that_holds_none_names_the_column() {
+        let message = unexpected(decode(&row().replaced(2, &None::<String>, Type::TEXT)));
+
+        assert_eq!(
+            message,
+            "gnomon.read_node, column scope: null, which the column cannot hold"
+        );
+    }
+
+    #[test]
+    fn an_unknown_merge_rule_names_the_column_and_the_rule() {
+        let message = unexpected(decode(&row().replaced(12, &"loudest", Type::TEXT)));
+
+        assert_eq!(
+            message,
+            "gnomon.read_node, column merge_rule::text: no merge rule is named \"loudest\""
+        );
+    }
+
+    #[test]
+    fn an_unknown_precision_names_the_column_and_the_precision() {
+        let message = unexpected(decode(&row().replaced(8, &"decade", Type::TEXT)));
+
+        assert_eq!(
+            message,
+            "gnomon.read_node, column valid_to_precision::text: no precision is named \"decade\""
+        );
+    }
+
+    #[test]
+    fn values_that_are_not_an_object_name_the_column_and_not_the_values() {
+        let message = unexpected(decode(&row().replaced(4, &json!(["Ada"]), Type::JSONB)));
+
+        assert_eq!(
+            message,
+            "gnomon.read_node, column props: a JSON array, where an object of values belongs"
+        );
+    }
 }

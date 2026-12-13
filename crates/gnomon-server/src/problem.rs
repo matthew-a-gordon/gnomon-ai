@@ -281,6 +281,14 @@ mod tests {
                 "the call could not be completed",
             ),
             (
+                gnomon::Error::UnexpectedRow(format!(
+                    "gnomon.read_node, column scope: {}",
+                    postgres()
+                )),
+                ErrorCode::Database,
+                "the call could not be completed",
+            ),
+            (
                 gnomon::Error::InvalidConnection("postgres://u:hunter2@db".into()),
                 ErrorCode::InvalidConnection,
                 "the call could not be completed",

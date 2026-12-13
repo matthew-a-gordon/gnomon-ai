@@ -68,7 +68,8 @@ impl Transaction {
                 &[(&self.tenant.0, Type::UUID), (&kind, Type::TEXT)],
             )
             .await?;
-        self.done(call, MergeRule::from_sql(rows[0].get(0)))
+        let rule = MergeRule::try_from(rows[0].get::<_, &str>(0))?;
+        self.done(call, rule)
     }
 
     /// As [`Caller::read_kind`](crate::Caller::read_kind), in this

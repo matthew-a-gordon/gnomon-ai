@@ -354,6 +354,15 @@ pub enum Error {
          cancelled"
     )]
     RolledBack,
+    /// The Store got a row it cannot read: a column missing or of the wrong
+    /// type, a null where the column holds none, or a name outside an enum's
+    /// values, such as an unknown merge rule. A gnomon function replaced by
+    /// hand, or one from another version of the migrations, returns such a
+    /// row. The message names the function and the column. It is the
+    /// `database` [`ErrorCode`](api::ErrorCode), and running the call again
+    /// gets the same row.
+    #[error("the Store cannot read a row: {0}")]
+    UnexpectedRow(String),
     /// Postgres refused or failed the call for any other reason, such as a
     /// check violation, an invalid argument (SQLSTATE 22023), usage counts
     /// the Store refused ([`USAGE_REJECTED`]) or a transaction above READ
@@ -477,7 +486,8 @@ impl Error {
             | Error::TenantRequired(_)
             | Error::TenantMismatch(_)
             | Error::StageClaimLost(_)
-            | Error::RolledBack => None,
+            | Error::RolledBack
+            | Error::UnexpectedRow(_) => None,
         }
     }
 

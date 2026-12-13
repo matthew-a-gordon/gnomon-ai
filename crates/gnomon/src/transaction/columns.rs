@@ -1,16 +1,155 @@
 //! Reading the columns of a row.
+//!
+//! A decoder reads a row through [`ColumnSource`] and [`Columns`], so a row
+//! the Store cannot read, whether a column is missing, of the wrong type, or
+//! null where none belongs, fails the call with [`Error::UnexpectedRow`]
+//! naming the function and the column. A decoder never panics on a row.
+
+use std::fmt::Display;
 
 use jiff::Timestamp;
 use serde_json::{Map, Value};
-
 use tokio_postgres::Row;
+use tokio_postgres::types::{FromSql, WasNull, WrongType};
 
 use crate::{Bound, Error, Precision};
 
-pub(super) fn object(values: Value) -> Map<String, Value> {
-    match values {
-        Value::Object(m) => m,
-        other => panic!("the Store returned values {other}"),
+/// A row a decoder reads: a [`Row`] from the database, or a `FakeRow` in a
+/// unit test. It exists because `Row` has no public constructor, so a
+/// decoder that took one could be tested only against Postgres.
+pub(crate) trait ColumnSource {
+    /// How many columns the row has.
+    fn len(&self) -> usize;
+
+    /// Column `idx`, which is below [`len`](Self::len), read by `T`'s own
+    /// `FromSql`.
+    fn try_get<'a, T: FromSql<'a>>(&'a self, idx: usize) -> Result<T, ColumnError>;
+}
+
+/// Why a column that exists could not be read.
+#[derive(Debug)]
+pub(crate) enum ColumnError {
+    /// The column's type is one `T` cannot read. The text names both.
+    WrongType(String),
+    /// The column is null, and `T` takes no null.
+    Null,
+    /// `T` refused the value itself, such as a time a [`Timestamp`] cannot
+    /// hold. That is a value the database holds, not a row of the wrong
+    /// shape, so it stays the error the driver gave.
+    Value(Error),
+}
+
+impl ColumnSource for Row {
+    fn len(&self) -> usize {
+        Row::len(self)
+    }
+
+    fn try_get<'a, T: FromSql<'a>>(&'a self, idx: usize) -> Result<T, ColumnError> {
+        Row::try_get(self, idx).map_err(|e| match std::error::Error::source(&e) {
+            Some(cause) if cause.is::<WrongType>() => ColumnError::WrongType(cause.to_string()),
+            Some(cause) if cause.is::<WasNull>() => ColumnError::Null,
+            _ => ColumnError::Value(Error::from_driver(e)),
+        })
+    }
+}
+
+/// The columns of one row shape in a row: where in the row they start, what
+/// the select list calls each one, and the function that returned the row.
+/// The names and the function are what an [`Error::UnexpectedRow`] names.
+pub(super) struct Columns<'r, R> {
+    row: &'r R,
+    at: usize,
+    names: &'static [&'static str],
+    function: &'static str,
+}
+
+impl<'r, R: ColumnSource> Columns<'r, R> {
+    /// The shape whose columns `names` lists, from column `at` of `row` on,
+    /// in a row `function` returned.
+    pub(super) fn new(
+        row: &'r R,
+        at: usize,
+        names: &'static [&'static str],
+        function: &'static str,
+    ) -> Columns<'r, R> {
+        Columns {
+            row,
+            at,
+            names,
+            function,
+        }
+    }
+
+    /// The shape's column `i`, read as a `T`.
+    pub(super) fn get<T: FromSql<'r>>(&self, i: usize) -> Result<T, Error> {
+        if self.at + i >= self.row.len() {
+            return Err(self.unexpected(i, "the row has no such column"));
+        }
+        self.row.try_get(self.at + i).map_err(|e| match e {
+            ColumnError::WrongType(why) => self.unexpected(i, why),
+            ColumnError::Null => self.unexpected(i, "null, which the column cannot hold"),
+            ColumnError::Value(e) => e,
+        })
+    }
+
+    /// The shape's column `i`, a name parsed by `T`, such as a merge rule.
+    /// A name `T` does not know fails with [`Error::UnexpectedRow`].
+    pub(super) fn parse<T: TryFrom<&'r str, Error = Error>>(&self, i: usize) -> Result<T, Error> {
+        T::try_from(self.get::<&str>(i)?).map_err(|e| match e {
+            Error::UnexpectedRow(why) => self.unexpected(i, why),
+            other => other,
+        })
+    }
+
+    /// The shape's column `i`, a JSON object, as a Node or an Edge Version
+    /// holds its values.
+    pub(super) fn object(&self, i: usize) -> Result<Map<String, Value>, Error> {
+        match self.get::<Value>(i)? {
+            Value::Object(values) => Ok(values),
+            other => Err(self.unexpected(
+                i,
+                format!("{}, where an object of values belongs", json_type(&other)),
+            )),
+        }
+    }
+
+    /// A Valid-time bound from the shape's columns `at`, its time or a
+    /// null, and `precision`, the name of its precision.
+    pub(super) fn bound(&self, at: usize, precision: usize) -> Result<Bound, Error> {
+        let time: Option<Timestamp> = self.get(at)?;
+        let name: &str = self.get(precision)?;
+        let precision = match name {
+            "unknown" => None,
+            name => Some(Precision::from_sql(name).ok_or_else(|| {
+                self.unexpected(precision, format!("no precision is named {name:?}"))
+            })?),
+        };
+        Ok(match (precision, time) {
+            (None, _) | (_, None) => Bound::Unknown,
+            (Some(Precision::Instant), Some(t)) => Bound::At(t),
+            (Some(precision), Some(at)) => Bound::Period { at, precision },
+        })
+    }
+
+    /// An [`Error::UnexpectedRow`] about the shape's column `i`.
+    pub(super) fn unexpected(&self, i: usize, why: impl Display) -> Error {
+        Error::UnexpectedRow(format!(
+            "{}, column {}: {why}",
+            self.function, self.names[i]
+        ))
+    }
+}
+
+/// What JSON type a value is, without the value, which may be a caller's
+/// data.
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "a JSON null",
+        Value::Bool(_) => "a JSON boolean",
+        Value::Number(_) => "a JSON number",
+        Value::String(_) => "a JSON string",
+        Value::Array(_) => "a JSON array",
+        Value::Object(_) => "a JSON object",
     }
 }
 
@@ -32,5 +171,89 @@ pub(super) fn bound(at: Option<Timestamp>, precision: &str) -> Bound {
         (None, _) | (_, None) => Bound::Unknown,
         (Some(Precision::Instant), Some(t)) => Bound::At(t),
         (Some(precision), Some(at)) => Bound::Period { at, precision },
+    }
+}
+
+/// A row built in a unit test. Each value is held as the bytes its own
+/// `ToSql` writes, beside its type, so [`ColumnSource::try_get`] runs the
+/// same `FromSql` a [`Row`] from the database runs.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FakeRow {
+    columns: Vec<(tokio_postgres::types::Type, Option<Vec<u8>>)>,
+}
+
+#[cfg(test)]
+impl FakeRow {
+    /// The row with one more column, of type `ty`, holding `value`.
+    pub(crate) fn with(
+        mut self,
+        value: &(dyn tokio_postgres::types::ToSql + Sync),
+        ty: tokio_postgres::types::Type,
+    ) -> FakeRow {
+        let encoded = encode(value, &ty);
+        self.columns.push((ty, encoded));
+        self
+    }
+
+    /// The row with column `idx` holding `value` of type `ty` in its place.
+    pub(crate) fn replaced(
+        mut self,
+        idx: usize,
+        value: &(dyn tokio_postgres::types::ToSql + Sync),
+        ty: tokio_postgres::types::Type,
+    ) -> FakeRow {
+        let encoded = encode(value, &ty);
+        self.columns[idx] = (ty, encoded);
+        self
+    }
+
+    /// The row with one more column, a copy of `other`'s column `idx`.
+    pub(crate) fn copied_from(mut self, other: &FakeRow, idx: usize) -> FakeRow {
+        self.columns.push(other.columns[idx].clone());
+        self
+    }
+
+    /// The row without its last column.
+    pub(crate) fn short(mut self) -> FakeRow {
+        self.columns.pop();
+        self
+    }
+}
+
+#[cfg(test)]
+fn encode(
+    value: &(dyn tokio_postgres::types::ToSql + Sync),
+    ty: &tokio_postgres::types::Type,
+) -> Option<Vec<u8>> {
+    let mut bytes = bytes::BytesMut::new();
+    match value
+        .to_sql_checked(ty, &mut bytes)
+        .expect("a test value encodes as the type it names")
+    {
+        tokio_postgres::types::IsNull::Yes => None,
+        tokio_postgres::types::IsNull::No => Some(bytes.to_vec()),
+    }
+}
+
+#[cfg(test)]
+impl ColumnSource for FakeRow {
+    fn len(&self) -> usize {
+        self.columns.len()
+    }
+
+    fn try_get<'a, T: FromSql<'a>>(&'a self, idx: usize) -> Result<T, ColumnError> {
+        let (ty, raw) = &self.columns[idx];
+        if !T::accepts(ty) {
+            return Err(ColumnError::WrongType(format!(
+                "cannot convert between the Rust type `{}` and the Postgres type `{ty}`",
+                std::any::type_name::<T>()
+            )));
+        }
+        match T::from_sql_nullable(ty, raw.as_deref()) {
+            Ok(value) => Ok(value),
+            Err(_) if raw.is_none() => Err(ColumnError::Null),
+            Err(e) => panic!("a test value of type {ty} does not decode: {e}"),
+        }
     }
 }
