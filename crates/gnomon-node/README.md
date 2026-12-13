@@ -4,7 +4,7 @@ The Node package of [gnomon](https://github.com/matthew-a-gordon/gnomon-ai), a b
 
 Every Version in gnomon carries two times: when it was true in the world, and when gnomon came to know it. A correction writes a new Version instead of overwriting the old one, every belief traces back to the Episode it came from, and Postgres row-level security keeps Tenants apart.
 
-The package needs Node 24 or later. npm installs the prebuilt addon for your platform: Linux (x64 and arm64, glibc or musl), macOS on arm64 or Windows on x64.
+The package needs Node 24 or later. npm installs the prebuilt addon for your platform: Linux on x64 and arm64, with glibc or musl.
 
 ```sh
 npm install gnomon-ai

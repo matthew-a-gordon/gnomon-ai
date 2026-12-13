@@ -20,7 +20,7 @@ The library leaves the process default alone because the bindings and Rust consu
 
 ## Consequences
 
-- Non-FIPS aws-lc-rs builds need a C compiler only, with no CMake, Go or bindgen. On Windows x64, rustls's `aws_lc_rs` feature uses prebuilt NASM objects.
+- Non-FIPS aws-lc-rs builds need a C compiler only, with no CMake, Go or bindgen.
 - aarch64 cross builds in maturin-action's manylinux containers have an open failure (aws/aws-lc-rs#1022). The arm64 Linux wheels, npm packages and server binary build on native arm64 runners, with no cross-compiling.
 - Static musl linking with aws-lc-sys is not yet confirmed. The server's packaging smoke test checks that the binary is statically linked and starts in an empty container. If it fails, the provider is decided again. It does not quietly change.
 - aws-lc-rs has a `fips` feature. gnomon makes no FIPS promise and builds no FIPS artifacts. A FIPS build would need CMake and Go.

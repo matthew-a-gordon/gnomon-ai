@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Installs the built artifacts on this machine, as a user would, and smoke
 # tests each (#69). CI runs it on each target: inside Amazon Linux 2023 for
-# the glibc Linux artifacts, inside Alpine for the musl ones, and on the macOS
-# and Windows runners.
+# the glibc artifacts and inside Alpine for the musl ones.
 #
 #   scripts/smoke/run.sh <dist> <version> [<database url>]
 #
-# <dist> holds wheels/*.whl, npm/*.tgz and, on Linux, server/gnomon-*. The
+# <dist> holds wheels/*.whl, npm/*.tgz and server/gnomon-*. The
 # wheel comes from <dist>/wheels only (pip picks the one whose tags fit this
 # platform), and the npm packages install from their tarballs with no network
 # and no build step. Without a database each artifact is loaded and its
@@ -31,7 +30,6 @@ for part in $parts; do
     python)
       "$python" -m venv "$work/venv"
       venv_python="$work/venv/bin/python"
-      [ -x "$venv_python" ] || venv_python="$work/venv/Scripts/python.exe"
       "$venv_python" -m pip install --quiet --no-index --find-links "$dist/wheels" "gnomon-ai==$version"
       # Every artifact carries the root LICENSE and THIRD-PARTY-NOTICES
       # (docs/releasing.md).
@@ -53,9 +51,8 @@ PY
       # shellcheck disable=SC2016 # the JS template literal is not shell
       platform=$(node -e '
         const { platform, arch } = process
-        const libc = platform !== "linux" ? "" :
-          process.report.getReport().header.glibcVersionRuntime ? "-gnu" : "-musl"
-        console.log(`${platform}-${arch}${platform === "win32" ? "-msvc" : libc}`)')
+        const libc = process.report.getReport().header.glibcVersionRuntime ? "gnu" : "musl"
+        console.log(`${platform}-${arch}-${libc}`)')
       mkdir -p "$work/app"
       (cd "$work/app" && npm init -y >/dev/null &&
         npm install --offline --no-audit --no-fund --ignore-scripts \

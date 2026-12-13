@@ -41,7 +41,7 @@ Property values cross the bindings as plain JSON (a Python dict or a JS object),
 
 The crate, the wheels, the npm packages and the server binary release together under one version number. Each release embeds the range of `gnomon.schema_version` it accepts, and the core refuses to run outside it (ADR-0006). CI builds on a version tag and publishes through PyPI trusted publishing and npm provenance, so no registry token is stored.
 
-- Python: abi3 wheels with `abi3-py312` as the floor (the first stable ABI that lets a Rust class extend `Exception`, which the exceptions above need), for manylinux_2_28 and musllinux on x86_64 and arm64, macOS arm64 and Windows x64.
+- Python: abi3 wheels with `abi3-py312` as the floor (the first stable ABI that lets a Rust class extend `Exception`, which the exceptions above need), for manylinux_2_28 and musllinux on x86_64 and arm64.
 - Node: one package per platform in `optionalDependencies`, for the same targets.
 - Server: a static musl binary for linux x64 and arm64, and a container image built from it.
 
@@ -64,5 +64,5 @@ The OTLP exporter is behind an `otlp` Cargo feature that is off by default. The 
 - Callback latency has not been measured.
 - PyO3 marks `experimental-inspect` as in development, so its output can change between PyO3 releases. PyO3 is pinned and bumped on purpose, and the checked-in stubs show any change in the pull request that bumps it.
 - Cloudflare Workers and Supabase Edge Functions are expected to rule out a native module, so they use the server. That rests on a claim the research did not confirm from a primary source.
-- Free-threaded Python wheels wait until the stable ABI covers them. macOS x64 and WASI are not shipped.
+- Free-threaded Python wheels wait until the stable ABI covers them. The builds target Linux only, so macOS, Windows and WASI are not shipped.
 - The conformance suite replays each case through the Rust API, both bindings, the HTTP API and the MCP tools (ADR-0017).

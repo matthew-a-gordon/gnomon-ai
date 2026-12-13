@@ -18,7 +18,7 @@ min_version = "2026.12.0"
 idiomatic_version_file_enable_tools = ["rust"]
 # mise.lock records each tool's exact version, URL and checksum.
 lockfile = true
-lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
+lockfile_platforms = ["linux-x64", "linux-arm64"]
 
 [tools]
 # The current LTS, for development. The test:node task below runs on the oldest

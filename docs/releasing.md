@@ -29,7 +29,7 @@ tests every artifact, and publishes only when all of it passes:
 
 | Artifact | Targets | Where it goes |
 |---|---|---|
-| abi3 wheel | manylinux_2_28 and musllinux_1_2 on x86_64 and aarch64, macOS arm64, Windows x64 | PyPI, trusted publishing |
+| abi3 wheel | manylinux_2_28 and musllinux_1_2 on x86_64 and aarch64 | PyPI, trusted publishing |
 | npm packages | `gnomon-ai` and one `gnomon-ai-<platform>` per target above | npm, trusted publishing with provenance |
 | server binary | static musl, Linux x86_64 and aarch64 | GitHub release, with `SHA256SUMS`, `LICENSE` and `THIRD-PARTY-NOTICES` |
 | container image | linux/amd64 and linux/arm64 | `ghcr.io/<owner>/gnomon:<version>` and `:latest` |
@@ -58,9 +58,7 @@ name the new files. #270 tracks rolling deploys.
 
 `packages.yml` installs each built artifact on its target and calls `run_queue` against a migrated
 database (`scripts/smoke/`). The glibc Linux artifacts run inside Amazon Linux 2023 and the musl
-ones inside Alpine, each on an x64 and an arm64 runner. macOS uses Postgres and pgvector from
-Homebrew. The Windows runner has no Postgres with pgvector, so there the packages are loaded and
-their versions checked, with no database call. The container image serves `GET /readyz` on
+ones inside Alpine, each on an x64 and an arm64 runner. The container image serves `GET /readyz` on
 `0.0.0.0:8080`, its default listen address.
 
 To build and smoke test the Linux artifacts on your machine, with Docker:
