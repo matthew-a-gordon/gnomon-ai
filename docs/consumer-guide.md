@@ -39,8 +39,6 @@ Beyond the calls, the bindings and the server differ in what they trust and what
 The bindings are native modules. They load where the host runs a normal Python or Node process on a platform the packages are built for:
 
 - Linux on x86_64 and arm64, with glibc 2.28 or later (manylinux_2_28) or with musl (musllinux_1_2, such as Alpine)
-- macOS on arm64
-- Windows on x64
 
 The Python package needs Python 3.12 or later. The npm package needs Node 24 or later.
 

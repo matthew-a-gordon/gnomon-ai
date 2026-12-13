@@ -6,12 +6,11 @@
 #   scripts/pack-npm.sh <addons> <out>
 #
 # <addons> holds files named gnomon.<platform>.node, such as
-# gnomon.linux-x64-gnu.node (scripts/build-linux.sh and the macOS and Windows
-# jobs of .github/workflows/packages.yml make them). The tarballs go to <out>,
+# gnomon.linux-x64-gnu.node (scripts/build-linux.sh makes them). The tarballs go to <out>,
 # and the script fails if any of them lacks the root LICENSE or
 # THIRD-PARTY-NOTICES.
 # Needs Node, npm and the napi-rs CLI (`napi`, or set NAPI to another command
-# such as "npx --yes -p @napi-rs/cli@3.11.1 napi").
+# such as "npx --yes -p @napi-rs/cli napi").
 set -euo pipefail
 cd "$(dirname "$0")/.."
 napi=${NAPI:-napi}

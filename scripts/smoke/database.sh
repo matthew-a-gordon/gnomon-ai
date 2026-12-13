@@ -6,9 +6,6 @@
 #
 #   scripts/smoke/database.sh start   prints the login role's connection string
 #   scripts/smoke/database.sh stop
-#   scripts/smoke/database.sh setup   sets up a server that is already running,
-#                                     through the command in SMOKE_PSQL (a
-#                                     superuser's psql, such as on macOS)
 #
 # The container is named $GNOMON_TEST_CONTAINER_PREFIX-smoke (prefix default
 # gnomon-smoke), publishes 5432 on 127.0.0.1 only, on a port Docker picks, and
@@ -37,14 +34,8 @@ case "${1:-}" in
     docker rm -f "$name" >/dev/null 2>&1 || true
     exit 0
     ;;
-  setup)
-    # shellcheck disable=SC2086 # SMOKE_PSQL is a command with its arguments
-    psql() { ${SMOKE_PSQL:?the psql command} -q -v ON_ERROR_STOP=1 "$@"; }
-    setup
-    exit 0
-    ;;
   start) ;;
-  *) echo "usage: $0 start|stop|setup" >&2; exit 2 ;;
+  *) echo "usage: $0 start|stop" >&2; exit 2 ;;
 esac
 
 docker run -d --rm --name "$name" \

@@ -180,8 +180,8 @@ fn the_lint_job_checks_out_the_tags_and_their_history() {
 // The lean job checks every proof of the Lean reference model and runs the
 // Erasure property test against it (ADR-0031, #339). elan and the Lean
 // toolchain reach CI only through scripts/install-elan.sh, which checks each
-// archive against a pinned SHA-256 before it extracts or runs anything, as
-// scripts/install-cargo-deny.sh does (ADR-0020). The toolchain archive and the
+// archive against a pinned SHA-256 before it extracts or runs anything, which
+// mise cannot do for the toolchain (ADR-0031). The toolchain archive and the
 // Lake build come from a cache keyed on the toolchain pin and the Lake
 // manifest, which lean-cache.yml seeds on main. Every job that runs the Erasure
 // property test builds the oracle the same way, the mutants job included.
@@ -451,6 +451,99 @@ fn assert_lean_cache(lines: &[&str], uses: &str, job: &str) {
             step.contains(&line),
             "the {job} job's {uses} step lacks {line}: {step:?}"
         );
+    }
+}
+
+/// mise.toml is where a tool version is chosen (ADR-0020). These files cannot
+/// read it and state a version again. Mutations: change the version in any one.
+#[test]
+fn every_copy_of_a_tool_version_matches_mise_toml() {
+    let mise: toml::Table = read("mise.toml").parse().expect("mise.toml is TOML");
+    let tool = |name: &str| &mise["tools"][name];
+    let pin = |name: &str| tool(name).as_str().expect(name).to_string();
+    let supabase = pin("supabase");
+    let elan = pin("github:leanprover/elan");
+    for (file, line) in [
+        (
+            "crates/gnomon/tests/support/mod.rs",
+            format!("pub const SUPABASE_CLI: &str = \"supabase@{supabase}\";"),
+        ),
+        (
+            "crates/gnomon/tests/support/supabase/run-lane-3.sh",
+            format!("cli=(npx --yes supabase@{supabase})"),
+        ),
+        (
+            "crates/gnomon/tests/support/pooler/run-lane-4.sh",
+            format!("cli=(npx --yes supabase@{supabase})"),
+        ),
+        ("scripts/install-elan.sh", format!("VERSION={elan}")),
+    ] {
+        assert!(
+            read(file).lines().any(|l| l.trim() == line),
+            "{file} lacks `{line}`, the version mise.toml pins"
+        );
+    }
+
+    // One tool through two backends, for the two architectures.
+    assert_eq!(
+        tool("github:sourcefrog/cargo-mutants")["version"],
+        tool("cargo:cargo-mutants")["version"]
+    );
+}
+
+/// Each workflow names the mise it installs with, which mise.toml cannot choose.
+/// Mutations: change MISE_VERSION in one workflow.
+#[test]
+fn the_workflows_install_with_one_mise_version() {
+    let version = |file: &str| {
+        read(file)
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("MISE_VERSION: "))
+            .unwrap_or_else(|| panic!("{file} sets no MISE_VERSION"))
+            .to_string()
+    };
+    let ci = version(".github/workflows/ci.yml");
+    assert_eq!(version(".github/workflows/packages.yml"), ci);
+    assert_eq!(version(".github/workflows/advisories.yml"), ci);
+}
+
+/// The oldest Python and Node the packages support are declared in their
+/// manifests, and the tests that run on them state them again. Mutations:
+/// change the floor in any one.
+#[test]
+fn the_tests_of_the_oldest_supported_runtimes_name_the_manifests_floors() {
+    let floor = |file: &str, prefix: &str| {
+        read(file)
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(prefix))
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| panic!("{file} declares no floor"))
+            .to_string()
+    };
+    let python = floor(
+        "crates/gnomon-python/pyproject.toml",
+        "requires-python = \">=",
+    );
+    let node = floor("crates/gnomon-node/package.json", "\"node\": \">=");
+    let node_major = node.split('.').next().unwrap();
+    for (file, text) in [
+        (
+            ".github/workflows/packages.yml",
+            format!("nodejs{node_major} nodejs{node_major}-npm "),
+        ),
+        ("mise.toml", format!("UV_PYTHON = \"{python}\"")),
+        (
+            ".github/workflows/ci.yml",
+            format!("UV_PYTHON: \"{python}\""),
+        ),
+        (
+            ".github/workflows/packages.yml",
+            format!("SMOKE_PYTHON_VERSION: \"{python}\""),
+        ),
+        ("scripts/test-python.sh", format!("--python {python} ")),
+        ("mise.toml", format!("tools = {{ node = \"{node}\" }}")),
+    ] {
+        assert!(read(file).contains(&text), "{file} lacks `{text}`");
     }
 }
 

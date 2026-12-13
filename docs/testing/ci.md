@@ -12,7 +12,7 @@ weekly. ADR-0020 records why.
 | `test-pg17` | `cargo nextest run --workspace` on `pgvector/pgvector:pg17` |
 | `test-supabase` | The same on `supabase/postgres` 17.x (`GNOMON_TEST_IMAGE=supabase`) |
 | `test-python` | `scripts/test-python.sh` on `pgvector/pgvector:pg17`: the conformance cases and the pytest suite through the built wheel, on Python 3.12 |
-| `test-node` | `scripts/test-node.sh` on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 24.0.0 |
+| `test-node` | `mise run test:node` (`scripts/test-node.sh`) on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 24.0.0 |
 | `lint` | the migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, the release notes script's tests, the migration freeze check's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, `scripts/notices/generate.sh --check`, which fails when `THIRD-PARTY-NOTICES` no longer matches `Cargo.lock`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
 | `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`; advisory, see below |
@@ -108,10 +108,9 @@ and never that there are no survivors. The mutation step has 30 minutes and the 
 stopped for time still reports what it found. SQL is not mutated by this job.
 
 The job sets up what the test jobs do, since a mutant's test files can be any of the suite's: the
-Supabase CLI, uv, the Lean oracle and the database image. Its `install-action` step installs
-cargo-nextest and cargo-mutants, each from its maker's release and checked against the SHA-256 that
-the action's pinned commit records. A new cargo-mutants version also changes
-[Mutation testing](mutation.md).
+Supabase CLI, uv, the Lean oracle and the database image. mise installs
+cargo-nextest and cargo-mutants, each checked against the SHA-256 that `mise.lock` records. A new
+cargo-mutants version also changes [Mutation testing](mutation.md).
 
 ADR-0027 says when it becomes a required check: every module sweep is done, and over 15 pull requests
 the job's 95th percentile time stayed under 20 minutes with no timeout. Adding it to the ruleset is
@@ -129,7 +128,7 @@ cargo-deny 0.21, because 0.22 needs a newer Rust than the pinned toolchain to bu
 advisory check in the weekly workflow does not succeed, the workflow opens an issue, or comments on
 the open one.
 
-Both test jobs install the pinned Supabase CLI with Supabase's `setup-cli` action and pull their
+Both test jobs install the pinned Supabase CLI with mise and pull their
 database image before the tests start, so neither download counts against a test's time limit. The
 pull is `scripts/pull-test-image.sh`: it pulls `TEST_IMAGE_REF`, making 4 attempts 20 seconds
 apart when the registry refuses, and then pulls `TEST_IMAGE_MIRROR_REF` with the same
@@ -143,16 +142,15 @@ leave out debug information (`CARGO_PROFILE_DEV_DEBUG=0`).
 
 `rust-toolchain.toml` selects stable Rust, and rustup installs it on your machine as it does in
 CI. `rust-version` in `Cargo.toml` is the minimum the project claims; no job tests an older one.
-`ci.yml` sets the versions of cargo-nextest and uv on the steps that install them. The commit of
-`scripts/install-cargo-deny.sh` pins the version of cargo-deny and checks the release archive against
-`.github/cargo-deny.sha256`, so a new version changes `VERSION` in the script and the checksum file. `scripts/install-cargo-about.sh` and `.github/cargo-about.sha256` pin cargo-about
-the same way. `scripts/install-elan.sh` and `.github/elan.sha256` pin elan the same way.
+`mise.toml` sets the version of every other tool the workflows use, and `jdx/mise-action` installs
+them from it, checked against `mise.lock`. `scripts/install-elan.sh` and `.github/elan.sha256` pin
+elan as well, because the Lean toolchain is installed only through that script.
 `lean/lean-toolchain` pins the Lean toolchain, and `.github/lean-toolchain.sha256` its archive's checksum, so a new pin
 changes both ([The Lean reference model](lean-model.md)).
 
 Lanes 3 and 4 and the performance suite run on demand. Only the performance suite asserts a time
 budget.
 
-The workflows do not read `mise.toml`, which pins the same tools for development. So a new version of
-cargo-nextest, uv, cargo-deny, cargo-about, elan, the Supabase CLI, the napi-rs CLI or the oldest
-supported Node also changes `mise.toml`, followed by `mise install && mise lock`.
+A new version is chosen in `mise.toml`, followed by `mise install && mise lock`. A new Supabase CLI
+or elan version also changes the copies that `crates/gnomon/tests/release.rs` checks. `release.yml`'s
+npm publish job is the one job that sets up its own Node.

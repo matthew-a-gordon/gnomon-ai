@@ -18,12 +18,6 @@ checksum = "sha256:a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a
 url = "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.21.0/cargo-deny-0.21.0-x86_64-unknown-linux-musl.tar.gz"
 url_api = "https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/assets/755168773"
 
-[tools.cargo-deny."platforms.macos-arm64"]
-checksum = "sha256:c99a789160775ada8cb54aed72cfdae5a9b72e27434f8868d17c9634c3f52425"
-checksum_source = "mise-versions"
-url = "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.21.0/cargo-deny-0.21.0-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/assets/755174277"
-
 [[tools.cargo-nextest]]
 version = "0.9.152"
 backend = "aqua:nextest-rs/nextest/cargo-nextest"
@@ -40,12 +34,6 @@ checksum = "sha256:d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e
 url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz"
 url_api = "https://api.github.com/repos/nextest-rs/nextest/releases/assets/745393873"
 
-[tools.cargo-nextest."platforms.macos-arm64"]
-checksum = "sha256:2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76"
-checksum_source = "mise-versions"
-url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-universal-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/nextest-rs/nextest/releases/assets/745423352"
-
 [[tools."cargo:cargo-mutants"]]
 version = "27.1.0"
 backend = "cargo:cargo-mutants"
@@ -54,7 +42,7 @@ specifiers = ["27.1.0"]
 [[tools.gh]]
 version = "2.107.0"
 backend = "aqua:cli/cli"
-specifiers = ["latest"]
+specifiers = ["2.107.0"]
 
 [tools.gh."platforms.linux-arm64"]
 checksum = "sha256:2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f"
@@ -66,12 +54,6 @@ provenance = "github-attestations"
 checksum = "sha256:3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270"
 url = "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz"
 url_api = "https://api.github.com/repos/cli/cli/releases/assets/862566893"
-provenance = "github-attestations"
-
-[tools.gh."platforms.macos-arm64"]
-checksum = "sha256:91e143fc21df77ec3130b7e68711f71075dd6aae330296f25fc8819a2f574fbe"
-url = "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_macOS_arm64.zip"
-url_api = "https://api.github.com/repos/cli/cli/releases/assets/862567001"
 provenance = "github-attestations"
 
 [[tools."github:EmbarkStudios/cargo-about"]]
@@ -90,12 +72,6 @@ checksum = "sha256:3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f7
 url = "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz"
 url_api = "https://api.github.com/repos/EmbarkStudios/cargo-about/releases/assets/677828105"
 
-[tools."github:EmbarkStudios/cargo-about"."platforms.macos-arm64"]
-checksum = "sha256:45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349"
-checksum_source = "mise-versions"
-url = "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/EmbarkStudios/cargo-about/releases/assets/677829608"
-
 [[tools."github:leanprover/elan"]]
 version = "4.5.0"
 backend = "github:leanprover/elan"
@@ -112,11 +88,16 @@ checksum = "sha256:797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd
 url = "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz"
 url_api = "https://api.github.com/repos/leanprover/elan/releases/assets/812116735"
 
-[tools."github:leanprover/elan"."platforms.macos-arm64"]
-checksum = "sha256:168e74a381e01c4d6d322f04dc72ab08fec416cbfb3aaa7805f209231f61acf6"
+[[tools."github:sourcefrog/cargo-mutants"]]
+version = "27.1.0"
+backend = "github:sourcefrog/cargo-mutants"
+specifiers = ["27.1.0"]
+
+[tools."github:sourcefrog/cargo-mutants"."platforms.linux-x64"]
+checksum = "sha256:dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e"
 checksum_source = "mise-versions"
-url = "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/leanprover/elan/releases/assets/812112812"
+url = "https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/sourcefrog/cargo-mutants/releases/assets/436335520"
 
 [[tools."github:taiki-e/cargo-llvm-cov"]]
 version = "0.9.4"
@@ -135,16 +116,10 @@ url = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-
 url_api = "https://api.github.com/repos/taiki-e/cargo-llvm-cov/releases/assets/841175572"
 provenance = "github-attestations"
 
-[tools."github:taiki-e/cargo-llvm-cov"."platforms.macos-arm64"]
-checksum = "sha256:9e913b05b0c9760dd1149be824af3f57aa2f5123d546f6a15f200bd24f48ae21"
-url = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/taiki-e/cargo-llvm-cov/releases/assets/841177591"
-provenance = "github-attestations"
-
 [[tools.node]]
 version = "26.15.0"
 backend = "core:node"
-specifiers = ["26"]
+specifiers = ["26.15.0"]
 
 [tools.node."platforms.linux-arm64"]
 checksum = "sha256:7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67"
@@ -153,10 +128,6 @@ url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.gz"
 [tools.node."platforms.linux-x64"]
 checksum = "sha256:a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0"
 url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.gz"
-
-[tools.node."platforms.macos-arm64"]
-checksum = "sha256:6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406"
-url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-arm64.tar.gz"
 
 [[tools.node]]
 version = "24.0.0"
@@ -171,10 +142,6 @@ url = "https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-arm64.tar.gz"
 checksum = "sha256:b760ed6de40c35a25eb011b3cf5943d35d7a76f0c8c331d5a801e10925826cb3"
 url = "https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.gz"
 
-[tools.node."platforms.macos-arm64"]
-checksum = "sha256:194e2f3dd3ec8c2adcaa713ed40f44c5ca38467880e160974ceac1659be60121"
-url = "https://nodejs.org/dist/v24.0.0/node-v24.0.0-darwin-arm64.tar.gz"
-
 [[tools."npm:@napi-rs/cli"]]
 version = "3.11.1"
 aube = { path = ".mise/locks/npm-napi-rs-cli/3.11.1", digest = "sha256:ba8a47680fbb72d83c45bfae4c91fa9699c1fe330fd30ac0e19d7a67916d2593" }
@@ -187,7 +154,7 @@ repository = "github.com/napi-rs/napi-rs"
 [[tools.python]]
 version = "3.12.16"
 backend = "core:python"
-specifiers = ["3.12"]
+specifiers = ["3.12.16"]
 
 [tools.python."platforms.linux-arm64"]
 checksum = "sha256:f6ef16a71467610f47734e0621aaf4e7d3ea14e8000ca62999e43a02e25065a0"
@@ -197,11 +164,6 @@ provenance = "github-attestations"
 [tools.python."platforms.linux-x64"]
 checksum = "blake3:9fbb2c0cb45fe5b33d396058f9bcf1a2455ea5996f1d0ac55a3ae0489cac5559"
 url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.12.16+20261211-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-provenance = "github-attestations"
-
-[tools.python."platforms.macos-arm64"]
-checksum = "sha256:3bd0bed8be496ce15ab7cd4e6d0426a43d72c238c3e101a618f078b8204ce937"
-url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.12.16+20261211-aarch64-apple-darwin-install_only_stripped.tar.gz"
 provenance = "github-attestations"
 
 [[tools.rust]]
@@ -230,12 +192,6 @@ url = "https://github.com/supabase/cli/releases/download/v3.2.0/supabase_linux_a
 url_api = "https://api.github.com/repos/supabase/cli/releases/assets/755641437"
 provenance = "github-attestations"
 
-[tools.supabase."platforms.macos-arm64"]
-checksum = "sha256:c9e27cdaf848f216879df0a354fca96c7e5ac0d1527d934b730ec62ba348b86d"
-url = "https://github.com/supabase/cli/releases/download/v3.2.0/supabase_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/supabase/cli/releases/assets/755640673"
-provenance = "github-attestations"
-
 [[tools.uv]]
 version = "0.13.7"
 backend = "aqua:astral-sh/uv"
@@ -251,10 +207,4 @@ provenance = "github-attestations"
 checksum = "sha256:c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83"
 url = "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-unknown-linux-gnu.tar.gz"
 url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/704009823"
-provenance = "github-attestations"
-
-[tools.uv."platforms.macos-arm64"]
-checksum = "sha256:81b811b57e4624df7ed3aac148e0359100d9962f3d9dce00aec533dc2e086731"
-url = "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/704009442"
 provenance = "github-attestations"

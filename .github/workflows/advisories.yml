@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+env:
+  MISE_VERSION: "2026.12.7"
+  MISE_LOCKED: "1" # a tool mise.lock does not hold fails the install
+
 # One run at a time, so two failing runs cannot each open an issue.
 concurrency:
   group: weekly-advisories
@@ -21,6 +25,8 @@ jobs:
   advisories:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      MISE_ENABLE_TOOLS: cargo-deny
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,8 +35,10 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
-      - name: Install cargo-deny
-        run: scripts/install-cargo-deny.sh
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          cache: false
 
       - run: cargo deny --all-features --locked check advisories
 

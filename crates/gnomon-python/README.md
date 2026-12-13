@@ -4,7 +4,7 @@ The Python package of [gnomon](https://github.com/matthew-a-gordon/gnomon-ai), a
 
 Every Version in gnomon carries two times: when it was true in the world, and when gnomon came to know it. A correction writes a new Version instead of overwriting the old one, every belief traces back to the Episode it came from, and Postgres row-level security keeps Tenants apart.
 
-The package needs Python 3.12 or later. Wheels are built for Linux (x86_64 and arm64, glibc 2.28 or later or musl), macOS on arm64 and Windows on x64.
+The package needs Python 3.12 or later. Wheels are built for Linux (x86_64 and arm64, glibc 2.28 or later or musl).
 
 ```sh
 pip install gnomon-ai
