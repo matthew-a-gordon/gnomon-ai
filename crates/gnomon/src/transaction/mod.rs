@@ -37,6 +37,8 @@ use std::time::Duration;
 use tokio_postgres::Row;
 use tokio_postgres::types::{ToSql, Type};
 
+use columns::scalar;
+
 use crate::{DatabaseError, Error, Scope, TenantId};
 
 /// The statement that sets a call's claims and checks its Tenant. The
@@ -324,10 +326,10 @@ impl Transaction {
     /// it again from the start.
     pub async fn lock_scope(&mut self, scope: &Scope, wait: Duration) -> Result<Duration, Error> {
         let call = self.call();
-        let previous: String = self
+        let rows = self
             .query("select pg_catalog.current_setting('lock_timeout')", &[])
-            .await?[0]
-            .get(0);
+            .await?;
+        let previous: String = scalar(&rows, "pg_catalog.current_setting")?;
         let millis = i64::try_from(wait.as_millis().max(1)).unwrap_or(i64::MAX);
         let limit = format!("{millis}ms");
         self.query(

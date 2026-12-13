@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
-use crate::{EpisodeId, Scope, TenantId};
+use crate::{EpisodeId, Error, Scope, TenantId};
 
 /// Where a stage record stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,15 +46,23 @@ impl StageStatus {
             StageStatus::Failed => "failed",
         }
     }
+}
 
-    pub(crate) fn from_sql(s: &str) -> StageStatus {
-        match s {
-            "pending" => StageStatus::Pending,
-            "running" => StageStatus::Running,
-            "retry" => StageStatus::Retry,
-            "succeeded" => StageStatus::Succeeded,
-            "failed" => StageStatus::Failed,
-            other => unreachable!("gnomon.stage_status has no value {other:?}"),
+impl TryFrom<&str> for StageStatus {
+    type Error = Error;
+
+    /// A stage status by its name in SQL, a value of `gnomon.stage_status`.
+    /// Any other name fails with [`Error::UnexpectedRow`].
+    fn try_from(name: &str) -> Result<StageStatus, Error> {
+        match name {
+            "pending" => Ok(StageStatus::Pending),
+            "running" => Ok(StageStatus::Running),
+            "retry" => Ok(StageStatus::Retry),
+            "succeeded" => Ok(StageStatus::Succeeded),
+            "failed" => Ok(StageStatus::Failed),
+            other => Err(Error::UnexpectedRow(format!(
+                "no stage status is named {other:?}"
+            ))),
         }
     }
 }
@@ -249,4 +257,32 @@ pub struct DueCount {
     pub stages: u64,
     /// Scopes with a `maintain` request that is due and not leased.
     pub maintains: u64,
+}
+
+#[cfg(test)]
+mod stage_status_tests {
+    use super::*;
+
+    #[test]
+    fn each_stage_status_parses_from_its_name() {
+        for (name, status) in [
+            ("pending", StageStatus::Pending),
+            ("running", StageStatus::Running),
+            ("retry", StageStatus::Retry),
+            ("succeeded", StageStatus::Succeeded),
+            ("failed", StageStatus::Failed),
+        ] {
+            assert_eq!(StageStatus::try_from(name).unwrap(), status);
+        }
+    }
+
+    #[test]
+    fn an_unknown_stage_status_is_an_unexpected_row() {
+        match StageStatus::try_from("paused") {
+            Err(Error::UnexpectedRow(why)) => {
+                assert_eq!(why, "no stage status is named \"paused\"");
+            }
+            other => panic!("expected an unexpected row, got {other:?}"),
+        }
+    }
 }

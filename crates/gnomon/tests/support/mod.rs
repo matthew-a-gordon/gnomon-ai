@@ -35,6 +35,7 @@ pub mod tls;
 pub mod upgrade;
 pub mod vectors;
 pub mod wire;
+pub mod wrong_shape;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

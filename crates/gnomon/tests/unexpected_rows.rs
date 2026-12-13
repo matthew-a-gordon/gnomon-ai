@@ -10,12 +10,14 @@
 mod support;
 
 use gnomon::{
-    AsOf, Error, NewEdge, NewEpisode, NewNode, NodeId, Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND,
-    Scope, Store, TenantId, Traversal, ValidTime,
+    AsOf, DerivedCitation, EpisodeId, Error, NewEdge, NewEpisode, NewNode, NewSummary, NodeId,
+    Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, SearchRequest, StageWrite, Store, TenantId,
+    Traversal, ValidTime,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use support::TestDb;
+use support::wrong_shape::{replace_column, replace_function};
 
 const SCOPE: &str = "support";
 
@@ -100,19 +102,22 @@ impl World {
         self.store.as_worker(self.tenant, Scope::new(SCOPE), None)
     }
 
-    /// A Node named `named`, from an Episode of its own.
-    async fn node(&self, named: &str) -> NodeId {
-        let episode = self
-            .caller()
+    async fn episode(&self, content: &str) -> EpisodeId {
+        self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
                 scope: Scope::new(SCOPE),
-                content: format!("an Episode about {named}"),
+                content: content.into(),
                 reference_time: instant("2024-01-01T00:00:00Z"),
                 authority: None,
             })
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    /// A Node named `named`, from an Episode of its own.
+    async fn node(&self, named: &str) -> NodeId {
+        let episode = self.episode(&format!("an Episode about {named}")).await;
         let (node, _) = self
             .caller()
             .create_node(
@@ -132,17 +137,7 @@ impl World {
     async fn works_at(&self) -> NodeId {
         let ada = self.node("Ada").await;
         let acme = self.node("Acme").await;
-        let episode = self
-            .caller()
-            .record_episode(&NewEpisode {
-                tenant: Some(self.tenant),
-                scope: Scope::new(SCOPE),
-                content: "Ada works at Acme".into(),
-                reference_time: instant("2024-01-01T00:00:00Z"),
-                authority: None,
-            })
-            .await
-            .unwrap();
+        let episode = self.episode("Ada works at Acme").await;
         self.caller()
             .create_edge(
                 &NewEdge {
@@ -159,10 +154,9 @@ impl World {
         ada
     }
 
-    /// Replaces `function`, whose arguments are `arguments` and whose
-    /// result is `columns`, with a copy that returns `returns` and selects
-    /// `select` from the function as the migrations built it, as an operator
-    /// might replace it by hand.
+    /// Replaces `function`, whose arguments are `arguments`, with a copy
+    /// that returns `returns` and selects `select` from the function as the
+    /// migrations built it.
     async fn replace(
         &self,
         function: &str,
@@ -171,25 +165,20 @@ impl World {
         select: &str,
     ) {
         let declared: Vec<String> = returns.iter().map(|(n, t)| format!("{n} {t}")).collect();
-        let count = arguments.split(',').count();
-        let passed: Vec<String> = (1..=count).map(|i| format!("${i}")).collect();
-        self.db
-            .operator()
-            .await
-            .batch_execute(&format!(
-                "alter function gnomon.{function}({arguments}) rename to {function}_as_built;
-                 create function gnomon.{function}({arguments})
-                   returns table ({declared})
-                   language sql stable security invoker
-                   set search_path = pg_catalog, pg_temp
-                   as $$ select {select} from gnomon.{function}_as_built({passed}) $$;
-                 grant execute on function gnomon.{function}({arguments})
-                   to authenticated, gnomon_worker;",
-                declared = declared.join(", "),
-                passed = passed.join(", "),
-            ))
-            .await
-            .unwrap();
+        replace_function(&self.db, function, arguments, &declared.join(", "), select).await;
+    }
+
+    /// Replaces `function` with a copy whose column `column` is `expression`,
+    /// of type `ty`.
+    async fn replace_column(
+        &self,
+        function: &str,
+        arguments: &str,
+        column: &str,
+        ty: &str,
+        expression: &str,
+    ) {
+        replace_column(&self.db, function, arguments, column, ty, expression).await;
     }
 }
 
@@ -393,4 +382,188 @@ async fn a_traverse_that_returns_an_unknown_merge_rule_of_the_neighbour_fails_na
         unexpected(steps),
         "gnomon.traverse, column neighbour_merge_rule::text: no merge rule is named \"loudest\""
     );
+}
+
+#[tokio::test]
+async fn a_read_episode_that_returns_a_null_where_none_belongs_fails_the_read() {
+    let w = World::new().await;
+    let episode = w.episode("Ada works at Acme").await;
+    w.replace_column(
+        "read_episode",
+        "uuid, uuid",
+        "content",
+        "text",
+        "null::text",
+    )
+    .await;
+
+    let read = w.caller().read_episode(w.tenant, episode).await;
+
+    assert_eq!(
+        unexpected(read),
+        "gnomon.read_episode, column content: null, which the column cannot hold"
+    );
+}
+
+#[tokio::test]
+async fn a_read_kind_that_returns_an_unknown_kind_of_fails_the_read_and_the_list() {
+    let w = World::new().await;
+    w.replace_column(
+        "read_kind",
+        "uuid, text",
+        "kind_of",
+        "text",
+        "'hyperedge'::text",
+    )
+    .await;
+
+    let read = w.caller().read_kind(w.tenant, ROOT_NODE_KIND).await;
+
+    assert_eq!(
+        unexpected(read),
+        "gnomon.read_kind, column kind_of: no kind of Kind is named \"hyperedge\""
+    );
+}
+
+#[tokio::test]
+async fn a_read_summaries_that_returns_a_column_of_another_type_fails_the_read() {
+    let w = World::new().await;
+    let ada = w.node("Ada").await;
+    let source = w.episode("Ada is an engineer").await;
+    w.caller()
+        .write_summary(
+            w.tenant,
+            &NewSummary {
+                scope: Scope::new(SCOPE),
+                node: ada,
+                content: "Ada is an engineer.".into(),
+                as_of_valid: instant("2024-01-01T00:00:00Z"),
+                citations: vec![DerivedCitation::of(source)],
+            },
+        )
+        .await
+        .unwrap();
+    w.replace_column(
+        "read_summaries",
+        "uuid, uuid, timestamptz, timestamptz",
+        "content",
+        "integer",
+        "1",
+    )
+    .await;
+
+    let read = w
+        .caller()
+        .read_summaries(w.tenant, ada, AsOf::current(Timestamp::now()))
+        .await;
+
+    let message = unexpected(read);
+    assert!(
+        message.starts_with("gnomon.read_summaries, column content: cannot convert"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_read_stage_records_that_returns_an_unknown_status_fails_the_read() {
+    let w = World::new().await;
+    let episode = w.episode("Ada works at Acme").await;
+    w.caller()
+        .write_stages(w.tenant, &[StageWrite::pending(episode, "graph")])
+        .await
+        .unwrap();
+    w.replace_column(
+        "read_stage_records",
+        "uuid, uuid",
+        "status",
+        "text",
+        "'paused'::text",
+    )
+    .await;
+
+    let read = w.caller().stage_records(w.tenant, episode).await;
+
+    assert_eq!(
+        unexpected(read),
+        "gnomon.read_stage_records, column status::text: no stage status is named \"paused\""
+    );
+}
+
+const LIST_GAPS_ARGUMENTS: &str = "uuid, text, text, uuid, text, integer";
+
+#[tokio::test]
+async fn a_list_gaps_that_returns_an_unknown_gap_kind_fails_the_listing() {
+    let w = World::new().await;
+    // A Node's name with no full vector is a gap.
+    w.node("Ada").await;
+    w.replace_column(
+        "list_gaps",
+        LIST_GAPS_ARGUMENTS,
+        "kind",
+        "text",
+        "'alias'::text",
+    )
+    .await;
+
+    let read = w
+        .caller()
+        .list_gaps(w.tenant, &Scope::new(SCOPE), None, 10)
+        .await;
+
+    assert_eq!(
+        unexpected(read),
+        "gnomon.list_gaps, column kind: no gap kind is named \"alias\""
+    );
+}
+
+#[tokio::test]
+async fn a_search_that_returns_an_unknown_result_kind_fails_the_search() {
+    let w = World::new().await;
+    w.node("Ada").await;
+    w.replace_column(
+        "search",
+        "uuid, text, real[], timestamptz, timestamptz, uuid[], integer, \
+         double precision, double precision, double precision, double precision, \
+         double precision, integer",
+        "kind",
+        "text",
+        "'alias'::text",
+    )
+    .await;
+
+    let read = w
+        .caller()
+        .search(
+            w.tenant,
+            &SearchRequest::text("Ada", AsOf::current(Timestamp::now())),
+            10,
+        )
+        .await;
+
+    assert_eq!(
+        unexpected(read),
+        "gnomon.search, column kind: no search result kind is named \"alias\""
+    );
+}
+
+/// A function replaced by hand may return no row where one belongs, which is
+/// an error too and not a panic.
+#[tokio::test]
+async fn a_count_due_that_returns_no_row_fails_the_count_naming_the_function() {
+    let w = World::new().await;
+    w.db.operator()
+        .await
+        .batch_execute(
+            "create or replace function gnomon.count_due(p_tenant_id uuid)
+               returns table (stages bigint, maintains bigint)
+               language sql stable security invoker
+               set search_path = pg_catalog, pg_temp
+               as $$ select 0::bigint, 0::bigint where false $$;",
+        )
+        .await
+        .unwrap();
+
+    let read = w.caller().count_due(w.tenant).await;
+
+    assert_eq!(unexpected(read), "gnomon.count_due: it returned no row");
 }

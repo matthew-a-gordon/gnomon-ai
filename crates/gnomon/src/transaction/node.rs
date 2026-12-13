@@ -107,13 +107,8 @@ impl Transaction {
     /// As [`Caller::erase_node`](crate::Caller::erase_node), in this
     /// transaction.
     pub async fn erase_node(&mut self, node: NodeId) -> Result<GraphErasure, Error> {
-        self.erase_graph(
-            "select erased_at, erased_episodes, erased_nodes, erased_edges
-             from gnomon.erase_node($1, $2)",
-            &node.0,
-            Type::UUID,
-        )
-        .await
+        self.erase_graph("gnomon.erase_node", &node.0, Type::UUID)
+            .await
     }
 }
 
@@ -193,17 +188,24 @@ impl Transaction {
         let call = self.call();
         let rows = self
             .query(
-                "select episode_id, scope from gnomon.list_node_episodes($1, $2)",
+                &format!(
+                    "select {} from gnomon.list_node_episodes($1, $2)",
+                    NODE_EPISODE.join(", ")
+                ),
                 &[(&self.tenant.0, Type::UUID), (&node.0, Type::UUID)],
             )
             .await?;
         let episodes = rows
             .iter()
-            .map(|r| NodeEpisode {
-                episode: EpisodeId(r.get(0)),
-                scope: Scope::new(r.get::<_, String>(1)),
+            .map(|r| {
+                node_episode(&Columns::new(
+                    r,
+                    0,
+                    &NODE_EPISODE,
+                    "gnomon.list_node_episodes",
+                ))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         self.done(call, episodes)
     }
 }
@@ -271,6 +273,18 @@ pub(super) fn node_version<R: ColumnSource>(
     })
 }
 
+/// The columns of `gnomon.list_node_episodes`, in the order [`node_episode`]
+/// reads them.
+const NODE_EPISODE: [&str; 2] = ["episode_id", "scope"];
+
+/// An Episode a Node draws on, from `columns`, a shape of [`NODE_EPISODE`].
+fn node_episode<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<NodeEpisode, Error> {
+    Ok(NodeEpisode {
+        episode: EpisodeId(columns.get(0)?),
+        scope: Scope::new(columns.get::<String>(1)?),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
@@ -278,7 +292,7 @@ mod tests {
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::transaction::columns::{Columns, FakeRow};
+    use crate::transaction::columns::{Columns, FakeRow, assert_refuses, unexpected};
     use crate::{Bound, MergeRule};
 
     fn at(text: &str) -> Timestamp {
@@ -336,12 +350,35 @@ mod tests {
         );
     }
 
-    /// The message of an [`Error::UnexpectedRow`], which `read` must be.
-    fn unexpected(read: Result<NodeVersion, Error>) -> String {
-        match read {
-            Err(Error::UnexpectedRow(message)) => message,
-            other => panic!("expected an unexpected row, got {other:?}"),
-        }
+    #[test]
+    fn a_node_episode_decodes_and_refuses_a_row_that_does_not_match() {
+        let row = FakeRow::default()
+            .with(&uuid::Uuid::from_u128(1), Type::UUID)
+            .with(&"people", Type::TEXT);
+        let decode = |row: &FakeRow| {
+            node_episode(&Columns::new(
+                row,
+                0,
+                &NODE_EPISODE,
+                "gnomon.list_node_episodes",
+            ))
+        };
+
+        assert_eq!(
+            decode(&row).unwrap(),
+            NodeEpisode {
+                episode: EpisodeId(uuid::Uuid::from_u128(1)),
+                scope: Scope::new("people"),
+            }
+        );
+        assert_refuses(
+            &row,
+            "gnomon.list_node_episodes",
+            &NODE_EPISODE,
+            &[],
+            &[],
+            decode,
+        );
     }
 
     #[test]
@@ -419,7 +456,7 @@ mod tests {
 
         assert_eq!(
             message,
-            "gnomon.read_node, column props: a JSON array, where an object of values belongs"
+            "gnomon.read_node, column props: a JSON array, where a JSON object belongs"
         );
     }
 

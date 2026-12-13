@@ -22,6 +22,7 @@ use gnomon::pipeline::{
 use gnomon::{EpisodeId, MaintainOutcome, Scope, StageStatus, ValidTime};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
+use support::wrong_shape::replace_column;
 
 type Handler = Box<dyn Fn(&ModelRequest) -> ModelFuture<'static> + Send + Sync>;
 
@@ -166,6 +167,44 @@ async fn a_queued_episode_is_run_stage_by_stage_and_the_report_counts_them() {
     assert!(records.iter().all(|r| r.status == StageStatus::Succeeded));
     let again = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!(again.stages, 0);
+}
+
+/// A stage that reads a row the Store cannot read, here from a
+/// `gnomon.read_episode` replaced by hand, fails like any other failed
+/// stage, and the worker goes on to claim the next one (spec #278).
+#[tokio::test]
+async fn a_stage_that_meets_a_wrong_shaped_function_fails_and_the_worker_claims_the_next() {
+    let w = World::new().await;
+    let model = Script::steady();
+    let timing = Timing {
+        max_attempts: 1,
+        ..fast()
+    };
+    let p = pipeline(&model, timing, settings());
+    // The older Episode is claimed first.
+    let unreadable = queue_episode(&w, &p, "An Episode that reads as no text.").await;
+    let readable = queue_episode(&w, &p, "Jo's account owns Acme Ltd.").await;
+    replace_column(
+        &w.db,
+        "read_episode",
+        "uuid, uuid",
+        "content",
+        "text",
+        "nullif(content, 'An Episode that reads as no text.')",
+    )
+    .await;
+
+    let report = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
+
+    assert_eq!(report.failed, 1, "{report:?}");
+    assert_eq!(report.succeeded, 2, "{report:?}");
+    assert_eq!(report.stopped, QueueStop::Empty);
+    let failed = w.stage_records_of(SCOPE, unreadable).await;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].status, StageStatus::Failed);
+    assert_eq!(failed[0].last_error.as_ref().unwrap().code, "store.error");
+    let finished = w.stage_records_of(SCOPE, readable).await;
+    assert!(finished.iter().all(|r| r.status == StageStatus::Succeeded));
 }
 
 #[tokio::test]

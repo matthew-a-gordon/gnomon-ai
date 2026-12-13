@@ -14,7 +14,9 @@ use jiff::Timestamp;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::{EpisodeId, MergeRule, NodeId, NodeVersion, Scope, TenantId, ValidTime, VersionId};
+use crate::{
+    EpisodeId, Error, MergeRule, NodeId, NodeVersion, Scope, TenantId, ValidTime, VersionId,
+};
 
 /// The ID of an Edge, a UUID v7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -145,12 +147,21 @@ impl Direction {
             Direction::Both => "both",
         }
     }
+}
 
-    pub(crate) fn from_sql(s: &str) -> Direction {
-        match s {
-            "out" => Direction::Outgoing,
-            "in" => Direction::Incoming,
-            other => panic!("gnomon.traverse returned direction {other:?}"),
+impl TryFrom<&str> for Direction {
+    type Error = Error;
+
+    /// The direction a traversal followed an Edge in, by its name in SQL:
+    /// `out` or `in`. Any other name fails with [`Error::UnexpectedRow`].
+    /// `both` is a direction to ask for, never one a Step has.
+    fn try_from(name: &str) -> Result<Direction, Error> {
+        match name {
+            "out" => Ok(Direction::Outgoing),
+            "in" => Ok(Direction::Incoming),
+            other => Err(Error::UnexpectedRow(format!(
+                "no Step direction is named {other:?}"
+            ))),
         }
     }
 }
@@ -241,4 +252,28 @@ pub struct GraphErasure {
     /// joins an erased Node is erased too, but not named, so the caller
     /// learns no ID of that Scope.
     pub erased_edges: Vec<EdgeId>,
+}
+
+#[cfg(test)]
+mod direction_tests {
+    use super::*;
+
+    #[test]
+    fn each_direction_a_step_can_have_parses_from_its_name() {
+        assert_eq!(Direction::try_from("out").unwrap(), Direction::Outgoing);
+        assert_eq!(Direction::try_from("in").unwrap(), Direction::Incoming);
+    }
+
+    /// `both` is a direction to ask for, never one a Step has.
+    #[test]
+    fn an_unknown_direction_is_an_unexpected_row() {
+        for name in ["sideways", "both"] {
+            match Direction::try_from(name) {
+                Err(Error::UnexpectedRow(why)) => {
+                    assert_eq!(why, format!("no Step direction is named {name:?}"));
+                }
+                other => panic!("expected an unexpected row, got {other:?}"),
+            }
+        }
+    }
 }

@@ -168,3 +168,25 @@ impl Kind {
         self.parent.is_none()
     }
 }
+
+#[cfg(test)]
+mod merge_rule_tests {
+    use super::*;
+
+    #[test]
+    fn each_merge_rule_parses_from_its_name() {
+        for rule in [MergeRule::Recency, MergeRule::Ranked] {
+            assert_eq!(MergeRule::try_from(rule.as_sql()).unwrap(), rule);
+        }
+    }
+
+    #[test]
+    fn an_unknown_merge_rule_is_an_unexpected_row() {
+        match MergeRule::try_from("loudest") {
+            Err(Error::UnexpectedRow(why)) => {
+                assert_eq!(why, "no merge rule is named \"loudest\"");
+            }
+            other => panic!("expected an unexpected row, got {other:?}"),
+        }
+    }
+}

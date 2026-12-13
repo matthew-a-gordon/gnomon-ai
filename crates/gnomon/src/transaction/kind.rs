@@ -2,10 +2,10 @@
 
 use serde_json::Value;
 
-use tokio_postgres::Row;
 use tokio_postgres::types::Type;
 
 use super::Transaction;
+use super::columns::{ColumnSource, Columns, json_type, only_row};
 use crate::{Error, Kind, KindOf, MergeRule, NewKind, TenantId};
 
 /// Kinds.
@@ -64,11 +64,12 @@ impl Transaction {
         let call = self.call();
         let rows = self
             .query(
-                "select gnomon.kind_merge_rule($1, $2)",
+                &format!("select gnomon.kind_merge_rule($1, $2) as {}", MERGE_RULE[0]),
                 &[(&self.tenant.0, Type::UUID), (&kind, Type::TEXT)],
             )
             .await?;
-        let rule = MergeRule::try_from(rows[0].get::<_, &str>(0))?;
+        let row = only_row(&rows, "gnomon.kind_merge_rule")?;
+        let rule = merge_rule(&Columns::new(row, 0, &MERGE_RULE, "gnomon.kind_merge_rule"))?;
         self.done(call, rule)
     }
 
@@ -85,66 +86,215 @@ impl Transaction {
     pub async fn list_kinds(&mut self) -> Result<Vec<Kind>, Error> {
         let call = self.call();
         let tenant = self.tenant;
+        let columns = KIND_COLUMNS.map(|column| format!("r.{column}")).join(", ");
         let rows = self
             .query(
-                "select r.name, r.kind_of, r.parent, r.ancestors, r.properties, r.rules,
-                        r.search, r.source_kinds, r.target_kinds, r.is_symmetric
-                 from gnomon.kind k
-                 cross join lateral gnomon.read_kind(k.tenant_id, k.name) r
-                 where k.tenant_id = $1
-                 order by r.name",
+                &format!(
+                    "select {columns}
+                     from gnomon.kind k
+                     cross join lateral gnomon.read_kind(k.tenant_id, k.name) r
+                     where k.tenant_id = $1
+                     order by r.name"
+                ),
                 &[(&tenant.0, Type::UUID)],
             )
             .await?;
-        let kinds = rows.iter().map(|r| kind_record(tenant, r)).collect();
+        let kinds = rows
+            .iter()
+            .map(|r| {
+                let columns = Columns::new(r, 0, &KIND_COLUMNS, "gnomon.read_kind");
+                kind_record(tenant, &columns)
+            })
+            .collect::<Result<_, _>>()?;
         self.done(call, kinds)
     }
 }
 
+/// The column of `gnomon.kind_merge_rule`, which returns one value.
+const MERGE_RULE: [&str; 1] = ["merge_rule"];
+
 /// The columns of `gnomon.read_kind`, in the order [`kind_record`] reads them.
-const KIND_COLUMNS: &str = "name, kind_of, parent, ancestors, properties, rules, search,
-                    source_kinds, target_kinds, is_symmetric";
+const KIND_COLUMNS: [&str; 10] = [
+    "name",
+    "kind_of",
+    "parent",
+    "ancestors",
+    "properties",
+    "rules",
+    "search",
+    "source_kinds",
+    "target_kinds",
+    "is_symmetric",
+];
 
 async fn read_kind(tx: &Transaction, name: &str) -> Result<Option<Kind>, Error> {
     let tenant = tx.tenant;
     let rows = tx
         .query(
-            &format!("select {KIND_COLUMNS} from gnomon.read_kind($1, $2)"),
+            &format!(
+                "select {} from gnomon.read_kind($1, $2)",
+                KIND_COLUMNS.join(", ")
+            ),
             &[(&tenant.0, Type::UUID), (&name, Type::TEXT)],
         )
         .await?;
-    Ok(rows.first().map(|r| kind_record(tenant, r)))
+    rows.first()
+        .map(|r| {
+            let columns = Columns::new(r, 0, &KIND_COLUMNS, "gnomon.read_kind");
+            kind_record(tenant, &columns)
+        })
+        .transpose()
 }
 
-/// A Kind from a row of `gnomon.read_kind`'s columns, in their order.
-fn kind_record(tenant: TenantId, r: &Row) -> Kind {
-    let of = match r.get::<_, &str>(1) {
+/// A merge rule from `columns`, a shape of [`MERGE_RULE`].
+fn merge_rule<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<MergeRule, Error> {
+    columns.parse(0)
+}
+
+/// A Kind of `tenant` from `columns`, a shape of [`KIND_COLUMNS`].
+fn kind_record<R: ColumnSource>(tenant: TenantId, columns: &Columns<'_, R>) -> Result<Kind, Error> {
+    let of = match columns.get::<&str>(1)? {
         "node" => KindOf::Node,
         "edge" => KindOf::Edge {
-            source: r.get(7),
-            target: r.get(8),
+            source: columns.get(7)?,
+            target: columns.get(8)?,
         },
-        other => panic!("gnomon.read_kind returned kind_of {other:?}"),
+        other => {
+            return Err(columns.unexpected(1, format!("no kind of Kind is named {other:?}")));
+        }
     };
-    let rules = match r.get::<_, Value>(5) {
-        Value::Object(m) => m
-            .into_iter()
-            .map(|(property, rule)| match rule {
-                Value::String(rule) => (property, rule),
-                other => panic!("gnomon.read_kind returned rule {other} for {property}"),
-            })
-            .collect(),
-        other => panic!("gnomon.read_kind returned rules {other}"),
-    };
-    Kind {
+    let rules = columns
+        .object(5)?
+        .into_iter()
+        .map(|(property, rule)| match rule {
+            Value::String(rule) => Ok((property, rule)),
+            other => Err(columns.unexpected(
+                5,
+                format!("{}, where the name of a rule belongs", json_type(&other)),
+            )),
+        })
+        .collect::<Result<_, Error>>()?;
+    Ok(Kind {
         tenant,
-        name: r.get(0),
+        name: columns.get(0)?,
         of,
-        parent: r.get(2),
-        ancestors: r.get(3),
-        properties: r.get(4),
+        parent: columns.get(2)?,
+        ancestors: columns.get(3)?,
+        properties: columns.get(4)?,
         rules,
-        search: r.get(6),
-        symmetric: r.get(9),
+        search: columns.get(6)?,
+        symmetric: columns.get(9)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tokio_postgres::types::Type;
+
+    use super::*;
+    use crate::transaction::columns::{FakeRow, assert_refuses, unexpected};
+
+    fn tenant() -> TenantId {
+        TenantId(uuid::Uuid::from_u128(1))
+    }
+
+    /// A row of `gnomon.read_kind`, of an Edge Kind with a ranked property.
+    fn row() -> FakeRow {
+        FakeRow::default()
+            .with(&"works_at", Type::TEXT)
+            .with(&"edge", Type::TEXT)
+            .with(&Some("edge"), Type::TEXT)
+            .with(&vec!["edge"], Type::TEXT_ARRAY)
+            .with(&json!({ "type": "object" }), Type::JSONB)
+            .with(&json!({ "role": "ranked" }), Type::JSONB)
+            .with(&vec!["sentence"], Type::TEXT_ARRAY)
+            .with(&Some(vec!["person"]), Type::TEXT_ARRAY)
+            .with(&Some(vec!["company"]), Type::TEXT_ARRAY)
+            .with(&false, Type::BOOL)
+    }
+
+    fn decode(row: &FakeRow) -> Result<Kind, Error> {
+        kind_record(
+            tenant(),
+            &Columns::new(row, 0, &KIND_COLUMNS, "gnomon.read_kind"),
+        )
+    }
+
+    #[test]
+    fn a_well_formed_row_decodes_to_its_kind() {
+        let edge = Kind {
+            tenant: tenant(),
+            name: "works_at".into(),
+            of: KindOf::Edge {
+                source: vec!["person".into()],
+                target: vec!["company".into()],
+            },
+            parent: Some("edge".into()),
+            ancestors: vec!["edge".into()],
+            properties: json!({ "type": "object" }),
+            rules: [("role".to_owned(), "ranked".to_owned())].into(),
+            search: vec!["sentence".into()],
+            symmetric: false,
+        };
+        assert_eq!(decode(&row()).unwrap(), edge);
+
+        // A Node Kind has no source or target lists, which are null.
+        let node = row().replaced(1, &"node", Type::TEXT).nulled(7).nulled(8);
+        assert_eq!(decode(&node).unwrap().of, KindOf::Node);
+    }
+
+    #[test]
+    fn a_kind_row_that_does_not_match_is_refused() {
+        assert_refuses(&row(), "gnomon.read_kind", &KIND_COLUMNS, &[2], &[], decode);
+    }
+
+    #[test]
+    fn an_unknown_kind_of_names_the_column_and_the_value() {
+        assert_eq!(
+            unexpected(decode(&row().replaced(1, &"hyperedge", Type::TEXT))),
+            "gnomon.read_kind, column kind_of: no kind of Kind is named \"hyperedge\""
+        );
+    }
+
+    #[test]
+    fn rules_that_are_not_an_object_of_names_are_refused_without_their_values() {
+        for (rules, why) in [
+            (
+                json!(["ranked"]),
+                "a JSON array, where a JSON object belongs",
+            ),
+            (
+                json!({ "role": 7 }),
+                "a JSON number, where the name of a rule belongs",
+            ),
+        ] {
+            assert_eq!(
+                unexpected(decode(&row().replaced(5, &rules, Type::JSONB))),
+                format!("gnomon.read_kind, column rules: {why}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_merge_rule_decodes_and_refuses_a_row_that_does_not_match() {
+        let row = FakeRow::default().with(&"ranked", Type::TEXT);
+        let decode = |row: &FakeRow| {
+            merge_rule(&Columns::new(row, 0, &MERGE_RULE, "gnomon.kind_merge_rule"))
+        };
+
+        assert_eq!(decode(&row).unwrap(), MergeRule::Ranked);
+        assert_refuses(
+            &row,
+            "gnomon.kind_merge_rule",
+            &MERGE_RULE,
+            &[],
+            &[],
+            decode,
+        );
+        assert_eq!(
+            unexpected(decode(&row.replaced(0, &"loudest", Type::TEXT))),
+            "gnomon.kind_merge_rule, column merge_rule: no merge rule is named \"loudest\""
+        );
     }
 }

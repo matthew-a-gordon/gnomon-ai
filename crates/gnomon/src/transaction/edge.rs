@@ -4,13 +4,13 @@
 use tokio_postgres::types::Type;
 
 use super::Transaction;
-use super::columns::{ColumnSource, Columns, time};
+use super::columns::{ColumnSource, Columns};
 use super::graph::{Ending, Target};
 use super::node::{NEIGHBOUR_VERSION, node_version};
 use crate::{
-    AsOf, BoundOutcome, BoundStatement, Direction, EdgeId, EdgeVersion, EndOfValidity, Error,
-    GraphErasure, NewEdge, NodeId, Patch, Retraction, Scope, ScopeEdge, Step, Traversal, ValidTime,
-    VersionId, Versioned, WriteOutcome,
+    AsOf, BoundOutcome, BoundStatement, EdgeId, EdgeVersion, EndOfValidity, Error, GraphErasure,
+    NewEdge, NodeId, Patch, Retraction, Scope, ScopeEdge, Step, Traversal, ValidTime, VersionId,
+    Versioned, WriteOutcome,
 };
 
 /// Edge writes and statements.
@@ -108,13 +108,8 @@ impl Transaction {
     /// As [`Caller::erase_edge`](crate::Caller::erase_edge), in this
     /// transaction.
     pub async fn erase_edge(&mut self, edge: EdgeId) -> Result<GraphErasure, Error> {
-        self.erase_graph(
-            "select erased_at, erased_episodes, erased_nodes, erased_edges
-             from gnomon.erase_edge($1, $2)",
-            &edge.0,
-            Type::UUID,
-        )
-        .await
+        self.erase_graph("gnomon.erase_edge", &edge.0, Type::UUID)
+            .await
     }
 }
 
@@ -192,9 +187,10 @@ impl Transaction {
         let rows = self
             .query(
                 &format!(
-                    "select {}, {}, direction from gnomon.traverse($1, $2, $3, $4, $5, $6)",
+                    "select {}, {}, {} from gnomon.traverse($1, $2, $3, $4, $5, $6)",
                     EDGE_VERSION.join(", "),
-                    NEIGHBOUR_VERSION.join(", ")
+                    NEIGHBOUR_VERSION.join(", "),
+                    STEP_DIRECTION[0]
                 ),
                 &[
                     (&self.tenant.0, Type::UUID),
@@ -206,25 +202,7 @@ impl Transaction {
                 ],
             )
             .await?;
-        let steps = rows
-            .iter()
-            .map(|r| {
-                let edge = Columns::new(r, 0, &EDGE_VERSION, "gnomon.traverse");
-                let neighbour =
-                    Columns::new(r, EDGE_VERSION.len(), &NEIGHBOUR_VERSION, "gnomon.traverse");
-                Ok(Step {
-                    direction: Direction::from_sql(
-                        r.get(EDGE_VERSION.len() + NEIGHBOUR_VERSION.len()),
-                    ),
-                    edge: edge_version(&edge)?,
-                    neighbour: NodeId(neighbour.get(1)?),
-                    neighbour_version: neighbour
-                        .get::<Option<uuid::Uuid>>(0)?
-                        .map(|_| node_version(&neighbour))
-                        .transpose()?,
-                })
-            })
-            .collect::<Result<_, Error>>()?;
+        let steps = rows.iter().map(step).collect::<Result<_, Error>>()?;
         self.done(call, steps)
     }
 
@@ -247,8 +225,10 @@ impl Transaction {
         let call = self.call();
         let rows = self
             .query(
-                "select version_id, edge_id, kind, source_id, target_id, recorded_from, sentence
-                 from gnomon.read_scope_edges($1, $2, $3, $4)",
+                &format!(
+                    "select {} from gnomon.read_scope_edges($1, $2, $3, $4)",
+                    SCOPE_EDGE.join(", ")
+                ),
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&scope.as_str(), Type::TEXT),
@@ -259,18 +239,8 @@ impl Transaction {
             .await?;
         let edges = rows
             .iter()
-            .map(|r| {
-                Ok(ScopeEdge {
-                    version: VersionId(r.get(0)),
-                    edge: EdgeId(r.get(1)),
-                    kind: r.get(2),
-                    source: NodeId(r.get(3)),
-                    target: NodeId(r.get(4)),
-                    recorded_from: time(r, 5)?,
-                    sentence: r.get(6),
-                })
-            })
-            .collect::<Result<_, Error>>()?;
+            .map(|r| scope_edge(&Columns::new(r, 0, &SCOPE_EDGE, "gnomon.read_scope_edges")))
+            .collect::<Result<_, _>>()?;
         self.done(call, edges)
     }
 }
@@ -345,6 +315,63 @@ fn edge_version<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<EdgeVersion
     })
 }
 
+/// The column of `gnomon.traverse` that holds which way a Step followed its
+/// Edge. A traversal's row is an [`EDGE_VERSION`], then a
+/// [`NEIGHBOUR_VERSION`], then this.
+const STEP_DIRECTION: [&str; 1] = ["direction"];
+
+/// A Step of a traversal from a row of `gnomon.traverse`. A neighbour with no
+/// Version visible has its ID and nulls.
+fn step<R: ColumnSource>(row: &R) -> Result<Step, Error> {
+    let edge = Columns::new(row, 0, &EDGE_VERSION, "gnomon.traverse");
+    let neighbour = Columns::new(
+        row,
+        EDGE_VERSION.len(),
+        &NEIGHBOUR_VERSION,
+        "gnomon.traverse",
+    );
+    let direction = Columns::new(
+        row,
+        EDGE_VERSION.len() + NEIGHBOUR_VERSION.len(),
+        &STEP_DIRECTION,
+        "gnomon.traverse",
+    );
+    Ok(Step {
+        direction: direction.parse(0)?,
+        edge: edge_version(&edge)?,
+        neighbour: NodeId(neighbour.get(1)?),
+        neighbour_version: neighbour
+            .get::<Option<uuid::Uuid>>(0)?
+            .map(|_| node_version(&neighbour))
+            .transpose()?,
+    })
+}
+
+/// The columns of `gnomon.read_scope_edges`, in the order [`scope_edge`]
+/// reads them.
+const SCOPE_EDGE: [&str; 7] = [
+    "version_id",
+    "edge_id",
+    "kind",
+    "source_id",
+    "target_id",
+    "recorded_from",
+    "sentence",
+];
+
+/// One Edge of a Scope from `columns`, a shape of [`SCOPE_EDGE`].
+fn scope_edge<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<ScopeEdge, Error> {
+    Ok(ScopeEdge {
+        version: VersionId(columns.get(0)?),
+        edge: EdgeId(columns.get(1)?),
+        kind: columns.get(2)?,
+        source: NodeId(columns.get(3)?),
+        target: NodeId(columns.get(4)?),
+        recorded_from: columns.get(5)?,
+        sentence: columns.get(6)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
@@ -352,8 +379,8 @@ mod tests {
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::transaction::columns::FakeRow;
-    use crate::{Bound, MergeRule, Precision};
+    use crate::transaction::columns::{FakeRow, assert_refuses, unexpected};
+    use crate::{Bound, Direction, MergeRule, Precision};
 
     fn at(text: &str) -> Timestamp {
         text.parse().unwrap()
@@ -390,12 +417,114 @@ mod tests {
         edge_version(&Columns::new(row, 0, &EDGE_VERSION, "gnomon.read_edge"))
     }
 
-    /// The message of an [`Error::UnexpectedRow`], which `read` must be.
-    fn unexpected(read: Result<EdgeVersion, Error>) -> String {
-        match read {
-            Err(Error::UnexpectedRow(message)) => message,
-            other => panic!("expected an unexpected row, got {other:?}"),
+    /// A row of `gnomon.traverse`: [`row`], then the neighbour's Node
+    /// Version under the recency merge rule, then the direction.
+    fn step_row() -> FakeRow {
+        row()
+            .with(&id(5), Type::UUID)
+            .with(&id(4), Type::UUID)
+            .with(&"people", Type::TEXT)
+            .with(&"company", Type::TEXT)
+            .with(&json!({ "name": "Acme" }), Type::JSONB)
+            .with(&None::<Timestamp>, Type::TIMESTAMPTZ)
+            .with(&"unknown", Type::TEXT)
+            .with(&None::<Timestamp>, Type::TIMESTAMPTZ)
+            .with(&"unknown", Type::TEXT)
+            .with(&at("2024-04-02T10:00:00Z"), Type::TIMESTAMPTZ)
+            .with(&None::<Timestamp>, Type::TIMESTAMPTZ)
+            .with(&false, Type::BOOL)
+            .with(&"recency", Type::TEXT)
+            .with(&"out", Type::TEXT)
+    }
+
+    #[test]
+    fn a_well_formed_row_decodes_to_its_step() {
+        let read = step(&step_row()).unwrap();
+
+        assert_eq!(read.direction, Direction::Outgoing);
+        assert_eq!(read.edge, decode(&row()).unwrap());
+        assert_eq!(read.neighbour, NodeId(id(4)));
+        let neighbour = read.neighbour_version.unwrap();
+        assert_eq!(neighbour.id, VersionId(id(5)));
+        assert_eq!(neighbour.node, NodeId(id(4)));
+        assert_eq!(neighbour.kind, "company");
+
+        // A neighbour with no Version visible has its ID and nulls.
+        let mut unseen = step_row();
+        for column in (16..29).filter(|c| *c != 17) {
+            unseen = unseen.nulled(column);
         }
+        let read = step(&unseen).unwrap();
+        assert_eq!(read.neighbour, NodeId(id(4)));
+        assert_eq!(read.neighbour_version, None);
+    }
+
+    #[test]
+    fn a_traversal_row_that_does_not_match_is_refused() {
+        let names: Vec<&str> = EDGE_VERSION
+            .iter()
+            .chain(&NEIGHBOUR_VERSION)
+            .chain(&STEP_DIRECTION)
+            .copied()
+            .collect();
+        // The neighbour's Version ID is null when it has no Version visible.
+        assert_refuses(
+            &step_row(),
+            "gnomon.traverse",
+            &names,
+            &[7, 9, 12, 15, 16, 21, 23, 26],
+            &[],
+            step,
+        );
+    }
+
+    #[test]
+    fn an_unknown_direction_names_the_column_and_the_direction() {
+        assert_eq!(
+            unexpected(step(&step_row().replaced(29, &"both", Type::TEXT))),
+            "gnomon.traverse, column direction: no Step direction is named \"both\""
+        );
+    }
+
+    #[test]
+    fn a_scope_edge_decodes_and_refuses_a_row_that_does_not_match() {
+        let row = FakeRow::default()
+            .with(&id(1), Type::UUID)
+            .with(&id(2), Type::UUID)
+            .with(&"works_at", Type::TEXT)
+            .with(&id(3), Type::UUID)
+            .with(&id(4), Type::UUID)
+            .with(&at("2024-04-02T10:00:00Z"), Type::TIMESTAMPTZ)
+            .with(&Some("Ada works at Acme."), Type::TEXT);
+        let decode = |row: &FakeRow| {
+            scope_edge(&Columns::new(
+                row,
+                0,
+                &SCOPE_EDGE,
+                "gnomon.read_scope_edges",
+            ))
+        };
+
+        assert_eq!(
+            decode(&row).unwrap(),
+            ScopeEdge {
+                version: VersionId(id(1)),
+                edge: EdgeId(id(2)),
+                kind: "works_at".into(),
+                source: NodeId(id(3)),
+                target: NodeId(id(4)),
+                recorded_from: at("2024-04-02T10:00:00Z"),
+                sentence: Some("Ada works at Acme.".into()),
+            }
+        );
+        assert_refuses(
+            &row,
+            "gnomon.read_scope_edges",
+            &SCOPE_EDGE,
+            &[6],
+            &[],
+            decode,
+        );
     }
 
     #[test]

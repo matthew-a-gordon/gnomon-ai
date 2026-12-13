@@ -4,8 +4,9 @@
 //! the Store cannot read, whether a column is missing, of the wrong type, or
 //! null where none belongs, fails the call with [`Error::UnexpectedRow`]
 //! naming the function and the column. No read through [`Columns`] panics
-//! on a row. The Node and Edge Version decoders read this way, and the row
-//! shapes that still read a [`Row`] directly move here in #296.
+//! on a row, and every row shape the transaction module reads is read this
+//! way: a column constant beside the module's decoder for it. A value of one
+//! column is read with [`scalar`].
 
 use std::fmt::Display;
 
@@ -103,6 +104,15 @@ impl<'r, R: ColumnSource> Columns<'r, R> {
         })
     }
 
+    /// The shape's column `i`, an array of UUIDs, each made an ID by `id`.
+    pub(super) fn ids<T>(&self, i: usize, id: impl Fn(uuid::Uuid) -> T) -> Result<Vec<T>, Error> {
+        Ok(self
+            .get::<Vec<uuid::Uuid>>(i)?
+            .into_iter()
+            .map(id)
+            .collect())
+    }
+
     /// The shape's column `i`, a JSON object, as a Node or an Edge Version
     /// holds its values.
     pub(super) fn object(&self, i: usize) -> Result<Map<String, Value>, Error> {
@@ -110,7 +120,7 @@ impl<'r, R: ColumnSource> Columns<'r, R> {
             Value::Object(values) => Ok(values),
             other => Err(self.unexpected(
                 i,
-                format!("{}, where an object of values belongs", json_type(&other)),
+                format!("{}, where a JSON object belongs", json_type(&other)),
             )),
         }
     }
@@ -142,9 +152,25 @@ impl<'r, R: ColumnSource> Columns<'r, R> {
     }
 }
 
+/// The row of a function that returns one. A function replaced by hand may
+/// return none, which fails with [`Error::UnexpectedRow`] naming it.
+pub(super) fn only_row<'r, R>(rows: &'r [R], function: &'static str) -> Result<&'r R, Error> {
+    rows.first()
+        .ok_or_else(|| Error::UnexpectedRow(format!("{function}: it returned no row")))
+}
+
+/// The value of a function that returns one value, from the rows of
+/// `select function(...)`.
+pub(super) fn scalar<'r, T: FromSql<'r>, R: ColumnSource>(
+    rows: &'r [R],
+    function: &'static str,
+) -> Result<T, Error> {
+    Columns::new(only_row(rows, function)?, 0, &["result"], function).get(0)
+}
+
 /// What JSON type a value is, without the value, which may be a caller's
 /// data.
-fn json_type(value: &Value) -> &'static str {
+pub(super) fn json_type(value: &Value) -> &'static str {
     match value {
         Value::Null => "a JSON null",
         Value::Bool(_) => "a JSON boolean",
@@ -152,27 +178,6 @@ fn json_type(value: &Value) -> &'static str {
         Value::String(_) => "a JSON string",
         Value::Array(_) => "a JSON array",
         Value::Object(_) => "a JSON object",
-    }
-}
-
-/// A column that holds a time. `timestamptz` holds times outside the range
-/// of a `Timestamp`, and `Row::get` panics on a value it cannot convert, so
-/// every time is decoded here or in [`optional_time`].
-pub(super) fn time(row: &Row, at: usize) -> Result<Timestamp, Error> {
-    row.try_get(at).map_err(Error::from_driver)
-}
-
-/// A column that holds a time or a null, as [`time`] decodes one.
-pub(super) fn optional_time(row: &Row, at: usize) -> Result<Option<Timestamp>, Error> {
-    row.try_get(at).map_err(Error::from_driver)
-}
-
-/// A Valid-time bound as the Store returns it: unknown, or an instant.
-pub(super) fn bound(at: Option<Timestamp>, precision: &str) -> Bound {
-    match (Precision::from_sql(precision), at) {
-        (None, _) | (_, None) => Bound::Unknown,
-        (Some(Precision::Instant), Some(t)) => Bound::At(t),
-        (Some(precision), Some(at)) => Bound::Period { at, precision },
     }
 }
 
@@ -216,6 +221,18 @@ impl FakeRow {
         self
     }
 
+    /// The row with column `idx` of a type no decoder reads.
+    pub(crate) fn mistyped(mut self, idx: usize) -> FakeRow {
+        self.columns[idx].0 = tokio_postgres::types::Type::POINT;
+        self
+    }
+
+    /// The row with column `idx` null.
+    pub(crate) fn nulled(mut self, idx: usize) -> FakeRow {
+        self.columns[idx].1 = None;
+        self
+    }
+
     /// The row without its last column.
     pub(crate) fn short(mut self) -> FakeRow {
         self.columns.pop();
@@ -254,8 +271,91 @@ impl ColumnSource for FakeRow {
         }
         match T::from_sql_nullable(ty, raw.as_deref()) {
             Ok(value) => Ok(value),
-            Err(_) if raw.is_none() => Err(ColumnError::Null),
+            // A null column, or a null in an array, as `Row` tells it.
+            Err(e) if e.is::<WasNull>() => Err(ColumnError::Null),
             Err(e) => panic!("a test value of type {ty} does not decode: {e}"),
         }
+    }
+}
+
+/// The message of the [`Error::UnexpectedRow`] `read` must be.
+#[cfg(test)]
+pub(crate) fn unexpected<T: std::fmt::Debug>(read: Result<T, Error>) -> String {
+    match read {
+        Err(Error::UnexpectedRow(message)) => message,
+        other => panic!("expected an unexpected row, got {other:?}"),
+    }
+}
+
+/// Fails unless `decode`, which reads `row` as the shape `names` of
+/// `function`, refuses the row one column short, each column it reads given
+/// another type, and each column that holds no null given one, naming the
+/// column each time. `nullable` lists the columns that may be null, where a
+/// null must decode, and `unread` those this row's decoding does not read.
+#[cfg(test)]
+pub(crate) fn assert_refuses<T: std::fmt::Debug>(
+    row: &FakeRow,
+    function: &str,
+    names: &[&str],
+    nullable: &[usize],
+    unread: &[usize],
+    decode: impl Fn(&FakeRow) -> Result<T, Error>,
+) {
+    assert_eq!(ColumnSource::len(row), names.len());
+    decode(row).expect("the well-formed row decodes");
+    let about = |i: usize, why: &str| format!("{function}, column {}: {why}", names[i]);
+    let last = names.len() - 1;
+    if !unread.contains(&last) {
+        assert_eq!(
+            unexpected(decode(&row.clone().short())),
+            about(last, "the row has no such column")
+        );
+    }
+    for i in (0..names.len()).filter(|i| !unread.contains(i)) {
+        let message = unexpected(decode(&row.clone().mistyped(i)));
+        assert!(
+            message.starts_with(&about(i, "cannot convert")),
+            "{message}"
+        );
+        let nulled = decode(&row.clone().nulled(i));
+        if nullable.contains(&i) {
+            nulled.unwrap_or_else(|e| panic!("a null in column {} decodes: {e}", names[i]));
+        } else {
+            assert_eq!(
+                unexpected(nulled),
+                about(i, "null, which the column cannot hold")
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio_postgres::types::Type;
+
+    use super::*;
+
+    #[test]
+    fn a_function_that_returns_no_row_names_itself() {
+        let rows: [FakeRow; 0] = [];
+
+        assert_eq!(
+            unexpected(scalar::<i32, _>(&rows, "gnomon.count")),
+            "gnomon.count: it returned no row"
+        );
+    }
+
+    #[test]
+    fn a_scalar_is_the_first_column_of_the_row() {
+        let rows = [FakeRow::default().with(&7_i32, Type::INT4)];
+
+        assert_eq!(scalar::<i32, _>(&rows, "gnomon.count").unwrap(), 7);
+        assert_eq!(
+            unexpected(scalar::<i32, _>(
+                &[rows[0].clone().nulled(0)],
+                "gnomon.count"
+            )),
+            "gnomon.count, column result: null, which the column cannot hold"
+        );
     }
 }
