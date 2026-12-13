@@ -21,7 +21,6 @@ cd "$(dirname "$0")/.."
 
 what=${1:?say server or node}
 libc=${2:-musl}
-toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 machine=$(uname -m)
 case "$machine" in
@@ -32,7 +31,8 @@ esac
 
 # Each image builds into its own target directory, so a host build and the
 # container's never mix.
-alpine="rust:${toolchain}-alpine3.22"
+# The tag follows the latest stable release, as rust-toolchain.toml does.
+alpine="rust:alpine3.22"
 manylinux="quay.io/pypa/manylinux_2_28_${arch}"
 
 case "$what/$libc" in

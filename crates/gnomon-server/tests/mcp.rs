@@ -51,6 +51,8 @@ type Client = RunningService<RoleClient, ()>;
 
 /// An MCP client of the 2026-07-28 revision, connected to `url` with
 /// `token` as its bearer token and `origin` as its `Origin`, when given.
+// The error is rmcp's own type, and a test hands it to its caller unboxed.
+#[allow(clippy::result_large_err)]
 async fn connect(
     url: &str,
     token: Option<&str>,
