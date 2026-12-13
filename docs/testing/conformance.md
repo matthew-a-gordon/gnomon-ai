@@ -145,3 +145,9 @@ changes without the copy, in both CI lanes. To accept a change, run
 `crates/gnomon-server/tests/serve.rs` starts the `gnomon` binary itself with a configuration file
 and `GNOMON_DATABASE_URL`, and checks that it answers as the verified caller, that the component
 flags turn the HTTP API off and that SIGTERM stops it.
+
+`crates/gnomon-server/tests/panic_hook.rs` checks the panic hook that `main` installs first
+(ADR-0030). It builds the example `panicking`, which installs the hook and panics with a marker, and
+runs it with the log started and without. Standard error holds the panic's file and line and none of
+the marker, and the process exits non-zero. The test builds the example with cargo itself, because a
+run of one test target, as the mutation runs make, builds no example. It needs no database.
