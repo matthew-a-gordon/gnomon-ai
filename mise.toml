@@ -1,17 +1,17 @@
 # The development environment. On a new machine:
 #
-#   mise trust && mise install && mise run setup
+#   mise trust && mise bootstrap
 #
-# mise cannot provide these, so the machine needs them first: git, curl, a C
-# compiler and Docker (the database suites start their own Postgres containers).
+# The machine brings mise, git, curl, a C compiler and Docker (the database
+# suites start their own Postgres containers). The targets are Linux.
 #
 # Rust is not listed here. mise reads rust-toolchain.toml, which CI and the
 # release builds read too. Lean's version is in lean/lean-toolchain, which elan
 # reads.
 #
-# The versions below that CI also uses are stated again in .github/workflows,
-# scripts/install-cargo-*.sh and crates/gnomon/tests/support/mod.rs. Change them
-# together, then run `mise install && mise lock`.
+# CI installs from this file through jdx/mise-action. A few versions are stated
+# again where this file cannot be read, and crates/gnomon/tests/release.rs fails
+# when a copy drifts. After a version change, run `mise install && mise lock`.
 min_version = "2026.12.0"
 
 [settings]
@@ -23,23 +23,24 @@ lockfile_platforms = ["linux-x64", "linux-arm64"]
 [tools]
 # The current LTS, for development. The test:node task below runs on the oldest
 # Node the package supports.
-node = "26"
+node = "26.15.0"
 "npm:@napi-rs/cli" = "3.11.1"
 # The oldest Python the wheel supports.
-python = "3.12"
+python = "3.12.16"
 uv = "0.13.7"
 
 cargo-nextest = "0.9.152"
 cargo-deny = "0.21.0"
 "github:EmbarkStudios/cargo-about" = "0.9.3"
-# Built from source where no binary exists, as on arm64.
-"cargo:cargo-mutants" = "27.1.0"
+# The release holds a binary for x64. arm64 builds from source.
+"github:sourcefrog/cargo-mutants" = { version = "27.1.0", os = ["linux/x64"] }
+"cargo:cargo-mutants" = { version = "27.1.0", os = ["linux/arm64"] }
 "github:taiki-e/cargo-llvm-cov" = "0.9.4"
 
 # The release holds only elan-init. `mise run setup` runs it once.
 "github:leanprover/elan" = "4.5.0"
 supabase = "3.2.0"
-gh = "latest"
+gh = "2.107.0"
 
 [env]
 _.path = ["{{ env.HOME }}/.elan/bin"]
@@ -49,6 +50,17 @@ UV_PYTHON = "3.12"
 GNOMON_TEST_SUPABASE_CLI = "supabase"
 # .env is left out on purpose: scripts/prompt-set.sh reads the model key
 # itself, so that the key stays out of the shell's environment.
+
+# `mise bootstrap` writes these blocks: shims for login shells (agents, editors),
+# activation for interactive ones.
+[bootstrap.mise_shell_activate]
+bash = true
+zsh = true
+
+# Run by `mise bootstrap` after the tools are installed.
+[tasks.bootstrap]
+description = "Set up a new checkout"
+run = [{ task = "setup" }]
 
 [tasks.setup]
 description = "Install the project's dependencies and build the Lean oracle"

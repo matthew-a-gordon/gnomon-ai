@@ -3,8 +3,8 @@
 # names, for the CI workflows (ADR-0031). Each archive must match its checksum,
 # elan's in .github/elan.sha256 and the toolchain's in
 # .github/lean-toolchain.sha256, before anything in it is extracted or runs, and
-# a mismatch fails this script, as scripts/install-cargo-deny.sh does for
-# cargo-deny (ADR-0020).
+# a mismatch fails this script, because mise.lock
+# records no checksum for the Lean toolchain (ADR-0031).
 #
 #   scripts/install-elan.sh
 #

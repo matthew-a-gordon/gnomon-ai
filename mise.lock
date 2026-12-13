@@ -42,7 +42,7 @@ specifiers = ["27.1.0"]
 [[tools.gh]]
 version = "2.107.0"
 backend = "aqua:cli/cli"
-specifiers = ["latest"]
+specifiers = ["2.107.0"]
 
 [tools.gh."platforms.linux-arm64"]
 checksum = "sha256:2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f"
@@ -88,6 +88,17 @@ checksum = "sha256:797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd
 url = "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz"
 url_api = "https://api.github.com/repos/leanprover/elan/releases/assets/812116735"
 
+[[tools."github:sourcefrog/cargo-mutants"]]
+version = "27.1.0"
+backend = "github:sourcefrog/cargo-mutants"
+specifiers = ["27.1.0"]
+
+[tools."github:sourcefrog/cargo-mutants"."platforms.linux-x64"]
+checksum = "sha256:dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e"
+checksum_source = "mise-versions"
+url = "https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/sourcefrog/cargo-mutants/releases/assets/436335520"
+
 [[tools."github:taiki-e/cargo-llvm-cov"]]
 version = "0.9.4"
 backend = "github:taiki-e/cargo-llvm-cov"
@@ -108,7 +119,7 @@ provenance = "github-attestations"
 [[tools.node]]
 version = "26.15.0"
 backend = "core:node"
-specifiers = ["26"]
+specifiers = ["26.15.0"]
 
 [tools.node."platforms.linux-arm64"]
 checksum = "sha256:7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67"
@@ -143,7 +154,7 @@ repository = "github.com/napi-rs/napi-rs"
 [[tools.python]]
 version = "3.12.16"
 backend = "core:python"
-specifiers = ["3.12"]
+specifiers = ["3.12.16"]
 
 [tools.python."platforms.linux-arm64"]
 checksum = "sha256:f6ef16a71467610f47734e0621aaf4e7d3ea14e8000ca62999e43a02e25065a0"

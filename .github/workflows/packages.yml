@@ -25,6 +25,9 @@ on:
       - LICENSE
       - THIRD-PARTY-NOTICES
       - rust-toolchain.toml
+      - mise.toml
+      - mise.lock
+      - .mise/**
       - crates/gnomon-node/**
       - crates/gnomon-python/**
       - crates/gnomon-server/Dockerfile
@@ -39,7 +42,8 @@ permissions:
   contents: read
 
 env:
-  NAPI: npx --yes -p @napi-rs/cli@3.11.1 napi
+  MISE_VERSION: "2026.12.7"
+  MISE_LOCKED: "1" # a tool mise.lock does not hold fails the install
   # The oldest Python the wheel supports, which the smoke tests install into.
   SMOKE_PYTHON_VERSION: "3.12"
 
@@ -124,13 +128,16 @@ jobs:
     needs: node-addons
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      MISE_ENABLE_TOOLS: node,npm:@napi-rs/cli
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          node-version: "24"
+          version: ${{ env.MISE_VERSION }}
+          cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: addon-*

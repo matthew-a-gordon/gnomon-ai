@@ -9,8 +9,7 @@
 #   scripts/notices/generate.sh --check  fail if either is out of date
 #
 # Run it after any change to Cargo.lock and commit the result. The lint job
-# runs it with --check. Needs cargo-about 0.9.3, which `mise install` provides
-# (CI installs it with scripts/install-cargo-about.sh).
+# runs it with --check. Needs cargo-about at the version mise.toml pins.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-}

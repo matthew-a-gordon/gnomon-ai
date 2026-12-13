@@ -8,10 +8,9 @@
 #
 # The workflow does not run on pushes to main, because the ruleset requires an
 # up-to-date branch and so the pull request run tests what lands there. It caches
-# no Rust build, so each run builds that from nothing. The caches are the Bun
-# runtime that Supabase's action saves for itself, and the Lean toolchain archive
-# and Lake build that every job that runs the Erasure property test restores
-# (ADR-0020, ADR-0031). The lean job saves that cache when it finds none, and
+# no Rust build, so each run builds that from nothing. The one cache is the Lean
+# toolchain archive and Lake build that every job that runs the Erasure property
+# test restores (ADR-0020, ADR-0031). The lean job saves that cache when it finds none, and
 # lean-cache.yml seeds it on main.
 #
 # This repository is public. The token only reads, the workflow uses no secret,
@@ -28,6 +27,8 @@ permissions:
 
 env:
   CARGO_PROFILE_DEV_DEBUG: "0" # the test profile inherits it
+  MISE_VERSION: "2026.12.7"
+  MISE_LOCKED: "1" # a tool mise.lock does not hold fails the install
 
 jobs:
   test-pg17:
@@ -41,29 +42,10 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          tool: nextest@0.9.152
-          fallback: none
-
-      # For uvx. The action caches on GitHub's runners unless told not to.
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.13.7"
-          enable-cache: false
-
-      # The test harness holds the one pin of the CLI's version. Without a
-      # version the action would install the latest release.
-      - name: Read the pinned Supabase CLI version
-        id: supabase-cli
-        run: |
-          version=$(sed -n 's/^pub const SUPABASE_CLI: &str = "supabase@\(.*\)";$/\1/p' crates/gnomon/tests/support/mod.rs)
-          test -n "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
-        with:
-          version: ${{ steps.supabase-cli.outputs.version }}
+          version: ${{ env.MISE_VERSION }}
+          cache: false
 
       # The Erasure property test runs the Lean oracle (ADR-0031). The lean job
       # and lean-cache.yml save this cache, and restoring it means the script
@@ -93,6 +75,7 @@ jobs:
           GNOMON_TEST_SUPABASE_CLI: supabase
 
     env:
+      MISE_ENABLE_TOOLS: cargo-nextest,uv,supabase
       GNOMON_TEST_IMAGE: pgvector
       # The image tests/support/server.rs names for GNOMON_TEST_IMAGE.
       TEST_IMAGE_REF: pgvector/pgvector:pg17
@@ -104,6 +87,7 @@ jobs:
     timeout-minutes: 45
     steps: *test-steps
     env:
+      MISE_ENABLE_TOOLS: cargo-nextest,uv,supabase
       GNOMON_TEST_IMAGE: supabase
       TEST_IMAGE_REF: public.ecr.aws/supabase/postgres:17.12.0.000
       TEST_IMAGE_MIRROR_REF: ghcr.io/supabase/postgres@sha256:8630950b489ecc70563300180287a98c192a4a48f5ae00b4febdaeea1abe85de
@@ -115,6 +99,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
+      MISE_ENABLE_TOOLS: cargo-nextest,uv,python
       GNOMON_TEST_IMAGE: pgvector
       TEST_IMAGE_REF: pgvector/pgvector:pg17
       TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
@@ -127,15 +112,10 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          tool: nextest@0.9.152
-          fallback: none
-
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.13.7"
-          enable-cache: false
+          version: ${{ env.MISE_VERSION }}
+          cache: false
 
       - name: Pull the test database image
         run: scripts/pull-test-image.sh
@@ -150,10 +130,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
+      MISE_ENABLE_TOOLS: cargo-nextest,node,npm:@napi-rs/cli
       GNOMON_TEST_IMAGE: pgvector
       TEST_IMAGE_REF: pgvector/pgvector:pg17
       TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
-      NAPI: npx --yes -p @napi-rs/cli@3.11.1 napi
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -162,20 +142,16 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          tool: nextest@0.9.152
-          fallback: none
-
-      # engines.node in crates/gnomon-node/package.json.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.0.0"
+          version: ${{ env.MISE_VERSION }}
+          cache: false
 
       - name: Pull the test database image
         run: scripts/pull-test-image.sh
 
-      - run: scripts/test-node.sh
+      # The task runs on Node 24.0.0, the oldest the npm package supports.
+      - run: mise run test:node
 
   # Mutation testing of the lines the pull request changes (ADR-0027, #205).
   # scripts/mutants.py takes the changed source files of gnomon and
@@ -194,6 +170,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
+      MISE_ENABLE_TOOLS: cargo-nextest,github:sourcefrog/cargo-mutants,uv,supabase
       GNOMON_TEST_IMAGE: pgvector
       TEST_IMAGE_REF: pgvector/pgvector:pg17
       TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
@@ -222,32 +199,11 @@ jobs:
         if: steps.diff.outputs.run
         run: rustup toolchain install
 
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: steps.diff.outputs.run
         with:
-          tool: nextest@0.9.152,cargo-mutants@27.1.0
-          fallback: none
-
-      # A mutant's test files can be any of the suite's, so the job sets up what
-      # the test jobs do.
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        if: steps.diff.outputs.run
-        with:
-          version: "0.13.7"
-          enable-cache: false
-
-      - name: Read the pinned Supabase CLI version
-        id: supabase-cli
-        if: steps.diff.outputs.run
-        run: |
-          version=$(sed -n 's/^pub const SUPABASE_CLI: &str = "supabase@\(.*\)";$/\1/p' crates/gnomon/tests/support/mod.rs)
-          test -n "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
-        if: steps.diff.outputs.run
-        with:
-          version: ${{ steps.supabase-cli.outputs.version }}
+          version: ${{ env.MISE_VERSION }}
+          cache: false
 
       # The Erasure property test runs the Lean oracle (ADR-0031), and a
       # mutant's test files can include it.
@@ -299,6 +255,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
+      MISE_ENABLE_TOOLS: cargo-nextest
       GNOMON_TEST_IMAGE: pgvector
       TEST_IMAGE_REF: pgvector/pgvector:pg17
       TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
@@ -339,10 +296,10 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          tool: nextest@0.9.152
-          fallback: none
+          version: ${{ env.MISE_VERSION }}
+          cache: false
 
       - name: Pull the test database image
         run: scripts/pull-test-image.sh
@@ -353,6 +310,8 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      MISE_ENABLE_TOOLS: cargo-deny,github:EmbarkStudios/cargo-about,python
     steps:
       # The migration freeze check below needs the v* tags and the history
       # down to them. A shallow clone sees no tag and would pass, and any depth
@@ -370,6 +329,11 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          cache: false
+
       - run: cargo fmt --all --check
 
       - name: Test the release notes script
@@ -384,21 +348,11 @@ jobs:
           python3 scripts/test_mutants.py
           python3 scripts/test_sql_mutants.py
 
-      # deny.toml holds the rules. This step runs before Clippy, which would
-      # rewrite an out-of-date Cargo.lock, and --locked fails on one. The
-      # script pins the cargo-deny version and checks its checksum.
-      - name: Install cargo-deny
-        run: scripts/install-cargo-deny.sh
-
+      # deny.toml holds the rules. This runs before Clippy, which would rewrite an
+      # out-of-date Cargo.lock, and --locked fails on one.
       - run: cargo deny --all-features --locked check bans licenses sources
 
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-      # Every artifact ships THIRD-PARTY-NOTICES, which lists the crates that
-      # Cargo.lock compiles in. The script pins the cargo-about version and
-      # checks its checksum.
-      - name: Install cargo-about
-        run: scripts/install-cargo-about.sh
 
       - name: Check THIRD-PARTY-NOTICES against Cargo.lock
         run: scripts/notices/generate.sh --check
@@ -406,6 +360,8 @@ jobs:
   advisories:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      MISE_ENABLE_TOOLS: cargo-deny
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -414,7 +370,9 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
-      - name: Install cargo-deny
-        run: scripts/install-cargo-deny.sh
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          cache: false
 
       - run: cargo deny --all-features --locked check advisories
