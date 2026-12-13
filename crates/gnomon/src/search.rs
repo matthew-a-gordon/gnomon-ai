@@ -84,10 +84,12 @@ pub struct SearchWeights {
     pub full_text: f64,
     /// The weight of the neighbourhood branch.
     pub neighbourhood: f64,
-    /// The graph signal that counts the Episodes citing a result.
+    /// The graph signal that counts the Episodes citing a result. For a
+    /// Node or Edge Version it counts the Citations of every Version of that
+    /// Node or Edge valid at the valid-at instant, not only the result's own.
     pub mentions: f64,
     /// The graph signal that counts the Edges joining the Nodes a result is
-    /// about.
+    /// about. For an Edge Version it leaves out the result's own Edge.
     pub connectedness: f64,
 }
 
@@ -182,7 +184,9 @@ pub struct BranchRank<T> {
 #[non_exhaustive]
 pub struct SignalRank {
     /// The Episodes or Edges it counted, among the rows the caller sees at
-    /// the As-of instants.
+    /// the As-of instants. Mentions count the Episodes citing every Version
+    /// of a Node or an Edge valid at the valid-at instant, not only the
+    /// result's own. Connectedness leaves out an Edge Version's own Edge.
     pub count: i64,
     /// The result's place in the signal's list, from 1, with equal counts
     /// sharing a place, or `None` when the count is 0.

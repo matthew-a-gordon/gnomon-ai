@@ -19,7 +19,7 @@ use gnomon::pipeline::{
     AddEpisode, KindBrief, Ontology, Pipeline, QueueSettings, QueueStop, Stop, Timing,
     WorkerSettings,
 };
-use gnomon::{EpisodeId, MaintainOutcome, Scope, StageStatus, ValidTime};
+use gnomon::{EpisodeId, Error, MaintainOutcome, Scope, StageStatus, StageWrite, ValidTime};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
 use support::wrong_shape::replace_column;
@@ -203,7 +203,92 @@ async fn a_stage_that_meets_a_wrong_shaped_function_fails_and_the_worker_claims_
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].status, StageStatus::Failed);
     assert_eq!(failed[0].last_error.as_ref().unwrap().code, "store.error");
+    // The record keeps `store.error` for `Error::Database` too, so the read
+    // the stage made is made again here: it is a row the Store cannot read,
+    // and not a statement Postgres refused.
+    match w.caller().read_episode(w.tenant, unreadable).await {
+        Err(Error::UnexpectedRow(message)) => assert_eq!(
+            message,
+            "gnomon.read_episode, column content: null, which the column cannot hold"
+        ),
+        other => panic!("expected an unexpected row, got {other:?}"),
+    }
     let finished = w.stage_records_of(SCOPE, readable).await;
+    assert!(finished.iter().all(|r| r.status == StageStatus::Succeeded));
+}
+
+/// Queues `stage` alone for a new Episode, as any caller of the public
+/// `write_stages` may, and returns the Episode.
+async fn queue_stage(w: &World, stage: &str) -> EpisodeId {
+    let episode = w.episode(at(2024, 3, 1), None).await;
+    w.caller()
+        .write_stages(w.tenant, &[StageWrite::pending(episode, stage)])
+        .await
+        .unwrap();
+    episode
+}
+
+/// A stage of a name this build runs no stage under is recorded as a failed
+/// attempt to run again, as a replica of another build may know the name,
+/// and the worker goes on to claim the next stage.
+#[tokio::test]
+async fn a_stage_of_a_name_no_stage_has_is_retried_and_the_worker_claims_the_next() {
+    let w = World::new().await;
+    let model = Script::steady();
+    let timing = Timing {
+        max_attempts: 2,
+        ..fast()
+    };
+    let p = pipeline(&model, timing, settings());
+    let unknown = queue_stage(&w, "summaries").await;
+    let known = queue_episode(&w, &p, "Jo's account owns Acme Ltd.").await;
+
+    let report = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
+
+    // The first attempt is retried, and the second is the last.
+    assert_eq!(report.retried, 1, "{report:?}");
+    assert_eq!(report.failed, 1, "{report:?}");
+    assert_eq!(report.succeeded, 2, "{report:?}");
+    assert_eq!(report.stopped, QueueStop::Empty);
+    let failed = w.stage_records_of(SCOPE, unknown).await;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].status, StageStatus::Failed);
+    assert_eq!(failed[0].attempts, 2);
+    assert_eq!(failed[0].last_error.as_ref().unwrap().code, "stage.unknown");
+    let finished = w.stage_records_of(SCOPE, known).await;
+    assert!(finished.iter().all(|r| r.status == StageStatus::Succeeded));
+}
+
+/// A Pipeline with no embedder that claims an embeddings stage, which one
+/// with an embedder queued, records a failed attempt to run again, so a
+/// replica with an embedder may take it, and claims the next stage.
+#[tokio::test]
+async fn an_embeddings_stage_claimed_with_no_embedder_is_retried_and_the_worker_claims_the_next() {
+    let w = World::new().await;
+    let model = Script::steady();
+    // The retry is not due again within the call.
+    let queue = QueueSettings {
+        retry_backoff: Duration::from_secs(3600),
+        ..settings()
+    };
+    let p = pipeline(&model, fast(), queue);
+    let unembedded = queue_stage(&w, "embeddings").await;
+    let known = queue_episode(&w, &p, "Jo's account owns Acme Ltd.").await;
+
+    let report = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
+
+    assert_eq!(report.retried, 1, "{report:?}");
+    assert_eq!(report.failed, 0, "{report:?}");
+    assert_eq!(report.succeeded, 2, "{report:?}");
+    assert_eq!(report.stopped, QueueStop::Empty);
+    let retried = w.stage_records_of(SCOPE, unembedded).await;
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].status, StageStatus::Retry);
+    assert_eq!(
+        retried[0].last_error.as_ref().unwrap().code,
+        "stage.no_embedder"
+    );
+    let finished = w.stage_records_of(SCOPE, known).await;
     assert!(finished.iter().all(|r| r.status == StageStatus::Succeeded));
 }
 

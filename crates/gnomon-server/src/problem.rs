@@ -166,20 +166,10 @@ impl From<ApiError> for Problem {
             ApiError::Store(e) => e.sqlstate().map(str::to_owned),
             _ => None,
         };
-        // Which codes are redacted is `ErrorCode::fixed_detail`'s to say,
-        // where a new code needs a decision.
-        match code {
-            // A caller's refusal or a race the caller can run again.
-            ErrorCode::Forbidden | ErrorCode::Conflict => {
-                tracing::warn!(code = code.as_str(), sqlstate, "a call failed");
-            }
-            // Any other redacted code is the server's own trouble.
-            _ if code.fixed_detail().is_some() => {
-                tracing::error!(code = code.as_str(), sqlstate, "a call failed");
-            }
-            // These show their own text, so none of it is redacted and
-            // there is no private part to log.
-            _ => {}
+        match logged(code) {
+            Logged::Warn => tracing::warn!(code = code.as_str(), sqlstate, "a call failed"),
+            Logged::Error => tracing::error!(code = code.as_str(), sqlstate, "a call failed"),
+            Logged::Not => {}
         }
         let detail = error.public_detail();
         let mut problem = Problem::new(code, detail);
@@ -189,6 +179,33 @@ impl From<ApiError> for Problem {
                 Some(retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0));
         }
         problem
+    }
+}
+
+/// How the server logs a failed call: the private part of a redacted error,
+/// at the level [`logged`] chose for its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Logged {
+    Warn,
+    Error,
+    /// The response shows the error's own text, so none of it is redacted
+    /// and there is no private part to log.
+    Not,
+}
+
+/// The level each code is logged at. Which codes are redacted is
+/// `ErrorCode::fixed_detail`'s to say, and the level of each redacted code
+/// is chosen here, one by one. `ErrorCode` is non-exhaustive, so a redacted
+/// code added later and not listed is logged at `error`, and the table test
+/// below fails until someone chooses its level.
+fn logged(code: ErrorCode) -> Logged {
+    match code {
+        // A caller's refusal or a race the caller can run again.
+        ErrorCode::Forbidden | ErrorCode::Conflict => Logged::Warn,
+        // The server's own trouble.
+        ErrorCode::Database | ErrorCode::InvalidConnection => Logged::Error,
+        _ if code.fixed_detail().is_none() => Logged::Not,
+        _ => Logged::Error,
     }
 }
 
@@ -224,14 +241,22 @@ mod tests {
     use super::*;
 
     /// The statuses and the redacted details are part of the API: this table
-    /// is the literal, so a change fails here and not in a client. The last
+    /// is the literal, so a change fails here and not in a client. The third
     /// member is the fixed public detail of a code, or `None` where the
-    /// error shows its own text.
+    /// error shows its own text, and the last is the level its private part
+    /// is logged at, chosen for each redacted code.
     #[test]
-    fn each_code_has_its_status_and_its_public_detail() {
-        let table: Vec<(&str, u16, Option<&str>)> = ErrorCode::ALL
+    fn each_code_has_its_status_its_public_detail_and_its_log_level() {
+        let table: Vec<(&str, u16, Option<&str>, Logged)> = ErrorCode::ALL
             .iter()
-            .map(|c| (c.as_str(), status(*c).as_u16(), c.fixed_detail()))
+            .map(|c| {
+                (
+                    c.as_str(),
+                    status(*c).as_u16(),
+                    c.fixed_detail(),
+                    logged(*c),
+                )
+            })
             .collect();
         let redacted = Some("the call could not be completed");
         let conflict = Some(
@@ -242,27 +267,27 @@ mod tests {
         assert_eq!(
             table,
             [
-                ("schema_version", 503, None),
-                ("invalid_embedding_dimension", 500, None),
-                ("invalid_kind", 422, None),
-                ("kind_conflict", 409, None),
-                ("invalid_write", 422, None),
-                ("tenant_required", 400, None),
-                ("tenant_mismatch", 403, None),
-                ("invalid_connection", 500, redacted),
-                ("stage_claim_lost", 409, None),
-                ("forbidden", 403, forbidden),
-                ("conflict", 409, conflict),
-                ("unavailable", 503, None),
-                ("rolled_back", 503, None),
-                ("database", 500, redacted),
-                ("episode_id_reused", 409, None),
-                ("background_unreadable", 422, None),
-                ("background_other_scope", 422, None),
-                ("too_much_background", 422, None),
-                ("invalid_request", 400, None),
-                ("rate_limited", 429, None),
-                ("unauthenticated", 401, None),
+                ("schema_version", 503, None, Logged::Not),
+                ("invalid_embedding_dimension", 500, None, Logged::Not),
+                ("invalid_kind", 422, None, Logged::Not),
+                ("kind_conflict", 409, None, Logged::Not),
+                ("invalid_write", 422, None, Logged::Not),
+                ("tenant_required", 400, None, Logged::Not),
+                ("tenant_mismatch", 403, None, Logged::Not),
+                ("invalid_connection", 500, redacted, Logged::Error),
+                ("stage_claim_lost", 409, None, Logged::Not),
+                ("forbidden", 403, forbidden, Logged::Warn),
+                ("conflict", 409, conflict, Logged::Warn),
+                ("unavailable", 503, None, Logged::Not),
+                ("rolled_back", 503, None, Logged::Not),
+                ("database", 500, redacted, Logged::Error),
+                ("episode_id_reused", 409, None, Logged::Not),
+                ("background_unreadable", 422, None, Logged::Not),
+                ("background_other_scope", 422, None, Logged::Not),
+                ("too_much_background", 422, None, Logged::Not),
+                ("invalid_request", 400, None, Logged::Not),
+                ("rate_limited", 429, None, Logged::Not),
+                ("unauthenticated", 401, None, Logged::Not),
             ]
         );
     }

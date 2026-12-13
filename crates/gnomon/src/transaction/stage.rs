@@ -279,8 +279,8 @@ fn maintain_claim<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<MaintainC
 /// The queue's due work from `columns`, a shape of [`DUE_COUNT`].
 fn due_count<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<DueCount, Error> {
     Ok(DueCount {
-        stages: u64::try_from(columns.get::<i64>(0)?).unwrap_or(0),
-        maintains: u64::try_from(columns.get::<i64>(1)?).unwrap_or(0),
+        stages: columns.count::<i64>(0)?,
+        maintains: columns.count::<i64>(1)?,
     })
 }
 
@@ -557,5 +557,13 @@ mod tests {
             }
         );
         assert_refuses(&row, "gnomon.count_due", &DUE_COUNT, &[], &[], decode);
+        for (i, name) in DUE_COUNT.iter().enumerate() {
+            assert_eq!(
+                unexpected(decode(&row.clone().replaced(i, &-1_i64, Type::INT8))),
+                format!(
+                    "gnomon.count_due, column {name}: a negative number, where a count belongs"
+                )
+            );
+        }
     }
 }

@@ -233,12 +233,17 @@ pub enum MintError {
     /// `kid`.
     #[error("the signing key is not the private half of the issuer's key under the `kid`")]
     KeyMismatch,
-    /// The lifetime is under 1 second or over [`MAX_WORKER_TOKEN_SECONDS`].
+    /// The lifetime is under 1 second, or over [`MAX_WORKER_TOKEN_SECONDS`]
+    /// once its fraction of a second is dropped. The token is valid for the
+    /// lifetime's whole seconds.
     #[error(
         "a worker token is valid for at least 1 second and at most {MAX_WORKER_TOKEN_SECONDS} seconds"
     )]
     Lifetime,
-    /// Signing the token failed.
+    /// Signing the token failed, the system clock reads a time before the
+    /// Unix epoch, or the check of the signed token against the issuer's
+    /// key under the `kid` could not run. A check that runs and fails is
+    /// [`KeyMismatch`](Self::KeyMismatch).
     #[error("the signing key cannot sign")]
     Sign,
 }

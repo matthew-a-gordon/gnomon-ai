@@ -37,15 +37,37 @@ use std::time::Duration;
 use tokio_postgres::Row;
 use tokio_postgres::types::{ToSql, Type};
 
-use columns::scalar;
+use columns::{ColumnSource, Columns, scalar};
 
-use crate::{DatabaseError, Error, Scope, TenantId};
+use crate::{DatabaseError, Error, Scope, TenantId, UnavailableReason};
 
 /// The statement that sets a call's claims and checks its Tenant. The
 /// materialized CTE sets the claims before the outer select reads them, so
 /// the check adds no round trip.
 pub(crate) const CLAIMS: &str = "with claims as materialized (select set_config('request.jwt.claims', $1, true)) \
      select gnomon.call_tenant($2) from claims";
+
+/// The Tenant `gnomon.call_tenant` checked, from the rows of [`CLAIMS`].
+pub(crate) fn call_tenant<R: ColumnSource>(rows: &[R]) -> Result<TenantId, Error> {
+    scalar(rows, "gnomon.call_tenant").map(TenantId)
+}
+
+/// The statement of the schema check: the highest version in the ledger,
+/// null when the ledger is empty, and the embedding dimension.
+pub(crate) const SCHEMA_CHECK: &str =
+    "select (select max(version) from gnomon.schema_version), gnomon.embedding_dimension()";
+
+/// The ledger's highest version and the embedding dimension, from the row
+/// of [`SCHEMA_CHECK`].
+pub(crate) fn schema_check<R: ColumnSource>(row: &R) -> Result<(Option<i32>, i32), Error> {
+    let columns = Columns::new(
+        row,
+        0,
+        &["max(version)", "gnomon.embedding_dimension()"],
+        "the schema check",
+    );
+    Ok((columns.get(0)?, columns.get(1)?))
+}
 
 /// One connection taken from the Store's pool.
 ///
@@ -111,7 +133,14 @@ impl Conn {
                 self.open = false;
                 Ok(())
             }
-            Err(e) => Err(Error::from_statement(e, sent)),
+            Err(e) => Err(Error::from_statement(
+                e,
+                if sent {
+                    UnavailableReason::LostDuringCommit
+                } else {
+                    UnavailableReason::Lost
+                },
+            )),
         }
     }
 
@@ -362,5 +391,54 @@ impl Transaction {
         )
         .await?;
         self.done(call, waited)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio_postgres::types::Type;
+
+    use super::*;
+    use crate::transaction::columns::{FakeRow, assert_refuses, id, unexpected};
+
+    #[test]
+    fn the_schema_check_reads_the_version_and_the_dimension() {
+        let row = FakeRow::default()
+            .with(&Some(5_i32), Type::INT4)
+            .with(&1536_i32, Type::INT4);
+
+        assert_eq!(schema_check(&row).unwrap(), (Some(5), 1536));
+        assert_refuses(
+            &row,
+            "the schema check",
+            &["max(version)", "gnomon.embedding_dimension()"],
+            &[0],
+            &[],
+            schema_check,
+        );
+    }
+
+    #[test]
+    fn the_schema_check_reads_an_empty_ledger_as_no_version() {
+        let row = FakeRow::default()
+            .with(&None::<i32>, Type::INT4)
+            .with(&1536_i32, Type::INT4);
+
+        assert_eq!(schema_check(&row).unwrap(), (None, 1536));
+    }
+
+    #[test]
+    fn the_call_tenant_is_the_tenant_the_function_returned() {
+        let rows = [FakeRow::default().with(&id(7), Type::UUID)];
+
+        assert_eq!(call_tenant(&rows).unwrap(), TenantId(id(7)));
+        assert_eq!(
+            unexpected(call_tenant(&[rows[0].clone().nulled(0)])),
+            "gnomon.call_tenant, column result: null, which the column cannot hold"
+        );
+        assert_eq!(
+            unexpected(call_tenant::<FakeRow>(&[])),
+            "gnomon.call_tenant: it returned no row"
+        );
     }
 }

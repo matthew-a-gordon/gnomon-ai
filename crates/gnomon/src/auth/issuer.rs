@@ -43,7 +43,7 @@ pub enum SigningAlgorithm {
     ES256,
     /// ECDSA on P-384 with SHA-384.
     ES384,
-    /// EdDSA (RFC 8037).
+    /// EdDSA on Ed25519 (RFC 8037).
     EdDSA,
     /// RSASSA-PKCS1-v1_5 with SHA-256.
     RS256,

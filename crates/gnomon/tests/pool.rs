@@ -588,11 +588,21 @@ async fn a_server_error_becomes_the_variant_its_sqlstate_names_with_postgres_mes
         assert_database_error(&failed, cause, code);
         // What it prints is the driver's, unchanged: Postgres's message is in
         // the chain under it.
-        assert_eq!(failed.to_string(), "db error");
+        assert_eq!(failed.to_string(), cause.to_string());
         // `Database` is transparent: its source is the driver's error, with
         // no `DatabaseError` between them.
         let source = std::error::Error::source(&failed).expect("a database error has a source");
         assert!(source.is::<tokio_postgres::Error>(), "{source:?}");
+        // A caller that wraps the error as the source of `Unavailable` still
+        // reads its SQLSTATE.
+        let Error::Database(cause) = failed else {
+            unreachable!("matched above")
+        };
+        let wrapped = Error::Unavailable {
+            reason: UnavailableReason::Connect,
+            source: Box::new(cause),
+        };
+        assert_eq!(wrapped.sqlstate(), Some(code), "{wrapped:?}");
     }
 }
 

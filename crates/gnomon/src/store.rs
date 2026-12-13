@@ -17,7 +17,7 @@ use tokio_postgres::types::Type;
 
 use crate::connect::ConnectOptions;
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
-use crate::transaction::{CLAIMS, Conn, Transaction};
+use crate::transaction::{CLAIMS, Conn, SCHEMA_CHECK, Transaction, call_tenant, schema_check};
 use crate::{
     AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, EdgeId,
     EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, Gap,
@@ -238,13 +238,7 @@ impl Store {
 /// range this build accepts.
 async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
     conn.begin(CallerRole::User.name()).await?;
-    let row = match conn
-        .query(
-            "select (select max(version) from gnomon.schema_version), gnomon.embedding_dimension()",
-            &[],
-        )
-        .await
-    {
+    let row = match conn.query(SCHEMA_CHECK, &[]).await {
         Ok(rows) => rows.into_iter().next().expect("one row"),
         Err(e) if is_missing_schema(&e) => {
             conn.rollback().await?;
@@ -257,14 +251,13 @@ async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
     };
     conn.commit().await?;
 
-    let found: Option<i32> = row.get(0);
+    let (found, dimension) = schema_check(&row)?;
     if !found.is_some_and(|v| ACCEPTED_SCHEMA_VERSIONS.contains(&v)) {
         return Err(Error::SchemaVersion {
             expected: SCHEMA_VERSION,
             found,
         });
     }
-    let dimension: i32 = row.get(1);
     u32::try_from(dimension)
         .ok()
         .and_then(|d| EmbeddingDimension::new(d).ok())
@@ -382,7 +375,7 @@ impl Caller<'_> {
             )
             .await
             .map_err(Error::from_driver)?;
-        Ok(TenantId(rows[0].get(0)))
+        call_tenant(&rows)
     }
 }
 

@@ -4,7 +4,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Type;
 
 use super::Transaction;
-use super::columns::{ColumnSource, Columns, scalar};
+use super::columns::{ColumnSource, Columns, scalar_count};
 use crate::{
     CommunityId, EdgeId, EpisodeId, Error, Gap, GapCursor, GapFailure, GapKey, GapPage, NodeId,
     Scope, VersionId,
@@ -126,8 +126,8 @@ impl Transaction {
                 ],
             )
             .await?;
-        let count: i32 = scalar(&rows, "gnomon.reset_gap_failures")?;
-        self.done(call, u64::try_from(count).unwrap_or(0))
+        let count = scalar_count::<i32, _>(&rows, "gnomon.reset_gap_failures")?;
+        self.done(call, count)
     }
 
     /// As [`Caller::read_gap_failures`](crate::Caller::read_gap_failures), in

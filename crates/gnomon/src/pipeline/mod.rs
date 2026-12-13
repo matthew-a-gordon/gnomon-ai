@@ -585,8 +585,8 @@ impl Pipeline {
         holds.iter().copied().collect()
     }
 
-    /// Sets the stage deadline, lease margin, poll interval, attempts and
-    /// conflict reruns.
+    /// Sets the stage deadline, lease margin, poll interval, attempts,
+    /// conflict reruns and the wait before the first rerun.
     pub fn with_timing(mut self, timing: Timing) -> Pipeline {
         self.timing = timing;
         self
@@ -908,10 +908,9 @@ impl Pipeline {
             .await
             .map(Written::Sentences),
             EMBEDDING_STAGE => {
-                let embedder = self
-                    .embedder
-                    .as_deref()
-                    .expect("only a Pipeline with an embedder queues the stage");
+                // A Pipeline with an embedder queued the stage, and one with
+                // none may claim it (`graph::Failure::NoEmbedder`).
+                let embedder = self.embedder.as_deref().ok_or(graph::Failure::NoEmbedder)?;
                 embeddings::run(
                     embeddings::Context {
                         models,
@@ -927,7 +926,9 @@ impl Pipeline {
                 .await
                 .map(Written::Embeddings)
             }
-            other => unreachable!("no stage is named {other}"),
+            // Any caller may queue a stage of any name of the right shape
+            // (`graph::Failure::UnknownStage`).
+            _ => Err(graph::Failure::UnknownStage),
         }
     }
 }

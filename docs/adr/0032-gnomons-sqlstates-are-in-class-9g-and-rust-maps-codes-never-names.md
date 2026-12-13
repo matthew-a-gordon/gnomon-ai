@@ -61,6 +61,7 @@ Outside the core, a match on one of these enums needs a wildcard arm, so a new `
 - No migration file raises a `GN` code. The README names the codes, and ADR-0026 names the class.
 - Each wrapped statement starts a subtransaction where it runs: once for each call that indexes search texts, once for each that indexes name rows, once for each `store_embedding`, and once for each full vector a call or a commit deletes. The write latency of the performance suite's patch case and long-text writes moved by 7% or less (Cost, below).
 - A raw caller that matched `23503` for a full vector's key gets `40001` instead, and one that matched a check violation on `gnomon.stage_usage` gets `9GU01` first.
+- A row the Store cannot read, with a column of another type, a null where none belongs or a name outside an enum's values, is `Error::UnexpectedRow`. A function that returns a column fewer reaches the caller as `Error::Database` with SQLSTATE `42703` instead, because the Store names each column it selects, so Postgres refuses the statement before any row reaches a decoder. The human confirmed this on 2026-12-12.
 - `crates/gnomon/tests/vector_search.rs` renames both keys in its own database and gets `Error::Conflict` from each statement but the commit check's delete. `crates/gnomon/tests/pool.rs` shows that a `23503` naming a full vector's key is `Error::Database`.
 
 ## Cost

@@ -66,6 +66,18 @@ pub(super) enum Failure {
     /// left to make it again, so nothing is written. A retry looks the
     /// mention up afresh.
     StalePlan,
+    /// The claimed record names a stage this build runs none of. The name
+    /// comes from the stage table, where `write_stages`, which is public,
+    /// writes any name of the right shape and `claim_stage` claims it. The
+    /// attempt is retried, not failed for good, because a replica of a
+    /// later build may run a stage of that name, and the attempt limit
+    /// still ends a name no build runs.
+    UnknownStage,
+    /// The claimed record is an embeddings stage, and this Pipeline has no
+    /// embedder. A Pipeline with one queued it. The attempt is retried, not
+    /// failed for good, because another replica with an embedder may claim
+    /// it before the attempts run out.
+    NoEmbedder,
 }
 
 impl Failure {
@@ -99,6 +111,8 @@ impl Failure {
             Failure::Store(_) => ("store.error", None, false),
             Failure::Ontology => ("ontology.invalid", None, true),
             Failure::Deadline => ("stage.deadline", None, false),
+            Failure::UnknownStage => ("stage.unknown", None, false),
+            Failure::NoEmbedder => ("stage.no_embedder", None, false),
             Failure::ClaimLost => ("stage.claim_lost", None, false),
         };
         (

@@ -258,8 +258,8 @@ pub struct EpisodeRetracted {
 #[non_exhaustive]
 pub enum Error {
     /// The database's `gnomon.schema_version` ledger is not at the version
-    /// this build expects, or there is no gnomon schema at all (`found` is
-    /// `None`).
+    /// this build expects, or holds no version, or there is no gnomon schema
+    /// at all (`found` is `None` for the last two).
     #[error(
         "the gnomon schema is at version {found:?}, but this build of gnomon expects version \
          {expected}; apply the migration files in crates/gnomon/migrations that the database \
@@ -269,7 +269,7 @@ pub enum Error {
         /// The version this build expects.
         expected: i32,
         /// The version the database is at, or `None` when it has no gnomon
-        /// schema.
+        /// schema or its ledger is empty.
         found: Option<i32>,
     },
     /// `gnomon.embedding_dimension()` returned a width pgvector cannot
@@ -474,10 +474,13 @@ impl Error {
     pub fn sqlstate(&self) -> Option<&str> {
         match self {
             Error::Database(e) | Error::Forbidden(e) | Error::Conflict(e) => e.code(),
-            Error::Unavailable { source, .. } => source
-                .downcast_ref::<tokio_postgres::Error>()
-                .and_then(tokio_postgres::Error::code)
-                .map(SqlState::code),
+            Error::Unavailable { source, .. } => match source.downcast_ref::<DatabaseError>() {
+                Some(e) => e.code(),
+                None => source
+                    .downcast_ref::<tokio_postgres::Error>()
+                    .and_then(tokio_postgres::Error::code)
+                    .map(SqlState::code),
+            },
             Error::SchemaVersion { .. }
             | Error::InvalidEmbeddingDimension(_)
             | Error::InvalidConnection(_)
@@ -538,23 +541,20 @@ impl Error {
     /// An error of the driver from anywhere but COMMIT. It is no `From` impl,
     /// which would put the driver's type in the public API.
     pub(crate) fn from_driver(e: tokio_postgres::Error) -> Error {
-        Error::from_statement(e, false)
+        Error::from_statement(e, UnavailableReason::Lost)
     }
 
     /// The one conversion every statement's error goes through, COMMIT's
-    /// included (`during_commit`): a lost connection, a refused privilege, a
-    /// conflict and the SQLSTATEs the Store's functions raise for a refused
-    /// Kind, write or Tenant each become their variant. It reads the
-    /// SQLSTATE alone, and never a constraint, table or schema name
-    /// (ADR-0032).
-    pub(crate) fn from_statement(e: tokio_postgres::Error, during_commit: bool) -> Error {
+    /// included: a lost connection becomes `Unavailable` with the reason
+    /// `lost` (`LostDuringCommit` for a COMMIT that was sent), and a refused
+    /// privilege, a conflict and the SQLSTATEs the Store's functions raise
+    /// for a refused Kind, write or Tenant each become their variant. It
+    /// reads the SQLSTATE alone, and never a constraint, table or schema
+    /// name (ADR-0032).
+    pub(crate) fn from_statement(e: tokio_postgres::Error, lost: UnavailableReason) -> Error {
         if is_lost(&e) {
             return Error::Unavailable {
-                reason: if during_commit {
-                    UnavailableReason::LostDuringCommit
-                } else {
-                    UnavailableReason::Lost
-                },
+                reason: lost,
                 source: Box::new(e),
             };
         }

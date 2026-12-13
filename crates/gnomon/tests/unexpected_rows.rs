@@ -569,3 +569,71 @@ async fn a_count_due_that_returns_no_row_fails_the_count_naming_the_function() {
 
     assert_eq!(unexpected(read), "gnomon.count_due: it returned no row");
 }
+
+/// The schema check reads the ledger's highest version before a Store's
+/// first call, so a ledger whose version column is of another type fails the
+/// check naming the column, and does not panic.
+#[tokio::test]
+async fn a_schema_version_of_another_type_fails_the_schema_check_naming_the_column() {
+    let db = TestDb::migrated().await;
+    db.admin()
+        .await
+        .batch_execute("alter table gnomon.schema_version alter column version type bigint")
+        .await
+        .unwrap();
+    let store = db.store().await;
+
+    let message = unexpected(store.check().await);
+
+    assert!(
+        message.starts_with("the schema check, column max(version): cannot convert"),
+        "{message}"
+    );
+}
+
+/// The schema check also reads the embedding dimension, and a
+/// `gnomon.embedding_dimension()` replaced by one that returns null fails
+/// the check naming it.
+#[tokio::test]
+async fn an_embedding_dimension_that_returns_null_fails_the_schema_check_naming_it() {
+    let db = TestDb::migrated().await;
+    db.admin()
+        .await
+        .batch_execute(
+            "create or replace function gnomon.embedding_dimension() returns integer
+               language sql immutable set search_path = '' as $$ select null::integer $$",
+        )
+        .await
+        .unwrap();
+    let store = db.store().await;
+
+    assert_eq!(
+        unexpected(store.check().await),
+        "the schema check, column gnomon.embedding_dimension(): null, which the column cannot hold"
+    );
+}
+
+/// Every call starts by checking its Tenant with `gnomon.call_tenant`, and
+/// one replaced by a copy that returns null fails the call naming it.
+#[tokio::test]
+async fn a_call_tenant_that_returns_null_fails_the_call_naming_the_function() {
+    let w = World::new().await;
+    let episode = w.episode("Ada works at Acme").await;
+    w.db.admin()
+        .await
+        .batch_execute(
+            "create or replace function gnomon.call_tenant(p_tenant_id uuid) returns uuid
+               language sql stable security invoker
+               set search_path = pg_catalog, pg_temp
+               as $$ select null::uuid $$;",
+        )
+        .await
+        .unwrap();
+
+    let read = w.caller().read_episode(w.tenant, episode).await;
+
+    assert_eq!(
+        unexpected(read),
+        "gnomon.call_tenant, column result: null, which the column cannot hold"
+    );
+}

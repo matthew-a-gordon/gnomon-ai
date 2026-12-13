@@ -7,7 +7,8 @@
 //! on a row, and every row shape the transaction module reads is read this
 //! way: a column constant beside the module's decoder for it. The value of a
 //! function that returns one value, such as a new ID, is read with
-//! [`scalar`].
+//! [`scalar`], and a count with [`scalar_count`] or [`Columns::count`],
+//! which refuse a negative one.
 
 use std::fmt::Display;
 
@@ -96,6 +97,16 @@ impl<'r, R: ColumnSource> Columns<'r, R> {
         })
     }
 
+    /// The shape's column `i`, a count, read as a `T` such as an `i64`. A
+    /// negative count fails with [`Error::UnexpectedRow`].
+    pub(super) fn count<T: FromSql<'r>>(&self, i: usize) -> Result<u64, Error>
+    where
+        u64: TryFrom<T>,
+    {
+        u64::try_from(self.get::<T>(i)?)
+            .map_err(|_| self.unexpected(i, "a negative number, where a count belongs"))
+    }
+
     /// The shape's column `i`, a name parsed by `T`, such as a merge rule.
     /// A name `T` does not know fails with [`Error::UnexpectedRow`].
     pub(super) fn parse<T: TryFrom<&'r str, Error = Error>>(&self, i: usize) -> Result<T, Error> {
@@ -167,6 +178,19 @@ pub(super) fn scalar<'r, T: FromSql<'r>, R: ColumnSource>(
     function: &'static str,
 ) -> Result<T, Error> {
     Columns::new(only_row(rows, function)?, 0, &["result"], function).get(0)
+}
+
+/// The count a function that returns one returns, from the rows of
+/// `select function(...)`, read as a `T` such as an `i32`. A negative count
+/// fails with [`Error::UnexpectedRow`].
+pub(super) fn scalar_count<'r, T: FromSql<'r>, R: ColumnSource>(
+    rows: &'r [R],
+    function: &'static str,
+) -> Result<u64, Error>
+where
+    u64: TryFrom<T>,
+{
+    Columns::new(only_row(rows, function)?, 0, &["result"], function).count::<T>(0)
 }
 
 /// What JSON type a value is, without the value, which may be a caller's
@@ -355,6 +379,22 @@ mod tests {
         assert_eq!(
             unexpected(scalar::<i32, _>(&rows, "gnomon.count")),
             "gnomon.count: it returned no row"
+        );
+    }
+
+    #[test]
+    fn a_count_is_a_number_of_zero_or_more() {
+        let rows = |n: i32| [FakeRow::default().with(&n, Type::INT4)];
+
+        assert_eq!(scalar_count::<i32, _>(&rows(0), "gnomon.reset").unwrap(), 0);
+        assert_eq!(scalar_count::<i32, _>(&rows(3), "gnomon.reset").unwrap(), 3);
+        assert_eq!(
+            unexpected(scalar_count::<i32, _>(&rows(-1), "gnomon.reset")),
+            "gnomon.reset, column result: a negative number, where a count belongs"
+        );
+        assert_eq!(
+            unexpected(scalar_count::<i32, FakeRow>(&[], "gnomon.reset")),
+            "gnomon.reset: it returned no row"
         );
     }
 

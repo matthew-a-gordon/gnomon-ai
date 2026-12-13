@@ -21,19 +21,24 @@
   the range of a `jiff::Timestamp`, written from SQL, fails each call that reads it with an error
   and no panic, and a failed read leaves its transaction unable to commit. A retry delay that ends
   past that range is refused and saves nothing.
-- `crates/gnomon/tests/unexpected_rows.rs` is seam 1 for rows the Store cannot read (#295). Each
-  test replaces a read function in its own database with a copy whose result no longer matches this
-  build, as an operator might by hand. A Node Version column of another type, or a null where the
-  column holds none, or an unknown merge rule, fails `read_node` with `Error::UnexpectedRow`
-  naming the function and the column. An unknown merge rule, of the Edge Version or of the
-  neighbour's Node Version, fails `traverse` the same way. None of these panics, runs again or carries a SQLSTATE. A copy that
-  returns a column fewer fails in Postgres instead, with SQLSTATE 42703 naming the column, because
-  the Store names each column it selects. The unit tests in `src/transaction/node.rs` and
-  `src/transaction/edge.rs` cover each decoder through a `FakeRow`, with no database: a well-formed
-  row, a row at an offset (the neighbour's Node Version in a traversal row among them), a row one
-  column short, a column of the wrong type, a null where none
-  belongs, nulls where the columns allow them, an unknown merge rule or precision, and values that
-  are not a JSON object.
+- `crates/gnomon/tests/unexpected_rows.rs` is seam 1 for rows the Store cannot read (#295, spec
+  #278). Each test replaces a read function in its own database with a copy whose result no longer
+  matches this build, as an operator might by hand, and the Store call fails with
+  `Error::UnexpectedRow` naming the function and the column. A Node Version column of another type,
+  or a null where the column holds none, or an unknown merge rule, fails `read_node`. An unknown
+  merge rule, of the Edge Version or of the neighbour's Node Version, fails `traverse`. A null
+  content fails `read_episode`, an unknown kind of Kind `read_kind`, a content of another type
+  `read_summaries`, an unknown stage status `stage_records`, an unknown gap kind `list_gaps`, an
+  unknown result kind `search`, and no row at all `count_due`. A ledger version of another type,
+  or an embedding dimension that is null, fails the schema check, and a `gnomon.call_tenant` that
+  returns null fails every call as it starts. None of these panics, runs again or carries a
+  SQLSTATE. A copy that returns a column fewer fails in Postgres instead, with SQLSTATE 42703
+  naming the column, because the Store names each column it selects. The unit tests in each module
+  of `src/transaction` cover its decoders through a `FakeRow`, with no database: a well-formed row,
+  a row at an offset (the neighbour's Node Version in a traversal row among them), a row one column
+  short, a column of the wrong type, a null where none belongs, nulls where the columns allow them,
+  an unknown name of an enum or a precision, a negative count, and values that are not a JSON
+  object.
 - `crates/gnomon/tests/connect.rs` is seam 1 for connecting: TLS with certificate verification by
   default, no fallback to plain text when the server refuses TLS, `sslmode=disable` refused,
   `sslmode=verify-full` accepted with the default verification and refused with verification off,
