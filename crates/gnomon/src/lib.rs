@@ -359,7 +359,7 @@ pub enum Error {
     /// values, such as an unknown merge rule. A gnomon function replaced by
     /// hand, or one from another version of the migrations, returns such a
     /// row, or none where the function returns one. The message names the
-    /// function, and the column when there is a row. It is the `database`
+    /// function or table, and the column when there is a row. It is the `database`
     /// [`ErrorCode`](api::ErrorCode), and running the call again gets the
     /// same row.
     #[error("the Store cannot read a row: {0}")]

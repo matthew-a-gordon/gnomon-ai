@@ -452,16 +452,8 @@ mod tests {
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::transaction::columns::{FakeRow, assert_refuses, unexpected};
+    use crate::transaction::columns::{FakeRow, assert_refuses, at, id, unexpected};
     use crate::{Bound, Precision};
-
-    fn at(text: &str) -> Timestamp {
-        text.parse().unwrap()
-    }
-
-    fn id(n: u128) -> uuid::Uuid {
-        uuid::Uuid::from_u128(n)
-    }
 
     /// A row of a write's or a bound statement's outcome, `name` first.
     fn outcome_row(name: &str) -> FakeRow {

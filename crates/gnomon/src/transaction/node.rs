@@ -292,12 +292,8 @@ mod tests {
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::transaction::columns::{Columns, FakeRow, assert_refuses, unexpected};
+    use crate::transaction::columns::{Columns, FakeRow, assert_refuses, at, unexpected};
     use crate::{Bound, MergeRule};
-
-    fn at(text: &str) -> Timestamp {
-        text.parse().unwrap()
-    }
 
     /// A row of `gnomon.read_node`: a Node Version valid from March 2024 to
     /// an unknown end, recorded on 2 April 2024 and still current, under the

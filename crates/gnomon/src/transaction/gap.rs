@@ -227,11 +227,7 @@ mod tests {
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::transaction::columns::{FakeRow, assert_refuses, unexpected};
-
-    fn id(n: u128) -> uuid::Uuid {
-        uuid::Uuid::from_u128(n)
-    }
+    use crate::transaction::columns::{FakeRow, assert_refuses, id, unexpected};
 
     /// A row of `gnomon.list_gaps` of `kind`, with every column set.
     fn row(kind: &str) -> FakeRow {

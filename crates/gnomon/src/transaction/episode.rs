@@ -195,19 +195,10 @@ fn erasure<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<EpisodeErasure, 
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::transaction::columns::{FakeRow, assert_refuses, unexpected};
-
-    fn at(text: &str) -> Timestamp {
-        text.parse().unwrap()
-    }
-
-    fn id(n: u128) -> uuid::Uuid {
-        uuid::Uuid::from_u128(n)
-    }
+    use crate::transaction::columns::{FakeRow, assert_refuses, at, id, unexpected};
 
     /// A row of `gnomon.read_episode`, of a retracted Episode.
     fn row() -> FakeRow {

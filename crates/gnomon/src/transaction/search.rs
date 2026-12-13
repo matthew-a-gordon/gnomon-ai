@@ -135,7 +135,7 @@ impl Transaction {
                 .collect::<Result<HashMap<_, _>, _>>()?;
             for result in &mut results {
                 if let SearchHit::Community(c) = result.hit {
-                    result.lasting_community = lasting.get(&c.0).copied();
+                    result.lasting_community = lasting.get(&c).copied();
                 }
             }
         }
@@ -286,8 +286,11 @@ fn branch<'r, T: FromSql<'r>, R: ColumnSource>(
 /// [`LASTING_COMMUNITY`].
 fn lasting_community<R: ColumnSource>(
     columns: &Columns<'_, R>,
-) -> Result<(uuid::Uuid, LastingCommunityId), Error> {
-    Ok((columns.get(0)?, LastingCommunityId(columns.get(1)?)))
+) -> Result<(CommunityId, LastingCommunityId), Error> {
+    Ok((
+        CommunityId(columns.get(0)?),
+        LastingCommunityId(columns.get(1)?),
+    ))
 }
 
 #[cfg(test)]
@@ -295,11 +298,7 @@ mod tests {
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::transaction::columns::{FakeRow, assert_refuses, unexpected};
-
-    fn id(n: u128) -> uuid::Uuid {
-        uuid::Uuid::from_u128(n)
-    }
+    use crate::transaction::columns::{FakeRow, assert_refuses, id, unexpected};
 
     /// A row of `gnomon.resolve` with both name matches.
     fn candidate_row() -> FakeRow {
@@ -516,7 +515,10 @@ mod tests {
             ))
         };
 
-        assert_eq!(decode(&row).unwrap(), (id(1), LastingCommunityId(id(2))));
+        assert_eq!(
+            decode(&row).unwrap(),
+            (CommunityId(id(1)), LastingCommunityId(id(2)))
+        );
         assert_refuses(
             &row,
             "gnomon.community",

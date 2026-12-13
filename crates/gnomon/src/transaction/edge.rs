@@ -379,16 +379,8 @@ mod tests {
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::transaction::columns::{FakeRow, assert_refuses, unexpected};
+    use crate::transaction::columns::{FakeRow, assert_refuses, at, id, unexpected};
     use crate::{Bound, Direction, MergeRule, Precision};
-
-    fn at(text: &str) -> Timestamp {
-        text.parse().unwrap()
-    }
-
-    fn id(n: u128) -> uuid::Uuid {
-        uuid::Uuid::from_u128(n)
-    }
 
     /// A row of `gnomon.read_edge`: an Edge Version valid from an instant
     /// to the year 2030, recorded on 2 April 2024 and ended on 3 April,

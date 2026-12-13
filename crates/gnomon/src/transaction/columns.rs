@@ -5,8 +5,9 @@
 //! null where none belongs, fails the call with [`Error::UnexpectedRow`]
 //! naming the function and the column. No read through [`Columns`] panics
 //! on a row, and every row shape the transaction module reads is read this
-//! way: a column constant beside the module's decoder for it. A value of one
-//! column is read with [`scalar`].
+//! way: a column constant beside the module's decoder for it. The value of a
+//! function that returns one value, such as a new ID, is read with
+//! [`scalar`].
 
 use std::fmt::Display;
 
@@ -276,6 +277,18 @@ impl ColumnSource for FakeRow {
             Err(e) => panic!("a test value of type {ty} does not decode: {e}"),
         }
     }
+}
+
+/// The UUID `n`, for a test value.
+#[cfg(test)]
+pub(crate) fn id(n: u128) -> uuid::Uuid {
+    uuid::Uuid::from_u128(n)
+}
+
+/// The time `text` states, in RFC 3339, for a test value.
+#[cfg(test)]
+pub(crate) fn at(text: &str) -> Timestamp {
+    text.parse().expect("a test time is RFC 3339")
 }
 
 /// The message of the [`Error::UnexpectedRow`] `read` must be.

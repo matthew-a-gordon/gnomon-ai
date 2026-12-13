@@ -208,8 +208,10 @@ async fn gnomon_serve_runs_the_worker_by_default() {
 }
 
 /// A string that only a panic's message holds. The tests below make the
-/// Store return it where the Store expects one of a few fixed words, and the
-/// Store panics with a message that quotes what it got.
+/// stage claim answer with it as the stage's name, and the Pipeline, which
+/// has no stage of that name, panics with a message that quotes it. A row the
+/// Store cannot read is an error and no panic (spec #278), so the name is one
+/// the Store reads and the Pipeline does not know.
 const MARKER: &str = "zq_marker_7f3a";
 
 /// The log of `gnomon serve` and how it ended, read to its end.
@@ -307,18 +309,11 @@ async fn replace_function(db: &TestDb, name: &str, parameters: &str, columns: &s
         .unwrap();
 }
 
-/// A worker loop that panics stops `gnomon serve` with a non-zero exit code,
-/// and the log names the loop's Scope and holds none of the panic's text
-/// (#288, ADR-0030).
-///
-/// The binary's models are real adapters, which do not panic, so the panic
-/// comes from the database: the stage claim answers with a status that no
-/// stage has, and the Store panics with a message that quotes it.
-#[tokio::test]
-async fn gnomon_serve_exits_non_zero_after_a_worker_panic() {
-    let db = TestDb::migrated().await;
+/// Replaces the stage claim with one that answers with a claimed record of a
+/// stage named [`MARKER`].
+async fn claim_an_unknown_stage(db: &TestDb) {
     replace_function(
-        &db,
+        db,
         "claim_stage",
         "p_tenant_id uuid, p_episode_id uuid, p_lease interval",
         "tenant_id uuid, scope text, episode_id uuid, stage text,
@@ -327,12 +322,23 @@ async fn gnomon_serve_exits_non_zero_after_a_worker_panic() {
          lease_until timestamptz, created_at timestamptz,
          updated_at timestamptz",
         &format!(
-            "gen_random_uuid(), 'support', gen_random_uuid(), 'extract', '{MARKER}', 0,
-             null::text, null::integer, null::timestamptz, null::timestamptz,
-             now(), now()"
+            "gen_random_uuid(), 'support', gen_random_uuid(), '{MARKER}', 'running', 1,
+             null::text, null::integer, null::timestamptz, now(), now(), now()"
         ),
     )
     .await;
+}
+
+/// A worker loop that panics stops `gnomon serve` with a non-zero exit code,
+/// and the log names the loop's Scope and holds none of the panic's text
+/// (#288, ADR-0030).
+///
+/// The binary's models are real adapters, which do not panic, so the panic
+/// comes from the database, by the stage claim ([`claim_an_unknown_stage`]).
+#[tokio::test]
+async fn gnomon_serve_exits_non_zero_after_a_worker_panic() {
+    let db = TestDb::migrated().await;
+    claim_an_unknown_stage(&db).await;
     let issuer = TestIssuer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let file = write_config(&dir, &issuer, "[server.worker]\nscopes = [\"support\"]\n");
@@ -354,24 +360,12 @@ async fn gnomon_serve_exits_non_zero_after_a_worker_panic() {
 /// A panic in a handler is a 500 with the fixed detail, and the log names the
 /// panic's file and line and holds none of its text (ADR-0030, SECURITY.md).
 ///
-/// The read of a Kind answers with a kind that no Kind has, and the Store
-/// panics with a message that quotes it.
+/// The panic comes from `add_episode`, which claims the stage it has just
+/// queued ([`claim_an_unknown_stage`]).
 #[tokio::test]
 async fn a_handler_panic_leaves_none_of_its_text_in_the_log() {
     let db = TestDb::migrated().await;
-    replace_function(
-        &db,
-        "read_kind",
-        "p_tenant_id uuid, p_name text",
-        "name text, kind_of text, parent text, ancestors text[], properties jsonb,
-         rules jsonb, search text[], source_kinds text[], target_kinds text[],
-         is_symmetric boolean",
-        &format!(
-            "'thing', '{MARKER}', null::text, '{{}}'::text[], '{{}}'::jsonb, '{{}}'::jsonb,
-             '{{}}'::text[], '{{}}'::text[], '{{}}'::text[], false"
-        ),
-    )
-    .await;
+    claim_an_unknown_stage(&db).await;
     let issuer = TestIssuer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let file = write_config(&dir, &issuer, "");
@@ -401,7 +395,12 @@ async fn a_handler_panic_leaves_none_of_its_text_in_the_log() {
 
     let tenant = db.default_tenant().await.to_string();
     let token = issuer.token("valid", &tenant, &["support".to_owned()]);
-    let (status, problem) = post(&base, "read_kind", &token, &json!({"name": "thing"})).await;
+    let episode = json!({
+        "scope": "support",
+        "content": "Jo reported a billing problem.",
+        "reference_time": "2026-03-01T09:00:00Z"
+    });
+    let (status, problem) = post(&base, "add_episode", &token, &episode).await;
     assert_eq!(status, 500, "{problem}");
     assert_eq!(problem["code"], "database");
     assert!(!problem.to_string().contains(MARKER), "{problem}");

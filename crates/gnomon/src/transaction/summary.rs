@@ -335,19 +335,10 @@ fn derived_citations<R: ColumnSource>(
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
     use tokio_postgres::types::Type;
 
     use super::*;
-    use crate::transaction::columns::{FakeRow, assert_refuses};
-
-    fn at(text: &str) -> Timestamp {
-        text.parse().unwrap()
-    }
-
-    fn id(n: u128) -> uuid::Uuid {
-        uuid::Uuid::from_u128(n)
-    }
+    use crate::transaction::columns::{FakeRow, assert_refuses, at, id};
 
     /// `row` with the times of a Summary or a Community no longer current,
     /// and its Citations of two Episodes.
