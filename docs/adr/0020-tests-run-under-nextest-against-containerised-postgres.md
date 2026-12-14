@@ -19,16 +19,18 @@ Lane 3 exists apart from lane 2 because the two test different things. The bare 
 
 ## What CI runs, and when
 
-GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each merge group of the merge queue (`merge_group`) and on demand (`workflow_dispatch`), never on a push to `main`. Four jobs run in parallel:
+GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each merge group of the merge queue (`merge_group`) and on demand (`workflow_dispatch`), never on a push to `main`. These jobs run in parallel, as does `mutants` (ADR-0027):
 
 | Job | Runs | Required |
 |---|---|---|
 | `test-pg17` | `cargo nextest run --workspace`, which is lane 1 | Yes |
 | `test-supabase` | The same with `GNOMON_TEST_IMAGE=supabase`, which is lane 2 | Yes |
 | `lint` | `cargo fmt --all --check`, `cargo deny check bans licenses sources`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` | Yes |
+| `test-python` | `scripts/test-python.sh`, the Python binding's tests | Yes |
+| `test-node` | `mise run test:node`, the Node binding's tests | Yes |
 | `advisories` | `cargo deny check advisories` | No |
 
-A ruleset on `main` requires the three checks marked above, accepted only from GitHub Actions, and merges through a merge queue. The queue runs them again on `main` plus the pull requests queued ahead, so what lands on `main` has been tested and no branch needs updating first. A branch still has to be updated to resolve a conflict. The repository admin role can bypass it, so the owner can still commit documents directly. A second ruleset on `main`, which nobody can bypass, blocks force pushes and deletion and requires linear history. No run caches the build or its dependencies. We accept that each run builds the Rust code from nothing, that a merged pull request has been through at least two runs, one on the pull request and one in the queue, and that a direct commit to `main` runs no tests. The builds leave out debug information.
+A ruleset on `main` requires the checks marked above, accepted only from GitHub Actions, and merges through a merge queue. The queue runs them again on `main` plus the pull requests queued ahead, so what lands on `main` has been tested and no branch needs updating first. A branch still has to be updated to resolve a conflict. The repository admin role can bypass it, so the owner can still commit documents directly. A second ruleset on `main`, which nobody can bypass, blocks force pushes and deletion and requires linear history. No run caches the build or its dependencies. We accept that each run builds the Rust code from nothing, that a merged pull request has been through at least two runs, one on the pull request and one in the queue, and that a direct commit to `main` runs no tests. The builds leave out debug information.
 
 `cargo deny` checks the dependencies, dev-dependencies included, against the rules in `deny.toml`. gnomon is Apache-2.0 and ships its dependencies inside its artifacts, so only the permissive licences listed there pass, and any other needs an exception that names one crate and gives the reason. crates.io is the only source. `ring`, `openssl-sys` and `native-tls` are banned (ADR-0021). A crate in two versions warns. Bans, licences and sources depend only on `Cargo.lock`, the crates it names and `deny.toml`, so the required `lint` job runs them with `--locked` and its verdict on one commit does not change between runs. The job still needs the network, to download `cargo deny` and to fetch the crates. Advisories depend on the RustSec database, which changes daily, so they stay out of the required checks.
 

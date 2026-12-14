@@ -15,9 +15,9 @@ it caches nothing: `crates/gnomon/tests/release.rs` fails when a workflow restor
 | `advisories` | `cargo deny check advisories` |
 | `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`; advisory, see below |
 
-The names `test-pg17`, `test-supabase` and `lint` are the required status checks of the ruleset on
-`main`. A change to one of them changes the ruleset too. `advisories`, `test-python`, `test-node`
-and `mutants` are not required; the owner adds the binding jobs to the ruleset.
+The names `test-pg17`, `test-supabase`, `lint`, `test-python` and `test-node` are the required status
+checks of the ruleset on `main`. A change to one of them changes the ruleset too. `advisories` and
+`mutants` are not required.
 
 The `lint` job checks out the whole history and its tags (`fetch-depth: 0`, `fetch-tags: true`). A
 shallow clone sees no `v*` tag, and the freeze check would pass. `crates/gnomon/tests/release.rs`
