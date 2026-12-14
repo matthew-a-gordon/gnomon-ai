@@ -1052,6 +1052,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gnomon-model"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "gnomon-node"
 version = "0.0.0"
 dependencies = [
