@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use gnomon::embed::{EmbedFuture, Embedded, Embedder, InputKind};
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models, work_tenant};
-use gnomon::pipeline::{AddEpisode, ContextRequest, Ontology, Pipeline};
+use gnomon::pipeline::{AddEpisode, ContextRequest, Ontology, Pipeline, PipelineError};
 use gnomon::rerank::{Ranked, RerankFuture, Reranker};
-use gnomon::{Scope, Store, TenantId};
+use gnomon::{Error, Scope, Store, TenantId};
 use gnomon_conformance::script::scripted_reply;
 use support::{TestDb, utc};
 
@@ -174,6 +174,9 @@ async fn a_context_that_names_another_tenant_is_refused_before_any_model_call() 
     request.tenant = Some(theirs);
     let refused = pipeline(&noting).context(&caller, request).await;
 
-    assert!(refused.is_err(), "{refused:?}");
+    assert!(
+        matches!(refused, Err(PipelineError::Store(Error::TenantMismatch(_)))),
+        "{refused:?}"
+    );
     assert_eq!(noting.take(), []);
 }
