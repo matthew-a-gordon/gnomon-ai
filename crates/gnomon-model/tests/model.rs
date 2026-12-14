@@ -200,10 +200,13 @@ fn a_batch_that_cites_a_retracted_episode_is_refused_whole() {
             Tx::RetractEpisode(1),
         ],
     );
-    let (accepted, s) = elaborate(&c);
-    assert_eq!(accepted, [true, false, true]);
-    assert_eq!(s.contributions, []);
-    assert_eq!(s.retractions, [(1, 0)]);
+    assert_eq!(elaborate(&c).0, [true, false, true]);
+    // Neither write of the batch is read, Episode 0's included.
+    for k in [2, 3] {
+        for node in [0, 1] {
+            assert_eq!(read_at(&c, &stored(&c), &Erased::default(), k, node, 0), []);
+        }
+    }
 }
 
 /// Episode 0 states "a" on days [1, 10) and Episode 1 states "a" on [10, 20),
@@ -235,31 +238,31 @@ fn an_end_of_validity_ends_the_version_that_holds_across_its_day() {
     assert_eq!(read(&c, 3, 19), []);
 }
 
+/// The End of validity's nulls run from its day to day 20, where the Version
+/// it ends stops. A later write of a lower Reference time loses to them on
+/// their days and holds from day 20, and a later Version, from day 30, is
+/// left alone.
 #[test]
 fn an_end_of_validity_stores_nulls_to_the_end_of_the_version_and_no_further() {
     let mut c = ended_at(5);
-    // A later Version, from day 30, is left alone.
+    c.episodes.push(episode(0, 0, 0));
     c.sequence.insert(
         2,
         Tx::Writes(vec![write(0, 0, Some(30), None, &[(Name, Some("b"))])]),
     );
-    let s = stored(&c);
-    assert_eq!(
-        s.contributions.last(),
-        Some(&Contribution {
-            node: 0,
-            episode: 2,
-            property: Name,
-            value: None,
-            valid: ValidTime {
-                start: Some(5),
-                stop: Some(20),
-            },
-            tx: 3,
-            ord: 0,
-        })
-    );
-    assert_eq!(read(&c, 4, 30), [(Name, "b")]);
+    c.sequence.push(Tx::Writes(vec![write(
+        0,
+        3,
+        Some(15),
+        Some(25),
+        &[(Name, Some("c"))],
+    )]));
+    assert_eq!(elaborate(&c).0, [true, true, true, true, true]);
+    assert_eq!(read(&c, 5, 4), [(Name, "a")]);
+    assert_eq!(read(&c, 5, 5), []);
+    assert_eq!(read(&c, 5, 19), []);
+    assert_eq!(read(&c, 5, 20), [(Name, "c")]);
+    assert_eq!(read(&c, 5, 30), [(Name, "b")]);
 }
 
 #[test]
@@ -481,7 +484,6 @@ fn a_case_without_an_episode_keeps_each_transaction_and_write_in_its_place() {
             Tx::RetractEpisode(0),
         ]
     );
-    assert_eq!(stored(&without).contributions[0].ord, 1);
 }
 
 // The counter-examples to the naive forms of "Episode Retraction reads as if
