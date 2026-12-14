@@ -744,3 +744,19 @@ fn a_tenant_holds_half_the_model_calls_and_at_least_one_by_default() {
         assert!(error.contains(key), "{error}");
     }
 }
+
+/// No Tenant's calls in flight are capped unless `[limits]` says so (#305).
+#[test]
+fn tenant_calls_is_unset_by_default() {
+    let tenant_calls = |limits: &str| {
+        let config = Config::from_toml(&format!("{TOML}\n[limits]\n{limits}\n"), env([])).unwrap();
+        config.limits.tenant_calls.map(std::num::NonZeroUsize::get)
+    };
+    assert_eq!(tenant_calls(""), None);
+    assert_eq!(tenant_calls("tenant_calls = 3"), Some(3));
+
+    let mut d = dict();
+    d["limits"] = json!({"tenant_calls": 0});
+    let error = error_of(d, env([]));
+    assert!(error.contains("limits.tenant_calls"), "{error}");
+}
