@@ -89,7 +89,7 @@ scripts/smoke/database.sh stop
 These settings live outside the repository, so no pull request can make them:
 
 - **PyPI**: add a trusted publisher (a pending one, before the first release) for the project
-  `gnomon-ai`: owner `matthew-a-gordon`, repository `gnomon-ai`, workflow `release.yml`,
+  `gnomon-ai`: owner `workandthrive-ai`, repository `gnomon-ai`, workflow `release.yml`,
   environment `pypi`.
 - **npm**: a trusted publisher can only be added to a package that exists. Create `gnomon-ai` and the
   six `gnomon-ai-<platform>` packages (`npm stage publish`, or one publish by hand), then add a
@@ -97,8 +97,7 @@ These settings live outside the repository, so no pull request can make them:
   Then disallow tokens in each package's settings.
 - **GitHub environments**: create `pypi` and `npm`, limited to tags matching `v*`, with required
   reviewers if a person should approve each publish.
-- **Rulesets**: add `test-python` and `test-node` from `ci.yml` to the required checks on `main`
-  once they pass there, and protect tags matching `v*` so only maintainers can push them.
+- **Rulesets**: protect tags matching `v*` so only maintainers can push them.
 - **Security**: turn on private vulnerability reporting under Settings, Security, so the reporting
   link in `SECURITY.md` works, and turn on Dependabot security updates.
 - **Container package**: after the first release, make `ghcr.io/<owner>/gnomon` public and link it

@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/matthew-a-gordon/gnomon-ai.git",
+    "url": "git+https://github.com/workandthrive-ai/gnomon-ai.git",
     "directory": "crates/gnomon-node"
   },
   "main": "index.js",
