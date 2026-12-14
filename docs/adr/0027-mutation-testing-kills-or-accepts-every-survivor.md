@@ -8,7 +8,7 @@ The suite is checked by mutation testing: a tool changes the code in one small w
 
 ## Scope
 
-The crates `gnomon` and `gnomon-server` are mutated, with the SQL in `crates/gnomon/migrations`. The bindings `gnomon-node` and `gnomon-python` are not, because their code mostly converts types and the conformance suite runs the same cases through every surface. `gnomon-conformance` is test tooling and is not mutated.
+The crates `gnomon`, `gnomon-server` and `gnomon-model` are mutated, with the SQL in `crates/gnomon/migrations`. The bindings `gnomon-node` and `gnomon-python` are not, because their code mostly converts types and the conformance suite runs the same cases through every surface. `gnomon-conformance` is test tooling and is not mutated.
 
 ## A survivor is killed or accepted
 

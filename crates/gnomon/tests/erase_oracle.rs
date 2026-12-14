@@ -26,9 +26,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-// Temporary, until #368 deletes it with `lean/`.
-#[path = "erase_oracle/lean_check.rs"]
-mod lean_check;
 mod support;
 
 use gnomon::{
