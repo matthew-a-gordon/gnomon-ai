@@ -70,6 +70,10 @@ _Avoid_: Correction, update, enrichment
 An immutable record of a source, such as a message, a document, an event or a person's edit. Versions are derived from an Episode that is evidence. One that is not, such as an agent's reply, is kept and read as background, and nothing is derived from it.
 _Avoid_: document, source, input
 
+**Note**:
+An Episode an agent records on its own judgment, to remember something. It is evidence, ranked below what people say.
+_Avoid_: memory, annotation
+
 **Conversation**:
 The ordered Episodes from one exchange with an agent. An Episode belongs to at most one Conversation, and need not belong to any.
 _Avoid_: thread, session
