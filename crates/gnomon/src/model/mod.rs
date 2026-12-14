@@ -11,6 +11,7 @@ pub(crate) mod http;
 mod openai;
 mod recorded;
 mod schema;
+mod tenant;
 
 use std::fmt;
 use std::pin::Pin;
@@ -21,6 +22,7 @@ use serde_json::Value;
 pub use call::{AttemptBudget, Call, ChatRequest, Models, UsageMeter};
 pub use http::HttpError;
 pub use recorded::{RECORD_FLAG, RecordedClient};
+pub use tenant::{for_tenant, work_tenant};
 
 /// A chat model role. A deployment configures a model for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

@@ -83,7 +83,10 @@
 //!   orchestrator restarts it (ADR-0030). `/readyz` does not change.
 //! - A body over `server.max_body_bytes` (2 MiB) is refused with 413, on the
 //!   HTTP API and on MCP. At most `server.max_model_calls` (16) model,
-//!   embedder and reranker calls run at once; the rest wait.
+//!   embedder and reranker calls run at once; the rest wait. A free slot goes
+//!   to the waiting Tenant that holds the fewest, and one Tenant holds at
+//!   most `limits.tenant_model_calls` (half of them, at least 1). A
+//!   single-tenant deployment's calls are one pool that may take every slot.
 //! - A client that sends no complete request header within 30 seconds is
 //!   disconnected (hyper's header read timeout, fixed). At most
 //!   `server.max_requests_in_flight` (256) requests run at once over the

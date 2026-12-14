@@ -26,7 +26,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::{Pipeline, PipelineError, Recorded, graph, usage};
-use crate::model::deadline;
+use crate::model::{deadline, for_tenant};
 use crate::{Caller, DueCount, Error, MaintainClaim, MaintainOutcome, StageStatus, TenantId};
 
 /// How the queue backs off, how long it waits for a stage at the deadline,
@@ -248,9 +248,11 @@ impl Pipeline {
         max_stages: usize,
         stop: &Stop,
     ) -> Result<QueueReport, PipelineError> {
-        let probe = caller.transaction(tenant).await?;
+        let mut probe = caller.transaction(tenant).await?;
         let tenant = probe.tenant();
+        let share = probe.share_tenant().await;
         probe.rollback().await?;
+        let share = share?;
         let ends = Instant::now() + deadline;
         let mut report = QueueReport {
             stages: 0,
@@ -278,7 +280,8 @@ impl Pipeline {
                 .claim_stage(tenant, None, self.timing.lease())
                 .await?
             {
-                match self.queue_stage(caller, tenant, claim, ends, stop).await? {
+                let stage = self.queue_stage(caller, tenant, claim, ends, stop);
+                match for_tenant(share, stage).await? {
                     Ran::Status(Some(StageStatus::Succeeded)) => {
                         report.stages += 1;
                         report.succeeded += 1;

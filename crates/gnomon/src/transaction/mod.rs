@@ -410,6 +410,21 @@ impl Transaction {
     }
 }
 
+/// Which Tenant's model slots work takes.
+impl Transaction {
+    /// The Tenant to run this transaction's model calls
+    /// [`for_tenant`](crate::model::for_tenant): its own, or none when it is
+    /// the default Tenant of a single-tenant deployment, whose calls take no
+    /// Tenant's share (#300).
+    pub(crate) async fn share_tenant(&mut self) -> Result<Option<TenantId>, Error> {
+        let call = self.call();
+        let rows = self.query("select gnomon.default_tenant()", &[]).await?;
+        let default: Option<uuid::Uuid> = columns::scalar(&rows, "gnomon.default_tenant")?;
+        let share = (default != Some(self.tenant.0)).then_some(self.tenant);
+        self.done(call, share)
+    }
+}
+
 /// Locks that serialise a read-decide-write section.
 impl Transaction {
     /// Takes the Scope's advisory lock for the rest of the transaction, and

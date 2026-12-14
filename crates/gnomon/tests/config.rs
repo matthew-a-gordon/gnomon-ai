@@ -714,3 +714,33 @@ fn an_allowed_origin_is_a_scheme_a_host_and_a_port() {
         );
     }
 }
+
+/// A Tenant holds half the model slots unless `[limits]` says otherwise, and
+/// at least one (#300).
+#[test]
+fn a_tenant_holds_half_the_model_calls_and_at_least_one_by_default() {
+    let share = |max: usize, limits: &str| {
+        let config = Config::from_toml(&format!("{TOML}\n[limits]\n{limits}\n"), env([])).unwrap();
+        let max = std::num::NonZeroUsize::new(max).unwrap();
+        config.limits.tenant_model_calls(max).get()
+    };
+    assert_eq!(share(16, ""), 8);
+    assert_eq!(share(5, ""), 2);
+    assert_eq!(share(2, ""), 1);
+    assert_eq!(share(1, ""), 1);
+    assert_eq!(share(16, "tenant_model_calls = 3"), 3);
+    assert_eq!(share(16, "tenant_model_calls = 40"), 40);
+
+    for (limits, key) in [
+        (
+            json!({"tenant_model_calls": 0}),
+            "limits.tenant_model_calls",
+        ),
+        (json!({"requests_per_second": 5}), "requests_per_second"),
+    ] {
+        let mut d = dict();
+        d["limits"] = limits;
+        let error = error_of(d, env([]));
+        assert!(error.contains(key), "{error}");
+    }
+}
