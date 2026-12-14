@@ -35,7 +35,7 @@ run that did not test every mutant says so, and never that there are no survivor
 has 30 minutes and the job 40, so a run stopped for time still reports what it found. SQL is not
 mutated by this job.
 
-The job sets up what the test jobs do, since a mutant's test files can be any of the suite's: the
+The job sets up what `test-pg17` does, since a mutant's test files can be any of the suite's: the
 Supabase CLI, uv and the database image. mise installs
 cargo-nextest and cargo-mutants, each checked against the SHA-256 that `mise.lock` records. A new
 cargo-mutants version also changes [Mutation testing](mutation.md).
@@ -56,17 +56,17 @@ cargo-deny 0.21, because 0.22 needs a newer Rust than the pinned toolchain to bu
 advisory check in the weekly workflow does not succeed, the workflow opens an issue, or comments on
 the open one.
 
-Both test jobs install the pinned Supabase CLI with mise and pull their
-database image before the tests start, so neither download counts against a test's time limit. The
-pull is `scripts/pull-test-image.sh`: it pulls `TEST_IMAGE_REF`, making 4 attempts 20 seconds
-apart when the registry refuses, and then pulls `TEST_IMAGE_MIRROR_REF` with the same
-retries. That is the same image by digest from a second registry (`ghcr.io` or `mirror.gcr.io`), and
-the script tags it `TEST_IMAGE_REF`. If all of that fails, the step fails and its log shows each
-registry's error. Both jobs set `GNOMON_TEST_SUPABASE_CLI=supabase`, so the suite runs the installed CLI. The workflow names
-each image itself, so a new image tag in `tests/support/server.rs` goes into `ci.yml` too, with the
-digest of the mirror (`docker buildx imagetools inspect <ref>` prints it). A test in
-`tests/image_pull.rs` fails when `TEST_IMAGE_REF` and the harness's table disagree. Builds
-leave out debug information (`CARGO_PROFILE_DEV_DEBUG=0`).
+`test-pg17`, `test-supabase` and `mutants` install the pinned Supabase CLI with mise and set
+`GNOMON_TEST_SUPABASE_CLI=supabase`, so the suite runs the installed CLI. Those three, `test-python`
+and `test-node` pull their database image before the tests start, so no download counts against a
+test's time limit. The pull is `scripts/pull-test-image.sh`: it pulls `TEST_IMAGE_REF`, making 4
+attempts 20 seconds apart when the registry refuses, and then pulls `TEST_IMAGE_MIRROR_REF` with the
+same retries. That is the same image by digest from a second registry (`ghcr.io` or
+`mirror.gcr.io`), and the script tags it `TEST_IMAGE_REF`. If all of that fails, the step fails and
+its log shows each registry's error. The workflow names each image itself, so a new image tag in
+`tests/support/server.rs` goes into `ci.yml` too, with the digest of the mirror (`docker buildx
+imagetools inspect <ref>` prints it). A test in `tests/image_pull.rs` fails when `TEST_IMAGE_REF`
+and the harness's table disagree. Builds leave out debug information (`CARGO_PROFILE_DEV_DEBUG=0`).
 
 `rust-toolchain.toml` selects stable Rust, and rustup installs it on your machine as it does in
 CI. `rust-version` in `Cargo.toml` is the minimum the project claims; no job tests an older one.
