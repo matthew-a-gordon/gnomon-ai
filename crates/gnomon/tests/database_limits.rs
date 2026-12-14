@@ -450,3 +450,34 @@ async fn a_scope_lock_wait_that_reaches_the_statement_timeout_names_it() {
     assert_statement_timeout(&error);
     holder.commit().await.unwrap();
 }
+
+/// A wait for a Scope's lock that ends for another reason than the lock
+/// timeout is no conflict, so its holder does not run it again as one.
+#[tokio::test]
+async fn a_scope_lock_wait_ended_by_a_cancel_request_is_not_a_conflict() {
+    let db = TestDb::migrated().await;
+    let store = db.store().await;
+    let t = tenant();
+    let scope = Scope::new("support");
+    let worker = store.as_worker(t, scope.clone(), None);
+    let mut holder = worker.transaction(t).await.unwrap();
+    holder
+        .lock_scope(&scope, Duration::from_secs(1))
+        .await
+        .unwrap();
+
+    let mut tx = worker.transaction(t).await.unwrap();
+    let waiting = tx.lock_scope(&scope, Duration::from_secs(20));
+    tokio::pin!(waiting);
+    let pid = waiting_on_a_lock(&db, &mut waiting).await;
+    db.admin()
+        .await
+        .execute("select pg_cancel_backend($1)", &[&pid])
+        .await
+        .unwrap();
+    let error = waiting.await.expect_err("the wait was cancelled");
+
+    assert!(matches!(error, Error::Database(_)), "{error:?}");
+    assert_eq!(error.sqlstate(), Some("57014"));
+    holder.commit().await.unwrap();
+}
