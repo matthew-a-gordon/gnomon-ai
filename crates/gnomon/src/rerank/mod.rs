@@ -11,7 +11,10 @@
 //! the endpoint's own limits are not known to gnomon (OpenRouter states
 //! none). The adapters are `cohere`, which OpenRouter also speaks, `voyage`,
 //! `jina`, `tei` and `vllm`. vLLM's `/rerank` conforms to Jina's API, so
-//! `vllm` is the Jina adapter under another name.
+//! `vllm` is the Jina adapter under another name. It asks for no echo of the
+//! documents (`return_documents: false`). vLLM 0.34.0 and older ignore that,
+//! so there a large batch can pass the response cap, and a lower
+//! `max_documents` avoids it.
 
 mod vendors;
 

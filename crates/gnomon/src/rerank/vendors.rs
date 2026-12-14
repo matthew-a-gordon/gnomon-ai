@@ -129,6 +129,9 @@ impl RerankApi for Jina {
                 "query": query,
                 "documents": documents,
                 "top_n": documents.len(),
+                // Both echo each document unless told not to, and the echo
+                // counts against the response cap.
+                "return_documents": false,
             }),
         }
     }
@@ -408,6 +411,15 @@ mod tests {
             .unwrap();
 
         assert_eq!(order(ranked), [(0, 0.2), (1, 0.7), (2, 0.45)]);
+    }
+
+    /// Jina and vLLM echo every document unless asked not to, and the echo
+    /// counts against the response cap.
+    #[test]
+    fn the_jina_request_asks_for_no_echo_of_the_documents() {
+        let request = jina().request("q", &documents());
+
+        assert_eq!(request.body["return_documents"], false);
     }
 
     #[test]
