@@ -8,9 +8,11 @@ const EXPECTS_A_FAILURE =
   "CallExpression[callee.object.name='assert'][callee.property.name=/^(throws|rejects)$/]"
 
 module.exports = [
+  // The package is CommonJS. ESLint reads .mjs and .cjs by their extension.
+  { files: ['**/*.js'], languageOptions: { sourceType: 'commonjs' } },
   {
-    files: ['tests/**/*.js'],
-    languageOptions: { sourceType: 'commonjs' },
+    // Every extension `node --test` runs.
+    files: ['tests/**/*.{js,mjs,cjs}'],
     rules: {
       'no-restricted-syntax': [
         'error',
