@@ -68,7 +68,7 @@ use jiff::Timestamp;
 
 use crate::config::PipelineConfig;
 use crate::embed::Embedder;
-use crate::model::{AttemptBudget, Models};
+use crate::model::{AttemptBudget, Models, deadline};
 use crate::rerank::Reranker;
 use crate::{
     Caller, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError, StageOutcome,
@@ -760,19 +760,19 @@ impl Pipeline {
                 return Ok(wrote);
             };
             let metered = usage::Metered::new(&self.models);
-            let run = tokio::time::timeout(
+            let run = deadline::within(
                 self.timing.stage_deadline,
                 self.run_stage(caller, tenant, episode, &claim, &metered, background),
             )
             .await;
             let failure = match run {
-                Ok(Ok(write)) => {
+                Some(Ok(write)) => {
                     wrote.push(write);
                     continue;
                 }
-                Ok(Err(graph::Failure::ClaimLost)) => continue,
-                Ok(Err(failure)) => failure,
-                Err(_) => graph::Failure::Deadline,
+                Some(Err(graph::Failure::ClaimLost)) => continue,
+                Some(Err(failure)) => failure,
+                None => graph::Failure::Deadline,
             };
             match self
                 .record_failure(caller, tenant, &claim, failure, &metered, Duration::ZERO)

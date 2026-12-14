@@ -212,6 +212,19 @@ def test_the_pool_section_sets_the_connect_timeout(model):
         gnomon.Client(model.config() | {"pool": {"max": 0}}, database_url=url)
 
 
+def test_the_request_timeout_is_read_and_must_be_below_the_stage_deadline(model):
+    url = "postgres://nobody@127.0.0.1:1/none"
+    config = model.config()
+    config["models"]["request_timeout_seconds"] = 299
+    gnomon.Client(config, database_url=url)
+
+    config["models"]["request_timeout_seconds"] = 300
+    with pytest.raises(ValueError) as refused:
+        gnomon.Client(config, database_url=url)
+    assert "models.request_timeout_seconds" in str(refused.value)
+    assert "pipeline.stage_deadline" in str(refused.value)
+
+
 def test_a_client_needs_a_database_and_models(model, monkeypatch):
     monkeypatch.delenv("GNOMON_DATABASE_URL", raising=False)
     with pytest.raises(ValueError, match="no database"):
@@ -570,11 +583,12 @@ def test_a_client_and_its_calls_leave_nothing_running_between_calls(model):
 def test_a_stage_abandoned_at_the_deadline_is_finished_by_another_worker_after_its_lease():
     # The first model request hangs, so the stage is still running when the
     # first call's deadline passes. A binding's `queue_grace` is 0 unless set,
-    # so it is abandoned there, and its lease of 1 second keeps every worker
+    # so it is abandoned there, and its lease of 2 seconds keeps every worker
     # off it until it ends.
     hanging = FakeModel(hang_first=1)
     try:
-        config = hanging.config() | {"pipeline": {"stage_deadline": 1, "lease_margin": 0}}
+        config = hanging.config() | {"pipeline": {"stage_deadline": 2, "lease_margin": 0}}
+        config["models"]["request_timeout_seconds"] = 1
         tenant = str(uuid.uuid4())
         first_client = gnomon.Client(config, database_url=DATABASE_URL, tls="plaintext")
         user = first_client.as_user(claims(tenant))
@@ -593,7 +607,7 @@ def test_a_stage_abandoned_at_the_deadline_is_finished_by_another_worker_after_i
         # have, finds nothing due until the lease ends, then finishes the stage.
         other = gnomon.Client(config, database_url=DATABASE_URL, tls="plaintext").as_worker(tenant, "support")
         assert other.run_queue_sync(tenant=tenant)["stages"] == 0
-        time.sleep(1.2)
+        time.sleep(2.2)
         late = other.run_queue_sync(tenant=tenant)
         assert late["stopped"] == "empty" and late["failed"] == 0 and late["succeeded"] >= 1
         assert late["left_due"] == {"stages": 0, "maintains": 0}

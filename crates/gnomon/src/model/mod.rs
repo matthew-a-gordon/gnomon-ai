@@ -6,6 +6,7 @@
 
 mod anthropic;
 mod call;
+pub(crate) mod deadline;
 pub(crate) mod http;
 mod openai;
 mod recorded;

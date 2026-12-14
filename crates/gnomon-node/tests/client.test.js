@@ -283,6 +283,18 @@ test('a misspelt setting is refused, from an object or a file', () => {
   }
 })
 
+test('the request timeout is read and must be below the stage deadline', () => {
+  const options = { databaseUrl: 'postgres://nobody@127.0.0.1:1/none' }
+  const models = (seconds) => ({
+    models: { ...NO_MODEL.models, request_timeout_seconds: seconds },
+  })
+  new Client({ ...NO_MODEL, ...models(299) }, options)
+  assert.throws(
+    () => new Client({ ...NO_MODEL, ...models(300) }, options),
+    /models\.request_timeout_seconds.*pipeline\.stage_deadline/,
+  )
+})
+
 test('the pool comes from the pool section', () => {
   const options = { databaseUrl: 'postgres://nobody@127.0.0.1:1/none' }
   new Client({ ...NO_MODEL, pool: { max: 1, connect_timeout: 1 } }, options)
@@ -530,12 +542,13 @@ test('a process exits on its own once its calls return', async () => {
 
 // The first model request is never answered, so the stage is still running
 // when the first call's deadline passes. A binding's queue_grace is 0 unless
-// set, so it is abandoned there, and its lease of 1 second keeps every worker
+// set, so it is abandoned there, and its lease of 2 seconds keeps every worker
 // off it until it ends.
 test('a stage abandoned at the deadline is finished by another worker after its lease', async () => {
   const databaseUrl = needsDatabase()
   await withModel({ holdFirst: 1 }, async (model) => {
-    const config = { ...model.config(), pipeline: { stage_deadline: 1, lease_margin: 0 } }
+    const models = { ...model.config().models, request_timeout_seconds: 1 }
+    const config = { ...model.config(), models, pipeline: { stage_deadline: 2, lease_margin: 0 } }
     const tenant = crypto.randomUUID()
     const first = new Client(config, { databaseUrl, tls: 'plaintext' })
     const user = first.asUser(claims(tenant, ['support']))
@@ -559,7 +572,7 @@ test('a stage abandoned at the deadline is finished by another worker after its 
     // finds nothing due until the lease ends, then finishes the stage.
     const other = new Client(config, { databaseUrl, tls: 'plaintext' }).asWorker(tenant, 'support')
     assert.equal((await other.runQueue({ tenant })).stages, 0)
-    await sleep(1200)
+    await sleep(2200)
     const late = await other.runQueue({ tenant })
     assert.equal(late.stopped, 'empty')
     assert.equal(late.failed, 0)

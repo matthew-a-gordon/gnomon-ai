@@ -17,13 +17,13 @@ mod vendors;
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
-use reqwest::header::CONTENT_TYPE;
 use serde_json::Value;
 
-use crate::config::{ConfigError, RerankAdapter, RerankerConfig};
+use crate::config::{ConfigError, DEFAULT_REQUEST_TIMEOUT, RerankAdapter, RerankerConfig};
 use crate::model::HttpError;
-use crate::model::http::{self, HttpRequest};
+use crate::model::http::{self, Http, HttpRequest};
 use crate::tokens::{BYTES_PER_TOKEN, tokens, trimmed};
 
 /// One candidate's place in a reranked list.
@@ -167,7 +167,7 @@ pub(crate) trait RerankApi: Send + Sync {
 /// A [`Reranker`] that calls a [`RerankApi`] over HTTP.
 pub(crate) struct HttpReranker<A> {
     pub api: A,
-    pub http: reqwest::Client,
+    pub http: Http,
 }
 
 impl<A: RerankApi> Reranker for HttpReranker<A> {
@@ -176,15 +176,7 @@ impl<A: RerankApi> Reranker for HttpReranker<A> {
             if documents.is_empty() {
                 return Ok(Vec::new());
             }
-            let HttpRequest { url, headers, body } = self.api.request(query, documents);
-            let mut post = self
-                .http
-                .post(url)
-                .header(CONTENT_TYPE, "application/json")
-                .body(body.to_string());
-            for (name, value) in headers {
-                post = post.header(name, value);
-            }
+            let post = self.http.post(self.api.request(query, documents));
             let network = |e| HttpError::Network {
                 reason: http::network_reason(e),
             };
@@ -205,17 +197,22 @@ impl<A: RerankApi> Reranker for HttpReranker<A> {
 ///
 /// It opens no connection. It fails when the key's variable holds none, or a
 /// model is missing for an adapter that needs one.
+///
+/// Each attempt ends after `models.request_timeout_seconds`'s default of 120
+/// seconds. [`Roles::from_config`](crate::pipeline::Roles::from_config)
+/// applies the configured value.
 pub fn reranker(
     config: &RerankerConfig,
     key: impl Fn(&str) -> Option<String>,
 ) -> Result<Arc<dyn Reranker>, ConfigError> {
-    reranker_with_http(config, key, http::client()?)
+    let timeout = Duration::from_secs(DEFAULT_REQUEST_TIMEOUT.get());
+    reranker_with_http(config, key, http::client(timeout)?)
 }
 
 pub(crate) fn reranker_with_http(
     config: &RerankerConfig,
     key: impl Fn(&str) -> Option<String>,
-    http: reqwest::Client,
+    http: Http,
 ) -> Result<Arc<dyn Reranker>, ConfigError> {
     let refused = |problem| {
         ConfigError::new(format_args!(

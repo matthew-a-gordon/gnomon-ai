@@ -6,13 +6,15 @@ use std::time::Duration;
 use reqwest::header::{CONTENT_TYPE, HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
-use super::{ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest};
+use super::{ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, deadline};
 use crate::config::ConfigError;
 
 /// How long opening a connection may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a request may take, from connecting to the end of the response.
+/// How long a request of [`client_builder`]'s client may take, from
+/// connecting to the end of the response, unless the request sets its own.
+/// Every attempt of an [`Http`] does.
 const TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Why a call to an embeddings or rerank endpoint failed. The caller keeps
@@ -80,13 +82,45 @@ pub(super) trait ChatApi: Send + Sync {
 /// A [`ModelClient`] that calls a [`ChatApi`] over HTTP.
 pub(super) struct HttpModelClient<A> {
     pub api: A,
-    pub http: reqwest::Client,
+    pub http: Http,
 }
 
-/// An HTTP client for the adapters. It opens no connection.
-pub(crate) fn client() -> Result<reqwest::Client, ConfigError> {
+/// The HTTP client of the adapters, and how long one attempt may take.
+#[derive(Debug, Clone)]
+pub(crate) struct Http {
+    client: reqwest::Client,
+    timeout: Duration,
+}
+
+impl Http {
+    pub(crate) fn new(client: reqwest::Client, timeout: Duration) -> Http {
+        Http { client, timeout }
+    }
+
+    /// One attempt at `request`. It ends after the timeout, from connecting
+    /// to the end of the response, or when its stage does if that is sooner
+    /// ([`deadline`]).
+    pub(crate) fn post(&self, request: HttpRequest) -> reqwest::RequestBuilder {
+        let HttpRequest { url, headers, body } = request;
+        let mut post = self
+            .client
+            .post(url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+            .timeout(deadline::clip(self.timeout));
+        for (name, value) in headers {
+            post = post.header(name, value);
+        }
+        post
+    }
+}
+
+/// An HTTP client for the adapters, whose attempts end after `timeout`. It
+/// opens no connection.
+pub(crate) fn client(timeout: Duration) -> Result<Http, ConfigError> {
     client_builder()?
         .build()
+        .map(|client| Http::new(client, timeout))
         .map_err(|_| ConfigError::new("the HTTP client cannot be built"))
 }
 
@@ -111,15 +145,7 @@ pub(crate) fn client_builder() -> Result<reqwest::ClientBuilder, ConfigError> {
 impl<A: ChatApi> ModelClient for HttpModelClient<A> {
     fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
         Box::pin(async move {
-            let HttpRequest { url, headers, body } = self.api.request(request);
-            let mut post = self
-                .http
-                .post(url)
-                .header(CONTENT_TYPE, "application/json")
-                .body(body.to_string());
-            for (name, value) in headers {
-                post = post.header(name, value);
-            }
+            let post = self.http.post(self.api.request(request));
             let response = post.send().await.map_err(network)?;
             let status = response.status().as_u16();
             let body = response.bytes().await.map_err(network)?;
@@ -332,15 +358,18 @@ pub(super) mod testing {
 mod tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixListener;
+    use tokio::time::Instant;
 
     use super::testing::{kind_schema, request};
-    use super::{HttpModelClient, client_builder};
+    use super::{Http, HttpModelClient, client_builder};
     use crate::config::{BaseUrl, ChatAdapter, ChatModelConfig, Config};
     use crate::model::anthropic::Anthropic;
+    use crate::model::deadline;
     use crate::model::{
         Call, ChatRequest, ModelClient, ModelError, ModelRequest, ModelRole, Models, RecordedClient,
     };
@@ -383,7 +412,7 @@ mod tests {
         }
 
         /// The adapters' own HTTP client, connected to this vendor.
-        fn http(&self) -> reqwest::Client {
+        fn http(&self) -> Http {
             http(&self.directory.path().join("vendor"))
         }
 
@@ -399,12 +428,13 @@ mod tests {
         }
     }
 
-    fn http(socket: &Path) -> reqwest::Client {
-        client_builder()
+    fn http(socket: &Path) -> Http {
+        let client = client_builder()
             .unwrap()
             .unix_socket(socket)
             .build()
-            .unwrap()
+            .unwrap();
+        Http::new(client, Duration::from_secs(60))
     }
 
     /// A success whose JSON `body` is whole.
@@ -437,7 +467,7 @@ mod tests {
         body.len() >= length.parse().unwrap()
     }
 
-    fn client(http: reqwest::Client) -> HttpModelClient<Anthropic> {
+    fn client(http: Http) -> HttpModelClient<Anthropic> {
         let config = ChatModelConfig {
             adapter: ChatAdapter::Anthropic,
             base_url: BaseUrl::try_from("http://vendor.example".to_owned()).unwrap(),
@@ -499,6 +529,33 @@ mod tests {
             assert!(!reason.contains("vendor.example"), "{reason}");
             assert!(!reason.contains("sk-secret"), "{reason}");
         }
+    }
+
+    #[tokio::test]
+    async fn in_a_stage_an_attempt_ends_when_the_stage_has_no_time_left() {
+        let directory = tempfile::tempdir().unwrap();
+        // A connection waits to be accepted, so no request is ever answered.
+        let _silent = UnixListener::bind(directory.path().join("vendor")).unwrap();
+        let client = client(http(&directory.path().join("vendor")));
+        let request = request(kind_schema());
+        let started = Instant::now();
+
+        let ends = Some(started + Duration::from_millis(300));
+        let attempt = deadline::ending(ends, client.complete(&request));
+        let reply = tokio::time::timeout(Duration::from_secs(30), attempt)
+            .await
+            .expect("the attempt ended");
+
+        assert!(
+            matches!(reply, Err(ModelError::Network { .. })),
+            "{reply:?}"
+        );
+        // The configured timeout is 60 seconds.
+        let took = started.elapsed();
+        assert!(
+            (Duration::from_millis(300)..Duration::from_secs(15)).contains(&took),
+            "{took:?}"
+        );
     }
 
     /// A main role on Anthropic's API and a small role on OpenAI's, each with

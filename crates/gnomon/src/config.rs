@@ -673,7 +673,7 @@ impl Default for PipelineConfig {
 }
 
 /// The chat models, and the calls that do not use their default role.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -692,6 +692,38 @@ pub struct ModelsConfig {
     pub reranker: Option<RerankerConfig>,
     /// The embedder, or `None` when gnomon stores no embeddings.
     pub embedder: Option<EmbedderConfig>,
+    /// The longest one attempt on a chat model, the embedder or the
+    /// reranker may take, in seconds, from connecting to the end of the
+    /// response. A stage gives an attempt no longer than the time it has
+    /// left. It must be less than
+    /// [`stage_deadline`](PipelineConfig::stage_deadline). It defaults to
+    /// 120.
+    pub request_timeout_seconds: std::num::NonZeroU64,
+}
+
+/// `models.request_timeout_seconds` when the configuration sets none.
+pub(crate) const DEFAULT_REQUEST_TIMEOUT: std::num::NonZeroU64 =
+    std::num::NonZeroU64::new(120).expect("120 is not zero");
+
+impl ModelsConfig {
+    /// [`request_timeout_seconds`](Self::request_timeout_seconds) as a
+    /// duration.
+    pub fn request_timeout(&self) -> Duration {
+        Duration::from_secs(self.request_timeout_seconds.get())
+    }
+}
+
+impl Default for ModelsConfig {
+    fn default() -> Self {
+        ModelsConfig {
+            main: None,
+            small: None,
+            calls: BTreeMap::new(),
+            reranker: None,
+            embedder: None,
+            request_timeout_seconds: DEFAULT_REQUEST_TIMEOUT,
+        }
+    }
 }
 
 /// The embedder, where it is reached and what one call to it may hold.
@@ -974,9 +1006,21 @@ impl Config {
                 without_value(&e.inner().to_string())
             ))
         })?;
+        config.check_request_timeout()?;
         validate_issuers(&config.issuers)?;
         config.mcp.check_audiences(&config.issuers)?;
         Ok(config)
+    }
+
+    /// An attempt that could outlast its stage would never be cut off by its
+    /// own timeout.
+    fn check_request_timeout(&self) -> Result<(), ConfigError> {
+        if self.models.request_timeout_seconds < self.pipeline.stage_deadline {
+            return Ok(());
+        }
+        Err(ConfigError::new(
+            "models.request_timeout_seconds must be less than pipeline.stage_deadline",
+        ))
     }
 }
 
