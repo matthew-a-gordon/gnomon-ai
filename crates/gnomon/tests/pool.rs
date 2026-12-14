@@ -22,7 +22,7 @@ use gnomon::{
 use serde_json::json;
 use support::erasure::{World, at, values};
 use support::wire::{self, Sent};
-use support::{LOGIN_ROLE, TestDb, begin_as, tenant, user};
+use support::{LOGIN_ROLE, TestDb, begin_as, begin_statements, tenant, user};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
@@ -202,13 +202,17 @@ async fn a_connection_found_dead_when_its_transaction_starts_is_replaced_once_an
     let dead = queries(&connections[0]);
     // The schema check, the first call, and the second call's BEGIN, which
     // found the connection dead and went no further on it.
-    assert_eq!(dead.last(), Some(&begin_as("authenticated")), "{dead:#?}");
+    assert_eq!(
+        dead.last().map(|q| begin_statements(q)),
+        Some(begin_as("authenticated")),
+        "{dead:#?}"
+    );
     assert_eq!(dead.len(), 3 + 4 + 1, "{dead:#?}");
     // On the new connection the call runs as any call does: no query to
     // test the connection, and no second schema check.
     let replacement = queries(&connections[1]);
     assert_eq!(replacement.len(), 4, "{replacement:#?}");
-    assert_eq!(replacement[0], begin_as("authenticated"));
+    assert_eq!(begin_statements(&replacement[0]), begin_as("authenticated"));
     assert!(replacement[2].contains("gnomon.read_episode("));
     assert_eq!(replacement[3], "commit");
 }
@@ -280,7 +284,10 @@ async fn nothing_runs_between_calls_and_an_idle_connection_is_replaced_when_a_ca
     let connections = log.by_connection();
     assert_eq!(connections.len(), 2, "{connections:#?}");
     assert!(
-        connections[1].contains(&Sent::Query(begin_as("authenticated"))),
+        connections[1].iter().any(|m| matches!(
+            m,
+            Sent::Query(q) if begin_statements(q) == begin_as("authenticated")
+        )),
         "the call ran on the new connection: {:#?}",
         connections[1]
     );

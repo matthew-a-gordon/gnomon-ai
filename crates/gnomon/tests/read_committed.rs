@@ -14,7 +14,7 @@ mod support;
 use gnomon::{NewEpisode, NewNode, Patch, Scope, Store, ValidTime};
 use serde_json::{Map, json};
 use support::wire::{self, Sent};
-use support::{TestDb, begin_as};
+use support::{TestDb, begin_as, begin_statements};
 
 /// The levels above READ COMMITTED, as `default_transaction_isolation` and
 /// `begin isolation level` spell them.
@@ -97,9 +97,17 @@ async fn under_a_higher_default_single_calls_and_a_transaction_write_at_read_com
         // read, each opened with the level in the same one simple query.
         let begins = begins(&log.sent());
         assert_eq!(begins.len(), 6, "{level}: {begins:#?}");
-        assert_eq!(begins[0], begin_as("authenticated"), "{level}");
+        assert_eq!(
+            begin_statements(&begins[0]),
+            begin_as("authenticated"),
+            "{level}"
+        );
         for b in &begins[1..] {
-            assert_eq!(*b, begin_as("gnomon_worker"), "{level}: {begins:#?}");
+            assert_eq!(
+                begin_statements(b),
+                begin_as("gnomon_worker"),
+                "{level}: {begins:#?}"
+            );
         }
     }
 }
