@@ -68,7 +68,7 @@ use jiff::Timestamp;
 
 use crate::config::PipelineConfig;
 use crate::embed::Embedder;
-use crate::model::{AttemptBudget, Models, deadline};
+use crate::model::{AttemptBudget, Models, deadline, for_tenant};
 use crate::rerank::Reranker;
 use crate::{
     Caller, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError, StageOutcome,
@@ -666,12 +666,11 @@ impl Pipeline {
     ) -> Result<AddEpisodeResult, PipelineError> {
         let mut request = request;
         request.background = self.check_background(caller, &request).await?;
-        let (episode, tenant) = store_episode(caller, &request).await?;
+        let (episode, tenant, share) = store_episode(caller, &request).await?;
         let mut wrote = Vec::new();
         if request.wait {
-            wrote = self
-                .run_stages(caller, tenant, episode, &request.background)
-                .await?;
+            let stages = self.run_stages(caller, tenant, episode, &request.background);
+            wrote = for_tenant(share, stages).await?;
         }
         let records = caller.stage_records(tenant, episode).await?;
         let stages = self
@@ -982,7 +981,7 @@ fn report(record: Option<&StageRecord>, wrote: Option<Written>) -> StageReport {
 async fn store_episode(
     caller: &Caller<'_>,
     request: &AddEpisode,
-) -> Result<(EpisodeId, TenantId), PipelineError> {
+) -> Result<(EpisodeId, TenantId, Option<TenantId>), PipelineError> {
     let new = NewEpisode {
         tenant: request.tenant,
         scope: request.scope.clone(),
@@ -993,6 +992,7 @@ async fn store_episode(
     for _ in 0..3 {
         let mut tx = caller.transaction(request.tenant).await?;
         let tenant = tx.tenant();
+        let share = tx.share_tenant().await?;
         let id = match request.id {
             None => tx.record_episode(&new).await?,
             Some(id) => match tx.read_episode(id).await? {
@@ -1012,7 +1012,7 @@ async fn store_episode(
         tx.write_stages(&[StageWrite::pending(id, Stage::Graph.name())])
             .await?;
         tx.commit().await?;
-        return Ok((id, tenant));
+        return Ok((id, tenant, share));
     }
     // The ID is taken, and the caller cannot read the Episode that holds it:
     // it is in another Scope. Say what is said of an Episode the caller can

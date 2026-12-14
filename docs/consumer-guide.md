@@ -29,7 +29,7 @@ Beyond the calls, the bindings and the server differ in what they trust and what
 - The server bounds its own work. A binding has none of these bounds, so your application sets its own limits.
   - It can refuse calls with a rate limiter.
   - It refuses a body over `server.max_body_bytes`.
-  - It runs at most `server.max_model_calls` model calls at once.
+  - It runs at most `server.max_model_calls` model calls at once, and shares them between Tenants. A free slot goes to the waiting Tenant that holds the fewest, and one Tenant holds at most `limits.tenant_model_calls`, by default half of the slots and at least one. A call waits for a slot and is never refused. The calls of a single-tenant deployment are one shared pool with no share of its own.
   - It runs at most `server.max_requests_in_flight` requests at once, 256 by default, and refuses one over the cap at once with 503, `unavailable` and `Retry-After: 1`.
   - It ends a call of an Operation with no bound of its own after `server.request_deadline_seconds`, 60 by default, with `unavailable`, and rolls back what the call had not committed.
 - A server that takes traffic from outside its host sits behind a TLS-terminating proxy that you run. The proxy owns TLS and the limits per client (README, Running the server).

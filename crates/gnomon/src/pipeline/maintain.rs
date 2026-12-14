@@ -37,7 +37,7 @@ use super::summaries::{self, MAX_GAP_NODES};
 use super::usage::Metered;
 use super::{CommunityRefresh, Pipeline, SummaryOutcome, SummaryRefresh};
 use super::{embeddings, sentences};
-use crate::model::ModelError;
+use crate::model::{ModelError, for_tenant};
 use crate::{
     AsOf, Caller, Error, GapKey, NodeId, Scope, StageError, StageUsage, TenantId, VersionId,
 };
@@ -147,9 +147,24 @@ impl Pipeline {
         // call, so reading a Scope does not let it spend model calls.
         let mut probe = caller.transaction(tenant).await?;
         let tenant = probe.tenant();
-        let writable = probe.check_writable(scope).await;
+        let share = match probe.check_writable(scope).await {
+            Ok(()) => probe.share_tenant().await,
+            Err(e) => Err(e),
+        };
         probe.rollback().await?;
-        writable?;
+        let repairs = self.repair(caller, tenant, scope, as_of_valid);
+        for_tenant(share?, repairs).await
+    }
+
+    /// The repairs of [`maintain`](Pipeline::maintain), once the caller is
+    /// known to be able to write the Scope.
+    async fn repair(
+        &self,
+        caller: &Caller<'_>,
+        tenant: TenantId,
+        scope: &Scope,
+        as_of_valid: Timestamp,
+    ) -> Result<MaintainReport, Error> {
         let mut report = MaintainReport::default();
         let metered = Metered::new(&self.models);
 

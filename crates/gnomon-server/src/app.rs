@@ -460,12 +460,14 @@ const READY_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The Pipeline `config` describes: its models, and the embedder and
 /// reranker when they are configured. Every call to one of them shares one
-/// cap of `server.max_model_calls` (#49, story 47).
+/// cap of `server.max_model_calls` (#49, story 47), of which one Tenant holds
+/// at most `limits.tenant_model_calls` (#300).
 fn pipeline(
     config: &Config,
     env: impl Fn(&str) -> Option<String> + Copy,
 ) -> Result<Pipeline, ConfigError> {
-    let cap = CallCap::new(config.server.max_model_calls.get());
+    let calls = config.server.max_model_calls;
+    let cap = CallCap::new(calls.get(), config.limits.tenant_model_calls(calls).get());
     let roles = Roles::from_config(&config.models, Callbacks::default(), env)?;
     let capped = Roles {
         models: roles.models.map_clients(|client| cap.model(client)),
