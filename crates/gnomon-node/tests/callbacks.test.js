@@ -114,9 +114,15 @@ test('a role must be a function and the deadline positive', () => {
   const databaseUrl = 'host=127.0.0.1 port=1 dbname=x user=x'
   assert.throws(() => new Client({}, { databaseUrl, model: 'not a function' }), TypeError)
   for (const callbackDeadlineMs of [0, -1, Number.NaN]) {
-    assert.throws(() => new Client({}, { databaseUrl, model: roles().model, callbackDeadlineMs }))
+    assert.throws(
+      () => new Client({}, { databaseUrl, model: roles().model, callbackDeadlineMs }),
+      { code: 'InvalidArg', message: /callbackDeadlineMs must be a positive number/ },
+    )
   }
-  assert.throws(() => new Client({}, { databaseUrl, embedder: roles().embedder, embedderMaxBatch: 0 }))
+  assert.throws(
+    () => new Client({}, { databaseUrl, embedder: roles().embedder, embedderMaxBatch: 0 }),
+    { code: 'InvalidArg', message: /embedderMaxBatch must be at least 1/ },
+  )
   // A model function stands in for the configuration's chat roles.
   new Client({}, { databaseUrl, model: roles().model })
 })

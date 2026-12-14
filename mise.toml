@@ -38,6 +38,7 @@ cargo-deny = "0.21.0"
 
 supabase = "3.2.0"
 gh = "2.107.0"
+ruff = "0.17.7"
 
 [env]
 # As CI sets it: build and test the wheel on the oldest Python it supports.
@@ -70,6 +71,8 @@ description = "The checks of CI's lint job"
 run = [
   "scripts/check-migration-freeze.sh",
   "cargo fmt --all --check",
+  "ruff check",
+  "npm run lint --prefix crates/gnomon-node",
   "python3 scripts/test_release_notes.py",
   "python3 scripts/test_migration_freeze.py",
   "python3 scripts/test_coverage_map.py",

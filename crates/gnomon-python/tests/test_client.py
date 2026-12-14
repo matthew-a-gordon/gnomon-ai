@@ -183,7 +183,7 @@ def test_creating_a_client_opens_no_connection(model):
     listener.settimeout(10)
     thread = threading.Thread(target=accept_and_close, daemon=True)
     thread.start()
-    with pytest.raises(gnomon.GnomonError):
+    with pytest.raises(gnomon.UnavailableError):
         caller.add_episode_sync(**EPISODE, wait=False)
     assert hung_up.wait(5)
     listener.close()
@@ -219,10 +219,9 @@ def test_the_request_timeout_is_read_and_must_be_below_the_stage_deadline(model)
     gnomon.Client(config, database_url=url)
 
     config["models"]["request_timeout_seconds"] = 300
-    with pytest.raises(ValueError) as refused:
+    refused = r"models\.request_timeout_seconds.*pipeline\.stage_deadline"
+    with pytest.raises(ValueError, match=refused):
         gnomon.Client(config, database_url=url)
-    assert "models.request_timeout_seconds" in str(refused.value)
-    assert "pipeline.stage_deadline" in str(refused.value)
 
 
 def test_a_client_needs_a_database_and_models(model, monkeypatch):
@@ -264,7 +263,7 @@ def test_the_configuration_comes_from_a_file_a_dict_or_the_environment(
 
     # The overlay also lays an environment variable over a dict.
     monkeypatch.setenv("GNOMON_MODELS__MAIN__ADAPTER", "nope")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"models\.main\.adapter"):
         gnomon.Client(model.config(), tls="plaintext")
 
 

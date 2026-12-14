@@ -50,8 +50,8 @@ for generated in native.js native.d.ts; do
 done
 
 # The type files compile under strict TypeScript, and tests/types.ts checks
-# what they allow and refuse. TypeScript is the package's one dev
-# dependency, installed from the lockfile at the version it pins.
+# what they allow and refuse. TypeScript is a dev dependency of the
+# package, installed from the lockfile at the version it pins.
 (cd "$crate" && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
 (cd "$crate" && ./node_modules/.bin/tsc -p tsconfig.json)
 

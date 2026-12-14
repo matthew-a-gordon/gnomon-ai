@@ -109,9 +109,9 @@ def test_a_role_must_be_callable_and_the_deadline_positive():
     with pytest.raises(TypeError):
         gnomon.Client({}, database_url=url, model="not a function")
     for deadline in (0, -1, float("nan")):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="callback_deadline must be a positive number"):
             gnomon.Client({}, database_url=url, model=Roles().model, callback_deadline=deadline)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="embedder_max_batch must be at least 1"):
         gnomon.Client({}, database_url=url, embedder=Roles().embedder, embedder_max_batch=0)
     # A model function stands in for the configuration's chat roles.
     gnomon.Client({}, database_url=url, model=Roles().model)
