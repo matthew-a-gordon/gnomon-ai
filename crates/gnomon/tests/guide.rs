@@ -13,7 +13,7 @@ const NODE_README: &str = "crates/gnomon-node/README.md";
 
 /// Where a package README's links to the repository start. PyPI and npm show
 /// the README away from the repository, so its links must be absolute.
-const REPOSITORY_FILES: &str = "https://github.com/matthew-a-gordon/gnomon-ai/blob/main/";
+const REPOSITORY_FILES: &str = "https://github.com/workandthrive-ai/gnomon-ai/blob/main/";
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

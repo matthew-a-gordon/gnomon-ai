@@ -1,6 +1,6 @@
 # gnomon-ai
 
-The Python package of [gnomon](https://github.com/matthew-a-gordon/gnomon-ai), a bi-temporal knowledge graph for agentic AI systems, stored in plain Postgres. It runs gnomon's Rust library in your process.
+The Python package of [gnomon](https://github.com/workandthrive-ai/gnomon-ai), a bi-temporal knowledge graph for agentic AI systems, stored in plain Postgres. It runs gnomon's Rust library in your process.
 
 Every Version in gnomon carries two times: when it was true in the world, and when gnomon came to know it. A correction writes a new Version instead of overwriting the old one, every belief traces back to the Episode it came from, and Postgres row-level security keeps Tenants apart.
 
@@ -10,7 +10,7 @@ The package needs Python 3.12 or later. Wheels are built for Linux (x86_64 and a
 pip install gnomon-ai
 ```
 
-Before the first call, install gnomon's schema in your database. The [README](https://github.com/matthew-a-gordon/gnomon-ai/blob/main/README.md) says how.
+Before the first call, install gnomon's schema in your database. The [README](https://github.com/workandthrive-ai/gnomon-ai/blob/main/README.md) says how.
 
 ## A first call
 
@@ -71,7 +71,7 @@ The arguments are the fields of the matching HTTP request body, and the result i
 
 ## Before you deploy
 
-Read the [consumer guide](https://github.com/matthew-a-gordon/gnomon-ai/blob/main/docs/consumer-guide.md). It covers:
+Read the [consumer guide](https://github.com/workandthrive-ai/gnomon-ai/blob/main/docs/consumer-guide.md). It covers:
 
 - which hosts run this package and which need the gnomon server;
 - verifying the token before `as_user`, because gnomon trusts the claims it is given, and keeping the Tenant in `app_metadata`, never in `user_metadata`;

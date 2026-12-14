@@ -1,9 +1,9 @@
 # What CI runs
 
-`.github/workflows/ci.yml` runs on each pull request, and on demand through `workflow_dispatch`. It
-does not run on pushes to `main`, and it caches nothing: `crates/gnomon/tests/release.rs` fails when
-a workflow restores or saves a cache. `.github/workflows/advisories.yml` runs weekly. ADR-0020
-records why.
+`.github/workflows/ci.yml` runs on each pull request, on each merge group of the merge queue
+(`merge_group`), and on demand through `workflow_dispatch`. It does not run on pushes to `main`, and
+it caches nothing: `crates/gnomon/tests/release.rs` fails when a workflow restores or saves a cache.
+`.github/workflows/advisories.yml` runs weekly. ADR-0020 records why.
 
 | Job | Runs |
 |---|---|
@@ -27,12 +27,13 @@ fails when the job loses either setting or the check.
 
 `mutants` runs `cargo mutants --in-diff` on the lines a pull request changes, through
 `scripts/mutants.py` and the committed coverage map ([Mutation testing](mutation.md)). It does not
-run on `workflow_dispatch`, which has no base to compare with. When the pull request changes no
-source file of `gnomon`, `gnomon-server` or `gnomon-model`, the job says so in its summary and
-passes without installing or building anything. Otherwise its summary lists the survivors and
-timeouts, or says there are none, and the job fails when it has either. A run that did not test every mutant says so,
-and never that there are no survivors. The mutation step has 30 minutes and the job 40, so a run
-stopped for time still reports what it found. SQL is not mutated by this job.
+run on `merge_group` or `workflow_dispatch`: the pull request run has already reported on the lines.
+When the pull request changes no source file of `gnomon`, `gnomon-server` or `gnomon-model`, the job
+says so in its summary and passes without installing or building anything. Otherwise its summary
+lists the survivors and timeouts, or says there are none, and the job fails when it has either. A
+run that did not test every mutant says so, and never that there are no survivors. The mutation step
+has 30 minutes and the job 40, so a run stopped for time still reports what it found. SQL is not
+mutated by this job.
 
 The job sets up what the test jobs do, since a mutant's test files can be any of the suite's: the
 Supabase CLI, uv and the database image. mise installs

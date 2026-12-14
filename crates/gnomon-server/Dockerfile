@@ -13,7 +13,7 @@
 # Run it with GNOMON_DATABASE_URL and a configuration file:
 #
 #   docker run -e GNOMON_DATABASE_URL=... -v ./gnomon.toml:/etc/gnomon/gnomon.toml:ro \
-#     -p 8080:8080 ghcr.io/matthew-a-gordon/gnomon serve --config /etc/gnomon/gnomon.toml
+#     -p 8080:8080 ghcr.io/workandthrive-ai/gnomon serve --config /etc/gnomon/gnomon.toml
 #
 # The image has no HEALTHCHECK, since it holds no HTTP client: point the
 # orchestrator's HTTP probes at GET /healthz (liveness) and GET /readyz

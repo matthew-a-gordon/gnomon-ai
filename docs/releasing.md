@@ -89,7 +89,7 @@ scripts/smoke/database.sh stop
 These settings live outside the repository, so no pull request can make them:
 
 - **PyPI**: add a trusted publisher (a pending one, before the first release) for the project
-  `gnomon-ai`: owner `matthew-a-gordon`, repository `gnomon-ai`, workflow `release.yml`,
+  `gnomon-ai`: owner `workandthrive-ai`, repository `gnomon-ai`, workflow `release.yml`,
   environment `pypi`.
 - **npm**: a trusted publisher can only be added to a package that exists. Create `gnomon-ai` and the
   six `gnomon-ai-<platform>` packages (`npm stage publish`, or one publish by hand), then add a
