@@ -1,6 +1,8 @@
-//! The query plans of one Store call (#124), nested statements included.
+//! The query plans of one call, nested statements included: of a Store call
+//! that reads (#124) with [`of_call`], and of one SQL call that writes
+//! (#301) with [`of_rolled_back_write`].
 //!
-//! The call runs once through the recording proxy of [`wire`], which keeps
+//! For [`of_call`], the Store's call runs once through the recording proxy of [`wire`], which keeps
 //! what the Store sent for it: the caller's role, the claims, and each
 //! statement with its parameters. All of it is then sent again on a superuser
 //! connection that has loaded `auto_explain`, which only a superuser can.
@@ -10,7 +12,7 @@
 //! The first five replays are unlogged, as many as the executions PL/pgSQL
 //! plans for their own parameters. In the sixth, the logged one, it can keep
 //! a generic plan, as it can on a connection that has served calls. The
-//! replays commit, so only a call that reads may be explained.
+//! replays commit, so [`of_call`] takes only a call that reads.
 
 use std::error::Error;
 
@@ -59,25 +61,7 @@ pub async fn of_call(db: &str, call: impl AsyncFnOnce(&gnomon::Store)) -> Vec<Va
     call(&store).await;
     let sent = log.replayable_since(before);
 
-    let (client, mut connection) = server
-        .admin_config(db)
-        .connect(NoTls)
-        .await
-        .expect("connect to the test server");
-    let (notices, mut received) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        // The connection reports each notice before it passes on the end of
-        // the statement that raised it.
-        while let Some(Ok(message)) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
-            if let AsyncMessage::Notice(notice) = message {
-                let _ = notices.send(notice.message().to_owned());
-            }
-        }
-    });
-    client
-        .batch_execute(AUTO_EXPLAIN)
-        .await
-        .expect("load auto_explain");
+    let (client, mut received) = explaining(server, db).await;
     for _ in 0..UNLOGGED_REPLAYS {
         for statement in &sent {
             send(&client, statement).await;
@@ -106,12 +90,75 @@ pub async fn of_call(db: &str, call: impl AsyncFnOnce(&gnomon::Store)) -> Vec<Va
     }
     // A statement ends, and its plan is reported, when the next one takes its
     // place or the transaction ends. So the claims' own plan is among these.
-    let mut plans = vec![];
-    while let Ok(notice) = received.try_recv() {
-        plans.extend(plan(&notice).filter(|p| p["explain"]["Query Text"] != claims_sql.as_str()));
-    }
+    let mut plans = reported(&mut received);
+    plans.retain(|p| p["explain"]["Query Text"] != claims_sql.as_str());
     assert!(!plans.is_empty(), "auto_explain reported no plan");
     plans
+}
+
+/// The plans of the statements that `sql` runs, nested ones and foreign key
+/// checks included, on database `db`, as a worker with `claims` in a
+/// transaction that is then rolled back. The statements run once, so
+/// PL/pgSQL plans each with its own parameters.
+pub async fn of_rolled_back_write(
+    db: &str,
+    claims: &str,
+    sql: &str,
+    params: &[(&(dyn ToSql + Sync), Type)],
+) -> Vec<Value> {
+    let (mut client, mut received) = explaining(Server::get().await, db).await;
+    // Only a superuser may set it, so before the role.
+    client
+        .batch_execute("set auto_explain.log_min_duration = 0")
+        .await
+        .unwrap();
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute("set local role gnomon_worker")
+        .await
+        .unwrap();
+    tx.query_typed(
+        "select set_config('request.jwt.claims', $1, true)",
+        &[(&claims, Type::TEXT)],
+    )
+    .await
+    .unwrap();
+    tx.query_typed(sql, params).await.unwrap();
+    tx.rollback().await.unwrap();
+    let plans = reported(&mut received);
+    assert!(!plans.is_empty(), "auto_explain reported no plan");
+    plans
+}
+
+/// A superuser connection to `db` with `auto_explain` loaded, and the notices
+/// it receives.
+async fn explaining(server: &Server, db: &str) -> (Client, mpsc::UnboundedReceiver<String>) {
+    let (client, mut connection) = server
+        .admin_config(db)
+        .connect(NoTls)
+        .await
+        .expect("connect to the test server");
+    let (notices, received) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        // The connection reports each notice before it passes on the end of
+        // the statement that raised it.
+        while let Some(Ok(message)) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+            if let AsyncMessage::Notice(notice) = message {
+                let _ = notices.send(notice.message().to_owned());
+            }
+        }
+    });
+    client
+        .batch_execute(AUTO_EXPLAIN)
+        .await
+        .expect("load auto_explain");
+    (client, received)
+}
+
+/// The plans among the notices received so far.
+fn reported(received: &mut mpsc::UnboundedReceiver<String>) -> Vec<Value> {
+    std::iter::from_fn(|| received.try_recv().ok())
+        .filter_map(|notice| plan(&notice))
+        .collect()
 }
 
 /// The plan a notice of `auto_explain` holds, if it is one.

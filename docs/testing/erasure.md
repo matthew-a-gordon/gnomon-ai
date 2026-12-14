@@ -168,3 +168,11 @@ while the table has room. An Erasure that needs more than the table has free fai
 Episodes cited across many thousands of Nodes, or texts that share many thousands of full vectors
 with other rows, raises the setting first. No test exceeds the table, because the suites share one
 server and a test that filled its lock table would fail the tests running beside it.
+
+## Erasure's checks on statements and bound statements
+
+Before an Erasure deletes a Node or Edge that holds nothing, it looks for a statement or bound
+statement that names it, and the foreign keys check again as the row is deleted. The partial
+indexes `statement_node`, `statement_edge`, `bound_statement_node` and `bound_statement_edge` serve
+both (#301). Each leads with the Tenant, then the Node or Edge, then the Scope, because the foreign
+key checks give the Scope and Erasure's own probes do not. `query_plans.rs` shows the plans.
