@@ -124,10 +124,29 @@ async fn limits_under(options: gnomon::ConnectOptions) -> (String, String, Strin
         .query_one("select * from public.seen", &[])
         .await
         .unwrap();
+
+    // The Store set its limits in its transaction alone: the login role's
+    // own stay, the harness's 60 s among them.
+    let own = db
+        .login()
+        .await
+        .query_one(
+            "select current_setting('statement_timeout'),
+                    current_setting('idle_in_transaction_session_timeout'),
+                    current_setting('client_connection_check_interval')",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (own.get(0), own.get(1), own.get(2)),
+        seen_as("1min", "7min", "9s"),
+        "the login role's own limits"
+    );
     (seen.get(0), seen.get(1), seen.get(2))
 }
 
-fn seen(statement: &str, idle: &str, connection_check: &str) -> (String, String, String) {
+fn seen_as(statement: &str, idle: &str, connection_check: &str) -> (String, String, String) {
     (statement.into(), idle.into(), connection_check.into())
 }
 
@@ -136,13 +155,13 @@ async fn every_store_transaction_sets_the_limits_over_the_login_roles_own() {
     // The defaults, over the harness's 60 s.
     assert_eq!(
         limits_under(support::connect_options()).await,
-        seen("30s", "1min", "5s")
+        seen_as("30s", "1min", "5s")
     );
     let own = support::connect_options()
         .statement_timeout(Duration::from_secs(2))
         .idle_in_transaction_timeout(Duration::from_secs(3))
         .connection_check_interval(Duration::from_secs(4));
-    assert_eq!(limits_under(own).await, seen("2s", "3s", "4s"));
+    assert_eq!(limits_under(own).await, seen_as("2s", "3s", "4s"));
 }
 
 #[tokio::test]
@@ -151,9 +170,9 @@ async fn a_limit_of_zero_leaves_the_login_roles_setting_in_force() {
         .statement_timeout(Duration::ZERO)
         .idle_in_transaction_timeout(Duration::ZERO)
         .connection_check_interval(Duration::ZERO);
-    assert_eq!(limits_under(none).await, seen("1min", "7min", "9s"));
+    assert_eq!(limits_under(none).await, seen_as("1min", "7min", "9s"));
     let one = support::connect_options().idle_in_transaction_timeout(Duration::ZERO);
-    assert_eq!(limits_under(one).await, seen("30s", "7min", "5s"));
+    assert_eq!(limits_under(one).await, seen_as("30s", "7min", "5s"));
 }
 
 #[tokio::test]
@@ -165,7 +184,7 @@ async fn a_limit_is_whole_milliseconds_rounded_up_and_no_more_than_postgres_coun
         .connection_check_interval(Duration::from_nanos(1));
     assert_eq!(
         limits_under(options).await,
-        seen("2147483647ms", "3001ms", "1ms")
+        seen_as("2147483647ms", "3001ms", "1ms")
     );
 }
 
