@@ -202,3 +202,11 @@ fn the_configuration_reserves_a_limits_section() {
         "{refused}"
     );
 }
+
+/// A limiter's verdict can be logged, and the log says nothing of what the
+/// permit holds.
+#[test]
+fn a_permit_prints_without_the_value_it_holds() {
+    let verdict = Verdict::Allow(Permit::new("a lease token"));
+    assert_eq!(format!("{verdict:?}"), "Allow(Permit { .. })");
+}
