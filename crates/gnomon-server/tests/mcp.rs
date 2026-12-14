@@ -24,8 +24,8 @@ use gnomon::model::Models;
 use gnomon::pipeline::{ContextRequest, Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
 use gnomon_conformance::{
-    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, default_token,
-    load_cases, run_case, tokens_dir,
+    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Ran, Reply, Surface, SurfaceName,
+    cases_dir, default_token, load_cases, run_case, tokens_dir,
 };
 use gnomon_server::{App, Components};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorCode, ProtocolVersion};
@@ -953,10 +953,11 @@ const TOOLS: [&str; 8] = [
 /// The tool takes no `wait`, because the deployment decides. A step's
 /// `wait` picks the server instead: `false` goes to `returns`, and `true` or
 /// none to `waits`. A step whose operation is not a tool, such as Kind
-/// registration or the queue calls, is setup for the case, and goes to the
-/// HTTP API of `waits`. `context` over MCP returns only the text, so the
-/// runner sends the same input over HTTP too, checks that MCP's text is the
-/// HTTP text, and gives the case the HTTP answer, rows and all.
+/// registration or the queue calls, is setup for the case: it goes to the
+/// HTTP API of `waits` and is reported as HTTP setup, never as an MCP pass.
+/// `context` over MCP returns only the text, so the runner sends the same
+/// input over HTTP too, checks that MCP's text is the HTTP text, gives the
+/// case the HTTP answer, rows and all, and reports both Surfaces.
 struct Mcp {
     waits: Running,
     returns: Running,
@@ -1041,14 +1042,17 @@ impl Surface for Mcp {
         caller: &Caller,
         operation: &str,
         input: Value,
-    ) -> impl std::future::Future<Output = Outcome> {
+    ) -> impl std::future::Future<Output = Reply> {
         let (caller, operation) = (caller.clone(), operation.to_owned());
         async move {
             match operation.as_str() {
                 "rotate_keys" => {
                     self.waits.issuer.rotate();
                     self.returns.issuer.rotate();
-                    Outcome::Ok(json!({}))
+                    Reply {
+                        outcome: Outcome::Ok(json!({})),
+                        ran: Ran::by_the_runner(),
+                    }
                 }
                 "add_episode" => {
                     let mut input = input;
@@ -1057,7 +1061,9 @@ impl Surface for Mcp {
                         Some(Value::Bool(false)) => &self.returns,
                         _ => &self.waits,
                     };
-                    tool_outcome(server, &caller, &operation, input).await
+                    tool_outcome(server, &caller, &operation, input)
+                        .await
+                        .on(SurfaceName::Mcp)
                 }
                 "context" => {
                     let mcp = tool_outcome(&self.waits, &caller, &operation, input.clone()).await;
@@ -1069,12 +1075,23 @@ impl Surface for Mcp {
                         (Outcome::Error(a), Outcome::Error(b)) => assert_eq!(a, b),
                         _ => panic!("MCP gave {mcp:?} and HTTP {http:?}"),
                     }
-                    http
+                    Reply {
+                        outcome: http,
+                        ran: Ran {
+                            surfaces: vec![SurfaceName::Mcp, SurfaceName::Http],
+                            setup: false,
+                        },
+                    }
                 }
                 tool if TOOLS.contains(&tool) => {
-                    tool_outcome(&self.waits, &caller, &operation, input).await
+                    tool_outcome(&self.waits, &caller, &operation, input)
+                        .await
+                        .on(SurfaceName::Mcp)
                 }
-                _ => http_outcome(&self.waits, &caller, &operation, input).await,
+                _ => Reply {
+                    outcome: http_outcome(&self.waits, &caller, &operation, input).await,
+                    ran: Ran::setup_on(SurfaceName::Http),
+                },
             }
         }
     }
@@ -1118,6 +1135,46 @@ async fn tenants_stay_apart_under_concurrency_over_mcp() {
     let url = db.login_url();
     let surfaces = [Mcp::start(&url).await, Mcp::start(&url).await];
     support::isolation::tenants_stay_apart(&db, &surfaces).await;
+}
+
+/// The surface report (#324): over MCP, a step whose operation is not a tool
+/// runs over HTTP as setup, `context` runs on both, and a step the runner
+/// answers itself runs on neither. Each input is one the Surface refuses, so
+/// no database is needed.
+#[tokio::test]
+async fn the_mcp_runner_reports_which_surface_ran_each_step() {
+    let target = json!({ "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" });
+    let refused = json!({ "error": "invalid_request" });
+    let case: gnomon_conformance::Case = serde_json::from_value(json!({
+        "name": "a step of each kind",
+        "caller": { "scopes": ["support"] },
+        "steps": [
+            { "operation": "run_queue", "expect": refused,
+              "input": { "tenant": "${tenant}", "deadline_ms": 0 } },
+            { "operation": "get_as_of", "expect": refused,
+              "input": { "target": target, "known_at": "not a time" } },
+            { "operation": "context", "expect": refused, "input": {} },
+            { "operation": "rotate_keys", "expect": { "ok": {} }, "input": {} },
+            { "operation": "add_episode", "expect": refused,
+              "input": { "scope": "support", "content": "Jo.", "reference_time": "not a time" } }
+        ]
+    }))
+    .unwrap();
+    let surface = Mcp::start(no_database()).await;
+    let tenant = support::tenant();
+    let report = run_case(&surface, &case, &tenant.to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(report).unwrap(),
+        json!([
+            { "surfaces": ["http"], "setup": true },
+            { "surfaces": ["mcp"], "setup": false },
+            { "surfaces": ["mcp", "http"], "setup": false },
+            { "surfaces": [], "setup": true },
+            { "surfaces": ["mcp"], "setup": false },
+        ])
+    );
 }
 
 /// The token cases need no database, as over HTTP.

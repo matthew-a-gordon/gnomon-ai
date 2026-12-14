@@ -10,6 +10,11 @@
 // as a user with the case's Scopes. An `error` expectation is compared with
 // the GnomonError's `code`.
 //
+// The report names, for each step, the Surface that ran it and whether it ran
+// as setup, in the shape of gnomon_conformance::Ran. This runner runs every
+// step on the Node binding. A failure message names it too, and a case that
+// passes prints its report as JSON.
+//
 //     node conformance.js <database-url> <case.json> <config.json>
 //
 // The config is the model configuration as JSON. The Rust driver,
@@ -20,7 +25,6 @@
 
 const crypto = require('node:crypto')
 const fs = require('node:fs')
-const path = require('node:path')
 const { Client, GnomonError, OPERATIONS } = require('gnomon-ai')
 
 const QUEUE_OPERATIONS = new Set(['run_queue', 'count_due'])
@@ -88,13 +92,16 @@ function claims(tenant, scopes) {
   }
 }
 
+// Replays the case's steps and returns the report, one entry a step.
 async function runCase(client, kase, tenant) {
   const scopes = kase.caller.scopes
   const user = client.asUser(claims(tenant, scopes))
   const worker = client.asWorker(tenant, scopes[0])
   const bound = { tenant }
+  const report = []
   for (const [i, step] of kase.steps.entries()) {
-    const where = `${kase.name}: step ${i + 1} (${step.operation})`
+    const where = `${kase.name}: step ${i + 1} (${step.operation}) on Node`
+    const ran = { surfaces: ['node'], setup: false }
     if (!KNOWN_OPERATIONS.has(step.operation)) {
       throw new Error(`${where}: the Node runner has no operation ${step.operation}`)
     }
@@ -110,6 +117,7 @@ async function runCase(client, kase, tenant) {
       if (expect.error !== e.code) {
         throw new Error(`${where}: expected the error ${expect.error}, got ${e.code}`)
       }
+      report.push(ran)
       continue
     }
     if ('error' in expect) {
@@ -123,7 +131,9 @@ async function runCase(client, kase, tenant) {
     for (const [name, ref] of Object.entries(step.save ?? {})) {
       bound[name] = pointer(body, ref)
     }
+    report.push(ran)
   }
+  return report
 }
 
 async function main() {
@@ -131,8 +141,7 @@ async function main() {
   const kase = JSON.parse(fs.readFileSync(file, 'utf8'))
   const config = JSON.parse(fs.readFileSync(configFile, 'utf8'))
   const client = new Client(config, { databaseUrl, tls: 'plaintext' })
-  await runCase(client, kase, crypto.randomUUID())
-  console.log(`${path.basename(file)}: ok`)
+  console.log(JSON.stringify(await runCase(client, kase, crypto.randomUUID())))
 }
 
 main().catch((e) => {

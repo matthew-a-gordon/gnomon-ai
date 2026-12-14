@@ -3,7 +3,7 @@
 //!
 //! The Rust API, both bindings, the HTTP API and the MCP tools each get a
 //! runner. A runner implements [`Surface`], which sends one operation and
-//! returns its [`Outcome`], and calls [`run_case`] on every case that
+//! returns its [`Reply`], and calls [`run_case`] on every case that
 //! [`load_cases`] returns. Nothing here knows a surface, a database or the
 //! shared request types: a case holds JSON, so a Python or Node runner can
 //! read the same files and apply the same rules.
@@ -63,6 +63,26 @@
 //! one. A surface that reaches its model over HTTP, such as a binding, is
 //! given [`endpoint::ScriptedEndpoint`], a fake chat endpoint that answers
 //! with the same rules.
+//!
+//! # The surface report
+//!
+//! Running a case reports, for each step, the Surface that ran it and whether
+//! it ran as setup, so that no report credits a Surface with work another one
+//! did. [`run_case`] returns one [`Ran`] per step, in step order, and a
+//! failure message names the failing step's. A runner in another language
+//! writes the same report as JSON, such as
+//! `[{"surfaces": ["python"], "setup": false}]`.
+//!
+//! - A runner reports its own Surface for a step it runs there.
+//! - A runner that hands a step to another Surface names that one and labels
+//!   the step as setup. Over MCP, a step whose operation is not a tool, such
+//!   as Kind registration or a queue call, runs over the HTTP API as setup.
+//!   It still has to match `expect`, so that the case can go on, but it is
+//!   never an MCP pass.
+//! - `context` over MCP names both MCP and HTTP: the runner compares MCP's
+//!   text with the HTTP answer, and gives the case the HTTP rows.
+//! - A step the runner answers itself, such as `rotate_keys`, names no
+//!   Surface and is setup.
 //!
 //! A new optional field on a case or a step is not a change of format: a
 //! runner that does not know it fails the case it appears in, and the files
@@ -208,6 +228,105 @@ pub enum Outcome {
     Error(String),
 }
 
+/// One of the ways to reach the Operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceName {
+    Rust,
+    Http,
+    Mcp,
+    Python,
+    Node,
+}
+
+impl std::fmt::Display for SurfaceName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SurfaceName::Rust => "Rust",
+            SurfaceName::Http => "HTTP",
+            SurfaceName::Mcp => "MCP",
+            SurfaceName::Python => "Python",
+            SurfaceName::Node => "Node",
+        })
+    }
+}
+
+/// Which Surfaces ran one step, and whether it ran as setup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ran {
+    /// Every Surface the step's call was sent to. Empty when the runner
+    /// answered it itself.
+    pub surfaces: Vec<SurfaceName>,
+    /// The step ran only so that the case can go on, not on the Surface
+    /// under test, and is not a pass for that Surface.
+    pub setup: bool,
+}
+
+impl Ran {
+    /// A step the runner's own Surface ran.
+    pub fn on(surface: SurfaceName) -> Ran {
+        Ran {
+            surfaces: vec![surface],
+            setup: false,
+        }
+    }
+
+    /// A step the runner answered itself, with no Surface, such as
+    /// `rotate_keys`.
+    pub fn by_the_runner() -> Ran {
+        Ran {
+            surfaces: Vec::new(),
+            setup: true,
+        }
+    }
+
+    /// A step the runner handed to `surface`, to set up the case.
+    pub fn setup_on(surface: SurfaceName) -> Ran {
+        Ran {
+            surfaces: vec![surface],
+            setup: true,
+        }
+    }
+}
+
+/// As a failure message says it, after "step 2 (context)".
+impl std::fmt::Display for Ran {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("on ")?;
+        if self.surfaces.is_empty() {
+            f.write_str("no Surface")?;
+        }
+        for (i, surface) in self.surfaces.iter().enumerate() {
+            if i > 0 {
+                f.write_str(" and ")?;
+            }
+            write!(f, "{surface}")?;
+        }
+        if self.setup {
+            f.write_str(" as setup")?;
+        }
+        Ok(())
+    }
+}
+
+/// What came back for one call, and which Surfaces ran it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    pub outcome: Outcome,
+    pub ran: Ran,
+}
+
+impl Outcome {
+    /// This outcome, of a call the runner's own Surface ran.
+    pub fn on(self, surface: SurfaceName) -> Reply {
+        Reply {
+            outcome: self,
+            ran: Ran::on(surface),
+        }
+    }
+}
+
 /// The caller a surface runs a case's steps as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
@@ -242,10 +361,9 @@ pub fn default_token(operation: &str) -> &'static str {
 /// every case replays through it unchanged.
 pub trait Surface {
     /// Sends `operation` with `input` as `caller` and returns what came
-    /// back. A transport failure is a panic: it is not a result a case can
-    /// expect.
-    fn call(&self, caller: &Caller, operation: &str, input: Value)
-    -> impl Future<Output = Outcome>;
+    /// back, and which Surfaces ran it. A transport failure is a panic: it
+    /// is not a result a case can expect.
+    fn call(&self, caller: &Caller, operation: &str, input: Value) -> impl Future<Output = Reply>;
 }
 
 /// The directory of this crate's cases.
@@ -351,21 +469,29 @@ pub fn subset(expected: &Value, actual: &Value, path: &str) -> Result<(), String
     }
 }
 
-/// Replays one case on `surface`, with a Tenant made for it. The error says
-/// which step failed and why.
-pub async fn run_case(surface: &impl Surface, case: &Case, tenant: &str) -> Result<(), String> {
+/// Replays one case on `surface`, with a Tenant made for it, and reports who
+/// ran each step. The error says which step failed, on which Surfaces and
+/// why.
+pub async fn run_case(
+    surface: &impl Surface,
+    case: &Case,
+    tenant: &str,
+) -> Result<Vec<Ran>, String> {
     let mut bindings = Bindings::default();
     bindings.bind("tenant", Value::String(tenant.to_owned()));
+    let mut report = Vec::with_capacity(case.steps.len());
     for (i, step) in case.steps.iter().enumerate() {
-        let fail =
-            |why: String| format!("{}: step {} ({}): {why}", case.name, i + 1, step.operation);
-        let input = bindings.substitute(&step.input).map_err(&fail)?;
+        let name = format!("{}: step {} ({})", case.name, i + 1, step.operation);
+        let input = bindings
+            .substitute(&step.input)
+            .map_err(|why| format!("{name} not sent: {why}"))?;
         let caller = Caller {
             tenant: tenant.to_owned(),
             scopes: case.caller.scopes.clone(),
             token: step.token.clone(),
         };
-        let outcome = surface.call(&caller, &step.operation, input).await;
+        let Reply { outcome, ran } = surface.call(&caller, &step.operation, input).await;
+        let fail = |why: String| format!("{name} {ran}: {why}");
         match (&step.expect, outcome) {
             (Expect::Ok(want), Outcome::Ok(got)) => {
                 let want = bindings.substitute(want).map_err(&fail)?;
@@ -393,8 +519,9 @@ pub async fn run_case(surface: &impl Surface, case: &Case, tenant: &str) -> Resu
                 return Err(fail(format!("expected a result, got the error {got}")));
             }
         }
+        report.push(ran);
     }
-    Ok(())
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -443,9 +570,16 @@ mod tests {
     }
 
     impl Surface for Fake {
-        async fn call(&self, _: &Caller, operation: &str, input: Value) -> Outcome {
+        async fn call(&self, _: &Caller, operation: &str, input: Value) -> Reply {
             self.sent.borrow_mut().push((operation.to_owned(), input));
-            self.replies.borrow_mut().remove(0)
+            // Operation `two` is one this Surface cannot run.
+            let ran = if operation == "two" {
+                Ran::setup_on(SurfaceName::Http)
+            } else {
+                Ran::on(SurfaceName::Mcp)
+            };
+            let outcome = self.replies.borrow_mut().remove(0);
+            Reply { outcome, ran }
         }
     }
 
@@ -481,7 +615,14 @@ mod tests {
             ]),
             sent: RefCell::default(),
         };
-        block_on(run_case(&fake, &case(), "T")).unwrap();
+        let ran = block_on(run_case(&fake, &case(), "T")).unwrap();
+        assert_eq!(
+            serde_json::to_value(ran).unwrap(),
+            json!([
+                { "surfaces": ["mcp"], "setup": false },
+                { "surfaces": ["http"], "setup": true },
+            ])
+        );
         assert_eq!(
             *fake.sent.borrow(),
             [
@@ -495,9 +636,9 @@ mod tests {
     struct Tokens(RefCell<Vec<Option<String>>>);
 
     impl Surface for Tokens {
-        async fn call(&self, caller: &Caller, _: &str, _: Value) -> Outcome {
+        async fn call(&self, caller: &Caller, _: &str, _: Value) -> Reply {
             self.0.borrow_mut().push(caller.token.clone());
-            Outcome::Ok(json!({}))
+            Outcome::Ok(json!({})).on(SurfaceName::Rust)
         }
     }
 
@@ -544,9 +685,73 @@ mod tests {
             sent: RefCell::default(),
         };
         let err = block_on(run_case(&fake, &case(), "T")).unwrap_err();
-        assert!(
-            err.contains("step 2") && err.contains("boom") && err.contains("other"),
-            "{err}"
+        assert_eq!(
+            err,
+            "c: step 2 (two) on HTTP as setup: expected the error boom, got other"
+        );
+    }
+
+    #[test]
+    fn a_failure_names_every_surface_that_ran_the_step() {
+        /// Sends every step over two Surfaces.
+        struct Both;
+
+        impl Surface for Both {
+            async fn call(&self, _: &Caller, _: &str, _: Value) -> Reply {
+                Reply {
+                    outcome: Outcome::Error("other".into()),
+                    ran: Ran {
+                        surfaces: vec![SurfaceName::Mcp, SurfaceName::Http],
+                        setup: false,
+                    },
+                }
+            }
+        }
+
+        let err = block_on(run_case(&Both, &case(), "T")).unwrap_err();
+        assert_eq!(
+            err,
+            "c: step 1 (one) on MCP and HTTP: expected a result, got the error other"
+        );
+    }
+
+    #[test]
+    fn a_failure_says_when_no_surface_ran_the_step() {
+        /// Answers every step itself.
+        struct Itself;
+
+        impl Surface for Itself {
+            async fn call(&self, _: &Caller, _: &str, _: Value) -> Reply {
+                Reply {
+                    outcome: Outcome::Error("other".into()),
+                    ran: Ran::by_the_runner(),
+                }
+            }
+        }
+
+        let err = block_on(run_case(&Itself, &case(), "T")).unwrap_err();
+        assert_eq!(
+            err,
+            "c: step 1 (one) on no Surface as setup: expected a result, got the error other"
+        );
+    }
+
+    #[test]
+    fn every_surface_has_the_name_the_glossary_gives_it() {
+        use SurfaceName::{Http, Mcp, Node, Python, Rust};
+        let names: Vec<_> = [Rust, Http, Mcp, Python, Node]
+            .map(|s| (s.to_string(), serde_json::to_value(s).unwrap()))
+            .into();
+        let named = |shown: &str, written: &str| (shown.to_owned(), json!(written));
+        assert_eq!(
+            names,
+            [
+                named("Rust", "rust"),
+                named("HTTP", "http"),
+                named("MCP", "mcp"),
+                named("Python", "python"),
+                named("Node", "node"),
+            ]
         );
     }
 }
