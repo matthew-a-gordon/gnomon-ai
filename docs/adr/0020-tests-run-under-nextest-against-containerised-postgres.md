@@ -47,7 +47,7 @@ Some versions are stated again where `mise.toml` cannot be read, and `crates/gno
 
 The Rust toolchain stays outside mise: rustup is on the runner already and reads `rust-toolchain.toml`. `release.yml`'s npm publish job also sets up its own Node, because it runs only on a version tag, where a pull request cannot test a change to it.
 
-The repository is public, so the workflow tokens only read the repository, no workflow uses a stored secret, pull request runs are triggered by `pull_request` and never `pull_request_target`, and every third-party action is pinned to a full commit SHA. The one token that can write belongs to the weekly workflow's report job: it writes issues, and that job runs no third-party action. Lanes 3 and 4 run on demand.
+The repository is public, so no workflow uses a stored secret, pull request runs are triggered by `pull_request` and never `pull_request_target`, and every third-party action is pinned to a full commit SHA. The workflow tokens only read the repository, except in five jobs. The report job of the weekly `advisories.yml` can write issues. In `release.yml`, which runs only on a `v*` tag, `pypi` and `npm` have `id-token: write` for trusted publishing, `image` has `packages: write`, and `github-release` has `contents: write`. Of these five jobs, only `pypi` and `image` run third-party actions. Lanes 3 and 4 run on demand.
 
 Only the performance suite asserts a time budget, and CI does not run it, because it needs a quiet machine. CI builds it through Clippy's `--all-features`. The time limits in `.config/nextest.toml` stop a hung test and are not budgets.
 
