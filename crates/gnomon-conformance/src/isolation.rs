@@ -122,7 +122,7 @@ async fn run_caller(
             "content": content,
             "reference_time": "2026-03-01T09:00:00Z",
         });
-        let added = match surface.call(&caller, "add_episode", input).await {
+        let added = match surface.call(&caller, "add_episode", input).await.outcome {
             Outcome::Ok(body) => body,
             Outcome::Error(code) => return Err(fail("add_episode", format!("the error {code}"))),
         };
@@ -132,7 +132,11 @@ async fn run_caller(
             .to_owned();
         latest.borrow_mut()[i] = Some(id.clone());
 
-        let own = match surface.call(&caller, "get_as_of", read(tenant, &id)).await {
+        let own = match surface
+            .call(&caller, "get_as_of", read(tenant, &id))
+            .await
+            .outcome
+        {
             Outcome::Ok(body) => body["episode"].clone(),
             Outcome::Error(code) => return Err(fail("own read", format!("the error {code}"))),
         };
@@ -157,6 +161,7 @@ async fn run_caller(
             match surface
                 .call(&caller, "get_as_of", read(tenant, &theirs))
                 .await
+                .outcome
             {
                 Outcome::Ok(body) if body["episode"].is_null() => checks += 1,
                 other => {
@@ -173,6 +178,7 @@ async fn run_caller(
             match surface
                 .call(&caller, "get_as_of", read(tenant, &theirs))
                 .await
+                .outcome
             {
                 Outcome::Ok(body) if body["episode"].is_null() => checks += 1,
                 other => {
@@ -186,6 +192,7 @@ async fn run_caller(
             match surface
                 .call(&caller, "get_as_of", read(named, &theirs))
                 .await
+                .outcome
             {
                 Outcome::Error(code) if code == "tenant_mismatch" => checks += 1,
                 other => {
@@ -203,6 +210,7 @@ async fn run_caller(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Reply, SurfaceName};
     use std::collections::HashMap;
     use std::future::Future;
     use std::sync::Mutex;
@@ -230,7 +238,7 @@ mod tests {
             caller: &Caller,
             operation: &str,
             input: Value,
-        ) -> impl Future<Output = Outcome> {
+        ) -> impl Future<Output = Reply> {
             let outcome = if input["tenant"] != caller.tenant.as_str() {
                 Outcome::Error("tenant_mismatch".into())
             } else if operation == "add_episode" {
@@ -249,7 +257,7 @@ mod tests {
                     .cloned();
                 Outcome::Ok(json!({ "episode": found }))
             };
-            std::future::ready(outcome)
+            std::future::ready(outcome.on(SurfaceName::Rust))
         }
     }
 

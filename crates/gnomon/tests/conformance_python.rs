@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use gnomon_conformance::endpoint::ScriptedEndpoint;
-use gnomon_conformance::{GRANT_ERASURE, GRANT_KIND_REGISTRATION, cases_dir, load_cases};
+use gnomon_conformance::{
+    GRANT_ERASURE, GRANT_KIND_REGISTRATION, Ran, SurfaceName, cases_dir, load_cases,
+};
 use support::TestDb;
 
 fn python() -> PathBuf {
@@ -35,7 +37,8 @@ fn tests_dir() -> PathBuf {
 }
 
 /// Runs `command` to its end, and fails with its output when it fails.
-async fn succeeds(mut command: Command) {
+/// Returns its standard output.
+async fn succeeds(mut command: Command) -> String {
     let output = tokio::task::spawn_blocking(move || command.output())
         .await
         .unwrap()
@@ -47,6 +50,7 @@ async fn succeeds(mut command: Command) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8(output.stdout).unwrap()
 }
 
 /// How a process ended: its exit code, or on unix the signal that killed it.
@@ -96,7 +100,12 @@ async fn every_case_passes_on_the_python_binding() {
                 .arg(cases_dir().join(&file))
                 .arg(config.path())
                 .arg(mode);
-            succeeds(command).await;
+            let report: Vec<Ran> = serde_json::from_str(&succeeds(command).await).unwrap();
+            assert_eq!(
+                report,
+                vec![Ran::on(SurfaceName::Python); case.steps.len()],
+                "{file} ({mode})"
+            );
         }
     }
 }
