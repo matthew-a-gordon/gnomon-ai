@@ -67,12 +67,16 @@ _Avoid_: Correction, update, enrichment
 ### Sources and removal
 
 **Episode**:
-An immutable source from which Versions are derived, such as a message, a document, an event or a person's edit.
+An immutable record of a source, such as a message, a document, an event or a person's edit. Versions are derived from an Episode that is evidence. One that is not, such as an agent's reply, is kept and read as background, and nothing is derived from it.
 _Avoid_: document, source, input
 
 **Conversation**:
 The ordered Episodes from one exchange with an agent. An Episode belongs to at most one Conversation, and need not belong to any.
 _Avoid_: thread, session
+
+**Speaker**:
+Who said what an Episode records, as the consumer names them. It is not who recorded the Episode.
+_Avoid_: author, actor, role
 
 **Reference time**:
 When an Episode's source was produced, such as when a message was sent or a document was dated. It is not when gnomon recorded the Episode.
