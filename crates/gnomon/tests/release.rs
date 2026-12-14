@@ -177,8 +177,9 @@ fn the_lint_job_checks_out_the_tags_and_their_history() {
     }
 }
 
-/// No run caches the build or its dependencies (ADR-0020). Mutations: give any
-/// workflow an actions/cache step.
+/// No run caches the build or its dependencies (ADR-0020). jdx/mise-action
+/// caches its tools unless told not to. Mutations: give any workflow an
+/// actions/cache step, or drop `cache: false` from any mise-action step.
 #[test]
 fn no_workflow_restores_or_saves_a_cache() {
     for entry in std::fs::read_dir(repo().join(".github/workflows")).unwrap() {
@@ -188,6 +189,28 @@ fn no_workflow_restores_or_saves_a_cache() {
             assert!(
                 !command.contains("uses: actions/cache"),
                 "{} caches: {command}",
+                path.display()
+            );
+        }
+        let lines: Vec<&str> = workflow.lines().map(str::trim).collect();
+        for (at, line) in lines.iter().enumerate() {
+            if !line
+                .trim_start_matches("- ")
+                .starts_with("uses: jdx/mise-action@")
+            {
+                continue;
+            }
+            let first = lines[..=at]
+                .iter()
+                .rposition(|l| l.starts_with("- "))
+                .unwrap_or(at);
+            let rest = lines[first + 1..]
+                .iter()
+                .take_while(|l| !l.starts_with("- "));
+            let step: Vec<&str> = std::iter::once(lines[first]).chain(rest.copied()).collect();
+            assert!(
+                step.contains(&"cache: false"),
+                "{}'s mise-action step caches: {step:?}",
                 path.display()
             );
         }
