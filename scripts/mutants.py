@@ -14,8 +14,8 @@ such as `-j 4`, `--in-place` or `--list`, go to `cargo mutants` unchanged.
 .cargo/mutants.toml holds the settings every run shares.
 
 --in-diff mutates only the lines the diff changes, as CI's mutants job does on a
-pull request (#205). The modules are the diff's source files of gnomon and
-gnomon-server, and the test files also take in the ones the diff adds or
+pull request (#205). The modules are the diff's source files of the mutated
+crates, and the test files also take in the ones the diff adds or
 changes. A diff that changes no such source file runs nothing. --report then
 prints that run's survivors as Markdown, for the job's summary.
 
@@ -36,6 +36,8 @@ import sys
 from pathlib import Path
 
 from mutation_scope import COVERAGE_MAP, CRATES, cargo_targets, on_demand
+
+NAMES = ", ".join(Path(c).name for c in CRATES)
 
 MUTATED = tuple(f"{c}/src/" for c in CRATES)
 TESTS = tuple(f"{c}/tests/" for c in CRATES)
@@ -209,7 +211,7 @@ def main():
         diff = args.in_diff.resolve()
         sources = diff_modules(root, coverage_map, changed_files(diff))
         if not sources:
-            print(f"mutants: {diff.name} changes no source file of gnomon or gnomon-server", file=sys.stderr)
+            print(f"mutants: {diff.name} changes no source file of {NAMES}", file=sys.stderr)
             if runs:
                 record(out, 0)
             return 0

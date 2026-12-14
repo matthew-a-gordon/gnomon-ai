@@ -89,8 +89,8 @@
   cites, one behind a neighbour's own values and an unrelated one. A worker of the Node's Scope
   lists none of another Scope's, a worker of that Scope lists only its own though it cannot read the
   Node, and a user of both lists each once.
-- `crates/gnomon/tests/erase_oracle.rs` is the oracle test for Erasure, and its oracle is the Lean
-  reference model alone ([The Lean reference model](lean-model.md), ADR-0031). Random sequences of
+- `crates/gnomon/tests/erase_oracle.rs` is the oracle test for Erasure, and its oracle is the Rust
+  reference model alone ([The reference model](reference-model.md), ADR-0031). Random sequences of
   writes from up to four Episodes in two Scopes, some batched in one transaction, go to three Nodes
   whose Kind ranks or does not. Three Edges join the Nodes, two of them across the Scopes. Then
   every Episode is erased in turn, with up to three Erasures of a Node, an Edge or a Scope among
@@ -104,21 +104,19 @@
   name rows of the Versions it recomputed, and the stored BM25 counts must equal the counts the
   token rows give. A failing sequence shrinks to a short one; `PROPTEST_RNG_SEED` fixes the
   sequences. A second test runs the extended cases, which add Ends of validity and Episode
-  Retractions to the sequence, 32 by default or `GNOMON_LEAN_CASES`, against the model with the
+  Retractions to the sequence, 32 by default or `GNOMON_ORACLE_CASES`, against the model with the
   same no-residue checks after each Erasure. Its generator runs the model on the sequence before
   each End of validity and aims four in five at a Node and day where a Version holds across the
   day before. The rest go where none does, so the Store refuses them, and where there is no such
   Node and day they fall back to one where a Version holds. An aimed statement cites an Episode not
   yet retracted, where there is one, and an unaimed one may cite a retracted Episode. With
-  `GNOMON_LEAN_CASES` set to 32 or more, the test fails unless at least half of its Ends of
+  `GNOMON_ORACLE_CASES` set to 32 or more, the test fails unless at least half of its Ends of
   validity were accepted and some were refused. A default run only prints the tally. Two tests
   replay cases the sequences once shrank to: one where Erase Episode left a current Version
   it never closed without its token and name rows, and one in which an Erasure adds texts to a
   Scope's totals and removes words from them. The reproduction of #335 erases an Episode that
   supplied part of a Version another Episode's End of validity names, and the no-residue checks
-  find no statement row still naming the deleted Version. Without the oracle executable the tests
-  fail with a message that names `lake build`, before any write, and never skip; a test asserts
-  that message.
+  find no statement row still naming the deleted Version.
   `.config/nextest.toml` gives each test of this binary eight minutes instead of three.
 
 ## Erasure's locks and `max_locks_per_transaction`

@@ -11,10 +11,10 @@ from pathlib import Path
 
 # The crates whose code is mutated (ADR-0027). scripts/coverage-map.sh names
 # the same crates with --package, and .cargo/mutants.toml leaves out the
-# others with exclude_globs. The Lean reference model in lean/ is outside
-# them and is not mutated: a mutant of it breaks a proof or disagrees with the
-# database, and one that does neither is a gap in the theorems (ADR-0031).
-CRATES = ("crates/gnomon", "crates/gnomon-server")
+# others with exclude_globs. gnomon-model is the reference model the database
+# is compared against (ADR-0031), so a gap in its property tests shows up as
+# a survivor.
+CRATES = ("crates/gnomon", "crates/gnomon-server", "crates/gnomon-model")
 
 # The migration files whose SQL functions are mutated, under the checkout.
 MIGRATIONS = Path("crates/gnomon/migrations")

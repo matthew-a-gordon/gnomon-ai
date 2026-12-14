@@ -1,0 +1,16 @@
+[package]
+name = "gnomon-model"
+version.workspace = true
+description = "The reference model of gnomon's merge and Erasure rules (ADR-0031)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# The model itself takes no dependency beyond the standard library.
+[dev-dependencies]
+proptest = "1"

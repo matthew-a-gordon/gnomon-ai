@@ -13,11 +13,17 @@
 # The suite runs under nextest, as in CI (ADR-0020).
 test_tool = "nextest"
 
-# The crates whose code is mutated are gnomon and gnomon-server. The bindings
-# and the conformance tooling are left out (ADR-0027). They are excluded rather
-# than the two crates examined, because cargo-mutants adds examine_globs to
-# each --file, so a list here would widen every module's run to both crates.
-# The two crates are CRATES in scripts/mutation_scope.py.
+# A mutant is caught at its first failing test, and nextest ends the tests that
+# are still running. .config/nextest.toml runs every test whatever fails, so a
+# mutant that a quick test had already killed ran on, while a property test
+# shrank its failing case, until cargo-mutants reported a timeout.
+additional_cargo_test_args = ["--max-fail=1:immediate"]
+
+# The crates whose code is mutated are gnomon, gnomon-server and gnomon-model.
+# The bindings and the conformance tooling are left out (ADR-0027). They are
+# excluded rather than the three crates examined, because cargo-mutants adds
+# examine_globs to each --file, so a list here would widen every module's run
+# to all three. The three crates are CRATES in scripts/mutation_scope.py.
 exclude_globs = ["crates/gnomon-conformance/**", "crates/gnomon-node/**", "crates/gnomon-python/**"]
 
 # A mutant's tests time out at three times the unmutated run, and never under
@@ -141,4 +147,20 @@ exclude_re = [
     # has joined every pair that shares one. The `!=` of that loop has the
     # same name and is killed, so this entry gives the column.
     'src/pipeline/communities\.rs:\d+:18: replace != with == in link',
+
+    # crates/gnomon-model/src/lib.rs: version_end takes the first bound after
+    # `d` where the Node's values change, from the bounds of its Contributions
+    # that count, `x.node == node && counts(..)`. Equivalent with `||`: it then
+    # reads a superset of the bounds. Values change only at a bound of a
+    # counting Contribution of the Node, so the first day after `d` where they
+    # differ is still among them, and the minimum is the same. The other `&&`
+    # of the function has the same name and is killed, so this entry gives the
+    # column.
+    'gnomon-model/src/lib\.rs:\d+:36: replace && with \|\| in version_end',
+
+    # crates/gnomon-model/src/lib.rs: the same scan keeps a bound `b` only
+    # `if d < b && <the values at b differ from those at d>`. Equivalent with
+    # `<=`: it adds `b == d` alone, where the values are those at `d`, so the
+    # second term drops it.
+    'replace < with <= in version_end',
 ]

@@ -6,8 +6,7 @@
 # suites start their own Postgres containers). The targets are Linux.
 #
 # Rust is not listed here. mise reads rust-toolchain.toml, which CI and the
-# release builds read too. Lean's version is in lean/lean-toolchain, which elan
-# reads.
+# release builds read too.
 #
 # CI installs from this file through jdx/mise-action. A few versions are stated
 # again where this file cannot be read, and crates/gnomon/tests/release.rs fails
@@ -37,13 +36,10 @@ cargo-deny = "0.21.0"
 "cargo:cargo-mutants" = { version = "27.1.0", os = ["linux/arm64"] }
 "github:taiki-e/cargo-llvm-cov" = "0.9.4"
 
-# The release holds only elan-init. `mise run setup` runs it once.
-"github:leanprover/elan" = "4.5.0"
 supabase = "3.2.0"
 gh = "2.107.0"
 
 [env]
-_.path = ["{{ env.HOME }}/.elan/bin"]
 # As CI sets it: build and test the wheel on the oldest Python it supports.
 UV_PYTHON = "3.12"
 # The test harness runs this CLI instead of fetching one with npx.
@@ -63,19 +59,11 @@ description = "Set up a new checkout"
 run = [{ task = "setup" }]
 
 [tasks.setup]
-description = "Install the project's dependencies and build the Lean oracle"
+description = "Install the project's dependencies"
 run = [
-  # An elan that is already installed is left as it is.
-  '[ -x "${ELAN_HOME:-$HOME/.elan}/bin/elan" ] || elan-init -y --no-modify-path --default-toolchain none',
   "cargo fetch --locked",
   "npm ci --prefix crates/gnomon-node --ignore-scripts --no-audit --no-fund",
-  { task = "lean" },
 ]
-
-[tasks.lean]
-description = "Build the Lean model, which checks every proof"
-dir = "lean"
-run = "lake build --wfail"
 
 [tasks.lint]
 description = "The checks of CI's lint job"
@@ -94,12 +82,10 @@ run = [
 
 [tasks.test]
 description = "The Rust suite on pgvector/pgvector:pg17"
-depends = ["lean"]
 run = "cargo nextest run --workspace"
 
 [tasks."test:all"]
 description = "The Rust suite on both database images"
-depends = ["lean"]
 run = "scripts/test.sh"
 
 [tasks."test:python"]

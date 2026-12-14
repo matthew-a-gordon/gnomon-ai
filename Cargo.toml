@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gnomon", "crates/gnomon-conformance", "crates/gnomon-node", "crates/gnomon-python", "crates/gnomon-server"]
+members = ["crates/gnomon", "crates/gnomon-conformance", "crates/gnomon-model", "crates/gnomon-node", "crates/gnomon-python", "crates/gnomon-server"]
 
 [workspace.package]
 # One version for every crate, the wheel, the npm packages and the server
@@ -19,3 +19,9 @@ repository = "https://github.com/matthew-a-gordon/gnomon-ai"
 [workspace.lints.clippy]
 assertions_on_result_states = "deny"
 unwrap_used = "deny"
+
+# The model's property tests generate and read thousands of cases, which
+# unoptimized takes about ten times as long. A profile in a member crate's
+# manifest is ignored, so it is here, for that package alone.
+[profile.test.package.gnomon-model]
+opt-level = 3

@@ -1016,6 +1016,7 @@ dependencies = [
  "bytes",
  "deadpool-postgres",
  "gnomon-conformance",
+ "gnomon-model",
  "jiff 1.0.3",
  "jsonwebtoken",
  "proptest",
@@ -1049,6 +1050,13 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "gnomon-model"
+version = "0.0.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
