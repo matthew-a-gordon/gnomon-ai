@@ -631,6 +631,8 @@ impl Pipeline {
         let mut embedding = None;
         if let Some(embedder) = &self.embedder {
             let texts = [request.query.clone()];
+            // The call itself runs inside `for_tenant`, so an embedder or a
+            // reranker that reads the Tenant before its future starts sees it.
             let embed = async { embedder.embed(&texts, InputKind::Query).await };
             if let Ok(mut done) = for_tenant(share, embed).await
                 && done.vectors.len() == 1
