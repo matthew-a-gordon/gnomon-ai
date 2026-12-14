@@ -17,8 +17,10 @@ mod openai;
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
-use crate::config::{ConfigError, EmbedAdapter, EmbedderConfig};
+use crate::config::{ConfigError, DEFAULT_REQUEST_TIMEOUT, EmbedAdapter, EmbedderConfig};
+use crate::model::http::Http;
 use crate::model::{HttpError, ReplyUsage, http};
 
 /// What a text is embedded for.
@@ -119,17 +121,22 @@ pub(crate) struct Limits {
 /// `|name| std::env::var(name).ok()`.
 ///
 /// It opens no connection. It fails when the key's variable holds none.
+///
+/// Each attempt ends after `models.request_timeout_seconds`'s default of 120
+/// seconds. [`Roles::from_config`](crate::pipeline::Roles::from_config)
+/// applies the configured value.
 pub fn embedder(
     config: &EmbedderConfig,
     key: impl Fn(&str) -> Option<String>,
 ) -> Result<Arc<dyn Embedder>, ConfigError> {
-    embedder_with_http(config, key, http::client()?)
+    let timeout = Duration::from_secs(DEFAULT_REQUEST_TIMEOUT.get());
+    embedder_with_http(config, key, http::client(timeout)?)
 }
 
 pub(crate) fn embedder_with_http(
     config: &EmbedderConfig,
     key: impl Fn(&str) -> Option<String>,
-    http: reqwest::Client,
+    http: Http,
 ) -> Result<Arc<dyn Embedder>, ConfigError> {
     let refused = |problem| {
         ConfigError::new(format_args!(

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use gnomon::api::{DEFAULT_RUN_QUEUE_DEADLINE_MS, MAX_RUN_QUEUE_DEADLINE_MS};
-use gnomon::config::{BINDING_MAX_CONNECTIONS, PipelineConfig, PoolConfig};
+use gnomon::config::{BINDING_MAX_CONNECTIONS, ModelsConfig, PipelineConfig, PoolConfig};
 
 const GUIDE: &str = "docs/consumer-guide.md";
 const PYTHON_README: &str = "crates/gnomon-python/README.md";
@@ -85,6 +85,20 @@ fn the_guide_states_the_queue_defaults_the_code_has() {
         &format!(
             "`stage_deadline` defaults to {} seconds and `lease_margin` to {}",
             pipeline.stage_deadline, pipeline.lease_margin
+        ),
+    );
+}
+
+#[test]
+fn the_guide_states_the_request_timeout_the_code_has() {
+    let guide = read(GUIDE);
+    let models = ModelsConfig::default();
+    assert_states(
+        GUIDE,
+        &guide,
+        &format!(
+            "`[models] request_timeout_seconds`, which defaults to {}",
+            models.request_timeout_seconds
         ),
     );
 }

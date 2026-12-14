@@ -15,11 +15,14 @@ use std::time::Duration;
 
 use gnomon::StageUsage;
 use gnomon::config::{Config, process_env};
+use gnomon::embed::{EmbedError, InputKind};
 use gnomon::model::{
-    AttemptBudget, Author, Call, ChatRequest, Message, ModelClient, ModelError, ModelFuture,
-    ModelReply, ModelRequest, ModelRole, Models, RECORD_FLAG, RecordedClient, ReplyUsage,
-    UsageMeter,
+    AttemptBudget, Author, Call, ChatRequest, HttpError, Message, ModelClient, ModelError,
+    ModelFuture, ModelReply, ModelRequest, ModelRole, Models, RECORD_FLAG, RecordedClient,
+    ReplyUsage, UsageMeter,
 };
+use gnomon::pipeline::{Callbacks, Roles};
+use gnomon::rerank::RerankError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1474,6 +1477,92 @@ async fn a_cost_total_that_reaches_its_limit_is_dropped() {
 
     let at = metered([reported("m", 5e8), reported("m", 5e8)]).await;
     assert_eq!((at[0].calls, at[0].cost_usd), (2, None));
+}
+
+/// A vendor that takes each request and never answers it, on 127.0.0.1.
+async fn never_answers() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        loop {
+            open.push(listener.accept().await.unwrap());
+        }
+    });
+    format!("http://{address}/v1")
+}
+
+/// How long `attempt` took to fail, which fails the test when it does not
+/// end.
+async fn ended<T>(attempt: impl Future<Output = T>) -> (T, Duration) {
+    let started = Instant::now();
+    let outcome = tokio::time::timeout(Duration::from_secs(30), attempt)
+        .await
+        .expect("the attempt ended");
+    (outcome, started.elapsed())
+}
+
+#[tokio::test]
+async fn an_attempt_that_is_never_answered_ends_at_the_configured_timeout() {
+    let url = never_answers().await;
+    let chat = |adapter: &str| json!({"adapter": adapter, "base_url": url, "model": "m"});
+    let config = Config::from_value(
+        json!({"models": {
+            "request_timeout_seconds": 1,
+            "main": chat("anthropic"),
+            "small": chat("openai"),
+            "embedder": {
+                "adapter": "openai", "base_url": url, "model": "m",
+                "max_batch": 2, "max_input_tokens": 100
+            },
+            "reranker": {
+                "adapter": "cohere", "base_url": url, "model": "m",
+                "max_documents": 2, "max_input_tokens": 100
+            }
+        }}),
+        [],
+    )
+    .unwrap();
+    let roles = Roles::from_config(&config.models, Callbacks::default(), |_| None).unwrap();
+    let texts = ["a".to_owned()];
+    let to_main = model_request("Ada");
+    let to_small = ModelRequest {
+        role: ModelRole::Small,
+        ..model_request("Ada")
+    };
+
+    let ((main, main_took), (small, small_took), (embedded, embed_took), (ranked, rerank_took)) = tokio::join!(
+        ended(roles.models.complete(&to_main)),
+        ended(roles.models.complete(&to_small)),
+        ended(
+            roles
+                .embedder
+                .as_ref()
+                .unwrap()
+                .embed(&texts, InputKind::Query)
+        ),
+        ended(roles.reranker.as_ref().unwrap().rerank("Ada", &texts)),
+    );
+
+    assert!(matches!(main, Err(ModelError::Network { .. })), "{main:?}");
+    assert!(
+        matches!(small, Err(ModelError::Network { .. })),
+        "{small:?}"
+    );
+    assert!(
+        matches!(embedded, Err(EmbedError::Network { .. })),
+        "{embedded:?}"
+    );
+    assert!(
+        matches!(ranked, Err(RerankError::Http(HttpError::Network { .. }))),
+        "{ranked:?}"
+    );
+    for took in [main_took, small_took, embed_took, rerank_took] {
+        assert!(
+            (Duration::from_secs(1)..Duration::from_secs(15)).contains(&took),
+            "{took:?}"
+        );
+    }
 }
 
 /// The most bytes of a chat response that is read: 4 MiB.

@@ -501,13 +501,14 @@ fn the_queue_timing_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
     assert_eq!(pipeline.queue_grace(), Duration::from_secs(30));
 
     let from_file = Config::from_toml(
-        &format!("{TOML}\n[pipeline]\nstage_deadline = 20\nlease_margin = 5\nqueue_grace = 0\n"),
+        &format!("{TOML}\n[pipeline]\nstage_deadline = 20\nlease_margin = 5\nqueue_grace = 0\n[models]\nrequest_timeout_seconds = 10\n"),
         env([]),
     )
     .unwrap()
     .pipeline;
     let mut d = dict();
     d["pipeline"] = json!({"stage_deadline": 20, "lease_margin": 5, "queue_grace": 0});
+    d["models"]["request_timeout_seconds"] = json!(10);
     assert_eq!(Config::from_value(d, env([])).unwrap().pipeline, from_file);
     assert_eq!(from_file.stage_deadline(), Duration::from_secs(20));
     assert_eq!(from_file.lease_margin(), Duration::from_secs(5));
@@ -529,6 +530,54 @@ fn the_queue_timing_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
     let mut d = dict();
     d["pipeline"] = json!({"stage_deadline": 0});
     assert!(error_of(d, env([])).contains("pipeline"));
+}
+
+/// `models.request_timeout_seconds` (#299): how long one attempt on a
+/// model, an embedder or a reranker may take. It must end before its stage
+/// does.
+#[test]
+fn the_request_timeout_is_read_and_must_be_below_the_stage_deadline() {
+    use std::time::Duration;
+
+    let models = Config::from_value(dict(), env([])).unwrap().models;
+    assert_eq!(models.request_timeout(), Duration::from_secs(120));
+
+    let from_file = Config::from_toml("[models]\nrequest_timeout_seconds = 7\n", env([]))
+        .unwrap()
+        .models;
+    assert_eq!(from_file.request_timeout(), Duration::from_secs(7));
+    let mut d = dict();
+    d["models"]["request_timeout_seconds"] = json!(7);
+    let from_dict = Config::from_value(d, env([])).unwrap();
+    assert_eq!(from_dict.models.request_timeout(), Duration::from_secs(7));
+
+    let overlaid = Config::from_value(
+        dict(),
+        env([("GNOMON_MODELS__REQUEST_TIMEOUT_SECONDS", "8")]),
+    )
+    .unwrap();
+    assert_eq!(overlaid.models.request_timeout(), Duration::from_secs(8));
+
+    for (request_timeout, stage_deadline) in [(Some(20), 20), (Some(21), 20), (None, 120)] {
+        let mut d = dict();
+        if let Some(seconds) = request_timeout {
+            d["models"]["request_timeout_seconds"] = json!(seconds);
+        }
+        d["pipeline"] = json!({"stage_deadline": stage_deadline});
+        let error = error_of(d, env([]));
+        assert!(error.contains("models.request_timeout_seconds"), "{error}");
+        assert!(error.contains("pipeline.stage_deadline"), "{error}");
+    }
+    // One second below the deadline is inside it.
+    let mut d = dict();
+    d["models"]["request_timeout_seconds"] = json!(19);
+    d["pipeline"] = json!({"stage_deadline": 20});
+    Config::from_value(d, env([])).unwrap();
+
+    // An attempt with no time to run could never succeed.
+    let mut d = dict();
+    d["models"]["request_timeout_seconds"] = json!(0);
+    assert!(error_of(d, env([])).contains("request_timeout_seconds"));
 }
 
 /// An operator finds a TOML mistake by the line the error names.

@@ -26,6 +26,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::{Pipeline, PipelineError, Recorded, graph, usage};
+use crate::model::deadline;
 use crate::{Caller, DueCount, Error, MaintainClaim, MaintainOutcome, StageStatus, TenantId};
 
 /// How the queue backs off, how long it waits for a stage at the deadline,
@@ -334,7 +335,7 @@ impl Pipeline {
         stop: &Stop,
     ) -> Result<Ran, PipelineError> {
         let metered = usage::Metered::new(&self.models);
-        let run = tokio::time::timeout(
+        let run = deadline::within(
             self.timing.stage_deadline,
             self.run_stage(caller, tenant, claim.episode, &claim, &metered, &[]),
         );
@@ -342,10 +343,10 @@ impl Pipeline {
             return Ok(Ran::Abandoned);
         };
         let failure = match run {
-            Ok(Ok(_)) => return Ok(Ran::Status(Some(StageStatus::Succeeded))),
-            Ok(Err(graph::Failure::ClaimLost)) => return Ok(Ran::Status(None)),
-            Ok(Err(failure)) => failure,
-            Err(_) => graph::Failure::Deadline,
+            Some(Ok(_)) => return Ok(Ran::Status(Some(StageStatus::Succeeded))),
+            Some(Err(graph::Failure::ClaimLost)) => return Ok(Ran::Status(None)),
+            Some(Err(failure)) => failure,
+            None => graph::Failure::Deadline,
         };
         let after = self.queue.backoff(claim.attempts);
         Ok(

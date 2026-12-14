@@ -13,6 +13,7 @@ use crate::callback::{
 use crate::config::{ConfigError, ModelsConfig, PipelineConfig};
 use crate::embed::Embedder;
 use crate::model::Models;
+use crate::model::http;
 use crate::rerank::Reranker;
 
 use super::{Ontology, Pipeline};
@@ -93,7 +94,11 @@ impl Roles {
                 callbacks.deadline,
                 callbacks.embed_batch,
             ))),
-            (None, Some(embedder)) => Some(crate::embed::embedder(embedder, key)?),
+            (None, Some(embedder)) => Some(crate::embed::embedder_with_http(
+                embedder,
+                key,
+                http::client(config.request_timeout())?,
+            )?),
             (None, None) => None,
         };
         let reranker: Option<Arc<dyn Reranker>> = match (callbacks.reranker, &config.reranker) {
@@ -101,7 +106,11 @@ impl Roles {
                 callback,
                 callbacks.deadline,
             ))),
-            (None, Some(reranker)) => Some(crate::rerank::reranker(reranker, key)?),
+            (None, Some(reranker)) => Some(crate::rerank::reranker_with_http(
+                reranker,
+                key,
+                http::client(config.request_timeout())?,
+            )?),
             (None, None) => None,
         };
         Ok(Roles {

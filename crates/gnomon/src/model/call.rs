@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::anthropic::Anthropic;
-use super::http::{self, HttpModelClient};
+use super::http::{self, Http, HttpModelClient};
 use super::openai::OpenAi;
 use super::{
     Author, Message, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, ModelRole,
@@ -142,14 +142,14 @@ impl Models {
         config: &ModelsConfig,
         key: impl Fn(&str) -> Option<String>,
     ) -> Result<Models, ConfigError> {
-        Models::with_http(config, key, http::client()?)
+        Models::with_http(config, key, http::client(config.request_timeout())?)
     }
 
     /// [`from_config`](Self::from_config), with the HTTP client to use.
     pub(super) fn with_http(
         config: &ModelsConfig,
         key: impl Fn(&str) -> Option<String>,
-        http: reqwest::Client,
+        http: Http,
     ) -> Result<Models, ConfigError> {
         let client = |role: ModelRole, config: &Option<ChatModelConfig>| {
             let Some(config) = config else {

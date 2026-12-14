@@ -1,14 +1,14 @@
 //! The OpenAI-shaped embeddings API, which OpenRouter and most local servers
 //! also have (`docs/research/pipeline.md`, sections 5 and 7).
 
-use reqwest::header::{CONTENT_TYPE, HeaderValue, InvalidHeaderValue};
+use reqwest::header::{HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
 use super::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind, Limits, merge};
 use crate::config::EmbedderConfig;
 use crate::migrations::EmbeddingDimension;
 use crate::model::ReplyUsage;
-use crate::model::http::{self, HttpRequest, secret, status_code};
+use crate::model::http::{self, Http, HttpRequest, secret, status_code};
 use crate::tokens::{BYTES_PER_TOKEN, trimmed};
 
 // The most bytes read of a response: a base for the response, and for each text
@@ -29,14 +29,14 @@ pub(crate) struct OpenAiEmbedder {
     document_prefix: Option<String>,
     query_prefix: Option<String>,
     limits: Limits,
-    http: reqwest::Client,
+    http: Http,
 }
 
 impl OpenAiEmbedder {
     pub(crate) fn new(
         config: &EmbedderConfig,
         key: Option<&str>,
-        http: reqwest::Client,
+        http: Http,
     ) -> Result<OpenAiEmbedder, InvalidHeaderValue> {
         let headers = key
             .map(|key| secret(&format!("Bearer {key}")).map(|value| ("authorization", value)))
@@ -210,15 +210,7 @@ impl Embedder for OpenAiEmbedder {
         Box::pin(async move {
             let mut out = Embedded::default();
             for chunk in texts.chunks(self.limits.max_batch.max(1)) {
-                let HttpRequest { url, headers, body } = self.request(chunk, kind);
-                let mut post = self
-                    .http
-                    .post(url)
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(body.to_string());
-                for (name, value) in headers {
-                    post = post.header(name, value);
-                }
+                let post = self.http.post(self.request(chunk, kind));
                 let network = |e| EmbedError::Network {
                     reason: http::network_reason(e),
                 };
@@ -238,6 +230,8 @@ impl Embedder for OpenAiEmbedder {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::{Value, json};
 
     use super::*;
@@ -264,7 +258,8 @@ mod tests {
     }
 
     fn embedder(extra: Value) -> OpenAiEmbedder {
-        OpenAiEmbedder::new(&config(extra), Some("sk-secret"), reqwest::Client::new()).unwrap()
+        let http = Http::new(reqwest::Client::new(), Duration::from_secs(60));
+        OpenAiEmbedder::new(&config(extra), Some("sk-secret"), http).unwrap()
     }
 
     fn texts() -> Vec<String> {
