@@ -652,10 +652,7 @@ async fn every_call_sends_only_unnamed_statements_inside_one_transaction_that_se
     // on the one connection the calls took in turn.
     assert_eq!(log.connections(), 1);
     assert_eq!(txs.len(), 6, "{txs:#?}");
-    assert_eq!(
-        txs[0][0],
-        "begin isolation level read committed; set local role authenticated"
-    );
+    assert_eq!(txs[0][0], support::begin_as("authenticated"));
     let expected_roles = [
         "authenticated",
         "authenticated",
@@ -664,13 +661,9 @@ async fn every_call_sends_only_unnamed_statements_inside_one_transaction_that_se
         "gnomon_worker",
     ];
     for (tx, role) in txs[1..].iter().zip(expected_roles) {
-        // BEGIN with its isolation level and the role go in one simple
-        // query, one round trip (ADR-0026).
-        assert_eq!(
-            tx[0],
-            format!("begin isolation level read committed; set local role {role}"),
-            "{tx:#?}"
-        );
+        // BEGIN with its isolation level, the role and the time limits go
+        // in one simple query, one round trip (ADR-0026).
+        assert_eq!(tx[0], support::begin_as(role), "{tx:#?}");
         assert_eq!(
             tx[1],
             "with claims as materialized (select set_config('request.jwt.claims', $1, true)) \
@@ -761,10 +754,7 @@ async fn a_batch_as_of_read_of_many_nodes_and_a_traversal_are_each_one_call_what
         "gnomon.read_nodes(",
         "gnomon.traverse(",
     ]) {
-        assert_eq!(
-            call[0], "begin isolation level read committed; set local role gnomon_worker",
-            "{call:#?}"
-        );
+        assert_eq!(call[0], support::begin_as("gnomon_worker"), "{call:#?}");
         assert_eq!(
             call.len(),
             3,

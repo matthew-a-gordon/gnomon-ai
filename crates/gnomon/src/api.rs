@@ -640,7 +640,9 @@ impl Error {
             Error::Conflict(_) => ErrorCode::Conflict,
             Error::Unavailable { .. } => ErrorCode::Unavailable,
             Error::RolledBack => ErrorCode::RolledBack,
-            Error::UnexpectedRow(_) | Error::Database(_) => ErrorCode::Database,
+            Error::UnexpectedRow(_) | Error::Timeout { .. } | Error::Database(_) => {
+                ErrorCode::Database
+            }
         }
     }
 }

@@ -13,17 +13,12 @@ mod support;
 
 use gnomon::{NewEpisode, NewNode, Patch, Scope, Store, ValidTime};
 use serde_json::{Map, json};
-use support::TestDb;
 use support::wire::{self, Sent};
+use support::{TestDb, begin_as};
 
 /// The levels above READ COMMITTED, as `default_transaction_isolation` and
 /// `begin isolation level` spell them.
 const HIGHER_LEVELS: [&str; 2] = ["repeatable read", "serializable"];
-
-/// The statement that opens every Store transaction as `role`.
-fn begin_as(role: &str) -> String {
-    format!("begin isolation level read committed; set local role {role}")
-}
 
 /// The statement that opened each transaction the client sent, in order.
 fn begins(sent: &[Sent]) -> Vec<String> {

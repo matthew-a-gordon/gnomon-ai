@@ -64,6 +64,18 @@ pub fn connect_options() -> gnomon::ConnectOptions {
     gnomon::ConnectOptions::default().tls(gnomon::Tls::plaintext())
 }
 
+/// The one simple query that opens a transaction of a Store with
+/// [`connect_options`] as `role`: the isolation level, the role and the
+/// three time limits, in one round trip.
+pub fn begin_as(role: &str) -> String {
+    format!(
+        "begin isolation level read committed; set local role {role}; \
+         set local statement_timeout = 30000; \
+         set local idle_in_transaction_session_timeout = 60000; \
+         set local client_connection_check_interval = 5000"
+    )
+}
+
 /// A Store for `url` that has run the schema check, as a server does at
 /// startup. `Store::connect` itself opens no connection, so a test that
 /// needs the check or a refused connection to fail calls this.

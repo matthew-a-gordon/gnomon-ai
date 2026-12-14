@@ -7,19 +7,23 @@
 //! ```sql
 //! begin isolation level read committed;                    -- one round trip
 //!   set local role <authenticated | gnomon_worker>;
+//!   set local statement_timeout = <ms>;                    -- each limit of
+//!   set local idle_in_transaction_session_timeout = <ms>;  -- ConnectOptions
+//!   set local client_connection_check_interval = <ms>;     -- that is not 0
 //! <set request.jwt.claims locally, then gnomon.call_tenant(<the Tenant or null>)>;
 //! <the calls>;
 //! commit;
 //! ```
 //!
 //! so a pooled server connection never carries one caller's role or claims
-//! into another caller's call. The level is named whatever the server's,
-//! database's, role's or connection's default, because the Store's locks
-//! and the second look at a full vector need each statement to see what
-//! transactions committed before it started, and the write functions refuse
-//! a higher level (ADR-0026). Every statement is sent unnamed through
-//! `query_typed`, which works on every transaction-mode pooler at its
-//! default settings (ADR-0001).
+//! into another caller's call. The limits are local too, so they hold behind
+//! a transaction-mode pooler, which drops a session's settings. The level is
+//! named whatever the server's, database's, role's or connection's default,
+//! because the Store's locks and the second look at a full vector need each
+//! statement to see what transactions committed before it started, and the
+//! write functions refuse a higher level (ADR-0026). Every statement is sent
+//! unnamed through `query_typed`, which works on every transaction-mode
+//! pooler at its default settings (ADR-0001).
 
 mod columns;
 mod edge;
@@ -32,14 +36,17 @@ mod search;
 mod stage;
 mod summary;
 
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use tokio_postgres::Row;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 
 use columns::{ColumnSource, Columns, scalar};
 
-use crate::{DatabaseError, Error, Scope, TenantId, UnavailableReason};
+use crate::connect::Limits;
+use crate::{DatabaseError, Error, Scope, TenantId, TimeLimit, UnavailableReason};
 
 /// The statement that sets a call's claims and checks its Tenant. The
 /// materialized CTE sets the claims before the outer select reads them, so
@@ -79,13 +86,19 @@ pub(crate) fn ledger_and_dimension<R: ColumnSource>(row: &R) -> Result<(Option<i
 pub(crate) struct Conn {
     object: Option<deadpool_postgres::Object>,
     open: bool,
+    limits: Limits,
+    /// When the server last answered a statement on this Conn, which is how
+    /// long an open transaction has been idle.
+    answered: Mutex<Instant>,
 }
 
 impl Conn {
-    pub(crate) fn new(object: deadpool_postgres::Object) -> Conn {
+    pub(crate) fn new(object: deadpool_postgres::Object, limits: Limits) -> Conn {
         Conn {
             object: Some(object),
             open: false,
+            limits,
+            answered: Mutex::new(Instant::now()),
         }
     }
 
@@ -99,16 +112,21 @@ impl Conn {
     }
 
     /// Opens a transaction at READ COMMITTED as `role`, sending `begin` with
-    /// the level and `set local role` in one round trip (ADR-0026).
+    /// the level, `set local role` and the time limits in one round trip
+    /// (ADR-0026).
     pub(crate) async fn begin(&mut self, role: &str) -> Result<(), Error> {
         self.open = true;
-        self.client()
-            .batch_execute(&format!(
-                "begin isolation level read committed; set local role {role}"
-            ))
-            .await
-            .map_err(Error::from_driver)?;
-        Ok(())
+        let batch = format!(
+            "begin isolation level read committed; set local role {role}{}",
+            self.limits.set_local()
+        );
+        // No transaction is open yet, so none was idle.
+        self.answer(
+            UnavailableReason::Lost,
+            false,
+            self.client().batch_execute(&batch),
+        )
+        .await
     }
 
     /// Runs one unnamed statement.
@@ -116,8 +134,13 @@ impl Conn {
         &self,
         sql: &str,
         params: &[(&(dyn ToSql + Sync), Type)],
-    ) -> Result<Vec<Row>, tokio_postgres::Error> {
-        self.client().query_typed(sql, params).await
+    ) -> Result<Vec<Row>, Error> {
+        self.answer(
+            UnavailableReason::Lost,
+            true,
+            self.client().query_typed(sql, params),
+        )
+        .await
     }
 
     /// Commits. A connection lost during COMMIT leaves the outcome unknown,
@@ -127,31 +150,81 @@ impl Conn {
         // A connection the client already saw close cannot send COMMIT, so
         // that transaction is known not to have committed.
         let sent = !self.client().is_closed();
-        match self.client().batch_execute("commit").await {
-            Ok(()) => {
-                self.open = false;
-                Ok(())
-            }
-            Err(e) => Err(Error::from_statement(
-                e,
-                if sent {
-                    UnavailableReason::LostDuringCommit
-                } else {
-                    UnavailableReason::Lost
-                },
-            )),
-        }
+        let lost = if sent {
+            UnavailableReason::LostDuringCommit
+        } else {
+            UnavailableReason::Lost
+        };
+        self.answer(lost, true, self.client().batch_execute("commit"))
+            .await?;
+        self.open = false;
+        Ok(())
     }
 
     /// Rolls back, so the connection can go back to the pool. If this
     /// fails, the connection is closed when this drops.
     pub(crate) async fn rollback(&mut self) -> Result<(), Error> {
-        self.client()
-            .batch_execute("rollback")
-            .await
-            .map_err(Error::from_driver)?;
+        self.answer(
+            UnavailableReason::Lost,
+            true,
+            self.client().batch_execute("rollback"),
+        )
+        .await?;
         self.open = false;
         Ok(())
+    }
+
+    /// Waits for a statement's answer and converts its error. `lost` is the
+    /// reason of a connection lost under it, and `in_transaction` says that
+    /// a transaction was open when it was sent.
+    ///
+    /// A session PostgreSQL ends for being idle usually closes before the
+    /// next statement is sent, so that statement sees only a closed
+    /// connection. The Store names the limit when the transaction had been
+    /// idle for that long. A COMMIT that was sent stays of unknown outcome.
+    async fn answer<T>(
+        &self,
+        lost: UnavailableReason,
+        in_transaction: bool,
+        statement: impl Future<Output = Result<T, tokio_postgres::Error>>,
+    ) -> Result<T, Error> {
+        let sent = Instant::now();
+        let idle = sent.duration_since(*self.answered());
+        let answer = statement.await;
+        let idled_out = in_transaction
+            && lost == UnavailableReason::Lost
+            && !self.limits.idle_in_transaction.is_zero()
+            && idle >= self.limits.idle_in_transaction;
+        let error = match answer {
+            Ok(value) => {
+                *self.answered() = Instant::now();
+                return Ok(value);
+            }
+            Err(e) => e,
+        };
+        if error.as_db_error().is_some() {
+            *self.answered() = Instant::now();
+        }
+        // No SQLSTATE: the driver saw the connection fail, and the server
+        // did not say why.
+        let silent = error.code().is_none();
+        // A cancel request has the statement timeout's SQLSTATE.
+        let too_soon = error.code() == Some(&SqlState::QUERY_CANCELED)
+            && sent.elapsed() < self.limits.statement;
+        if too_soon {
+            return Err(Error::Database(DatabaseError(error)));
+        }
+        Err(match Error::from_statement(error, lost) {
+            Error::Unavailable { source, .. } if silent && idled_out => Error::Timeout {
+                limit: TimeLimit::IdleInTransaction,
+                source,
+            },
+            converted => converted,
+        })
+    }
+
+    fn answered(&self) -> std::sync::MutexGuard<'_, Instant> {
+        self.answered.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -196,6 +269,11 @@ impl Drop for Conn {
 /// - No model call runs while a transaction is open. A stage calls its
 ///   model first, then opens the transaction that writes the output, so a
 ///   connection is held only for the short transaction (ADR-0016).
+/// - It runs under the time limits of
+///   [`ConnectOptions`](crate::ConnectOptions): each statement under the
+///   statement timeout, and the time between two statements under the
+///   idle-in-transaction timeout. The call that finds a limit reached fails
+///   with [`Error::Timeout`], and nothing in the transaction is saved.
 /// - Dropping it without a commit saves nothing. The Store closes its
 ///   connection rather than return it to the pool with a transaction open.
 /// - Once a call in it fails, or is cancelled before it returns, Postgres
@@ -298,10 +376,7 @@ impl Transaction {
         sql: &str,
         params: &[(&(dyn ToSql + Sync), Type)],
     ) -> Result<Vec<Row>, Error> {
-        self.conn
-            .query(sql, params)
-            .await
-            .map_err(Error::from_driver)
+        self.conn.query(sql, params).await
     }
 
     /// Refuses a call that names another Tenant than the transaction's.
@@ -351,7 +426,9 @@ impl Transaction {
     ///
     /// A wait that ends without the lock fails with [`Error::Conflict`]
     /// (SQLSTATE 55P03). The transaction is rolled back, and its holder runs
-    /// it again from the start.
+    /// it again from the start. A `wait` longer than the statement timeout
+    /// ([`ConnectOptions::statement_timeout`](crate::ConnectOptions)) ends at
+    /// that limit instead, with [`Error::Timeout`].
     pub async fn lock_scope(&mut self, scope: &Scope, wait: Duration) -> Result<Duration, Error> {
         let call = self.call();
         let rows = self
@@ -375,15 +452,12 @@ impl Transaction {
             )
             .await;
         let waited = started.elapsed();
-        if let Err(e) = locked {
-            return Err(
-                if e.code() == Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) {
-                    Error::Conflict(DatabaseError(e))
-                } else {
-                    Error::from_driver(e)
-                },
-            );
-        }
+        match locked {
+            Err(Error::Database(e)) if e.code() == Some(SqlState::LOCK_NOT_AVAILABLE.code()) => {
+                return Err(Error::Conflict(e));
+            }
+            locked => locked?,
+        };
         self.query(
             "select pg_catalog.set_config('lock_timeout', $1, true)",
             &[(&previous, Type::TEXT)],

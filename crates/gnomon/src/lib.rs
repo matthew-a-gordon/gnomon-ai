@@ -61,7 +61,9 @@ use tokio_postgres::error::{DbError, SqlState};
 use uuid::Uuid;
 
 pub use connect::{
-    ConnectOptions, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_CONNECTIONS, DEFAULT_WAIT_TIMEOUT, Tls,
+    ConnectOptions, DEFAULT_CONNECT_TIMEOUT, DEFAULT_CONNECTION_CHECK_INTERVAL,
+    DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT, DEFAULT_MAX_CONNECTIONS, DEFAULT_STATEMENT_TIMEOUT,
+    DEFAULT_WAIT_TIMEOUT, Tls,
 };
 pub use edge::{
     Direction, EdgeId, EdgeVersion, EpisodeErasure, GraphErasure, NewEdge, ScopeEdge, Step,
@@ -345,6 +347,25 @@ pub enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+    /// The database ended a statement, or the session, at one of the time
+    /// limits of a transaction, and the transaction saved nothing. `limit`
+    /// says which. Each limit is the one [`ConnectOptions`] sets, or the
+    /// login role's own where the options set none.
+    /// [`sqlstate`](Self::sqlstate) returns the limit's SQLSTATE.
+    ///
+    /// PostgreSQL gives a statement a cancel request ends the same SQLSTATE
+    /// as one the statement timeout ends, `57014`. A statement that ended
+    /// sooner than the Store's statement timeout is [`Error::Database`]
+    /// instead. With no statement timeout in the options, a cancel request
+    /// arrives here too.
+    #[error("{}", limit.message())]
+    Timeout {
+        /// The limit it reached.
+        limit: TimeLimit,
+        /// The cause.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     /// [`Transaction::commit`] found that a call in the transaction failed
     /// or was cancelled, so it rolled the transaction back. Nothing in it
     /// was saved. Postgres answers a COMMIT of a failed transaction by
@@ -426,6 +447,42 @@ impl std::error::Error for DatabaseError {
     }
 }
 
+/// The time limit a transaction reached, in [`Error::Timeout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TimeLimit {
+    /// A statement ran past the statement timeout
+    /// ([`ConnectOptions::statement_timeout`]), and was cancelled.
+    Statement,
+    /// The transaction sat idle past the idle-in-transaction timeout
+    /// ([`ConnectOptions::idle_in_transaction_timeout`]), and the database
+    /// ended its session.
+    IdleInTransaction,
+}
+
+impl TimeLimit {
+    fn message(self) -> &'static str {
+        match self {
+            TimeLimit::Statement => {
+                "the database cancelled a statement, at the statement timeout or on a cancel \
+                 request, and the transaction saved nothing"
+            }
+            TimeLimit::IdleInTransaction => {
+                "the database ended the session because its transaction was idle past the \
+                 idle-in-transaction timeout, and the transaction saved nothing"
+            }
+        }
+    }
+
+    /// The SQLSTATE PostgreSQL gives the limit.
+    fn sqlstate(self) -> &'static str {
+        match self {
+            TimeLimit::Statement => SqlState::QUERY_CANCELED.code(),
+            TimeLimit::IdleInTransaction => SqlState::IDLE_IN_TRANSACTION_SESSION_TIMEOUT.code(),
+        }
+    }
+}
+
 /// Why the Store could not reach the database, in [`Error::Unavailable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -470,10 +527,13 @@ impl UnavailableReason {
 
 impl Error {
     /// The SQLSTATE Postgres returned, such as `42501`, if this is a database
-    /// error or a refused connection that carries one.
+    /// error or a refused connection that carries one. A
+    /// [`Timeout`](Error::Timeout) has the SQLSTATE of its limit, also when
+    /// the session closed before the Store could read it.
     pub fn sqlstate(&self) -> Option<&str> {
         match self {
             Error::Database(e) | Error::Forbidden(e) | Error::Conflict(e) => e.code(),
+            Error::Timeout { limit, .. } => Some(limit.sqlstate()),
             Error::Unavailable { source, .. } => match source.downcast_ref::<DatabaseError>() {
                 Some(e) => e.code(),
                 None => source
@@ -497,7 +557,7 @@ impl Error {
 
     /// Whether the call or the transaction saved nothing and running it
     /// again as it was can succeed: after a [`Conflict`](Error::Conflict),
-    /// and after an [`Unavailable`](Error::Unavailable) because no
+    /// after a [`Timeout`](Error::Timeout) of an idle transaction, and after an [`Unavailable`](Error::Unavailable) because no
     /// connection was free or the connection was lost before COMMIT.
     ///
     /// It is false after the connection was lost during COMMIT, because the
@@ -507,6 +567,7 @@ impl Error {
     pub fn can_run_again(&self) -> bool {
         match self {
             Error::Conflict(_) => true,
+            Error::Timeout { limit, .. } => *limit == TimeLimit::IdleInTransaction,
             Error::Unavailable { reason, .. } => matches!(
                 reason,
                 UnavailableReason::PoolTimeout | UnavailableReason::Lost
@@ -546,8 +607,8 @@ impl Error {
 
     /// The one conversion every statement's error goes through, COMMIT's
     /// included: a lost connection becomes `Unavailable` with the reason
-    /// `lost` (`LostDuringCommit` for a COMMIT that was sent), and a refused
-    /// privilege, a conflict and the SQLSTATEs the Store's functions raise
+    /// `lost` (`LostDuringCommit` for a COMMIT that was sent), and a time
+    /// limit, a refused privilege, a conflict and the SQLSTATEs the Store's functions raise
     /// for a refused Kind, write or Tenant each become their variant. It
     /// reads the SQLSTATE alone, and never a constraint, table or schema
     /// name (ADR-0032).
@@ -575,9 +636,22 @@ impl Error {
             {
                 Error::Conflict(DatabaseError(e))
             }
-            _ => Error::Database(DatabaseError(e)),
+            _ => match code.as_ref().and_then(time_limit) {
+                Some(limit) => Error::Timeout {
+                    limit,
+                    source: Box::new(DatabaseError(e)),
+                },
+                None => Error::Database(DatabaseError(e)),
+            },
         }
     }
+}
+
+/// The time limit a SQLSTATE says a transaction reached, if it says one.
+fn time_limit(code: &SqlState) -> Option<TimeLimit> {
+    [TimeLimit::Statement, TimeLimit::IdleInTransaction]
+        .into_iter()
+        .find(|limit| limit.sqlstate() == code.code())
 }
 
 /// What [`Error::from_statement`] makes of a SQLSTATE in gnomon's own class.
