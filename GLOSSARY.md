@@ -111,8 +111,12 @@ _Avoid_: cluster, group, neighborhood
 ### Search
 
 **Search**:
-Finding the Versions, Summaries and Communities that match a query, as they stood at an As-of read's valid-at and known-at instants.
+Finding the Versions, Summaries, Communities and Episodes that match a query, as they stood at an As-of read's valid-at and known-at instants. An Episode has no Valid time, so only known-at applies to it.
 _Avoid_: retrieval, lookup, query
+
+**Passage**:
+A part of an Episode's content that Search matches and Context shows. A short Episode is one Passage.
+_Avoid_: chunk, snippet
 
 **Context**:
 The Search results and As-of reads the Pipeline selects for a model within a token budget, returned as typed rows and as text in a chosen format.
