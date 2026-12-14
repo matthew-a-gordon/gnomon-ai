@@ -788,7 +788,14 @@ mod tests {
             (503, "<html>sk-secret</html>", 503, None),
         ] {
             let code = code.map(str::to_owned);
-            assert_eq!(parse(sent, body), Err(ModelError::Status { status, code }));
+            assert_eq!(
+                parse(sent, body),
+                Err(ModelError::Status {
+                    status,
+                    code,
+                    retry_after: None
+                })
+            );
         }
     }
 

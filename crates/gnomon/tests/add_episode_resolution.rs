@@ -476,6 +476,7 @@ impl Embedder for Names {
                 return Err(EmbedError::Status {
                     status: 500,
                     code: None,
+                    retry_after: None,
                 });
             }
             let vectors = texts

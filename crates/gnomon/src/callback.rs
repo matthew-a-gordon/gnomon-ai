@@ -125,7 +125,11 @@ fn network(failure: &Failure) -> String {
 
 fn model_error(failure: Failure) -> ModelError {
     match failure {
-        Failure::Raised(CallbackError::Status(status)) => ModelError::Status { status, code: None },
+        Failure::Raised(CallbackError::Status(status)) => ModelError::Status {
+            status,
+            code: None,
+            retry_after: None,
+        },
         Failure::Raised(CallbackError::Refused(reason)) => ModelError::Refused { reason },
         Failure::Raised(CallbackError::NotJson) => ModelError::UnexpectedResponse(NOT_JSON),
         Failure::Shape(what) => ModelError::UnexpectedResponse(what),
@@ -139,7 +143,11 @@ fn model_error(failure: Failure) -> ModelError {
 
 fn http_error(failure: Failure) -> HttpError {
     match failure {
-        Failure::Raised(CallbackError::Status(status)) => HttpError::Status { status, code: None },
+        Failure::Raised(CallbackError::Status(status)) => HttpError::Status {
+            status,
+            code: None,
+            retry_after: None,
+        },
         // Only a chat model refuses. Another role's refusal is not retried.
         Failure::Raised(CallbackError::Refused(_)) => {
             HttpError::UnexpectedResponse("the callback refused")

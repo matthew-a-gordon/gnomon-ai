@@ -216,7 +216,8 @@ async fn an_error_raised_in_a_model_callback_is_retried_by_the_adapters_rules() 
 
     assert_eq!(reply, json!({"age": 36}));
     assert_eq!(calls.load(Ordering::SeqCst), 4);
-    assert_eq!(started.elapsed(), Duration::from_secs(1 + 2 + 4));
+    // Each wait is under 1, 2 and 4 seconds, in whole milliseconds here.
+    assert!(started.elapsed() <= Duration::from_secs(1 + 2 + 4) + Duration::from_millis(10));
 }
 
 #[tokio::test(start_paused = true)]
@@ -227,6 +228,7 @@ async fn an_error_raised_in_a_model_callback_reaches_the_pipeline_as_a_typed_err
             ModelError::Status {
                 status: 400,
                 code: None,
+                retry_after: None,
             },
         ),
         (
@@ -312,7 +314,11 @@ async fn a_model_callback_cut_off_is_retried_within_the_budget() {
         .await;
 
     assert!(matches!(failed, Err(ModelError::Network { .. })));
-    assert_eq!(started.elapsed(), DEADLINE * 2 + Duration::from_secs(1));
+    let waited = started.elapsed() - DEADLINE * 2;
+    assert!(
+        waited <= Duration::from_secs(1) + Duration::from_millis(10),
+        "{waited:?}"
+    );
 }
 
 fn embedder(callback: Arc<dyn Callback>) -> CallbackEmbedder {
@@ -384,6 +390,7 @@ async fn an_embedder_callback_error_is_typed_and_a_stuck_one_is_cut_off() {
             HttpError::Status {
                 status: 503,
                 code: None,
+                retry_after: None,
             },
         ),
         (
@@ -465,6 +472,7 @@ async fn a_reranker_callback_error_is_typed_and_a_stuck_one_is_cut_off() {
             RerankError::Http(HttpError::Status {
                 status: 429,
                 code: None,
+                retry_after: None,
             }),
         ),
         (

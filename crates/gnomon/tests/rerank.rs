@@ -174,7 +174,8 @@ async fn an_error_status_with_a_body_over_the_cap_is_still_that_status() {
         error,
         RerankError::Http(HttpError::Status {
             status: 429,
-            code: None
+            code: None,
+            retry_after: None
         })
     );
     assert!(error.is_transient());

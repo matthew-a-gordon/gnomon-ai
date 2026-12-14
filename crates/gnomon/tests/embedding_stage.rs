@@ -373,6 +373,7 @@ async fn a_failed_batch_keeps_the_vectors_stored_and_a_retry_skips_them() {
         (n == 1).then_some(EmbedError::Status {
             status: 400,
             code: None,
+            retry_after: None,
         })
     });
     let pipeline = pipeline(&embedder);
@@ -427,6 +428,7 @@ async fn a_call_that_fails_in_a_way_that_can_pass_is_sent_again_within_the_call(
         (n < 2).then_some(EmbedError::Status {
             status: 429,
             code: Some("rate_limit_error".into()),
+            retry_after: None,
         })
     });
 
@@ -760,4 +762,56 @@ async fn a_text_erased_after_the_listing_fails_the_stage_as_stale_and_a_retry_li
     let second = pipeline.add_episode(&w.caller(), again).await.unwrap();
     assert!(second.is_complete(), "{second:?}");
     assert_eq!(missing(&w).await, Vec::<String>::new());
+}
+
+/// A spend cap is not sent again, though the budget has retries left, and the
+/// stage record names it.
+#[tokio::test]
+async fn a_spend_cap_is_tried_once_and_the_stage_record_keeps_its_code() {
+    let w = World::new().await;
+    let embedder = Script::failing(100, |_| {
+        Some(EmbedError::Status {
+            status: 429,
+            code: Some("insufficient_quota".into()),
+            retry_after: None,
+        })
+    });
+
+    let result = pipeline(&embedder)
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    let StageReport::Failed(error) = embeddings(&result) else {
+        panic!("{result:?}")
+    };
+    assert_eq!(
+        (error.code.as_str(), error.status),
+        ("embedder.insufficient_quota", Some(429))
+    );
+    assert_eq!(embedder.calls().len(), 1);
+}
+
+/// The stage has time for the wait, so the budget's longest wait, here
+/// nothing, does not bound what the endpoint asks for.
+#[tokio::test]
+async fn an_embed_call_waits_as_long_as_the_endpoint_asks() {
+    let w = World::new().await;
+    let embedder = Script::failing(100, |n| {
+        (n == 0).then_some(EmbedError::Status {
+            status: 429,
+            code: None,
+            retry_after: Some(Duration::from_secs(2)),
+        })
+    });
+
+    let started = std::time::Instant::now();
+    let result = pipeline(&embedder)
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{result:?}");
+    assert_eq!(embedder.calls().len(), 2);
+    assert!(started.elapsed() >= Duration::from_secs(2));
 }

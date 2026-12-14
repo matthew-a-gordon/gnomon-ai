@@ -192,10 +192,15 @@ fn ranked(
         (status, _) => Some(status),
     };
     if let Some(status) = status {
-        let codes = [&error["metadata"]["error_type"], &error["type"]];
+        let codes = [
+            &error["metadata"]["error_type"],
+            &error["type"],
+            &error["code"],
+        ];
         return Err(HttpError::Status {
             status,
             code: status_code(codes),
+            retry_after: None,
         });
     }
     if !error.is_null() {
@@ -316,7 +321,14 @@ mod tests {
         let error = cohere().parse(200, &body(reply), 3).unwrap_err();
 
         let code = Some("insufficient_credits".to_owned());
-        assert_eq!(error, HttpError::Status { status: 402, code });
+        assert_eq!(
+            error,
+            HttpError::Status {
+                status: 402,
+                code,
+                retry_after: None
+            }
+        );
     }
 
     #[test]
@@ -331,7 +343,14 @@ mod tests {
             .unwrap_err();
 
         let code = Some("rate_limit_error".to_owned());
-        assert_eq!(a, HttpError::Status { status: 429, code });
+        assert_eq!(
+            a,
+            HttpError::Status {
+                status: 429,
+                code,
+                retry_after: None
+            }
+        );
         assert!(a.is_transient());
         // TEI's `Validation` is not an identifier, and its message would
         // quote the request.
@@ -339,7 +358,8 @@ mod tests {
             b,
             HttpError::Status {
                 status: 413,
-                code: None
+                code: None,
+                retry_after: None
             }
         );
         assert!(!b.is_transient());
@@ -347,7 +367,8 @@ mod tests {
             c,
             HttpError::Status {
                 status: 502,
-                code: None
+                code: None,
+                retry_after: None
             }
         );
         assert!(c.is_transient());

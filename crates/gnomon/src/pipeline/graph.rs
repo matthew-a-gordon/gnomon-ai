@@ -24,6 +24,7 @@ use super::usage::{self, Metered};
 use super::valid_time::{self, StatedBound};
 use super::{GraphWrite, HoldOutcome, Ontology, ScopeLockHold, Timing};
 use crate::embed::{EmbedError, Embedder};
+use crate::model::http::spend_cap;
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
     AsOf, Caller, DIFFERENT_FROM_KIND, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId,
@@ -115,9 +116,19 @@ impl Failure {
             Failure::NoEmbedder => ("stage.no_embedder", None, false),
             Failure::ClaimLost => ("stage.claim_lost", None, false),
         };
+        // A spend or quota cap is named, so the operator sees what to raise.
+        let cap = match self {
+            Failure::Model(ModelError::Status { status, code, .. }) => {
+                spend_cap(*status, code.as_deref()).map(|cap| format!("model.{cap}"))
+            }
+            Failure::Embed(EmbedError::Status { status, code, .. }) => {
+                spend_cap(*status, code.as_deref()).map(|cap| format!("embedder.{cap}"))
+            }
+            _ => None,
+        };
         (
             StageError {
-                code: code.to_owned(),
+                code: cap.unwrap_or_else(|| code.to_owned()),
                 status,
             },
             permanent,

@@ -970,3 +970,34 @@ async fn the_worker_loop_counts_the_stages_it_abandons_and_the_calls_that_fail()
         "{err:?}"
     );
 }
+
+/// As in `add_episode.rs`, for the stage the queue runs.
+#[tokio::test]
+async fn a_queued_stage_does_not_sleep_past_its_deadline_for_a_retry_after() {
+    let w = World::new().await;
+    let model = Script::failing(|| ModelError::Status {
+        status: 429,
+        code: None,
+        retry_after: Some(Duration::from_secs(20)),
+    });
+    let timing = Timing {
+        stage_deadline: Duration::from_secs(10),
+        ..fast()
+    };
+    // The default budget, whose longest wait is over the 20 seconds.
+    let p = Pipeline::new(Models::new(model.clone(), model.clone()), ontology())
+        .with_timing(timing)
+        .with_queue(settings());
+    let episode = queue_episode(&w, &p, "Jo's account owns Acme Ltd.").await;
+
+    let report = p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+
+    assert_eq!(report.stages, 1);
+    let record = &w.stage_records_of(SCOPE, episode).await[0];
+    let error = record.last_error.as_ref().unwrap();
+    assert_eq!(
+        (error.code.as_str(), error.status),
+        ("model.status", Some(429))
+    );
+    assert_eq!(model.calls(), 1);
+}

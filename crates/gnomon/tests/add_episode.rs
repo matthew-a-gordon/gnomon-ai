@@ -519,6 +519,7 @@ async fn a_failed_call_records_its_failure_so_a_retry_need_not_wait_for_the_leas
                     Err(ModelError::Status {
                         status: 503,
                         code: None,
+                        retry_after: None,
                     })
                 } else {
                     Ok(reply)
@@ -852,4 +853,85 @@ async fn a_background_episode_that_moved_to_another_scope_after_the_check_fails_
     assert_eq!(count(&w, "node").await, 0);
     let records = w.stage_records_of(SCOPE, result.episode).await;
     assert_eq!(records[0].status, StageStatus::Failed);
+}
+
+/// A vendor that asks to be left alone for longer than the stage has, though
+/// for less than the budget's longest wait.
+fn busy_past_the_stage() -> Arc<Script> {
+    Script::new(|_| {
+        Box::pin(async {
+            Err(ModelError::Status {
+                status: 429,
+                code: None,
+                retry_after: Some(Duration::from_secs(20)),
+            })
+        })
+    })
+}
+
+#[tokio::test]
+async fn a_retry_after_past_the_stage_deadline_fails_the_stage_at_once_with_that_error() {
+    let w = world().await;
+    let model = busy_past_the_stage();
+    let timing = Timing {
+        stage_deadline: Duration::from_secs(10),
+        ..fast()
+    };
+    let models = Models::new(model.clone(), model.clone());
+    let pipeline = Pipeline::new(models, ontology()).with_timing(timing);
+
+    let started = std::time::Instant::now();
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    // Sleeping instead would end as `stage.deadline`, after 10 seconds.
+    let StageReport::Failed(error) = graph(&result) else {
+        panic!("{result:?}")
+    };
+    assert_eq!(
+        (error.code.as_str(), error.status),
+        ("model.status", Some(429))
+    );
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert_eq!(model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_spend_cap_is_tried_once_and_the_stage_record_keeps_its_code() {
+    let w = world().await;
+    let model = Script::new(|_| {
+        Box::pin(async {
+            Err(ModelError::Status {
+                status: 429,
+                code: Some("project_spend_limit_exceeded".into()),
+                retry_after: None,
+            })
+        })
+    });
+    // The default budget, which has retries to spend.
+    let models = Models::new(model.clone(), model.clone());
+    let pipeline = Pipeline::new(models, ontology()).with_timing(fast());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    let StageReport::Failed(error) = graph(&result) else {
+        panic!("{result:?}")
+    };
+    assert_eq!(
+        (error.code.as_str(), error.status),
+        ("model.project_spend_limit_exceeded", Some(429))
+    );
+    assert_eq!(model.requests().len(), 1);
+    // The operator can raise the cap, so the stage is still due.
+    let records = w
+        .caller()
+        .stage_records(w.tenant, result.episode)
+        .await
+        .unwrap();
+    assert_eq!(records[0].status, StageStatus::Retry);
 }
