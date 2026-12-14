@@ -6,9 +6,17 @@ use serde_json::{Value, json};
 
 use super::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind, Limits, merge};
 use crate::config::EmbedderConfig;
+use crate::migrations::EmbeddingDimension;
 use crate::model::ReplyUsage;
 use crate::model::http::{self, HttpRequest, secret, status_code};
 use crate::tokens::{BYTES_PER_TOKEN, trimmed};
+
+// The most bytes read of a response: a base for the response, and for each text
+// of a batch a base and room for each number of its embedding. The room fits a
+// number as wide as JSON writes an f64, on a line of its own.
+const RESPONSE_BYTES: usize = 64 * 1024;
+const BYTES_PER_EMBEDDING: usize = 1024;
+const BYTES_PER_NUMBER: usize = 32;
 
 /// An [`Embedder`] that calls an OpenAI-shaped endpoint.
 pub(crate) struct OpenAiEmbedder {
@@ -57,6 +65,22 @@ impl OpenAiEmbedder {
             InputKind::Query => self.query_prefix.as_deref(),
         }
         .unwrap_or("")
+    }
+
+    /// The most bytes read of the response to one call. It is computed for a
+    /// full batch at `dimensions`, or at the largest dimension the Store keeps
+    /// when none is set.
+    fn response_cap(&self) -> usize {
+        let dimensions = self
+            .dimensions
+            .unwrap_or(usize::from(EmbeddingDimension::MAX));
+        let embedding = dimensions
+            .saturating_mul(BYTES_PER_NUMBER)
+            .saturating_add(BYTES_PER_EMBEDDING);
+        self.limits
+            .max_batch
+            .saturating_mul(embedding)
+            .saturating_add(RESPONSE_BYTES)
     }
 
     /// The text sent for `text`: cut so that it and its prefix hold at most
@@ -200,8 +224,10 @@ impl Embedder for OpenAiEmbedder {
                 };
                 let response = post.send().await.map_err(network)?;
                 let status = response.status().as_u16();
-                let body = response.bytes().await.map_err(network)?;
-                let body = serde_json::from_slice(&body).unwrap_or_default();
+                let body = http::json_body(response, self.response_cap())
+                    .await
+                    .map_err(network)?
+                    .ok_or(EmbedError::UnexpectedResponse(http::TOO_LARGE))?;
                 let part = self.parse(status, &body, chunk.len())?;
                 merge(&mut out, part);
             }

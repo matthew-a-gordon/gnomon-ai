@@ -190,8 +190,10 @@ impl<A: RerankApi> Reranker for HttpReranker<A> {
             };
             let response = post.send().await.map_err(network)?;
             let status = response.status().as_u16();
-            let body = response.bytes().await.map_err(network)?;
-            let body = serde_json::from_slice(&body).unwrap_or_default();
+            let body = http::json_body(response, http::RESPONSE_CAP)
+                .await
+                .map_err(network)?
+                .ok_or(HttpError::UnexpectedResponse(http::TOO_LARGE))?;
             let mut ranked = self.api.parse(status, &body, documents.len())?;
             sort(&mut ranked);
             Ok(ranked)

@@ -162,6 +162,7 @@ Each long call has a deadline of its own, and these hold whatever the language d
 - `maintain` ends with `unavailable` at its `deadline_ms`, which has the same default and limit.
 - Each stage of `add_episode` fails at `[pipeline] stage_deadline` and is retried later after a backoff. `stage_deadline` defaults to 300 seconds and `lease_margin` to 60.
 - Each request to a model, embedder or reranker gives up after 600 seconds.
+- A response from a model or a reranker is read up to 4 MiB. A response from an embedder is read up to 64 KiB, plus, for each of `max_batch` texts, 1 KiB and 32 bytes for each of `dimensions` numbers (16,000 when `dimensions` is unset). A larger success fails as a response that cannot be read, and is not retried. A larger error response is still the error its status says, so a 429 or a 5xx is retried.
 
 The server ends every other call, the reads, `search`, `context`, Kind registration, `retract_episode` and `count_due` among them, after `server.request_deadline_seconds` (60 by default). The caller gets `unavailable` and can call again, and what the call had not committed is rolled back. A commit already in flight when the deadline falls may still land, so check before you repeat a write that is not safe to repeat. Each Operation's entry in `OPERATIONS` names its deadline class, and the list above is the one that holds today. The server applies no such deadline to `maintain`, `run_queue`, `add_episode` or the four Erasures.
 
