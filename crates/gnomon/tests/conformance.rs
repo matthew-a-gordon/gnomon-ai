@@ -29,8 +29,8 @@ use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{Store, TenantId};
 use gnomon_conformance::script::scripted_reply;
 use gnomon_conformance::{
-    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, default_token,
-    is_queue_operation, load_cases, run_case, tokens_dir,
+    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Ran, Reply, Surface, SurfaceName,
+    cases_dir, default_token, is_queue_operation, load_cases, run_case, tokens_dir,
 };
 use issuer::TestIssuer;
 use serde::Serialize;
@@ -100,54 +100,62 @@ fn outcome<T: Serialize>(result: Result<T, ApiError>) -> Outcome {
     }
 }
 
+impl Rust {
+    /// The Rust API's answer to one call: the token verified, the Tenant it
+    /// names checked, then `gnomon::api` on a Store as the caller.
+    async fn answer(&self, caller: &Caller, operation: &str, input: Value) -> Outcome {
+        let kind = caller.token.as_deref().unwrap_or(default_token(operation));
+        let token = self.issuer.token(kind, &caller.tenant, &caller.scopes);
+        // A queue operation takes a worker token, and every other a user
+        // token (ADR-0018).
+        let route = if is_queue_operation(operation) {
+            Route::Queue
+        } else {
+            Route::Api
+        };
+        let verified = match self.issuer.verifier.verify(&token, route).await {
+            Ok(verified) => verified,
+            Err(e) => return outcome::<Value>(Err(e.into())),
+        };
+        let named = input
+            .get("tenant")
+            .and_then(Value::as_str)
+            .and_then(|t| t.parse().ok())
+            .map(TenantId);
+        // A Tenant left out is the token's, as the server fills it.
+        let mut input = input;
+        match verified.call_tenant(named) {
+            Ok(tenant) => api::fill_tenant(&mut input, tenant),
+            Err(e) => return outcome::<Value>(Err(e.into())),
+        }
+        let claims = match route {
+            Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
+            _ => self.store.as_user(verified.into_claims()),
+        };
+        assert!(
+            api::OPERATIONS.contains(&operation),
+            "the Rust runner has no operation {operation}"
+        );
+        // A body the request type refuses is `invalid_request`, as the
+        // server answers it.
+        outcome(api::call(&self.pipeline, &claims, operation, input).await)
+    }
+}
+
 impl Surface for Rust {
-    fn call(
-        &self,
-        caller: &Caller,
-        operation: &str,
-        input: Value,
-    ) -> impl Future<Output = Outcome> {
+    fn call(&self, caller: &Caller, operation: &str, input: Value) -> impl Future<Output = Reply> {
         let operation = operation.to_owned();
         async move {
             if operation == "rotate_keys" {
                 self.issuer.rotate();
-                return Outcome::Ok(json!({}));
+                return Reply {
+                    outcome: Outcome::Ok(json!({})),
+                    ran: Ran::by_the_runner(),
+                };
             }
-            let kind = caller.token.as_deref().unwrap_or(default_token(&operation));
-            let token = self.issuer.token(kind, &caller.tenant, &caller.scopes);
-            // A queue operation takes a worker token, and every other a user
-            // token (ADR-0018).
-            let route = if is_queue_operation(&operation) {
-                Route::Queue
-            } else {
-                Route::Api
-            };
-            let verified = match self.issuer.verifier.verify(&token, route).await {
-                Ok(verified) => verified,
-                Err(e) => return outcome::<Value>(Err(e.into())),
-            };
-            let named = input
-                .get("tenant")
-                .and_then(Value::as_str)
-                .and_then(|t| t.parse().ok())
-                .map(TenantId);
-            // A Tenant left out is the token's, as the server fills it.
-            let mut input = input;
-            match verified.call_tenant(named) {
-                Ok(tenant) => api::fill_tenant(&mut input, tenant),
-                Err(e) => return outcome::<Value>(Err(e.into())),
-            }
-            let claims = match route {
-                Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
-                _ => self.store.as_user(verified.into_claims()),
-            };
-            assert!(
-                api::OPERATIONS.contains(&operation.as_str()),
-                "the Rust runner has no operation {operation}"
-            );
-            // A body the request type refuses is `invalid_request`, as the
-            // server answers it.
-            outcome(api::call(&self.pipeline, &claims, &operation, input).await)
+            self.answer(caller, &operation, input)
+                .await
+                .on(SurfaceName::Rust)
         }
     }
 }
@@ -161,8 +169,13 @@ async fn every_case_passes_on_the_rust_api() {
         grant(&db, &case.grants).await;
         let surface = Rust::with_database(&db).await;
         let tenant = support::tenant();
-        if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
-            panic!("{file}: {e}");
+        match run_case(&surface, &case, &tenant.to_string()).await {
+            Ok(report) => assert_eq!(
+                report,
+                vec![Ran::on(SurfaceName::Rust); case.steps.len()],
+                "{file}"
+            ),
+            Err(e) => panic!("{file}: {e}"),
         }
     }
 }

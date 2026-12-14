@@ -22,8 +22,8 @@ use std::time::Duration;
 use gnomon::auth::Route;
 use gnomon::config::WorkerConfig;
 use gnomon_conformance::{
-    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Surface, cases_dir, default_token,
-    load_cases, run_case, tokens_dir,
+    Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Ran, Reply, Surface, SurfaceName,
+    cases_dir, default_token, load_cases, run_case, tokens_dir,
 };
 use gnomon_server::Components;
 use running::Running;
@@ -34,31 +34,31 @@ use support::TestDb;
 struct Http(Running);
 
 impl Surface for Http {
-    fn call(
-        &self,
-        caller: &Caller,
-        operation: &str,
-        input: Value,
-    ) -> impl Future<Output = Outcome> {
+    fn call(&self, caller: &Caller, operation: &str, input: Value) -> impl Future<Output = Reply> {
         let operation = operation.to_owned();
         async move {
             let server = &self.0;
             if operation == "rotate_keys" {
                 server.issuer.rotate();
-                return Outcome::Ok(json!({}));
+                return Reply {
+                    outcome: Outcome::Ok(json!({})),
+                    ran: Ran::by_the_runner(),
+                };
             }
             let kind = caller.token.as_deref().unwrap_or(default_token(&operation));
             let token = server.issuer.token(kind, &caller.tenant, &caller.scopes);
             let reply = server
                 .post(&operation, Some(&token), &input.to_string())
                 .await;
-            if reply.status == 200 {
+            let outcome = if reply.status == 200 {
                 assert_eq!(reply.content_type, "application/json");
-                return Outcome::Ok(reply.body);
-            }
-            assert_eq!(reply.content_type, "application/problem+json");
-            assert_eq!(reply.body["status"], reply.status, "{}", reply.body);
-            Outcome::Error(reply.body["code"].as_str().unwrap().to_owned())
+                Outcome::Ok(reply.body)
+            } else {
+                assert_eq!(reply.content_type, "application/problem+json");
+                assert_eq!(reply.body["status"], reply.status, "{}", reply.body);
+                Outcome::Error(reply.body["code"].as_str().unwrap().to_owned())
+            };
+            outcome.on(SurfaceName::Http)
         }
     }
 }
@@ -84,8 +84,13 @@ async fn every_case_passes_over_http() {
         grant(&db, &case.grants).await;
         let surface = Http(Running::start(&db.login_url(), Components::all()).await);
         let tenant = support::tenant();
-        if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
-            panic!("{file}: {e}");
+        match run_case(&surface, &case, &tenant.to_string()).await {
+            Ok(report) => assert_eq!(
+                report,
+                vec![Ran::on(SurfaceName::Http); case.steps.len()],
+                "{file}"
+            ),
+            Err(e) => panic!("{file}: {e}"),
         }
     }
 }
