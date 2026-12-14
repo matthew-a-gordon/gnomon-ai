@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use gnomon::TenantId;
 use gnomon::config::Config;
-use gnomon_server::{Identity, RateLimiter, Verdict, VerdictFuture};
+use gnomon_server::{Identity, Permit, RateLimiter, Verdict, VerdictFuture};
 use rmcp::model::{CallToolRequestParams, ProtocolVersion};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -36,24 +36,22 @@ struct Seen {
     operation: String,
 }
 
-/// Records every call and answers with `verdict`.
+/// Records every call, and refuses it when `deny` says how long to wait.
 struct Recording {
-    verdict: Verdict,
+    deny: Option<Duration>,
     seen: Mutex<Vec<Seen>>,
 }
 
 impl Recording {
-    fn new(verdict: Verdict) -> Arc<Recording> {
+    fn new(deny: Option<Duration>) -> Arc<Recording> {
         Arc::new(Recording {
-            verdict,
+            deny,
             seen: Mutex::new(Vec::new()),
         })
     }
 
     fn denying(seconds: f64) -> Arc<Recording> {
-        Recording::new(Verdict::Deny {
-            retry_after: Duration::from_secs_f64(seconds),
-        })
+        Recording::new(Some(Duration::from_secs_f64(seconds)))
     }
 
     fn seen(&self) -> Vec<Seen> {
@@ -69,7 +67,10 @@ impl RateLimiter for Recording {
             tenant: identity.tenant,
             operation: operation.to_owned(),
         });
-        let verdict = self.verdict;
+        let verdict = match self.deny {
+            Some(retry_after) => Verdict::Deny { retry_after },
+            None => Verdict::Allow(Permit::default()),
+        };
         Box::pin(async move { verdict })
     }
 }
@@ -121,7 +122,7 @@ async fn a_denied_http_call_gets_429_with_retry_after() {
 
 #[tokio::test]
 async fn an_allowed_http_call_reaches_the_handler() {
-    let limiter = Recording::new(Verdict::Allow);
+    let limiter = Recording::new(None);
     let server = Running::start_with_limiter(NO_DATABASE, limiter.clone()).await;
     let token = server.token(TENANT, &["support"]);
 
@@ -192,7 +193,7 @@ async fn a_denied_mcp_call_is_a_rate_limited_tool_error() {
 fn the_configuration_reserves_a_limits_section() {
     let config = Config::from_toml("[limits]\n", []).unwrap();
     assert_eq!(config.limits, Default::default());
-    // No key exists yet, and an unknown one is refused like any other.
+    // An unknown key is refused like any other.
     let refused = Config::from_toml("[limits]\nrequests_per_second = 5\n", []).unwrap_err();
     assert!(
         refused

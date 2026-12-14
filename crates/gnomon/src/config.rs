@@ -236,6 +236,7 @@ impl PoolConfig {
 ///
 /// ```toml
 /// [limits]
+/// tenant_calls = 8
 /// tenant_model_calls = 4
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -245,6 +246,10 @@ impl PoolConfig {
     reason = "input: the deployment's configuration, which a consumer may build"
 )]
 pub struct LimitsConfig {
+    /// The most `add_episode` and `maintain` calls `gnomon serve` runs for one
+    /// Tenant at once, over its HTTP API and MCP. A call over it is refused
+    /// as `rate_limited`. Left out, no call is refused.
+    pub tenant_calls: Option<NonZeroUsize>,
     /// The most of the server's `max_model_calls` slots one Tenant holds at
     /// once. Left out, it is half of them, and at least one.
     pub tenant_model_calls: Option<NonZeroUsize>,
