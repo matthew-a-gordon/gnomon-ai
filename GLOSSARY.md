@@ -70,6 +70,10 @@ _Avoid_: Correction, update, enrichment
 An immutable source from which Versions are derived, such as a message, a document, an event or a person's edit.
 _Avoid_: document, source, input
 
+**Conversation**:
+The ordered Episodes from one exchange with an agent. An Episode belongs to at most one Conversation, and need not belong to any.
+_Avoid_: thread, session
+
 **Reference time**:
 When an Episode's source was produced, such as when a message was sent or a document was dated. It is not when gnomon recorded the Episode.
 _Avoid_: timestamp, created at, event time
