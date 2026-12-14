@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# Search is exact over the visible rows
+# Search runs over the visible rows and trades recall on common words for time
 
 The Store's Search returns candidates from three branches, each an invoker function under RLS at the As-of instants: vectors, full text and graph neighbourhood. It fuses them with reciprocal rank fusion, and the Pipeline reranks the fused list with its reranker model.
 

@@ -15,7 +15,7 @@ The name fits on both counts. A gnomon tells the time by the shadow it casts, an
 
 ## Status
 
-Early design. The data model, packaging and client languages are still being decided, and nothing is released yet.
+The data model is in place, and so is the packaging of the Python package, the npm package, the server binary and its container image. No `v*` tag exists yet, so nothing is released. Until the first tag the schema's migration files may still be rewritten, and a database built from them has to be rebuilt at 0.1 ([Upgrading](#upgrading)).
 
 ## Using gnomon
 
