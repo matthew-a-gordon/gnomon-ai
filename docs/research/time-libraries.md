@@ -1,8 +1,8 @@
 # Research: time libraries for the Rust core and its bindings
 
-Checked on 2026-11-27. The question is whether `jiff` 1.0, or any other alternative to `chrono`, can work with all four things gnomon needs: `tokio-postgres`, PyO3, napi-rs and the `schemars` derive on shared types ([#50](https://github.com/matthew-a-gordon/gnomon-ai/issues/50), ADR-0016, ADR-0017). The claim to test was that nothing other than the current choice can work.
+Checked on 2026-11-27. The question is whether `jiff` 1.0, or any other alternative to `chrono`, can work with all four things gnomon needs: `tokio-postgres`, PyO3, napi-rs and the `schemars` derive on shared types ([#50](https://github.com/workandthrive-ai/gnomon-ai/issues/50), ADR-0016, ADR-0017). The claim to test was that nothing other than the current choice can work.
 
-This report describes the code before [#110](https://github.com/matthew-a-gordon/gnomon-ai/pull/110) moved to `jiff` 1.0. Below, "the current choice" and "this branch" mean that earlier state. #110 then added gnomon's own Postgres conversion, in `crates/gnomon/src/timestamptz.rs`.
+This report describes the code before [#110](https://github.com/workandthrive-ai/gnomon-ai/pull/110) moved to `jiff` 1.0. Below, "the current choice" and "this branch" mean that earlier state. #110 then added gnomon's own Postgres conversion, in `crates/gnomon/src/timestamptz.rs`.
 
 Release dates and versions come from the crates.io API. Library source was read from the published `.crate` files. Every conversion verdict below was compiled with Rust 1.93.1 and run, except where a line says it was not.
 

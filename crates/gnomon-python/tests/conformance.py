@@ -9,6 +9,10 @@ as the worker of the case's Tenant and first Scope, and every other as a user
 with the case's Scopes. An `error` expectation is compared with the
 exception's `code`.
 
+The report names, for each step, the Surface that ran it and whether it ran as
+setup, in the shape of `gnomon_conformance::Ran`. This runner runs every step
+on the Python binding. A failure message names it too.
+
 Run as a script, it replays one case file on the database it is given:
 
     python conformance.py <database-url> <case.json> <config.json> async|sync
@@ -17,7 +21,7 @@ The config is the model configuration as JSON. The Rust driver,
 `crates/gnomon/tests/conformance_python.rs`, serves the scripted model
 (`gnomon_conformance::endpoint`), passes its configuration, and calls this
 once for each case and each form, on a fresh database to which the case's
-`grants` were applied.
+`grants` were applied. A case that passes prints its report as JSON.
 """
 
 from __future__ import annotations
@@ -100,13 +104,16 @@ def call(caller: gnomon.Caller, operation: str, request: dict, use_async: bool) 
     return getattr(caller, f"{operation}_sync")(**request)
 
 
-def run_case(client: gnomon.Client, case: dict, tenant: str, use_async: bool) -> None:
+def run_case(client: gnomon.Client, case: dict, tenant: str, use_async: bool) -> list[dict]:
+    """Replays the case's steps and returns the report, one entry a step."""
     scopes = case["caller"]["scopes"]
     user = client.as_user(claims(tenant, scopes))
     worker = client.as_worker(tenant, scopes[0])
     bound: dict[str, Any] = {"tenant": tenant}
+    report: list[dict] = []
     for i, step in enumerate(case["steps"], 1):
-        where = f"{case['name']}: step {i} ({step['operation']})"
+        where = f"{case['name']}: step {i} ({step['operation']}) on Python"
+        ran = {"surfaces": ["python"], "setup": False}
         caller = worker if step["operation"] in QUEUE_OPERATIONS else user
         request = substitute(step["input"], bound)
         expect = step["expect"]
@@ -119,6 +126,7 @@ def run_case(client: gnomon.Client, case: dict, tenant: str, use_async: bool) ->
                 raise AssertionError(
                     f"{where}: expected the error {expect['error']}, got {e.code}"
                 ) from e
+            report.append(ran)
             continue
         if "error" in expect:
             raise AssertionError(f"{where}: expected the error {expect['error']}, got {body}")
@@ -128,20 +136,22 @@ def run_case(client: gnomon.Client, case: dict, tenant: str, use_async: bool) ->
             raise AssertionError(f"{where}: {e}") from e
         for name, ref in step.get("save", {}).items():
             bound[name] = pointer(body, ref)
+        report.append(ran)
+    return report
 
 
-def replay(database_url: str, case: dict, config: dict, use_async: bool) -> None:
+def replay(database_url: str, case: dict, config: dict, use_async: bool) -> list[dict]:
     """Replays one case in a fresh Tenant, with the models `config` names."""
     client = gnomon.Client(config, database_url=database_url, tls="plaintext")
-    run_case(client, case, str(uuid.uuid4()), use_async)
+    return run_case(client, case, str(uuid.uuid4()), use_async)
 
 
 if __name__ == "__main__":
     url, file, config, mode = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
-    replay(
+    report = replay(
         url,
         json.loads(file.read_text()),
         json.loads(config.read_text()),
         use_async=mode == "async",
     )
-    print(f"{file.name}: ok ({mode})")
+    print(json.dumps(report))

@@ -1,6 +1,6 @@
 # gnomon-ai
 
-The Node package of [gnomon](https://github.com/matthew-a-gordon/gnomon-ai), a bi-temporal knowledge graph for agentic AI systems, stored in plain Postgres. It runs gnomon's Rust library in your process as a native addon.
+The Node package of [gnomon](https://github.com/workandthrive-ai/gnomon-ai), a bi-temporal knowledge graph for agentic AI systems, stored in plain Postgres. It runs gnomon's Rust library in your process as a native addon.
 
 Every Version in gnomon carries two times: when it was true in the world, and when gnomon came to know it. A correction writes a new Version instead of overwriting the old one, every belief traces back to the Episode it came from, and Postgres row-level security keeps Tenants apart.
 
@@ -10,7 +10,7 @@ The package needs Node 24 or later. npm installs the prebuilt addon for your pla
 npm install gnomon-ai
 ```
 
-Before the first call, install gnomon's schema in your database. The [README](https://github.com/matthew-a-gordon/gnomon-ai/blob/main/README.md) says how.
+Before the first call, install gnomon's schema in your database. The [README](https://github.com/workandthrive-ai/gnomon-ai/blob/main/README.md) says how.
 
 ## A first call
 
@@ -67,7 +67,7 @@ Dropping a Promise does not cancel the call: the Rust work runs to its end. Boun
 
 ## Before you deploy
 
-Read the [consumer guide](https://github.com/matthew-a-gordon/gnomon-ai/blob/main/docs/consumer-guide.md). It covers:
+Read the [consumer guide](https://github.com/workandthrive-ai/gnomon-ai/blob/main/docs/consumer-guide.md). It covers:
 
 - which hosts run this package and which need the gnomon server, such as Cloudflare Workers and Supabase Edge Functions;
 - verifying the token before `asUser`, because gnomon trusts the claims it is given, with a Supabase Auth example, and keeping the Tenant in `app_metadata`, never in `user_metadata`;

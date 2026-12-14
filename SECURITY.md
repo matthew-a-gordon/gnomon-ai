@@ -5,7 +5,7 @@ gnomon isolates each Tenant's graph and its history in a shared Postgres, so a f
 ## Reporting a vulnerability
 
 Report it privately through GitHub's private vulnerability reporting:
-<https://github.com/matthew-a-gordon/gnomon-ai/security/advisories/new>
+<https://github.com/workandthrive-ai/gnomon-ai/security/advisories/new>
 
 Do not open a public issue, pull request or discussion about it. Include what you can of:
 

@@ -7,8 +7,9 @@ HTTP API and the MCP tools. The results must match (#49, ADR-0017).
   `crates/gnomon-conformance/src/lib.rs`: a case names a caller, and each step names an operation,
   its input and the result or error code it must return.
 - `crates/gnomon-conformance` also holds `Surface`, the one trait a runner implements, and
-  `run_case`, the loop that substitutes `${name}` values, compares results and saves values for later
-  steps. It knows no database and no request type.
+  `run_case`, the loop that substitutes `${name}` values, compares results, saves values for later
+  steps and returns [the surface report](#the-surface-report). It knows no database and no request
+  type.
 - `crates/gnomon/src/api.rs` holds the shared request and response types, `ErrorCode` (the stable
   string of every error) and `ApiError`. The types derive `schemars::JsonSchema` at schemars 1, the
   version rmcp uses, and no type derives `utoipa::ToSchema`.
@@ -19,6 +20,33 @@ HTTP API and the MCP tools. The results must match (#49, ADR-0017).
   `erase_edge`, `erase_scope`, `register_kind` and `read_kind`. `get_as_of` reads an Episode, a
   Node or an Edge. A list call returns at most `limit` items (default 50, at most 200) and an opaque
   `next_cursor`.
+
+## The surface report
+
+Running a case reports, for each step, the Surface that ran it and whether it ran as setup, so that
+no report credits a Surface with work another one did (#322). `run_case` returns one `Ran` a step,
+and a failure message names the failing step's, such as
+`a case: step 2 (register_kind) on HTTP as setup: ...`. In JSON, as the Python and Node runners
+print it for a case that passes, a report is:
+
+```json
+[{ "surfaces": ["mcp"], "setup": false }, { "surfaces": ["http"], "setup": true }]
+```
+
+A Surface is `rust`, `http`, `mcp`, `python` or `node`.
+
+- The Rust, HTTP, Python and Node runners run every step on their own Surface.
+- Over MCP, a step whose Operation is not a tool, such as Kind registration or a queue call, runs
+  over the HTTP API as setup (`["http"]`, `setup: true`). Its outcome still has to match `expect`, so
+  the case can go on, but it never counts as an MCP pass.
+- Over MCP, `context` runs on both (`["mcp", "http"]`, `setup: false`): the runner compares MCP's text
+  with the HTTP answer and gives the case the HTTP rows.
+- `rotate_keys`, which a runner answers itself, is `[]` and `setup: true`.
+
+The Rust and HTTP runners assert their report on every case in `cases/`, and the Rust drivers of the
+Python and Node runners assert the report each one prints. The MCP runner's is asserted by
+`the_mcp_runner_reports_which_surface_ran_each_step` in `crates/gnomon-server/tests/mcp.rs`, which
+needs no database.
 
 ## Tenant isolation under concurrency
 
@@ -68,9 +96,10 @@ the token's, read the request.
   does not carry is `tenant_mismatch`. Keys that cannot be fetched are `unavailable`.
 
 To add a runner for another surface, implement `Surface::call` (send the operation and input as the
-caller, return `Outcome::Ok(body)` or `Outcome::Error(code)`), then call `load_cases(&cases_dir())`
-and `run_case` for each case. A runner in another language reads the same files and applies the same
-rules. A new case needs no runner change unless it uses a new operation.
+caller, return `Outcome::Ok(body)` or `Outcome::Error(code)` with the Surfaces that ran it, a
+`Reply`), then call `load_cases(&cases_dir())` and `run_case` for each case. A runner in another
+language reads the same files, applies the same rules and reports in the same shape. A new case needs
+no runner change unless it uses a new operation.
 
 ## The Python runner
 

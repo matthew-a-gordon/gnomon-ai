@@ -17,6 +17,13 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Every attempt of an [`Http`] does.
 const TIMEOUT: Duration = Duration::from_secs(600);
 
+/// The most bytes read of a chat or rerank response: 4 MiB. The embedder
+/// computes its own cap from its batch.
+pub(crate) const RESPONSE_CAP: usize = 4 * 1024 * 1024;
+
+/// What an adapter reports when a success is larger than its cap.
+pub(crate) const TOO_LARGE: &str = "it is larger than the size limit";
+
 /// Why a call to an embeddings or rerank endpoint failed. The caller keeps
 /// what it stored before and tries again later. An error leaves out what the
 /// endpoint wrote, because it can repeat the texts or the key that was sent.
@@ -148,11 +155,33 @@ impl<A: ChatApi> ModelClient for HttpModelClient<A> {
             let post = self.http.post(self.api.request(request));
             let response = post.send().await.map_err(network)?;
             let status = response.status().as_u16();
-            let body = response.bytes().await.map_err(network)?;
-            let body = serde_json::from_slice(&body).unwrap_or_default();
+            let body = json_body(response, RESPONSE_CAP)
+                .await
+                .map_err(network)?
+                .ok_or(ModelError::UnexpectedResponse(TOO_LARGE))?;
             self.api.parse(request, status, &body)
         })
     }
+}
+
+/// The body of `response` as JSON, read as it arrives and no further than
+/// `cap` bytes. It is null when it is not JSON.
+///
+/// A success over the cap is `None`. Any other status over the cap is null, as
+/// a body that is not JSON is, so that the status still decides the error and
+/// a 429 or a 5xx is still retried.
+pub(crate) async fn json_body(
+    mut response: reqwest::Response,
+    cap: usize,
+) -> Result<Option<Value>, reqwest::Error> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > cap - body.len() {
+            return Ok((!response.status().is_success()).then_some(Value::Null));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(serde_json::from_slice(&body).unwrap_or_default()))
 }
 
 /// A header value that holds a key. Its `Debug` does not show it.

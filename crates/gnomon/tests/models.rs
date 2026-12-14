@@ -4,6 +4,9 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "support/endpoint.rs"]
+mod endpoint;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1560,4 +1563,35 @@ async fn an_attempt_that_is_never_answered_ends_at_the_configured_timeout() {
             "{took:?}"
         );
     }
+}
+
+/// The most bytes of a chat response that is read: 4 MiB.
+const CHAT_CAP: usize = 4 * 1024 * 1024;
+
+/// What a configured model makes of a response of `length` bytes, of which
+/// the endpoint sends `sent` and no more.
+async fn reply_of_size(sent: usize, length: usize) -> Result<ModelReply, ModelError> {
+    let reply =
+        r#"{"content":[{"type":"text","text":"{\"name\":\"Ada\"}"}],"stop_reason":"end_turn"}"#;
+    let url = endpoint::answering("200 OK", endpoint::padded(reply, sent), length).await;
+    let models = configured(&url);
+    let request = model_request("Ada");
+    tokio::time::timeout(Duration::from_secs(30), models.complete(&request))
+        .await
+        .expect("the client read past its cap")
+}
+
+#[tokio::test]
+async fn a_chat_response_of_4_mib_passes_and_one_byte_more_is_unreadable() {
+    let whole = reply_of_size(CHAT_CAP, CHAT_CAP).await.unwrap();
+    assert_eq!(whole.text, r#"{"name":"Ada"}"#);
+
+    // The response goes on without end, so an answer means reading stopped.
+    let error = reply_of_size(CHAT_CAP + 1, 1 << 30).await.unwrap_err();
+
+    assert_eq!(
+        error,
+        ModelError::UnexpectedResponse("it is larger than the size limit")
+    );
+    assert!(!format!("{error} {error:?}").contains("Ada"));
 }

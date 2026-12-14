@@ -1,5 +1,5 @@
 # spec-factory's settings for this repository. Reference:
-# https://github.com/matthew-a-gordon/mattg-skills/blob/main/plugins/spec-factory/docs/config.md
+# https://github.com/workandthrive-ai/mattg-skills/blob/main/plugins/spec-factory/docs/config.md
 # The scripts read this file from the default branch, so a change takes effect once it is merged.
 
 [gate]
