@@ -4,9 +4,14 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "support/endpoint.rs"]
+mod endpoint;
+
+use std::time::Duration;
+
 use gnomon::config::{Config, RerankAdapter};
 use gnomon::model::HttpError;
-use gnomon::rerank::{RerankError, reranker};
+use gnomon::rerank::{Ranked, RerankError, reranker};
 use serde_json::{Value, json};
 
 fn config(reranker: Value) -> Result<Config, gnomon::config::ConfigError> {
@@ -109,4 +114,68 @@ async fn an_unreachable_endpoint_is_a_transient_error_that_names_no_url_or_key()
     assert!(error.is_transient());
     assert!(!error.to_string().contains("127.0.0.1"), "{error}");
     assert!(!error.to_string().contains("the-key"), "{error}");
+}
+
+/// The most bytes of a rerank response that is read: 4 MiB.
+const CAP: usize = 4 * 1024 * 1024;
+
+/// What a reranker makes of a response of `length` bytes with `status`, of
+/// which the endpoint sends `sent` and no more.
+async fn ranked_of_size(
+    status: &str,
+    sent: usize,
+    length: usize,
+) -> Result<Vec<Ranked>, RerankError> {
+    let ranking = r#"{"results":[{"index":0,"relevance_score":0.5}]}"#;
+    let mut value = setting("cohere");
+    value["base_url"] =
+        json!(endpoint::answering(status, endpoint::padded(ranking, sent), length).await);
+    let read = config(value).unwrap().models.reranker.unwrap();
+    let reranker = reranker(&read, key).unwrap();
+    let documents = vec!["a".to_owned()];
+    tokio::time::timeout(Duration::from_secs(30), reranker.rerank("q", &documents))
+        .await
+        .expect("the reranker read past its cap")
+}
+
+#[tokio::test]
+async fn a_rerank_response_of_4_mib_passes_and_one_byte_more_is_unreadable() {
+    let whole = ranked_of_size("200 OK", CAP, CAP).await.unwrap();
+    assert_eq!(
+        whole,
+        [Ranked {
+            index: 0,
+            score: 0.5
+        }]
+    );
+
+    let error = ranked_of_size("200 OK", CAP + 1, 1 << 30)
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        RerankError::Http(HttpError::UnexpectedResponse(
+            "it is larger than the size limit"
+        ))
+    );
+    assert!(!format!("{error} {error:?}").contains("relevance_score"));
+}
+
+/// The status decides, as it does for a body that is not JSON, so a rate limit
+/// keeps its retry.
+#[tokio::test]
+async fn an_error_status_with_a_body_over_the_cap_is_still_that_status() {
+    let error = ranked_of_size("429 Too Many Requests", CAP + 1, 1 << 30)
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        RerankError::Http(HttpError::Status {
+            status: 429,
+            code: None
+        })
+    );
+    assert!(error.is_transient());
 }

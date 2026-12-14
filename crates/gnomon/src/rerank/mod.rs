@@ -11,7 +11,10 @@
 //! the endpoint's own limits are not known to gnomon (OpenRouter states
 //! none). The adapters are `cohere`, which OpenRouter also speaks, `voyage`,
 //! `jina`, `tei` and `vllm`. vLLM's `/rerank` conforms to Jina's API, so
-//! `vllm` is the Jina adapter under another name.
+//! `vllm` is the Jina adapter under another name. It asks for no echo of the
+//! documents (`return_documents: false`). vLLM 0.34.0 and older ignore that,
+//! so there a large batch can pass the response cap, and a lower
+//! `max_documents` avoids it.
 
 mod vendors;
 
@@ -190,8 +193,10 @@ impl<A: RerankApi> Reranker for HttpReranker<A> {
             };
             let response = post.send().await.map_err(network)?;
             let status = response.status().as_u16();
-            let body = response.bytes().await.map_err(network)?;
-            let body = serde_json::from_slice(&body).unwrap_or_default();
+            let body = http::json_body(response, http::RESPONSE_CAP)
+                .await
+                .map_err(network)?
+                .ok_or(HttpError::UnexpectedResponse(http::TOO_LARGE))?;
             let mut ranked = self.api.parse(status, &body, documents.len())?;
             sort(&mut ranked);
             Ok(ranked)
