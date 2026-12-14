@@ -1,6 +1,7 @@
 //! Seam 1, the oracle test for Erasure (ADR-0003, ADR-0007, ADR-0020,
-//! ADR-0031). The oracle is the Lean reference model of `lean/`, which picks
-//! each property's winner from the Contributions in effect (`mod lean`).
+//! ADR-0031). The oracle is the reference model of `crates/gnomon-model`,
+//! which picks each property's winner from the Contributions in effect. It is
+//! called in process (`mod oracle`).
 //!
 //! Each case writes random sequences from a few Episodes, some batched in one
 //! transaction, to three Nodes in two Scopes, joined by three Edges, two of
@@ -22,14 +23,12 @@
 //! The BM25 counts of every Scope must be those its token rows give.
 //! The expected number of disagreements is zero, and proptest shrinks a
 //! failing sequence to a short one.
-//!
-//! The oracle executable is `GNOMON_LEAN_ORACLE`, else
-//! `lean/.lake/build/bin/gnomon-oracle`, which `lake build` in `lean/` writes.
-//! Without it the test fails and names that command; it never skips
-//! (docs/testing/lean-model.md).
 
 #![allow(clippy::unwrap_used)]
 
+// Temporary, until #368 deletes it with `lean/`.
+#[path = "erase_oracle/lean_check.rs"]
+mod lean_check;
 mod support;
 
 use gnomon::{
@@ -335,7 +334,7 @@ async fn setup() -> (TestDb, Store, TenantId) {
 /// Cases of writes alone, checked against the model before every Erasure and
 /// after each, with the precision check and the no-residue checks.
 #[test]
-fn as_of_reads_before_and_after_every_erasure_agree_with_the_lean_model() {
+fn as_of_reads_before_and_after_every_erasure_agree_with_the_model() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (db, store, tenant) = rt.block_on(setup());
     let mut runner = TestRunner::new(Config {
@@ -366,7 +365,7 @@ fn as_of_reads_before_and_after_every_erasure_agree_with_the_lean_model() {
         episodes + nodes + edges + scopes,
         reads.get()
     );
-    lean::report(start.elapsed());
+    oracle::report(start.elapsed());
 }
 
 /// The cases of `case()` with one to three Ends of validity and Episode
@@ -466,7 +465,7 @@ fn aim(case: &Case, place: usize, aimed: bool, pick: usize) -> NodeDay {
         sequence: case.sequence[..place].to_vec(),
         erasures: vec![],
     };
-    let reads = lean::reads(&so_far).swap_remove(place - 1);
+    let reads = oracle::reads(&so_far).swap_remove(place - 1);
     let (hit, miss): (Vec<NodeDay>, Vec<NodeDay>) = (0..NODE_SCOPES.len())
         .flat_map(|n| (1..=LAST_DAY).map(move |d| (n, d)))
         .partition(|&(n, d)| {
@@ -481,15 +480,15 @@ fn aim(case: &Case, place: usize, aimed: bool, pick: usize) -> NodeDay {
 }
 
 /// The extended cases, checked against the model before every Erasure and
-/// after each, with the no-residue checks. `GNOMON_LEAN_CASES` sets their
+/// after each, with the no-residue checks. `GNOMON_ORACLE_CASES` sets their
 /// number, by default [`CASES`].
 #[test]
-fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean_model() {
+fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_model() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (db, store, tenant) = rt.block_on(setup());
-    let long: Option<u32> = std::env::var("GNOMON_LEAN_CASES").ok().map(|v| {
+    let long: Option<u32> = std::env::var("GNOMON_ORACLE_CASES").ok().map(|v| {
         v.parse()
-            .unwrap_or_else(|_| panic!("GNOMON_LEAN_CASES is not a whole number: {v}"))
+            .unwrap_or_else(|_| panic!("GNOMON_ORACLE_CASES is not a whole number: {v}"))
     });
     let cases = long.unwrap_or(CASES);
     let mut runner = TestRunner::new(Config {
@@ -508,14 +507,14 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_lean
     drop(db);
     result.unwrap();
     println!("{} reads, 0 disagreements", reads.get());
-    lean::report(start.elapsed());
+    oracle::report(start.elapsed());
     // The generator aims most Ends of validity at a Version and keeps some
-    // that the Store refuses (#340). A long run, with `GNOMON_LEAN_CASES` set
+    // that the Store refuses (#340). A long run, with `GNOMON_ORACLE_CASES` set
     // to [`CASES`] or more, asserts that at least half were accepted and some
     // refused. A run of [`CASES`] draws about 45, a quarter of them refused,
     // and would fail by chance in about one run in ten thousand, so a default
     // run, as in CI, only prints the tally above.
-    let (accepted, refused) = lean::ends_of_validity();
+    let (accepted, refused) = oracle::ends_of_validity();
     if long.is_some_and(|n| n >= CASES) {
         assert!(
             accepted >= refused && refused > 0,
@@ -757,9 +756,7 @@ async fn check(
     tenant: TenantId,
     case: &Case,
 ) -> (Vec<String>, usize, [usize; 4]) {
-    // The model runs first, so a missing executable fails the case before
-    // any write.
-    let expected = lean::expect(case);
+    let expected = oracle::expect(case);
     let writer = user_of_both_scopes(store, tenant);
     let mut episodes: Vec<EpisodeId> = Vec::new();
     for (i, s) in case.episodes.iter().enumerate() {
@@ -886,7 +883,7 @@ async fn check(
                 .await
                 .map(|r| r.recorded_at),
         };
-        lean::tally(tx, outcome.is_ok());
+        oracle::tally(tx, outcome.is_ok());
         match outcome {
             Ok(i) => instants.push(Some(i)),
             Err(gnomon::Error::InvalidWrite(_)) => instants.push(None),
@@ -901,7 +898,7 @@ async fn check(
     let accepted: Vec<bool> = instants.iter().map(Option::is_some).collect();
     if accepted != expected.accepted {
         wrong.push(format!(
-            "the Store accepted {accepted:?}, Lean {:?}",
+            "the Store accepted {accepted:?}, the model {:?}",
             expected.accepted
         ));
     }
@@ -978,7 +975,7 @@ async fn check(
             let got = exists(db, "edge", edge.0).await;
             if got != expected.steps[step].edges[k] {
                 wrong.push(format!(
-                    "{erased:?}: Edge {k} exists is {got}, Lean {}",
+                    "{erased:?}: Edge {k} exists is {got}, the model {}",
                     expected.steps[step].edges[k]
                 ));
             }
@@ -1008,7 +1005,7 @@ async fn check(
                     if got != *want {
                         wrong.push(format!(
                             "{erased:?}, Node {n}, after transaction {txs}, at day {d}: \
-                             read {got:?}, Lean {want:?}"
+                             read {got:?}, the model {want:?}"
                         ));
                     }
                     if let (true, Some(v)) = (writes_alone, &version) {
@@ -1042,27 +1039,24 @@ async fn check(
 }
 
 /// The number of cases of each property test, and the default of
-/// `GNOMON_LEAN_CASES`. It keeps each property test well inside the eight
+/// `GNOMON_ORACLE_CASES`. It keeps each property test well inside the eight
 /// minutes `.config/nextest.toml` gives each test of this binary.
 const CASES: u32 = 32;
 
 /// The last day of the Valid-time axis the reads cover.
 const LAST_DAY: u32 = 32;
 
-/// The Lean reference model of `lean/`, the test's only merge oracle
-/// (ADR-0031). Its executable runs once per case: it takes the whole case as
-/// JSON on stdin and gives the expected reads, Edge existence and accepted
-/// transactions on stdout (`lean/GnomonModel/Json.lean`).
-mod lean {
+/// The reference model of `crates/gnomon-model`, the test's only merge oracle
+/// (ADR-0031), with the test's case as the model takes it and the model's
+/// reads as the Store returns them.
+mod oracle {
     use super::{Case, EDGES, Erasure, LAST_DAY, NODE_SCOPES, Tx, Write};
+    use gnomon_model::{self as model, Day, Outcome, Property};
     use serde_json::{Map, Value, json};
-    use std::io::Write as _;
-    use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Instant;
 
-    /// Time spent in the Lean program, in nanoseconds, and the number of runs.
+    /// Time spent in the model, in nanoseconds, and the number of runs.
     pub static NANOS: AtomicU64 = AtomicU64::new(0);
     pub static RUNS: AtomicU64 = AtomicU64::new(0);
 
@@ -1080,84 +1074,114 @@ mod lean {
         pub steps: Vec<Step>,
     }
 
-    /// The oracle executable: `GNOMON_LEAN_ORACLE`, else the one `lake build`
-    /// writes in `lean/`.
-    fn exe() -> PathBuf {
-        std::env::var_os("GNOMON_LEAN_ORACLE").map_or_else(
-            || {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../lean/.lake/build/bin/gnomon-oracle")
+    /// A write as the model takes it: each value is its token, so an Alias is
+    /// `x` where the Store takes `["x"]`.
+    fn write(w: &Write) -> model::Write {
+        model::Write {
+            node: w.node,
+            episode: w.episode,
+            valid: model::ValidTime {
+                start: w.from.map(Day::from),
+                stop: w.to.map(Day::from),
             },
-            PathBuf::from,
-        )
-    }
-
-    /// A write as the model takes it: an Alias is its token `x`, where the
-    /// Store takes `["x"]`.
-    fn write(w: &Write) -> Value {
-        let mut values = w.values();
-        if let Some(Value::Array(tokens)) = values.get_mut("aliases") {
-            let token = tokens.remove(0);
-            values.insert("aliases".into(), token);
+            values: [(Property::Name, w.name), (Property::Aliases, w.aliases)]
+                .into_iter()
+                .filter_map(|(p, v)| v.map(|v| (p, v)))
+                .collect(),
         }
-        json!({ "node": w.node, "episode": w.episode, "from": w.from, "to": w.to,
-                "values": values })
     }
 
-    /// The case as the model takes it. The keys, `end_validity` and
-    /// `retract_episode` among them, are the contract of
-    /// `lean/GnomonModel/Json.lean`, so they keep their names when the Rust
-    /// names change.
-    pub fn input(case: &Case) -> Value {
-        json!({
-            "ranked": case.ranked,
-            "episodes": case.episodes.iter().map(|e| json!({
-                "scope": e.scope, "reference": e.reference_day, "authority": e.authority,
-            })).collect::<Vec<_>>(),
-            "node_scopes": NODE_SCOPES,
-            "edges": EDGES.iter().map(|e| json!({
-                "scope": e.scope, "source": e.source, "target": e.target,
-            })).collect::<Vec<_>>(),
-            "sequence": case.sequence.iter().map(|tx| match tx {
-                Tx::Writes(ws) => json!({ "writes": ws.iter().map(write).collect::<Vec<_>>() }),
-                Tx::EndOfValidity { node, episode, at } => json!({
-                    "end_validity": { "node": node, "episode": episode, "at": at },
-                }),
-                Tx::EpisodeRetraction(e) => json!({ "retract_episode": e }),
-            }).collect::<Vec<_>>(),
-            "erasures": case.erasures.iter().map(|e| match e {
-                Erasure::Episode(n) => json!({ "episode": n }),
-                Erasure::Node(n) => json!({ "node": n }),
-                Erasure::Edge(n) => json!({ "edge": n }),
-                Erasure::Scope(n) => json!({ "scope": n }),
-            }).collect::<Vec<_>>(),
-            "days": LAST_DAY,
-        })
+    /// The case as the model takes it, without its Erasures.
+    fn input(case: &Case) -> model::Case {
+        model::Case {
+            ranked: case.ranked,
+            episodes: case
+                .episodes
+                .iter()
+                .map(|e| model::Episode {
+                    scope: e.scope,
+                    reference: i64::from(e.reference_day),
+                    authority: i64::from(e.authority),
+                })
+                .collect(),
+            node_scopes: NODE_SCOPES.to_vec(),
+            edges: EDGES
+                .iter()
+                .map(|e| model::EdgeAt {
+                    scope: e.scope,
+                    source: e.source,
+                    target: e.target,
+                })
+                .collect(),
+            sequence: case
+                .sequence
+                .iter()
+                .map(|tx| match tx {
+                    Tx::Writes(ws) => model::Tx::Writes(ws.iter().map(write).collect()),
+                    &Tx::EndOfValidity { node, episode, at } => model::Tx::EndValidity {
+                        node,
+                        episode,
+                        at: Day::from(at),
+                    },
+                    &Tx::EpisodeRetraction(e) => model::Tx::RetractEpisode(e),
+                })
+                .collect(),
+        }
     }
 
-    /// A Lean read as the Store returns it: an Alias token `x` is `["x"]`.
-    fn read(v: &Value) -> Read {
-        let m = v.as_object()?;
+    /// The whole case, with its Erasures, run through the model.
+    pub fn outcome(case: &Case) -> Outcome {
+        let erasures: Vec<model::Erasure> = case
+            .erasures
+            .iter()
+            .map(|e| match *e {
+                Erasure::Episode(n) => model::Erasure::Episode(n),
+                Erasure::Node(n) => model::Erasure::Node(n),
+                Erasure::Edge(n) => model::Erasure::Edge(n),
+                Erasure::Scope(n) => model::Erasure::Scope(n),
+            })
+            .collect();
+        model::run(&input(case), &erasures, LAST_DAY)
+    }
+
+    /// A read of the model as the Store returns it: an Alias token `x` is
+    /// `["x"]`.
+    fn read(r: &model::Read) -> Read {
+        if r.is_empty() {
+            return None;
+        }
         Some(
-            m.iter()
-                .map(|(k, v)| {
-                    let v = if k == "aliases" {
-                        json!([v])
-                    } else {
-                        v.clone()
-                    };
-                    (k.clone(), v)
+            r.iter()
+                .map(|&(p, v)| match p {
+                    Property::Name => ("name".to_string(), json!(v)),
+                    Property::Aliases => ("aliases".to_string(), json!([v])),
                 })
                 .collect(),
         )
     }
 
-    /// What the model expects of the case. It panics when the oracle cannot
-    /// run, with the reason [`expect_from`] gives, so a test without the
-    /// executable fails and never skips (ADR-0031).
+    fn expected(outcome: Outcome) -> Expected {
+        Expected {
+            accepted: outcome.accepted,
+            steps: outcome
+                .steps
+                .into_iter()
+                .map(|s| Step {
+                    edges: s.edges,
+                    reads: s
+                        .reads
+                        .iter()
+                        .map(|k| k.iter().map(|n| n.iter().map(read).collect()).collect())
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// What the model expects of the case.
     pub fn expect(case: &Case) -> Expected {
         let start = Instant::now();
-        let expected = run(case);
+        let expected = expected(outcome(case));
         NANOS.fetch_add(
             u64::try_from(start.elapsed().as_nanos()).unwrap(),
             Ordering::Relaxed,
@@ -1170,71 +1194,7 @@ mod lean {
     /// [day]` after `k` transactions, for the generator to aim at. These runs
     /// are left out of the time [`report`] gives per case.
     pub fn reads(case: &Case) -> Vec<Vec<Vec<Read>>> {
-        run(case).steps.swap_remove(0).reads
-    }
-
-    /// What the model expects of the case, or a panic with the reason
-    /// [`expect_from`] gives when the oracle cannot run.
-    fn run(case: &Case) -> Expected {
-        expect_from(&exe(), case).unwrap_or_else(|e| panic!("{e}"))
-    }
-
-    /// What the model at `exe` expects of the case, or why it could not run.
-    pub fn expect_from(exe: &Path, case: &Case) -> Result<Expected, String> {
-        let input = input(case).to_string();
-        let mut child = Command::new(exe)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "the Lean oracle {} could not start ({:?}). Build it with `lake build` in \
-                     lean/, or set GNOMON_LEAN_ORACLE to its path (docs/testing/lean-model.md)",
-                    exe.display(),
-                    e.kind()
-                )
-            })?;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        if !out.status.success() {
-            return Err(format!(
-                "the Lean oracle failed on {input}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            ));
-        }
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let bools = |v: &Value| -> Vec<bool> {
-            v.as_array()
-                .unwrap()
-                .iter()
-                .map(|b| b.as_bool().unwrap())
-                .collect()
-        };
-        let arr = |v: &Value| v.as_array().unwrap().clone();
-        Ok(Expected {
-            accepted: bools(&v["accepted"]),
-            steps: arr(&v["steps"])
-                .iter()
-                .map(|s| Step {
-                    edges: bools(&s["edges"]),
-                    reads: arr(&s["reads"])
-                        .iter()
-                        .map(|k| {
-                            arr(k)
-                                .iter()
-                                .map(|n| arr(n).iter().map(read).collect())
-                                .collect()
-                        })
-                        .collect(),
-                })
-                .collect(),
-        })
+        expected(outcome(case)).steps.swap_remove(0).reads
     }
 
     /// Counts of transactions by kind and outcome: accepted and refused
@@ -1268,7 +1228,7 @@ mod lean {
         counted(END_OF_VALIDITY)
     }
 
-    /// Prints the time spent in Lean beside the time of the whole run.
+    /// Prints the time spent in the model beside the time of the whole run.
     pub fn report(total: std::time::Duration) {
         let t = |kind: usize| {
             let (accepted, refused) = counted(kind);
@@ -1281,35 +1241,13 @@ mod lean {
             t(EPISODE_RETRACTION)
         );
         let runs = RUNS.load(Ordering::Relaxed).max(1);
-        let lean = NANOS.load(Ordering::Relaxed);
+        let model = NANOS.load(Ordering::Relaxed);
         println!(
-            "Lean oracle: {runs} runs, {:.1} ms per case in Lean, {:.1} ms per case in all \
-             ({:.2}% in Lean)",
-            lean as f64 / runs as f64 / 1e6,
+            "Model oracle: {runs} runs, {:.1} ms per case in the model, {:.1} ms per case in all \
+             ({:.2}% in the model)",
+            model as f64 / runs as f64 / 1e6,
             total.as_nanos() as f64 / runs as f64 / 1e6,
-            100.0 * lean as f64 / total.as_nanos() as f64
+            100.0 * model as f64 / total.as_nanos() as f64
         );
     }
-}
-
-/// Without the oracle executable the test fails, and says how to build it. It
-/// never skips (ADR-0031).
-#[test]
-fn a_missing_oracle_executable_fails_with_the_build_command() {
-    let missing = std::path::Path::new("/nonexistent/gnomon-oracle");
-    let case = Case {
-        ranked: false,
-        episodes: vec![traits(0, 1, 0)],
-        sequence: vec![],
-        erasures: vec![],
-    };
-    let Err(message) = lean::expect_from(missing, &case) else {
-        panic!("a missing oracle executable gave expected reads");
-    };
-    assert_eq!(
-        message,
-        "the Lean oracle /nonexistent/gnomon-oracle could not start (NotFound). Build it with \
-         `lake build` in lean/, or set GNOMON_LEAN_ORACLE to its path \
-         (docs/testing/lean-model.md)"
-    );
 }

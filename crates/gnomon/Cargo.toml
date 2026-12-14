@@ -61,6 +61,7 @@ base64 = "0.23"
 [dev-dependencies]
 bytes = "1"
 gnomon-conformance = { path = "../gnomon-conformance" }
+gnomon-model = { path = "../gnomon-model" }
 serde_json = "1"
 proptest = "1"
 tempfile = "3"

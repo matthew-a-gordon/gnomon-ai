@@ -18,7 +18,7 @@ class Checkout:
         self.root = Path(path) / "repo"
         self.exports = Path(path) / "exports"
         self.out = self.root / ".cargo" / "coverage-map.json"
-        for crate in ("gnomon", "gnomon-server"):
+        for crate in ("gnomon", "gnomon-server", "gnomon-model"):
             self.write(f"crates/{crate}/Cargo.toml", f'[package]\nname = "{crate}"\n')
             self.write(f"crates/{crate}/src/lib.rs", "")
 
@@ -107,6 +107,7 @@ class CoverageMap(unittest.TestCase):
         self.checkout = Checkout(self.dir.name)
         self.checkout.export("crates/gnomon/src/lib.rs", [])
         self.checkout.export("crates/gnomon-server/src/lib.rs", [])
+        self.checkout.export("crates/gnomon-model/src/lib.rs", [])
 
     def tearDown(self):
         self.dir.cleanup()
@@ -127,6 +128,18 @@ class CoverageMap(unittest.TestCase):
         self.assertEqual(rust["crates/gnomon/src/embed/mod.rs"], ["crates/gnomon/tests/embed.rs", "crates/gnomon/tests/maintain.rs"])
         self.assertEqual(rust["crates/gnomon/src/embed/openai.rs"], ["crates/gnomon/tests/embed.rs"])
         self.assertEqual(rust["crates/gnomon/src/rerank/mod.rs"], ["crates/gnomon/tests/rerank.rs"])
+
+    def test_the_models_source_maps_to_its_tests_and_the_erasure_property_test(self):
+        c = self.checkout
+        tests = ["crates/gnomon-model/tests/properties.rs", "crates/gnomon/tests/erase_oracle.rs"]
+        for test_file in tests:
+            c.write(test_file, "")
+            c.export(test_file, ["crates/gnomon-model/src/lib.rs"])
+
+        result = c.run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(c.map()["rust"]["crates/gnomon-model/src/lib.rs"], tests)
 
     def test_a_test_file_with_no_export_fails_the_run_and_is_named(self):
         c = self.checkout
@@ -170,6 +183,7 @@ class SqlMap(unittest.TestCase):
             c.write(f"crates/gnomon/tests/{name}.rs", "")
         c.export("crates/gnomon/src/lib.rs", [])
         c.export("crates/gnomon-server/src/lib.rs", [])
+        c.export("crates/gnomon-model/src/lib.rs", [])
         # Each test file runs a different part of transaction.rs: search.rs
         # the call of gnomon.search, write.rs the call of
         # gnomon.write_version, other.rs only the comment's line.

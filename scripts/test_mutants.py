@@ -21,7 +21,7 @@ def diff(*paths):
 class Checkout:
     def __init__(self, path):
         self.root = Path(path)
-        for crate in ("gnomon", "gnomon-server"):
+        for crate in ("gnomon", "gnomon-server", "gnomon-model"):
             path = self.root / "crates" / crate / "Cargo.toml"
             path.parent.mkdir(parents=True)
             path.write_text(f'[package]\nname = "{crate}"\n')
@@ -178,6 +178,27 @@ class InDiff(unittest.TestCase):
         self.assertEqual(cargo_args, ["--package=gnomon", "--test=embed"])
         self.assertIn("the map gives no test file for crates/gnomon/src/embed/local.rs", stderr)
 
+    def test_a_change_to_the_model_runs_its_tests_and_the_erasure_property_test(self):
+        self.checkout.write("crates/gnomon/tests/erase_oracle.rs")
+        self.checkout.write("crates/gnomon-model/tests/properties.rs")
+        self.checkout.write_map(
+            {
+                "crates/gnomon-model/src/lib.rs": [
+                    "crates/gnomon-model/tests/properties.rs",
+                    "crates/gnomon/tests/erase_oracle.rs",
+                ]
+            }
+        )
+
+        code, words, cargo_args, stderr = self.run_diff(diff("crates/gnomon-model/src/lib.rs"))
+
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("--file=crates/gnomon-model/src/lib.rs", words)
+        self.assertEqual(
+            cargo_args,
+            ["--package=gnomon", "--package=gnomon-model", "--test=erase_oracle", "--test=properties"],
+        )
+
     def test_a_diff_that_changes_no_mutated_source_runs_nothing(self):
         path = self.checkout.write(
             "pr.diff",
@@ -189,7 +210,7 @@ class InDiff(unittest.TestCase):
         code, words, stderr = self.checkout.run("--in-diff", str(path))
 
         self.assertEqual((code, words), (0, []), stderr)
-        self.assertIn("changes no source file of gnomon or gnomon-server", stderr)
+        self.assertIn("changes no source file of gnomon, gnomon-server, gnomon-model", stderr)
 
     def test_a_diff_without_the_a_and_b_prefixes_is_refused(self):
         # `git diff` writes i/ and w/ under diff.mnemonicPrefix, which

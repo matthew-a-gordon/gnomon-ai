@@ -1016,6 +1016,7 @@ dependencies = [
  "bytes",
  "deadpool-postgres",
  "gnomon-conformance",
+ "gnomon-model",
  "jiff 1.0.3",
  "jsonwebtoken",
  "proptest",
