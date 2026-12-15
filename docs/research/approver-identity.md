@@ -6,6 +6,8 @@ In this note, the turn's user is the person whose message started the turn that 
 
 ## Short answer
 
+Every LangChain result below that involves a second user needs that user to have write access to the thread. If the application keeps each thread private to one user, with owner handlers on Agent Server, nobody else can approve, resume or swap a call. A client acting for the thread's own user can still skip the default pause.
+
 - **eve: yes, and it is the default.** Since eve 0.72.0, only the person whose turn requested a call can approve or deny it. The approved call runs as that person, not as whoever answered. An adapter can also make the rule explicit and check the approver inside the tool. Two things get around it: the `once()` helper, and a turn started by an anonymous caller.
 - **LangChain, LangGraph and Deep Agents: not built in.** A resume value carries no identity, and no `interrupt_on` option restricts who answers. The resumed run sees whoever resumed it. An adapter can compare that caller with one it recorded at the start of the turn, but where it puts the check and the pause matters. Under the default `interrupt_on` setup a client can skip the pause, and a second user's approval can be applied under the turn user's name.
 - **On LangGraph an approval is not bound to what the person was shown.** A caller who can write to a thread can replace the pending tool call. When the turn's user then approves, the replacement runs under their own claims. This happened in both `interrupt_on` modes, and with Agent Server's default authorization a second user can do it. An adapter can stop it by pausing itself and requiring the approval to carry a digest of what was shown.
