@@ -33,7 +33,7 @@ The connection check works only where the server can watch the client's socket: 
 
 ## The Scope lock timeout
 
-The Scope lock timeout (#303) is `[pipeline] scope_lock_timeout_seconds`, 5 seconds by default and at least 1. A Scope lock wait is a statement, so the statement timeout would cut a longer wait off before its own limit fired and the wait would fail as a timeout instead of a conflict. Configuration therefore refuses a value at or above a non-zero `statement_timeout`. With the statement timeout at 0, any value is accepted.
+The Scope lock timeout (#303) is `[pipeline] scope_lock_timeout_seconds`, 5 seconds by default and at least 1. A Scope lock wait is a statement, so the statement timeout would cut a longer wait off before its own limit fired and the wait would fail as a timeout instead of a conflict. Configuration therefore refuses a value at or above a non-zero `[pool] statement_timeout`, with an error that names both keys. With the statement timeout at 0, any value is accepted. 0 is refused for the Scope lock timeout itself, because `lock_scope` turns a wait of 0 into 1 ms, not into PostgreSQL's wait forever, and that is not what an operator who writes 0 expects.
 
 ## Considered options
 

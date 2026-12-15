@@ -47,7 +47,7 @@ We chose this because a proxy cannot check a gnomon token, cannot know which ope
 ## Consequences
 
 - An operator who exposes the server's port directly gets no TLS and no per-client limit. SECURITY.md counts a way past the gate as a vulnerability, and a volume attack a proxy should stop as not one.
-- A long `add_episode` or Erasure can still hold a slot in the cap and a pool connection until it ends. Statement timeouts and a bounded Erasure are separate work.
+- A long `add_episode` or Erasure can still hold a slot in the cap and a pool connection until it ends. The Store's statement timeouts now bound the statement behind it (ADR-0033). A bounded Erasure is separate work.
 - A request that holds a slot of the cap while it sends its body slowly can use slots up. A slow client spread over many connections is the proxy's to stop. A per-Tenant cap is separate work.
 - The server depends on `tower-http` for its catch-panic layer only.
 - No `tower-http` layer refuses at once over a cap, because tower's concurrency limit queues a request. So the cap is a small middleware.
