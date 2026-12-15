@@ -683,6 +683,16 @@ create index statement_versioned on gnomon.statement (tenant_id, scope, versione
 
 create index statement_episode on gnomon.statement (tenant_id, episode_id);
 
+-- For an Erasure, which reads a Node's or an Edge's statements and bound
+-- statements to check that none names it: the foreign key checks give the
+-- Scope, and Erasure's own probes do not, so the Scope comes after the Node or
+-- Edge (#301).
+create index statement_node on gnomon.statement (tenant_id, node_id, scope)
+  where node_id is not null;
+
+create index statement_edge on gnomon.statement (tenant_id, edge_id, scope)
+  where edge_id is not null;
+
 alter table gnomon.statement enable row level security;
 
 -- A Contribution: one Episode's value for one property of a Node over a Valid
@@ -906,6 +916,13 @@ create index bound_statement_episode on gnomon.bound_statement (tenant_id, episo
 -- to find the groups ranked merge holds (#182) and those of retracted
 -- Episodes.
 create index bound_statement_versioned on gnomon.bound_statement (tenant_id, scope, versioned_id);
+
+-- For an Erasure's checks, as `statement_node` and `statement_edge` are.
+create index bound_statement_node on gnomon.bound_statement (tenant_id, node_id, scope)
+  where node_id is not null;
+
+create index bound_statement_edge on gnomon.bound_statement (tenant_id, edge_id, scope)
+  where edge_id is not null;
 
 alter table gnomon.bound_statement enable row level security;
 

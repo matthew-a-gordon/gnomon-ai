@@ -15,6 +15,14 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   row under another Scope's claims. The role holds on a connection `\connect` opens and under
   `psql`'s `-X`, and a Scope with quotes, a backslash and spaces reaches the claims unchanged. That
   test does nothing against a server `GNOMON_TEST_DATABASE_URL` names.
+- `crates/gnomon/tests/query_plans.rs` also shows that an Erase Episode's checks on `statement` and
+  `bound_statement` use the indexes on the Node or Edge (#301), on analyzed tables that hold 10,000
+  rows each: the foreign key checks of the Nodes and Edge it deletes, and the `not exists` probes
+  before it deletes them. Each read touches at most 4 blocks, the pages from the index's root to a
+  leaf and its metapage, so an index with the Scope before the Node or Edge fails the test too. Its
+  Erasure runs once, under `auto_explain`, in a transaction that is rolled back. Erase Node, Erase
+  Edge and Erase Scope run the same foreign key checks and the same probe before a Node is deleted,
+  and the test does not run them.
 
 ## Exploring query plans
 
