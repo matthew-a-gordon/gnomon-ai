@@ -235,8 +235,9 @@ impl ConnectOptions {
     /// `erase_edge` and `erase_scope`, and the same calls of a
     /// [`Transaction`](crate::Transaction). A large Erasure runs for many
     /// seconds, so these calls run under this limit in place of
-    /// [`statement_timeout`](Self::statement_timeout), and the transaction
-    /// goes back to the ordinary one after each. A statement that outlasts it
+    /// [`statement_timeout`](Self::statement_timeout). A call after one of
+    /// them in the same transaction runs under the ordinary limit again, even
+    /// after one that failed or was cancelled. A statement that outlasts it
     /// fails as [`statement_timeout`](Self::statement_timeout)'s does, with
     /// [`Error::Timeout`] and [`TimeLimit::Statement`](crate::TimeLimit). The
     /// default is [`DEFAULT_LONG_STATEMENT_TIMEOUT`], no limit.

@@ -14,6 +14,7 @@ use std::time::Duration;
 use gnomon::{EdgeId, EpisodeId, Error, NewEpisode, NodeId, Scope, TimeLimit, ValidTime};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
+use support::wire;
 
 /// The four Erasure calls of the Store.
 #[derive(Clone, Copy, Debug)]
@@ -203,11 +204,19 @@ async fn an_erasure_that_reaches_the_long_statement_timeout_fails_naming_the_sta
     }
 }
 
+/// Under a long limit of 0 no statement timeout is in force at all, so the
+/// only thing that ends the Erasure with 57014 is a cancel request.
 #[tokio::test]
 async fn an_erasure_ended_by_a_cancel_request_is_no_timeout_though_it_outlasted_the_ordinary_one() {
+    for long in [Duration::from_secs(20), Duration::ZERO] {
+        an_erasure_ended_by_a_cancel_request_under(long).await;
+    }
+}
+
+async fn an_erasure_ended_by_a_cancel_request_under(long: Duration) {
     let options = support::connect_options()
         .statement_timeout(Duration::from_secs(1))
-        .long_statement_timeout(Duration::from_secs(20));
+        .long_statement_timeout(long);
     let w = world(options, Duration::from_secs(10)).await;
     let target = Call::Episode.target(&w).await;
     let erasing = erase(&w, target);
@@ -239,7 +248,7 @@ async fn an_erasure_ended_by_a_cancel_request_is_no_timeout_though_it_outlasted_
         .unwrap();
     let error = erasing.await.expect_err("the Erasure was cancelled");
 
-    assert!(matches!(error, Error::Database(_)), "{error:?}");
+    assert!(matches!(error, Error::Database(_)), "{long:?}: {error:?}");
     assert_eq!(error.sqlstate(), Some("57014"));
 }
 
@@ -285,8 +294,8 @@ async fn the_limit_a_transaction_ran_under_comes_back_after_an_erasure() {
     }
 }
 
-/// A failed Erasure leaves its transaction failed, and the next ordinary
-/// call, a Store call of its own, runs under the ordinary limit again.
+/// The next call after an Erasure, a Store call of its own, runs under the
+/// ordinary limit again.
 #[tokio::test]
 async fn a_single_call_after_an_erasure_runs_under_the_ordinary_limit() {
     let options = support::connect_options()
@@ -309,3 +318,80 @@ async fn a_single_call_after_an_erasure_runs_under_the_ordinary_limit() {
         ]
     );
 }
+
+/// An Erasure in a Transaction the caller keeps, cancelled once the client
+/// has sent its first message, its second, and so on, past the last one it
+/// sends: reading the limit in force, switching to the long one, the Erasure
+/// and putting the ordinary one back. A call cancelled there leaves the
+/// Transaction open on the server, so the next call in it runs. Each time
+/// that call outlasts the ordinary limit, and fails with the typed timeout:
+/// the server holds it to the ordinary limit again, and the Store compares
+/// its time with that one.
+#[tokio::test]
+async fn an_erasure_cancelled_at_any_point_leaves_its_transaction_under_the_ordinary_limit() {
+    let options = support::connect_options()
+        .statement_timeout(Duration::from_secs(1))
+        .long_statement_timeout(Duration::from_secs(20));
+    let mut w = world(options.clone(), Duration::ZERO).await;
+    let (proxy, log) = wire::record(w.db.direct_server_addr().await).await;
+    w.store = gnomon::Store::connect(&w.db.direct_login_url_through(proxy), &options)
+        .await
+        .unwrap();
+    w.db.admin()
+        .await
+        .batch_execute(&format!(
+            "create function public.slow() returns trigger language plpgsql
+                 security definer set search_path = pg_catalog, public, pg_temp
+                 as $$ begin
+                     if new.content = '{SLOW}' then perform pg_sleep(1.5); end if;
+                     return new;
+                 end $$;
+             create trigger slow before insert on gnomon.episode
+                 for each row execute function public.slow();"
+        ))
+        .await
+        .unwrap();
+    let (mut cancelled, mut finished) = (0, 0);
+    for n in 1..=24 {
+        let Target::Episode(episode) = Call::Episode.target(&w).await else {
+            unreachable!()
+        };
+        let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+        match log.cancel_after(n, tx.erase_episode(episode)).await {
+            None => cancelled += 1,
+            Some(done) => {
+                done.unwrap();
+                finished += 1;
+            }
+        }
+
+        let error = tx
+            .record_episode(&NewEpisode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                content: SLOW.to_owned(),
+                reference_time: at(2024, 2, 1),
+                authority: None,
+            })
+            .await
+            .expect_err(&format!(
+                "after {n} messages, it outlasts the ordinary limit"
+            ));
+
+        assert!(
+            matches!(
+                error,
+                Error::Timeout {
+                    limit: TimeLimit::Statement,
+                    ..
+                }
+            ),
+            "after {n} messages: {error:?}"
+        );
+    }
+    // Cut short at each statement, and run whole once n is past them.
+    assert!(cancelled > 0 && finished > 0, "{cancelled} {finished}");
+}
+
+/// The content of an Episode whose write sleeps past the ordinary limit.
+const SLOW: &str = "Slow to write.";

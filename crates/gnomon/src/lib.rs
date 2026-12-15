@@ -358,8 +358,9 @@ pub enum Error {
     /// sooner than the Store's statement timeout is [`Error::Database`]
     /// instead. With no statement timeout in the options, a cancel request
     /// arrives here too. For an Erasure the statement timeout is the long
-    /// one ([`ConnectOptions::long_statement_timeout`]), which none of its
-    /// statements is below by default.
+    /// one ([`ConnectOptions::long_statement_timeout`]). Its default, 0,
+    /// leaves no limit in force at all, so a cancel request there is
+    /// [`Error::Database`].
     #[error("{}", limit.message())]
     Timeout {
         /// The limit it reached.

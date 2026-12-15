@@ -679,22 +679,6 @@ fn boundary(m: &Sent) -> Option<Boundary> {
     }
 }
 
-/// Runs `call` until it finishes or the proxy has seen `n` more messages
-/// after `seen`, whichever comes first, and drops it there. Returns its
-/// output, or `None` when it was cancelled.
-async fn cancel_after<F: Future>(
-    log: &wire::WireLog,
-    seen: usize,
-    n: usize,
-    call: F,
-) -> Option<F::Output> {
-    tokio::select! {
-        biased;
-        () = log.until_seen(seen + n) => None,
-        done = call => Some(done),
-    }
-}
-
 #[tokio::test]
 async fn a_call_cancelled_at_any_point_leaves_no_open_transaction_on_a_connection_a_later_call_takes()
  {
@@ -720,12 +704,12 @@ async fn a_call_cancelled_at_any_point_leaves_no_open_transaction_on_a_connectio
                 0 => {
                     let new = episode(t, &content);
                     let call = alice.record_episode(&new);
-                    if cancel_after(&log, log.len(), n, call).await.is_none() {
+                    if log.cancel_after(n, call).await.is_none() {
                         cancelled[0] += 1;
                     }
                 }
                 // A transaction, while it starts.
-                1 => match cancel_after(&log, log.len(), n, alice.transaction(t)).await {
+                1 => match log.cancel_after(n, alice.transaction(t)).await {
                     None => cancelled[1] += 1,
                     Some(tx) => tx.unwrap().commit().await.unwrap(),
                 },
@@ -734,7 +718,7 @@ async fn a_call_cancelled_at_any_point_leaves_no_open_transaction_on_a_connectio
                     let mut tx = alice.transaction(t).await.unwrap();
                     let new = episode(t, &content);
                     let call = tx.record_episode(&new);
-                    match cancel_after(&log, log.len(), n, call).await {
+                    match log.cancel_after(n, call).await {
                         None => {
                             cancelled[2] += 1;
                             assert!(matches!(tx.commit().await, Err(Error::RolledBack)));
