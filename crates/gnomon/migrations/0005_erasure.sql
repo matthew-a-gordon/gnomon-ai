@@ -648,11 +648,14 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     end loop;
 
     -- History is rewritten up to the Erasure's own start, and no further.
-    -- Every Node and Edge in `v_touched` is in the Episode's Scope, so each
-    -- guard names it: a Contribution, statement, bound statement or Version
-    -- is in the Scope of the Node or Edge it names and of the Episode it
-    -- cites, by their foreign keys. The Scope makes each an index lookup
-    -- (#377).
+    -- Every Node and Edge in `v_touched` is in the Episode's Scope. Each was
+    -- read from a Contribution, statement, bound statement or Citation that
+    -- names the Episode, and by their foreign keys such a row is in the
+    -- Scope of that Episode and of the Node, Edge or Version it names. A
+    -- Contribution or bound statement of one of them is in its Scope too, so
+    -- the guards on those two tables name the Scope, which makes each an
+    -- index lookup (#377). The guard on `version` names none: it goes
+    -- through `version_no_overlap`, which leads with the Node or Edge.
     if exists (
       select from gnomon.contribution c
       where c.tenant_id = p_tenant_id and c.scope = v_scope

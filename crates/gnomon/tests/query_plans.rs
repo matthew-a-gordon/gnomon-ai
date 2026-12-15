@@ -521,8 +521,9 @@ async fn an_erasures_reads_of_a_node_or_an_edge_go_through_an_index() {
         let text = plan["explain"]["Query Text"].as_str().unwrap();
         // The foreign keys on a Node or an Edge. An Erasure also checks those
         // on an Episode and a Contribution, which this test leaves out. Nor
-        // does it follow the checks on Contributions, Versions and Community
-        // members, which have always been indexed by the Scope.
+        // does it follow the foreign key checks on Contributions, Versions
+        // and Community members: each gives the Scope, which their indexes
+        // have always led with.
         let of_node_or_edge = text.contains("\"node_id\"") || text.contains("\"edge_id\"");
         let (check, tables, blocks): (_, &[&str], f64) = if text.contains("FOR KEY SHARE")
             && of_node_or_edge
