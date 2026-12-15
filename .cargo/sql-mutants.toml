@@ -3129,20 +3129,6 @@ reason = "Equivalent: the Node or Edge ID beside it picks Versions of its Scope 
 
 [[accepted]]
 function = "gnomon.refuse_overtaken_write"
-operator = ">="
-original = "x.recorded_from >= t"
-replacement = "x.recorded_from > t"
-reason = "Differs only for a Version another transaction opened at the exact microsecond this transaction started, an exact clock instant (ADR-0027)."
-
-[[accepted]]
-function = "gnomon.refuse_overtaken_write"
-operator = ">="
-original = "x.recorded_to >= t"
-replacement = "x.recorded_to > t"
-reason = "Differs only for a Version another transaction closed at the exact microsecond this transaction started, an exact clock instant (ADR-0027)."
-
-[[accepted]]
-function = "gnomon.refuse_overtaken_write"
 operator = "drop term"
 original = "r.tenant_id = c.tenant_id"
 replacement = "true"

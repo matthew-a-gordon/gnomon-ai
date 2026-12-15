@@ -1043,7 +1043,11 @@ create function gnomon.lock_for_write(
 -- close none, or close one and open none: withdrawing a bound can give a
 -- Contribution back a Valid time where nothing held, or take one away. So
 -- both tests are needed. An open Version has no `closed_in`, so the second
--- test passes it by. An Episode Retraction recorded after `t`, of an
+-- test passes it by. A Version is this transaction's own only when its mark
+-- is this transaction's id and its time is this transaction's start (a
+-- restore with pg_dump keeps old marks, which a later transaction's id can
+-- equal, ADR-0009), so a mark alone clears no Version recorded or closed
+-- after `t`. An Episode Retraction recorded after `t`, of an
 -- Episode with a Contribution here, refuses the write too, though it may
 -- have changed no Version: the merge would still count that Contribution
 -- (#258). An Erasure's replay writes and closes Versions only at instants
@@ -1074,8 +1078,9 @@ create function gnomon.refuse_overtaken_write(
     ) or exists (
       select from gnomon.version x
       where x.tenant_id = p_tenant_id and x.scope = p_scope and x.versioned_id = p_id
-        and ((x.recorded_from >= t and x.written_in <> me)
-             or (x.recorded_to >= t and x.closed_in <> me))
+        and ((x.recorded_from > t or (x.recorded_from = t and x.written_in <> me))
+             or (x.recorded_to > t and x.closed_in is not null)
+             or (x.recorded_to = t and x.closed_in <> me))
     ) or exists (
       select from gnomon.contribution c
       join gnomon.episode_retraction r
@@ -2899,14 +2904,19 @@ create function gnomon.merge_versions(
 
     -- The stale Versions. One the step wrote is deleted with its Citations,
     -- so no empty Recorded time is left; every other is closed at the step
-    -- and loses the Citations the step added to it.
+    -- and loses the Citations the step added to it. A write's `t` is the
+    -- start of its transaction, so a row is this transaction's own only when
+    -- its start time is `t` as well as its mark `me`: after a restore with
+    -- pg_dump a later transaction's id can equal an old row's mark
+    -- (ADR-0009). The same holds for a Version "the step closed" in step 4,
+    -- which also needs `recorded_to = t`.
     changed := cardinality(stale) > 0;
     delete from gnomon.citation x
       where x.tenant_id = p_tenant_id and x.version_id = any(stale)
-        and case when p_replay then x.recorded_at = t else x.written_in = me end;
+        and x.recorded_at = t and (p_replay or x.written_in = me);
     delete from gnomon.version v
       where v.tenant_id = p_tenant_id and v.id = any(stale)
-        and case when p_replay then v.recorded_from = t else v.written_in = me end;
+        and v.recorded_from = t and (p_replay or v.written_in = me);
     update gnomon.version v set recorded_to = t
       where v.tenant_id = p_tenant_id and v.id = any(stale);
 

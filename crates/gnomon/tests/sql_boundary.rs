@@ -2058,6 +2058,291 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
     assert_eq!(history_rows(&n.w.db).await, before);
 }
 
+/// The id of the open transaction `tx`, as text. Reading it assigns the id.
+async fn own_xid(tx: &Transaction<'_>) -> String {
+    tx.query_typed("select pg_current_xact_id()::text", &[])
+        .await
+        .unwrap()[0]
+        .get(0)
+}
+
+/// What a restore with pg_dump onto a new cluster leaves: committed rows
+/// that carry a transaction mark the new cluster's counter reaches again.
+/// The superuser sets it, as only a restore can, and with the triggers off,
+/// as `pg_restore --disable-triggers` loads rows.
+async fn restore_marks(db: &TestDb, sql: &str) {
+    db.admin()
+        .await
+        .batch_execute(&format!("set session_replication_role = replica; {sql}"))
+        .await
+        .unwrap();
+}
+
+/// Whether a Version is closed, and how many Citations it has, past RLS.
+/// `None` when the Version is gone.
+async fn version_state(db: &TestDb, version: Uuid) -> (Option<bool>, i64) {
+    let row = db
+        .admin()
+        .await
+        .query_typed(
+            "select (select recorded_to <> 'infinity' from gnomon.version where id = $1),
+                    (select count(*) from gnomon.citation where version_id = $1)",
+            &[(&version, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    (row[0].get(0), row[0].get(1))
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_lets_it_delete_no_version_or_citation() {
+    // After pg_dump and restore, a new cluster counts transaction ids from
+    // the start again, so a later transaction can have the id an old row
+    // carries. The writer's delete policies pair the mark with the start
+    // time, so that row is committed history and stays (#487).
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let (_, cited) = version_state(&n.w.db, n.open).await;
+    assert!(cited > 0, "the open Version has a Citation");
+
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "update gnomon.citation set written_in = '{me}'::xid8 where version_id = '{}';
+             update gnomon.version set written_in = '{me}'::xid8 where id = '{}'",
+            n.open, n.open
+        ),
+    )
+    .await;
+    let deleted = tx
+        .execute_typed(
+            "delete from gnomon.citation where version_id = $1",
+            &[(&n.open, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted, 0, "a restored Citation with this transaction's mark");
+    // A Version with Citations: a delete that the policy let through would
+    // fail on the foreign key, and a test that needs the policy alone to
+    // stop it must not pass for that reason.
+    restore_marks(
+        &n.w.db,
+        &format!("delete from gnomon.citation where version_id = '{}'", n.open),
+    )
+    .await;
+    let deleted = tx
+        .execute_typed(
+            "delete from gnomon.version where id = $1",
+            &[(&n.open, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted, 0, "a restored Version with this transaction's mark");
+    drop(tx);
+    assert_eq!(version_state(&n.w.db, n.open).await, (Some(false), 0));
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_closes_and_keeps_the_old_version() {
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let (_, cited) = version_state(&n.w.db, n.open).await;
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "update gnomon.citation set written_in = '{me}'::xid8 where version_id = '{}';
+             update gnomon.version set written_in = '{me}'::xid8 where id = '{}'",
+            n.open, n.open
+        ),
+    )
+    .await;
+    write_node(
+        &tx,
+        n.w.t1,
+        n.n1,
+        Some(n.w.t1_support),
+        json!({ "name": "third" }),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        version_state(&n.w.db, n.open).await,
+        (Some(true), cited),
+        "the old Version is closed and kept with its Citations"
+    );
+    let (versions, _) = version_rows(&n.w.db, n.n1).await;
+    assert_eq!(versions, 3, "first, second and third");
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_reopens_no_closed_version() {
+    // The test leaves the Node its closed Version alone, so that reopening
+    // it would break no table rule: only the update policy stands in the way.
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "delete from gnomon.citation where version_id = '{open}';
+             delete from gnomon.version where id = '{open}';
+             update gnomon.version set closed_in = '{me}'::xid8 where id = '{closed}'",
+            open = n.open,
+            closed = n.closed
+        ),
+    )
+    .await;
+    let reopened = tx
+        .execute_typed(
+            "update gnomon.version set recorded_to = 'infinity' where id = $1",
+            &[(&n.closed, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(reopened, 0, "a restored closed Version with this mark");
+    // The merge writes the closed Version's values again. It records them as
+    // a new Version and leaves the old one closed.
+    write_node(
+        &tx,
+        n.w.t1,
+        n.n1,
+        Some(n.w.t1_support),
+        json!({ "name": "first" }),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(version_state(&n.w.db, n.closed).await.0, Some(true));
+    let (versions, _) = version_rows(&n.w.db, n.n1).await;
+    assert_eq!(versions, 2, "the closed Version and a new one");
+}
+
+#[tokio::test]
+async fn a_restored_mark_on_a_row_from_a_later_time_still_refuses_the_write() {
+    // Another transaction's write shows as a Version recorded at or after
+    // this transaction's start. A restored mark equal to this transaction's
+    // id does not make that row this transaction's own.
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "update gnomon.version
+               set written_in = '{me}'::xid8, recorded_from = now() + interval '1 day'
+               where id = '{}'",
+            n.open
+        ),
+    )
+    .await;
+    let err = write_node(
+        &tx,
+        n.w.t1,
+        n.n1,
+        Some(n.w.t1_support),
+        json!({ "name": "third" }),
+    )
+    .await
+    .expect_err("a Version recorded after this transaction started");
+    assert_eq!(
+        err.code(),
+        Some(&SqlState::T_R_SERIALIZATION_FAILURE),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_close_mark_on_a_row_closed_at_a_later_time_still_refuses_the_write() {
+    // The same for a Version closed at or after this transaction's start.
+    // The test leaves the Node one closed Version, so the table's no-overlap
+    // rule lets its Recorded time end later.
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "delete from gnomon.citation where version_id = '{open}';
+             delete from gnomon.version where id = '{open}';
+             update gnomon.version
+               set closed_in = '{me}'::xid8, recorded_to = now() + interval '1 day'
+               where id = '{closed}'",
+            open = n.open,
+            closed = n.closed
+        ),
+    )
+    .await;
+    let err = write_node(
+        &tx,
+        n.w.t1,
+        n.n1,
+        Some(n.w.t1_support),
+        json!({ "name": "third" }),
+    )
+    .await
+    .expect_err("a Version closed after this transaction started");
+    assert_eq!(
+        err.code(),
+        Some(&SqlState::T_R_SERIALIZATION_FAILURE),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_transaction_still_deletes_and_reopens_the_rows_it_wrote_and_closed_itself() {
+    // The variant without a restored mark. One transaction writes a third
+    // value, which is deleted with its Citation when the transaction writes
+    // the second value again, and the second Version, which it closed, is
+    // reopened rather than recorded anew.
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    for name in ["third", "second"] {
+        write_node(
+            &tx,
+            n.w.t1,
+            n.n1,
+            Some(n.w.t1_support),
+            json!({ "name": name }),
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(
+        version_rows(&n.w.db, n.n1).await,
+        (2, 2),
+        "the third Version and its Citation are gone"
+    );
+    let open: Uuid = n
+        .w
+        .db
+        .admin()
+        .await
+        .query_typed(
+            "select id from gnomon.version where node_id = $1 and recorded_to = 'infinity'",
+            &[(&n.n1, Type::UUID)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(open, n.open, "the closed second Version was reopened");
+}
+
 #[tokio::test]
 async fn a_write_with_no_episode_fails() {
     let n = nodes().await;
