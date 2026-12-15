@@ -5257,7 +5257,7 @@ fn assert_immutable_episode(result: Result<u64, tokio_postgres::Error>, what: &s
 
 #[tokio::test]
 async fn no_role_updates_an_episode_not_even_the_eraser_that_may_lock_it() {
-    // An Episode never changes (ADR-0007). The eraser holds UPDATE of its
+    // An Episode never changes (ADR-0003). The eraser holds UPDATE of its
     // content only so that an Erasure can lock the row, and the migrating
     // role owns the table, so neither grants nor policies stop them
     // (ADR-0009).
@@ -5281,6 +5281,8 @@ async fn no_role_updates_an_episode_not_even_the_eraser_that_may_lock_it() {
         "the eraser",
     );
 
+    // The refusal aborts the eraser's transaction, which releases its lock
+    // on the row, so the migrating role's update does not wait for it.
     let owner = w.db.operator().await;
     assert_immutable_episode(
         owner

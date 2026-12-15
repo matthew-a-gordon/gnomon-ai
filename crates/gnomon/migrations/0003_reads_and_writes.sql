@@ -457,7 +457,7 @@ create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)
     where e.tenant_id = p_tenant_id and e.id = p_episode_id
   $$;
 
--- An Episode never changes (ADR-0007). The eraser holds UPDATE of its
+-- An Episode never changes (ADR-0003). The eraser holds UPDATE of its
 -- content only because `select ... for update` needs an UPDATE right on some
 -- column (see 0006), and the tables' owner may update every row. So the
 -- trigger has no condition on the role (ADR-0009).
