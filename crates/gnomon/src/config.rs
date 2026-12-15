@@ -685,7 +685,7 @@ pub struct PipelineConfig {
 pub(crate) const DEFAULT_SCOPE_LOCK_TIMEOUT: std::num::NonZeroU64 =
     std::num::NonZeroU64::new(5).expect("5 is not zero");
 
-/// The `pipeline.queue_grace' of a binding when the configuration sets none:
+/// The `pipeline.queue_grace` of a binding when the configuration sets none:
 /// 0, so a binding's `run_queue` returns by its deadline, inside a
 /// function's time limit (#49, story 31). A stage cut off at the deadline
 /// is retried once its lease ends (story 34). The server keeps the

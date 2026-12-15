@@ -353,8 +353,8 @@ pub enum Error {
     /// login role's own where the options set none.
     /// [`sqlstate`](Self::sqlstate) returns the limit's SQLSTATE.
     ///
-    /// PostgreSQL gives a statement a cancel request ends the same SQLSTATE
-    /// as one the statement timeout ends, `57014`. A statement that ended
+    /// PostgreSQL ends a statement with the same SQLSTATE, `57014`, whether
+    /// a cancel request or the statement timeout ended it. A statement that ended
     /// sooner than the Store's statement timeout is [`Error::Database`]
     /// instead. With no statement timeout in the options, a cancel request
     /// arrives here too. For an Erasure the statement timeout is the long
@@ -560,8 +560,9 @@ impl Error {
 
     /// Whether the call or the transaction saved nothing and running it
     /// again as it was can succeed: after a [`Conflict`](Error::Conflict),
-    /// after a [`Timeout`](Error::Timeout) of an idle transaction, and after an [`Unavailable`](Error::Unavailable) because no
-    /// connection was free or the connection was lost before COMMIT.
+    /// after a [`Timeout`](Error::Timeout) of an idle transaction, and after
+    /// an [`Unavailable`](Error::Unavailable) because no connection was free
+    /// or the connection was lost before COMMIT.
     ///
     /// It is false after the connection was lost during COMMIT, because the
     /// first run may have committed, and after a connection could not be
