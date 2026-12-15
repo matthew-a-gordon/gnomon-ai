@@ -472,19 +472,22 @@ fn the_pool_section_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
 }
 
 /// The database's limits (spec #282): `pool.statement_timeout`,
-/// `pool.idle_in_transaction_timeout` and `pool.connection_check_interval`,
-/// in seconds, from a file, a dict or the overlay.
+/// `pool.idle_in_transaction_timeout`, `pool.connection_check_interval` and
+/// `pool.long_statement_timeout`, in seconds, from a file, a dict or the
+/// overlay.
 #[test]
 fn the_pool_section_takes_the_database_limits() {
     let pool = Config::from_value(dict(), env([])).unwrap().pool;
     assert_eq!(pool.statement_timeout, 30);
     assert_eq!(pool.idle_in_transaction_timeout, 60);
     assert_eq!(pool.connection_check_interval, 5);
+    // No limit on an Erasure by default.
+    assert_eq!(pool.long_statement_timeout, 0);
 
     let from_file = Config::from_toml(
         &format!(
             "{TOML}\n[pool]\nstatement_timeout = 90\nidle_in_transaction_timeout = 120\n\
-             connection_check_interval = 2\n"
+             connection_check_interval = 2\nlong_statement_timeout = 3600\n"
         ),
         env([]),
     )
@@ -495,11 +498,13 @@ fn the_pool_section_takes_the_database_limits() {
         "statement_timeout": 90,
         "idle_in_transaction_timeout": 120,
         "connection_check_interval": 2,
+        "long_statement_timeout": 3600,
     });
     assert_eq!(Config::from_value(d, env([])).unwrap().pool, from_file);
     assert_eq!(from_file.statement_timeout, 90);
     assert_eq!(from_file.idle_in_transaction_timeout, 120);
     assert_eq!(from_file.connection_check_interval, 2);
+    assert_eq!(from_file.long_statement_timeout, 3600);
 
     // 0 is a value each takes: it turns the limit off.
     let pool = Config::from_value(
@@ -508,6 +513,7 @@ fn the_pool_section_takes_the_database_limits() {
             ("GNOMON_POOL__STATEMENT_TIMEOUT", "0"),
             ("GNOMON_POOL__IDLE_IN_TRANSACTION_TIMEOUT", "0"),
             ("GNOMON_POOL__CONNECTION_CHECK_INTERVAL", "0"),
+            ("GNOMON_POOL__LONG_STATEMENT_TIMEOUT", "0"),
         ]),
     )
     .unwrap()
@@ -515,6 +521,7 @@ fn the_pool_section_takes_the_database_limits() {
     assert_eq!(pool.statement_timeout, 0);
     assert_eq!(pool.idle_in_transaction_timeout, 0);
     assert_eq!(pool.connection_check_interval, 0);
+    assert_eq!(pool.long_statement_timeout, 0);
 }
 
 #[test]

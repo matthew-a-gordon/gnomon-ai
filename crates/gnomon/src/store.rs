@@ -835,6 +835,10 @@ impl Caller<'_> {
     /// grants EXECUTE on `gnomon.erase_episode` (ADR-0009). The Episode must
     /// be one the caller can read and write. Writes to the Nodes and Edges
     /// the Episode touched wait for it to commit.
+    ///
+    /// It runs under
+    /// [`ConnectOptions::long_statement_timeout`](crate::ConnectOptions::long_statement_timeout),
+    /// which has no limit by default, and so do the other three Erasures.
     pub async fn erase_episode(
         &self,
         tenant: impl Into<Option<TenantId>>,

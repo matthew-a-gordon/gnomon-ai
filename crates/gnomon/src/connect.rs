@@ -46,6 +46,9 @@ pub const DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT: Duration = Duration::from_secs(60
 /// The default of [`ConnectOptions::connection_check_interval`].
 pub const DEFAULT_CONNECTION_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
+/// The default of [`ConnectOptions::long_statement_timeout`]: no limit.
+pub const DEFAULT_LONG_STATEMENT_TIMEOUT: Duration = Duration::ZERO;
+
 /// The settings a Store connects with. The default verifies the server's
 /// certificate against the platform's trusted roots, keeps at most
 /// [`DEFAULT_MAX_CONNECTIONS`] connections, closes none for being idle,
@@ -53,7 +56,8 @@ pub const DEFAULT_CONNECTION_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// opening one after [`DEFAULT_CONNECT_TIMEOUT`]. Every transaction it opens
 /// sets [`DEFAULT_STATEMENT_TIMEOUT`],
 /// [`DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT`] and
-/// [`DEFAULT_CONNECTION_CHECK_INTERVAL`] on itself.
+/// [`DEFAULT_CONNECTION_CHECK_INTERVAL`] on itself, and its four Erasure calls
+/// run under [`DEFAULT_LONG_STATEMENT_TIMEOUT`] instead of the first.
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
     pub(crate) tls: Tls,
@@ -76,6 +80,7 @@ impl Default for ConnectOptions {
                 statement: DEFAULT_STATEMENT_TIMEOUT,
                 idle_in_transaction: DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT,
                 connection_check: DEFAULT_CONNECTION_CHECK_INTERVAL,
+                long_statement: DEFAULT_LONG_STATEMENT_TIMEOUT,
             },
         }
     }
@@ -97,9 +102,19 @@ pub(crate) struct Limits {
     pub(crate) statement: Duration,
     pub(crate) idle_in_transaction: Duration,
     pub(crate) connection_check: Duration,
+    /// The statement timeout of a call that may run long: an Erasure. Zero
+    /// is no limit, which `Limits::long_statement_setting` sets as such.
+    pub(crate) long_statement: Duration,
 }
 
 impl Limits {
+    /// A limit in the whole milliseconds Postgres counts it in, in an `int`,
+    /// which the longest limit fits. A part of a millisecond rounds up,
+    /// because 0 would turn the limit off.
+    pub(crate) fn millis(limit: Duration) -> u128 {
+        limit.as_nanos().div_ceil(1_000_000)
+    }
+
     /// The `set local` statements of the limits, each after a `;`, for the
     /// batch that opens a transaction.
     pub(crate) fn set_local(&self) -> String {
@@ -113,13 +128,7 @@ impl Limits {
         ]
         .into_iter()
         .filter(|(_, limit)| !limit.is_zero())
-        .map(|(setting, limit)| {
-            // Postgres counts each in whole milliseconds, in an `int`, which
-            // the longest limit fits. A part of one rounds up, because 0
-            // would turn the limit off.
-            let millis = limit.as_nanos().div_ceil(1_000_000);
-            format!("; set local {setting} = {millis}")
-        })
+        .map(|(setting, limit)| format!("; set local {setting} = {}", Limits::millis(limit)))
         .collect()
     }
 }
@@ -218,6 +227,26 @@ impl ConnectOptions {
     /// this is zero.
     pub fn connection_check_interval(mut self, interval: Duration) -> Self {
         self.limits.connection_check = interval.min(LONGEST_LIMIT);
+        self
+    }
+
+    /// Sets how long one statement of an Erasure may run:
+    /// [`Caller::erase_episode`](crate::Caller::erase_episode), `erase_node`,
+    /// `erase_edge` and `erase_scope`, and the same calls of a
+    /// [`Transaction`](crate::Transaction). A large Erasure runs for many
+    /// seconds, so these calls run under this limit in place of
+    /// [`statement_timeout`](Self::statement_timeout), and the transaction
+    /// goes back to the ordinary one after each. A statement that outlasts it
+    /// fails as [`statement_timeout`](Self::statement_timeout)'s does, with
+    /// [`Error::Timeout`] and [`TimeLimit::Statement`](crate::TimeLimit). The
+    /// default is [`DEFAULT_LONG_STATEMENT_TIMEOUT`], no limit.
+    ///
+    /// Unlike the other limits, [`Duration::ZERO`] here sets `statement_timeout`
+    /// to 0, which is no limit, and so overrides a limit on the login role. A
+    /// longer value than PostgreSQL counts is set as the longest, as for the
+    /// other limits.
+    pub fn long_statement_timeout(mut self, limit: Duration) -> Self {
+        self.limits.long_statement = limit.min(LONGEST_LIMIT);
         self
     }
 
@@ -602,11 +631,12 @@ mod tests {
             assert_eq!(options.limits.statement, Duration::from_secs(30));
             assert_eq!(options.limits.idle_in_transaction, Duration::from_secs(60));
             assert_eq!(options.limits.connection_check, Duration::from_secs(5));
+            assert_eq!(options.limits.long_statement, Duration::ZERO);
         }
 
         let limits = Config::from_toml(
             "[pool]\nstatement_timeout = 90\nidle_in_transaction_timeout = 120\n\
-             connection_check_interval = 2\n",
+             connection_check_interval = 2\nlong_statement_timeout = 3600\n",
             [],
         )
         .unwrap()
@@ -615,6 +645,7 @@ mod tests {
             assert_eq!(options.limits.statement, Duration::from_secs(90));
             assert_eq!(options.limits.idle_in_transaction, Duration::from_secs(120));
             assert_eq!(options.limits.connection_check, Duration::from_secs(2));
+            assert_eq!(options.limits.long_statement, Duration::from_secs(3600));
         }
 
         let set = Config::from_toml(
@@ -630,8 +661,10 @@ mod tests {
             assert_eq!(options.idle_timeout, None);
             assert_eq!(options.wait_timeout, Duration::ZERO);
             assert_eq!(options.connect_timeout, Duration::from_secs(2));
-            // A limit of zero sets nothing on a transaction.
+            // A limit of zero sets nothing on a transaction. The long one is
+            // set by the calls that use it, never when a transaction begins.
             assert_eq!(options.limits.set_local(), "");
+            assert_eq!(options.limits.long_statement, Duration::ZERO);
         }
     }
 
@@ -649,10 +682,12 @@ mod tests {
             let options = super::ConnectOptions::default()
                 .statement_timeout(limit)
                 .idle_in_transaction_timeout(limit)
-                .connection_check_interval(limit);
+                .connection_check_interval(limit)
+                .long_statement_timeout(limit);
             assert_eq!(options.limits.statement, most, "{limit:?}");
             assert_eq!(options.limits.idle_in_transaction, most, "{limit:?}");
             assert_eq!(options.limits.connection_check, most, "{limit:?}");
+            assert_eq!(options.limits.long_statement, most, "{limit:?}");
             assert_eq!(
                 options.limits.set_local(),
                 "; set local statement_timeout = 2147483647\

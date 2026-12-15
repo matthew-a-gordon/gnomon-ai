@@ -144,6 +144,16 @@ fn the_guide_states_the_pool_defaults_the_code_has() {
             &format!("`{key}` defaults to {seconds} seconds"),
         );
     }
+    // The long one has no limit by default, and the guide says so.
+    assert_eq!(pool.long_statement_timeout, 0);
+    assert_states(
+        GUIDE,
+        &guide,
+        &format!(
+            "`long_statement_timeout` defaults to {}, which is no limit",
+            pool.long_statement_timeout
+        ),
+    );
 }
 
 #[test]

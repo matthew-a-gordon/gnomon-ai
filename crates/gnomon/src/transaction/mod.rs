@@ -87,6 +87,11 @@ pub(crate) struct Conn {
     object: Option<deadpool_postgres::Object>,
     open: bool,
     limits: Limits,
+    /// The statement timeout in force for the next statement: the ordinary
+    /// one the transaction began with, or the one a call switched to. Zero is
+    /// none the Store knows of. `answer` compares the time a statement took
+    /// with it.
+    statement: Duration,
     /// When the server last answered a statement on this Conn, which is how
     /// long an open transaction has been idle.
     answered: Mutex<Instant>,
@@ -98,6 +103,7 @@ impl Conn {
             object: Some(object),
             open: false,
             limits,
+            statement: limits.statement,
             answered: Mutex::new(Instant::now()),
         }
     }
@@ -174,6 +180,39 @@ impl Conn {
         Ok(())
     }
 
+    /// Makes `limit` the statement timeout of the statements that follow, and
+    /// returns the setting that was in force, for
+    /// [`restore_statement_timeout`](Self::restore_statement_timeout). The
+    /// setting is local to the transaction, as the ones it began with are.
+    /// Zero sets no limit, which also overrides a limit on the login role.
+    pub(crate) async fn set_statement_timeout(&mut self, limit: Duration) -> Result<String, Error> {
+        let rows = self
+            .query(
+                "with previous as materialized \
+                     (select pg_catalog.current_setting('statement_timeout') as setting) \
+                 select setting, pg_catalog.set_config('statement_timeout', $1, true) \
+                 from previous",
+                &[(&Limits::millis(limit).to_string(), Type::TEXT)],
+            )
+            .await?;
+        let previous = scalar(&rows, "pg_catalog.current_setting")?;
+        self.statement = limit;
+        Ok(previous)
+    }
+
+    /// Puts back the setting [`set_statement_timeout`](Self::set_statement_timeout)
+    /// returned, which is the ordinary limit the transaction began with, or
+    /// the login role's when that was none.
+    pub(crate) async fn restore_statement_timeout(&mut self, previous: &str) -> Result<(), Error> {
+        self.query(
+            "select pg_catalog.set_config('statement_timeout', $1, true)",
+            &[(&previous, Type::TEXT)],
+        )
+        .await?;
+        self.statement = self.limits.statement;
+        Ok(())
+    }
+
     /// Waits for a statement's answer and converts its error. `lost` is the
     /// reason of a connection lost under it, and `in_transaction` says that
     /// a transaction was open when it was sent.
@@ -209,8 +248,8 @@ impl Conn {
         // did not say why.
         let silent = error.code().is_none();
         // A cancel request has the statement timeout's SQLSTATE.
-        let too_soon = error.code() == Some(&SqlState::QUERY_CANCELED)
-            && sent.elapsed() < self.limits.statement;
+        let too_soon =
+            error.code() == Some(&SqlState::QUERY_CANCELED) && sent.elapsed() < self.statement;
         if too_soon {
             return Err(Error::Database(DatabaseError(error)));
         }
@@ -272,7 +311,9 @@ impl Drop for Conn {
 /// - It runs under the time limits of
 ///   [`ConnectOptions`](crate::ConnectOptions): each statement under the
 ///   statement timeout, and the time between two statements under the
-///   idle-in-transaction timeout. The call that finds a limit reached fails
+///   idle-in-transaction timeout. An Erasure runs under the long statement
+///   timeout instead, and the calls after it under the statement timeout
+///   again. The call that finds a limit reached fails
 ///   with [`Error::Timeout`], and nothing in the transaction is saved.
 /// - Dropping it without a commit saves nothing. The Store closes its
 ///   connection rather than return it to the pool with a transaction open.
@@ -422,6 +463,39 @@ impl Transaction {
         let default: Option<uuid::Uuid> = columns::scalar(&rows, "gnomon.default_tenant")?;
         let share = (default != Some(self.tenant.0)).then_some(self.tenant);
         self.done(call, share)
+    }
+}
+
+/// The statement timeout of a call.
+impl Transaction {
+    /// Runs `call` with `limit` as the statement timeout, and puts back the
+    /// one the transaction ran under before, so that a call after it, in the
+    /// same transaction, runs under that one again (as
+    /// [`lock_scope`](Self::lock_scope) does for the lock timeout). Zero is no
+    /// limit. A call that fails leaves the limit as it was: the transaction
+    /// is rolled back.
+    pub(crate) async fn under_statement_timeout<T>(
+        &mut self,
+        limit: Duration,
+        call: impl AsyncFnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let before = self.call();
+        let previous = self.conn.set_statement_timeout(limit).await?;
+        let value = call(self).await?;
+        self.conn.restore_statement_timeout(&previous).await?;
+        self.done(before, value)
+    }
+
+    /// [`under_statement_timeout`](Self::under_statement_timeout) with the
+    /// long statement timeout of
+    /// [`ConnectOptions`](crate::ConnectOptions::long_statement_timeout), for
+    /// a call that may run long: an Erasure.
+    pub(crate) async fn under_long_statement_timeout<T>(
+        &mut self,
+        call: impl AsyncFnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.under_statement_timeout(self.conn.limits.long_statement, call)
+            .await
     }
 }
 

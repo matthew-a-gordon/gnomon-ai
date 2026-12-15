@@ -304,7 +304,12 @@ test('the pool comes from the pool section', () => {
 
 test('the pool section takes the database limits', () => {
   const options = { databaseUrl: 'postgres://nobody@127.0.0.1:1/none' }
-  const limits = ['statement_timeout', 'idle_in_transaction_timeout', 'connection_check_interval']
+  const limits = [
+    'statement_timeout',
+    'idle_in_transaction_timeout',
+    'connection_check_interval',
+    'long_statement_timeout',
+  ]
   const pool = (value) => ({ ...NO_MODEL, pool: Object.fromEntries(limits.map((key) => [key, value])) })
   // 0 turns a limit off.
   new Client(pool(0), options)
