@@ -633,6 +633,66 @@ fn the_request_timeout_is_read_and_must_be_below_the_stage_deadline() {
     assert!(error_of(d, env([])).contains("request_timeout_seconds"));
 }
 
+/// `pipeline.scope_lock_timeout_seconds` (#303): how long a graph write waits
+/// for its Scope's lock. It must end before the statement limit does, so the
+/// lock's own limit always fires first.
+#[test]
+fn the_scope_lock_timeout_is_read_and_must_be_below_the_statement_timeout() {
+    use std::time::Duration;
+
+    let pipeline = Config::from_value(dict(), env([])).unwrap().pipeline;
+    assert_eq!(pipeline.scope_lock_timeout(), Duration::from_secs(5));
+
+    let from_file = Config::from_toml("[pipeline]\nscope_lock_timeout_seconds = 7\n", env([]))
+        .unwrap()
+        .pipeline;
+    assert_eq!(from_file.scope_lock_timeout(), Duration::from_secs(7));
+    let mut d = dict();
+    d["pipeline"] = json!({"scope_lock_timeout_seconds": 7});
+    let from_dict = Config::from_value(d, env([])).unwrap();
+    assert_eq!(from_dict.pipeline, from_file);
+    let overlaid = Config::from_value(
+        dict(),
+        env([("GNOMON_PIPELINE__SCOPE_LOCK_TIMEOUT_SECONDS", "8")]),
+    )
+    .unwrap();
+    assert_eq!(
+        overlaid.pipeline.scope_lock_timeout(),
+        Duration::from_secs(8)
+    );
+
+    // At or above a non-zero statement timeout (30 by default) is refused,
+    // and the error names both keys.
+    for (lock, statement) in [(30, None), (31, None), (10, Some(10)), (11, Some(10))] {
+        let mut d = dict();
+        d["pipeline"] = json!({"scope_lock_timeout_seconds": lock});
+        if let Some(seconds) = statement {
+            d["pool"] = json!({"statement_timeout": seconds});
+        }
+        let error = error_of(d, env([]));
+        assert!(
+            error.contains("pipeline.scope_lock_timeout_seconds"),
+            "{error}"
+        );
+        assert!(error.contains("pool.statement_timeout"), "{error}");
+    }
+    // One second below the limit is inside it.
+    let mut d = dict();
+    d["pipeline"] = json!({"scope_lock_timeout_seconds": 29});
+    Config::from_value(d, env([])).unwrap();
+    // With no statement timeout, any value is accepted.
+    let mut d = dict();
+    d["pipeline"] = json!({"scope_lock_timeout_seconds": 100_000});
+    d["pool"] = json!({"statement_timeout": 0});
+    Config::from_value(d, env([])).unwrap();
+
+    // PostgreSQL's `lock_timeout = 0` waits forever, and a lock wait with no
+    // limit is not one this key can turn on.
+    let mut d = dict();
+    d["pipeline"] = json!({"scope_lock_timeout_seconds": 0});
+    assert!(error_of(d, env([])).contains("scope_lock_timeout_seconds"));
+}
+
 /// An operator finds a TOML mistake by the line the error names.
 #[test]
 fn a_toml_error_names_the_line_it_is_on() {

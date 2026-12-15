@@ -241,6 +241,22 @@ def test_the_request_timeout_is_read_and_must_be_below_the_stage_deadline(model)
     assert "pipeline.stage_deadline" in str(refused.value)
 
 
+def test_the_scope_lock_timeout_is_read_and_must_be_below_the_statement_timeout(model):
+    url = "postgres://nobody@127.0.0.1:1/none"
+    config = model.config()
+    config["pipeline"] = {"scope_lock_timeout_seconds": 29}
+    gnomon.Client(config, database_url=url)
+
+    config["pipeline"] = {"scope_lock_timeout_seconds": 30}
+    with pytest.raises(ValueError) as refused:
+        gnomon.Client(config, database_url=url)
+    assert "pipeline.scope_lock_timeout_seconds" in str(refused.value)
+    assert "pool.statement_timeout" in str(refused.value)
+
+    # With no statement timeout, any value is accepted.
+    gnomon.Client(config | {"pool": {"statement_timeout": 0}}, database_url=url)
+
+
 def test_a_client_needs_a_database_and_models(model, monkeypatch):
     monkeypatch.delenv("GNOMON_DATABASE_URL", raising=False)
     with pytest.raises(ValueError, match="no database"):
