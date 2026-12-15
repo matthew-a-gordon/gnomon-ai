@@ -172,7 +172,9 @@ async fn each_erasure_that_outlasts_the_ordinary_statement_timeout_succeeds_unde
 /// The default: no limit, which also overrides the 60 s of the login role.
 #[tokio::test]
 async fn an_erasure_has_no_statement_timeout_unless_the_long_one_is_set() {
-    let options = support::connect_options().statement_timeout(Duration::from_secs(1));
+    let options = gnomon::ConnectOptions::default()
+        .tls(gnomon::Tls::plaintext())
+        .statement_timeout(Duration::from_secs(1));
     let w = world(options, Duration::from_millis(1500)).await;
     let target = Call::Episode.target(&w).await;
     let before = seen(&w).await.len();
@@ -182,6 +184,24 @@ async fn an_erasure_has_no_statement_timeout_unless_the_long_one_is_set() {
     assert_eq!(
         seen(&w).await[before..],
         [("DELETE episode".to_owned(), "0".to_owned())]
+    );
+}
+
+/// The suites' Store bounds an Erasure by the login role's limit, so a SQL
+/// mutant that makes an Erasure loop fails its test within that limit, as it
+/// does in every other call, and does not hang to nextest's.
+#[tokio::test]
+async fn the_suites_store_bounds_an_erasure_as_the_login_role_bounds_a_statement() {
+    let w = world(support::connect_options(), Duration::ZERO).await;
+    let target = Call::Episode.target(&w).await;
+    let before = seen(&w).await.len();
+
+    erase(&w, target).await.unwrap();
+
+    assert_eq!(
+        seen(&w).await[before..],
+        // The login role's 60 s, as PostgreSQL shows it.
+        [("DELETE episode".to_owned(), "1min".to_owned())]
     );
 }
 

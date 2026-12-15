@@ -55,13 +55,23 @@ const LOGIN_PASSWORD: &str = "gnomon-test-login";
 /// The longest a statement of the login role may run in a test database.
 pub const STATEMENT_TIMEOUT: &str = "60s";
 
+/// [`STATEMENT_TIMEOUT`] as the Store sets it.
+const LONG_STATEMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The settings the suites connect the Store with.
 ///
 /// The test servers run without TLS, so TLS is off, which a deployment
 /// must ask for explicitly. Every statement is sent unnamed, as the Store
 /// always sends them.
+///
+/// An Erasure runs under the long statement timeout, whose default of 0
+/// would lift the login role's [`STATEMENT_TIMEOUT`] off it. The suites set
+/// it to that limit, so an Erasure a SQL mutant makes loop fails its test
+/// within it, as every other call does (spec #282, story 45).
 pub fn connect_options() -> gnomon::ConnectOptions {
-    gnomon::ConnectOptions::default().tls(gnomon::Tls::plaintext())
+    gnomon::ConnectOptions::default()
+        .tls(gnomon::Tls::plaintext())
+        .long_statement_timeout(LONG_STATEMENT_TIMEOUT)
 }
 
 /// The statements of `query`, a simple query that opens a transaction: the
