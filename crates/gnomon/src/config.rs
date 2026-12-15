@@ -154,6 +154,9 @@ pub const BINDING_MAX_CONNECTIONS: usize = 2;
 /// idle_timeout = 300
 /// wait_timeout = 30
 /// connect_timeout = 10
+/// statement_timeout = 30
+/// idle_in_transaction_timeout = 60
+/// connection_check_interval = 5
 /// ```
 ///
 /// The pool opens a connection only when a call needs one and runs no
@@ -183,6 +186,23 @@ pub struct PoolConfig {
     /// the login, before the call fails with `Unavailable` and reason
     /// `Connect`. The default is 10.
     pub connect_timeout: std::num::NonZeroU64,
+    /// Seconds one statement of a Store transaction may run. The default is
+    /// 30. See
+    /// [`ConnectOptions::statement_timeout`](crate::ConnectOptions::statement_timeout),
+    /// which says what the limit does not cover. `0` sets nothing, so the
+    /// login role's own setting applies, as for the two limits below.
+    pub statement_timeout: u64,
+    /// Seconds a Store transaction may sit idle between two statements
+    /// before PostgreSQL ends its session. The default is 60. See
+    /// [`ConnectOptions::idle_in_transaction_timeout`](crate::ConnectOptions::idle_in_transaction_timeout).
+    pub idle_in_transaction_timeout: u64,
+    /// Seconds between the checks PostgreSQL makes, while a statement runs,
+    /// that the Store is still connected. The default is 5. Only a server on
+    /// Linux, macOS, illumos or a BSD can run the check: one on another
+    /// system, such as Windows, refuses any value but `0`, so every call
+    /// fails there unless this is `0`. See
+    /// [`ConnectOptions::connection_check_interval`](crate::ConnectOptions::connection_check_interval).
+    pub connection_check_interval: u64,
 }
 
 impl Default for PoolConfig {
@@ -193,6 +213,9 @@ impl Default for PoolConfig {
             wait_timeout: crate::DEFAULT_WAIT_TIMEOUT.as_secs(),
             connect_timeout: std::num::NonZeroU64::new(crate::DEFAULT_CONNECT_TIMEOUT.as_secs())
                 .expect("the default connect timeout is not zero"),
+            statement_timeout: crate::DEFAULT_STATEMENT_TIMEOUT.as_secs(),
+            idle_in_transaction_timeout: crate::DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT.as_secs(),
+            connection_check_interval: crate::DEFAULT_CONNECTION_CHECK_INTERVAL.as_secs(),
         }
     }
 }
@@ -229,6 +252,9 @@ impl PoolConfig {
             .idle_timeout(self.idle_timeout())
             .wait_timeout(self.wait_timeout())
             .connect_timeout(self.connect_timeout())
+            .statement_timeout(Duration::from_secs(self.statement_timeout))
+            .idle_in_transaction_timeout(Duration::from_secs(self.idle_in_transaction_timeout))
+            .connection_check_interval(Duration::from_secs(self.connection_check_interval))
     }
 }
 

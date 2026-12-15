@@ -471,6 +471,52 @@ fn the_pool_section_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
     assert_eq!(pool.idle_timeout(), None);
 }
 
+/// The database's limits (spec #282): `pool.statement_timeout`,
+/// `pool.idle_in_transaction_timeout` and `pool.connection_check_interval`,
+/// in seconds, from a file, a dict or the overlay.
+#[test]
+fn the_pool_section_takes_the_database_limits() {
+    let pool = Config::from_value(dict(), env([])).unwrap().pool;
+    assert_eq!(pool.statement_timeout, 30);
+    assert_eq!(pool.idle_in_transaction_timeout, 60);
+    assert_eq!(pool.connection_check_interval, 5);
+
+    let from_file = Config::from_toml(
+        &format!(
+            "{TOML}\n[pool]\nstatement_timeout = 90\nidle_in_transaction_timeout = 120\n\
+             connection_check_interval = 2\n"
+        ),
+        env([]),
+    )
+    .unwrap()
+    .pool;
+    let mut d = dict();
+    d["pool"] = json!({
+        "statement_timeout": 90,
+        "idle_in_transaction_timeout": 120,
+        "connection_check_interval": 2,
+    });
+    assert_eq!(Config::from_value(d, env([])).unwrap().pool, from_file);
+    assert_eq!(from_file.statement_timeout, 90);
+    assert_eq!(from_file.idle_in_transaction_timeout, 120);
+    assert_eq!(from_file.connection_check_interval, 2);
+
+    // 0 is a value each takes: it turns the limit off.
+    let pool = Config::from_value(
+        dict(),
+        env([
+            ("GNOMON_POOL__STATEMENT_TIMEOUT", "0"),
+            ("GNOMON_POOL__IDLE_IN_TRANSACTION_TIMEOUT", "0"),
+            ("GNOMON_POOL__CONNECTION_CHECK_INTERVAL", "0"),
+        ]),
+    )
+    .unwrap()
+    .pool;
+    assert_eq!(pool.statement_timeout, 0);
+    assert_eq!(pool.idle_in_transaction_timeout, 0);
+    assert_eq!(pool.connection_check_interval, 0);
+}
+
 #[test]
 fn a_pool_setting_out_of_range_is_refused_and_the_error_says_where() {
     for (key, value) in [

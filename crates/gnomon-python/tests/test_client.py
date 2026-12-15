@@ -212,6 +212,17 @@ def test_the_pool_section_sets_the_connect_timeout(model):
         gnomon.Client(model.config() | {"pool": {"max": 0}}, database_url=url)
 
 
+def test_the_pool_section_takes_the_database_limits(model):
+    url = "postgres://nobody@127.0.0.1:1/none"
+    limits = ["statement_timeout", "idle_in_transaction_timeout", "connection_check_interval"]
+    # 0 turns a limit off.
+    for seconds in (0, 90):
+        gnomon.Client(model.config() | {"pool": dict.fromkeys(limits, seconds)}, database_url=url)
+    for key in limits:
+        with pytest.raises(ValueError, match=f"pool.{key}"):
+            gnomon.Client(model.config() | {"pool": {key: -1}}, database_url=url)
+
+
 def test_the_request_timeout_is_read_and_must_be_below_the_stage_deadline(model):
     url = "postgres://nobody@127.0.0.1:1/none"
     config = model.config()
