@@ -180,6 +180,7 @@ async fn the_calls_of_a_failed_attempt_are_recorded_with_the_failure() {
             Err(ModelError::Status {
                 status: 400,
                 code: None,
+                retry_after: None,
             })
         }
     });
@@ -207,6 +208,7 @@ async fn a_retry_adds_to_the_usage_of_the_attempt_before() {
             return Err(ModelError::Status {
                 status: 503,
                 code: None,
+                retry_after: None,
             });
         }
         Ok(canned(r, used(Some("m1"), 100, 10, None)))
@@ -657,6 +659,7 @@ async fn a_failed_attempt_is_recorded_without_usage_when_the_store_refuses_the_c
             Err(ModelError::Status {
                 status: 400,
                 code: None,
+                retry_after: None,
             })
         }
     });

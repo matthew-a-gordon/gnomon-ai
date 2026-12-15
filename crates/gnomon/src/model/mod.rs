@@ -5,22 +5,27 @@
 //! [`ModelClient`]. [`RecordedClient`] replays stored replies in tests.
 
 mod anthropic;
+mod backoff;
 mod call;
 pub(crate) mod deadline;
 pub(crate) mod http;
 mod openai;
 mod recorded;
 mod schema;
+mod tenant;
 
 use std::fmt;
 use std::pin::Pin;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(crate) use call::Retries;
 pub use call::{AttemptBudget, Call, ChatRequest, Models, UsageMeter};
 pub use http::HttpError;
 pub use recorded::{RECORD_FLAG, RecordedClient};
+pub use tenant::{for_tenant, work_tenant};
 
 /// A chat model role. A deployment configures a model for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -163,6 +168,9 @@ pub enum ModelError {
         /// The vendor's name for the error, such as `rate_limit_error`, when
         /// it gave one that is an identifier.
         code: Option<String>,
+        /// How long the vendor asked to be left alone, in its `Retry-After`
+        /// header.
+        retry_after: Option<Duration>,
     },
     /// The reply was cut off because it reached `max_tokens`.
     #[error("the reply was cut off by max_tokens")]
@@ -192,14 +200,25 @@ pub enum ModelError {
 
 impl ModelError {
     /// Whether the same request can succeed if it is sent again: after a
-    /// network error, a 429, a 5xx or a reply that was cut off.
+    /// network error, a 429 that reports no spend or quota cap, a 5xx or a
+    /// reply that was cut off.
     pub fn is_transient(&self) -> bool {
         match self {
             ModelError::Network { .. } | ModelError::CutOff => true,
-            ModelError::Status { status, .. } => *status == 429 || (500..600).contains(status),
+            ModelError::Status { status, code, .. } => {
+                http::is_transient_status(*status, code.as_deref())
+            }
             ModelError::Refused { .. }
             | ModelError::InvalidReply { .. }
             | ModelError::UnexpectedResponse(_) => false,
+        }
+    }
+
+    /// How long the vendor asked to be left alone before the next call.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            ModelError::Status { retry_after, .. } => *retry_after,
+            _ => None,
         }
     }
 }

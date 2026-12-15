@@ -83,6 +83,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
 
@@ -231,16 +232,38 @@ impl PoolConfig {
     }
 }
 
-/// The `[limits]` section, reserved for rate limits (ADR-0017). The first
-/// release has no policy, so it takes no key. A limit added later adds a key
-/// here and changes no other.
+/// The `[limits]` section (ADR-0017). It takes no key it does not know.
+///
+/// ```toml
+/// [limits]
+/// tenant_calls = 8
+/// tenant_model_calls = 4
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "input: the deployment's configuration, which a consumer may build"
 )]
-pub struct LimitsConfig {}
+pub struct LimitsConfig {
+    /// The most `add_episode` and `maintain` calls `gnomon serve` runs for one
+    /// Tenant at once, over its HTTP API and MCP. A call over it is refused
+    /// as `rate_limited`. Left out, no call is refused.
+    pub tenant_calls: Option<NonZeroUsize>,
+    /// The most of the server's `max_model_calls` slots one Tenant holds at
+    /// once. Left out, it is half of them, and at least one.
+    pub tenant_model_calls: Option<NonZeroUsize>,
+}
+
+impl LimitsConfig {
+    /// [`tenant_model_calls`](Self::tenant_model_calls) on a server that
+    /// makes at most `max_model_calls` at once.
+    pub fn tenant_model_calls(&self, max_model_calls: NonZeroUsize) -> NonZeroUsize {
+        self.tenant_model_calls.unwrap_or_else(|| {
+            NonZeroUsize::new(max_model_calls.get() / 2).unwrap_or(NonZeroUsize::MIN)
+        })
+    }
+}
 
 /// The settings of the MCP endpoint, `/mcp` (ADR-0019).
 ///

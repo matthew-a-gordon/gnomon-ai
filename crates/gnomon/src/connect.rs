@@ -37,11 +37,23 @@ pub const DEFAULT_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// host that drops packets well before the wait timeout would.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The default of [`ConnectOptions::statement_timeout`].
+pub const DEFAULT_STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The default of [`ConnectOptions::idle_in_transaction_timeout`].
+pub const DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The default of [`ConnectOptions::connection_check_interval`].
+pub const DEFAULT_CONNECTION_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+
 /// The settings a Store connects with. The default verifies the server's
 /// certificate against the platform's trusted roots, keeps at most
 /// [`DEFAULT_MAX_CONNECTIONS`] connections, closes none for being idle,
 /// waits at most [`DEFAULT_WAIT_TIMEOUT`] for a free one, and gives up
-/// opening one after [`DEFAULT_CONNECT_TIMEOUT`].
+/// opening one after [`DEFAULT_CONNECT_TIMEOUT`]. Every transaction it opens
+/// sets [`DEFAULT_STATEMENT_TIMEOUT`],
+/// [`DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT`] and
+/// [`DEFAULT_CONNECTION_CHECK_INTERVAL`] on itself.
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
     pub(crate) tls: Tls,
@@ -49,6 +61,7 @@ pub struct ConnectOptions {
     pub(crate) idle_timeout: Option<Duration>,
     pub(crate) wait_timeout: Duration,
     pub(crate) connect_timeout: Duration,
+    pub(crate) limits: Limits,
 }
 
 impl Default for ConnectOptions {
@@ -59,7 +72,45 @@ impl Default for ConnectOptions {
             idle_timeout: None,
             wait_timeout: DEFAULT_WAIT_TIMEOUT,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            limits: Limits {
+                statement: DEFAULT_STATEMENT_TIMEOUT,
+                idle_in_transaction: DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT,
+                connection_check: DEFAULT_CONNECTION_CHECK_INTERVAL,
+            },
         }
+    }
+}
+
+/// The time limits every transaction the Store opens sets on itself (spec
+/// #282). Zero sets nothing, so the login role's own setting applies.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) statement: Duration,
+    pub(crate) idle_in_transaction: Duration,
+    pub(crate) connection_check: Duration,
+}
+
+impl Limits {
+    /// The `set local` statements of the limits, each after a `;`, for the
+    /// batch that opens a transaction.
+    pub(crate) fn set_local(&self) -> String {
+        [
+            ("statement_timeout", self.statement),
+            (
+                "idle_in_transaction_session_timeout",
+                self.idle_in_transaction,
+            ),
+            ("client_connection_check_interval", self.connection_check),
+        ]
+        .into_iter()
+        .filter(|(_, limit)| !limit.is_zero())
+        .map(|(setting, limit)| {
+            // Postgres counts each in whole milliseconds, in an `int`. A
+            // part of one rounds up, because 0 would turn the limit off.
+            let millis = limit.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128);
+            format!("; set local {setting} = {millis}")
+        })
+        .collect()
     }
 }
 
@@ -107,6 +158,55 @@ impl ConnectOptions {
     /// [`DEFAULT_CONNECT_TIMEOUT`].
     pub fn connect_timeout(mut self, connect: Duration) -> Self {
         self.connect_timeout = connect;
+        self
+    }
+
+    /// Sets how long one statement of a Store transaction may run. A
+    /// statement that runs longer fails with [`Error::Timeout`] and
+    /// [`TimeLimit::Statement`](crate::TimeLimit), and its transaction saves
+    /// nothing. The default is [`DEFAULT_STATEMENT_TIMEOUT`]. PostgreSQL
+    /// stops its clock when COMMIT arrives, so the work it does to commit,
+    /// such as deferred checks, has no limit.
+    ///
+    /// The Store sets it in each transaction it opens, so it holds behind a
+    /// transaction-mode pooler and takes precedence over the login role's
+    /// `statement_timeout`. [`Duration::ZERO`] sets nothing, and the login
+    /// role's setting applies.
+    pub fn statement_timeout(mut self, limit: Duration) -> Self {
+        self.limits.statement = limit;
+        self
+    }
+
+    /// Sets how long a Store transaction may sit idle between two
+    /// statements, such as a [`Transaction`](crate::Transaction) its holder
+    /// does nothing with. PostgreSQL then ends the session, and the next
+    /// call on the transaction fails with [`Error::Timeout`] and
+    /// [`TimeLimit::IdleInTransaction`](crate::TimeLimit). The default is
+    /// [`DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT`].
+    ///
+    /// It is set as [`statement_timeout`](Self::statement_timeout) is, over
+    /// the login role's `idle_in_transaction_session_timeout`.
+    /// [`Duration::ZERO`] sets nothing. A session the login role's own
+    /// setting then ends may arrive as a lost connection, because the Store
+    /// does not know that limit.
+    pub fn idle_in_transaction_timeout(mut self, limit: Duration) -> Self {
+        self.limits.idle_in_transaction = limit;
+        self
+    }
+
+    /// Sets how often the server checks, while it runs a statement, that the
+    /// Store is still there. A statement whose connection has closed, such
+    /// as one left behind by a call that was cancelled, then ends within
+    /// about this time instead of running on with its locks. The default is
+    /// [`DEFAULT_CONNECTION_CHECK_INTERVAL`].
+    ///
+    /// It sets `client_connection_check_interval` in each transaction.
+    /// [`Duration::ZERO`] sets nothing. PostgreSQL can check only on Linux,
+    /// macOS, illumos and the BSDs. A server on another system, such as
+    /// Windows, refuses any other value, so every call fails there unless
+    /// this is zero.
+    pub fn connection_check_interval(mut self, interval: Duration) -> Self {
+        self.limits.connection_check = interval;
         self
     }
 

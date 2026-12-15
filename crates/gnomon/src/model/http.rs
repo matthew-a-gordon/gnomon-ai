@@ -1,9 +1,9 @@
 //! The HTTP client the chat adapters share.
 
 use std::error::Error as _;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use reqwest::header::{CONTENT_TYPE, HeaderValue, InvalidHeaderValue};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, InvalidHeaderValue, RETRY_AFTER};
 use serde_json::{Value, json};
 
 use super::{ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, deadline};
@@ -20,6 +20,30 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 /// The most bytes read of a chat or rerank response: 4 MiB. The embedder
 /// computes its own cap from its batch.
 pub(crate) const RESPONSE_CAP: usize = 4 * 1024 * 1024;
+
+/// The codes of a 429 that reports a spend or quota cap, which no retry
+/// fixes. They are OpenAI's, and `insufficient_quota` is also what its
+/// compatible servers send.
+const CAPS: [&str; 6] = [
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+];
+
+/// The cap that `status` and `code` report, when they report one.
+pub(crate) fn spend_cap(status: u16, code: Option<&str>) -> Option<&str> {
+    code.filter(|code| status == 429 && CAPS.contains(code))
+}
+
+/// Whether a call that a vendor answered with `status` and `code` can succeed
+/// if it is sent again: after a 429 that reports no spend or quota cap, or a
+/// 5xx.
+pub(crate) fn is_transient_status(status: u16, code: Option<&str>) -> bool {
+    (status == 429 && spend_cap(status, code).is_none()) || (500..600).contains(&status)
+}
 
 /// What an adapter reports when a success is larger than its cap.
 pub(crate) const TOO_LARGE: &str = "it is larger than the size limit";
@@ -46,6 +70,9 @@ pub enum HttpError {
         /// The vendor's name for the error, when it gave one that is an
         /// identifier.
         code: Option<String>,
+        /// How long the endpoint asked to be left alone, in its
+        /// `Retry-After` header.
+        retry_after: Option<Duration>,
     },
     /// The endpoint answered with a success whose body is not its API's
     /// response.
@@ -55,13 +82,29 @@ pub enum HttpError {
 
 impl HttpError {
     /// Whether the same call can succeed if it is sent again: after a
-    /// network error, a 429 or a 5xx.
+    /// network error, a 429 that reports no spend or quota cap, or a 5xx.
     pub fn is_transient(&self) -> bool {
         match self {
             HttpError::Network { .. } => true,
-            HttpError::Status { status, .. } => *status == 429 || (500..600).contains(status),
+            HttpError::Status { status, code, .. } => is_transient_status(*status, code.as_deref()),
             HttpError::UnexpectedResponse(_) => false,
         }
+    }
+
+    /// How long the endpoint asked to be left alone before the next call.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            HttpError::Status { retry_after, .. } => *retry_after,
+            HttpError::Network { .. } | HttpError::UnexpectedResponse(_) => None,
+        }
+    }
+
+    /// The error, with what the response's `Retry-After` header asked.
+    pub(crate) fn asking_to_wait(mut self, asked: Option<Duration>) -> HttpError {
+        if let HttpError::Status { retry_after, .. } = &mut self {
+            *retry_after = asked;
+        }
+        self
     }
 }
 
@@ -155,11 +198,16 @@ impl<A: ChatApi> ModelClient for HttpModelClient<A> {
             let post = self.http.post(self.api.request(request));
             let response = post.send().await.map_err(network)?;
             let status = response.status().as_u16();
+            let asked = retry_after(response.headers());
             let body = json_body(response, RESPONSE_CAP)
                 .await
                 .map_err(network)?
                 .ok_or(ModelError::UnexpectedResponse(TOO_LARGE))?;
-            self.api.parse(request, status, &body)
+            let mut reply = self.api.parse(request, status, &body);
+            if let Err(ModelError::Status { retry_after, .. }) = &mut reply {
+                *retry_after = asked;
+            }
+            reply
         })
     }
 }
@@ -182,6 +230,19 @@ pub(crate) async fn json_body(
         body.extend_from_slice(&chunk);
     }
     Ok(Some(serde_json::from_slice(&body).unwrap_or_default()))
+}
+
+/// How long a response asks to be left alone, in its `Retry-After` header:
+/// seconds, or the HTTP date to wait for.
+pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        // Seconds too many for a u64 are more than any call waits.
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    }
+    let until = httpdate::parse_http_date(value).ok()?;
+    // A date that has passed asks for no wait.
+    Some(until.duration_since(SystemTime::now()).unwrap_or_default())
 }
 
 /// A header value that holds a key. Its `Debug` does not show it.
@@ -229,10 +290,12 @@ pub(super) fn status_error<'a>(
     ModelError::Status {
         status,
         code: status_code(codes),
+        retry_after: None,
     }
 }
 
-/// The first of `codes` that is an identifier as a stage record takes one.
+/// The first of `codes` that names a spend or quota cap, or else the first
+/// that is an identifier as a stage record takes one.
 pub(crate) fn status_code<'a>(codes: impl IntoIterator<Item = &'a Value>) -> Option<String> {
     let is_identifier = |code: &&str| {
         code.len() <= 63
@@ -241,11 +304,16 @@ pub(crate) fn status_code<'a>(codes: impl IntoIterator<Item = &'a Value>) -> Opt
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.'))
     };
-    codes
+    let codes: Vec<&str> = codes
         .into_iter()
         .filter_map(Value::as_str)
-        .find(is_identifier)
-        .map(str::to_owned)
+        .filter(is_identifier)
+        .collect();
+    codes
+        .iter()
+        .find(|code| CAPS.contains(code))
+        .or(codes.first())
+        .map(|code| (*code).to_owned())
 }
 
 #[cfg(test)]
@@ -394,8 +462,10 @@ mod tests {
     use tokio::net::UnixListener;
     use tokio::time::Instant;
 
-    use super::testing::{kind_schema, request};
-    use super::{Http, HttpModelClient, client_builder};
+    use reqwest::header::{HeaderMap, RETRY_AFTER};
+
+    use super::testing::{header, kind_schema, request};
+    use super::{Http, HttpModelClient, client_builder, retry_after};
     use crate::config::{BaseUrl, ChatAdapter, ChatModelConfig, Config};
     use crate::model::anthropic::Anthropic;
     use crate::model::deadline;
@@ -509,6 +579,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_retry_after_is_read_as_seconds_or_a_date_and_anything_else_is_ignored() {
+        let asked = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(RETRY_AFTER, header(value));
+            retry_after(&headers)
+        };
+        assert_eq!(asked("0"), Some(Duration::ZERO));
+        assert_eq!(asked(" 120 "), Some(Duration::from_secs(120)));
+        assert_eq!(
+            asked("99999999999999999999"),
+            Some(Duration::from_secs(u64::MAX))
+        );
+        // A date in the past, in each of the three forms HTTP has had.
+        for date in [
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+        ] {
+            assert_eq!(asked(date), Some(Duration::ZERO), "{date}");
+        }
+        for unread in ["", "-1", "1.5", "soon"] {
+            assert_eq!(asked(unread), None, "{unread:?}");
+        }
+        assert_eq!(retry_after(&HeaderMap::new()), None);
+    }
+
     #[tokio::test]
     async fn a_request_is_posted_as_json_with_its_key_and_its_response_is_parsed() {
         let body = r#"{"content":[{"type":"text","text":"{}"}],"stop_reason":"end_turn"}"#;
@@ -535,7 +632,15 @@ mod tests {
         .await;
 
         let code = None;
-        assert_eq!(reply, Err(ModelError::Status { status: 307, code }));
+        let retry_after = None;
+        assert_eq!(
+            reply,
+            Err(ModelError::Status {
+                status: 307,
+                code,
+                retry_after
+            })
+        );
         assert_eq!(seen.len(), 1);
     }
 

@@ -132,10 +132,15 @@ impl OpenAiEmbedder {
             (status, _) => Some(status),
         };
         if let Some(status) = status {
-            let codes = [&error["metadata"]["error_type"], &error["type"]];
+            let codes = [
+                &error["metadata"]["error_type"],
+                &error["type"],
+                &error["code"],
+            ];
             return Err(EmbedError::Status {
                 status,
                 code: status_code(codes),
+                retry_after: None,
             });
         }
         if !error.is_null() {
@@ -216,11 +221,14 @@ impl Embedder for OpenAiEmbedder {
                 };
                 let response = post.send().await.map_err(network)?;
                 let status = response.status().as_u16();
+                let asked = http::retry_after(response.headers());
                 let body = http::json_body(response, self.response_cap())
                     .await
                     .map_err(network)?
                     .ok_or(EmbedError::UnexpectedResponse(http::TOO_LARGE))?;
-                let part = self.parse(status, &body, chunk.len())?;
+                let part = self
+                    .parse(status, &body, chunk.len())
+                    .map_err(|e| e.asking_to_wait(asked))?;
                 merge(&mut out, part);
             }
             Ok(out)
@@ -402,14 +410,16 @@ mod tests {
             a,
             EmbedError::Status {
                 status: 402,
-                code: Some("insufficient_credits".into())
+                code: Some("insufficient_credits".into()),
+                retry_after: None
             }
         );
         assert_eq!(
             b,
             EmbedError::Status {
                 status: 429,
-                code: Some("rate_limit_error".into())
+                code: Some("rate_limit_error".into()),
+                retry_after: None
             }
         );
         assert!(b.is_transient() && d.is_transient() && !a.is_transient() && !c.is_transient());

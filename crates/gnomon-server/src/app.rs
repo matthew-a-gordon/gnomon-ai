@@ -21,7 +21,7 @@ use tokio::sync::Semaphore;
 
 use crate::cap::CallCap;
 use crate::health::{DatabaseState, Readiness, ReadyCache};
-use crate::limits::{Identity, RateLimiter, Unlimited, Verdict};
+use crate::limits::{Identity, Permit, RateLimiter, TenantCalls, Unlimited, Verdict};
 use crate::problem::Problem;
 
 /// The server's state, built once at start.
@@ -237,7 +237,8 @@ impl App {
             Token::Verified(verified) => verified,
             Token::Bearer(token) => self.authenticate(route, token, Some(operation)).await?,
         };
-        self.admit(&verified, operation).await?;
+        // Held until the call returns, however it ends.
+        let _permit = self.admit(&verified, operation).await?;
         let mut body = self.read_body(body).await?;
         // A `tenant` that is not a UUID string names no Tenant here, and the
         // handler's reading of the body refuses it next.
@@ -297,9 +298,9 @@ impl App {
 
     /// Asks the rate limiter whether `verified` may run `operation` now:
     /// after verification and before the body is read (ADR-0017).
-    async fn admit(&self, verified: &Verified, operation: &str) -> Result<(), ApiError> {
+    async fn admit(&self, verified: &Verified, operation: &str) -> Result<Permit, ApiError> {
         match self.limiter.check(&Identity::of(verified), operation).await {
-            Verdict::Allow => Ok(()),
+            Verdict::Allow(permit) => Ok(permit),
             Verdict::Deny { retry_after } => Err(ApiError::RateLimited { retry_after }),
         }
     }
@@ -356,7 +357,12 @@ impl App {
         let store = Store::connect(database_url, &options).await?;
         let verifier = Verifier::with_env(&config.issuers, env)?;
         let server = &config.server;
-        Ok(App::new(store, pipeline(config, env)?, verifier)
+        let app = App::new(store, pipeline(config, env)?, verifier);
+        let app = match config.limits.tenant_calls {
+            Some(cap) => app.with_limiter(TenantCalls::new(cap)),
+            None => app,
+        };
+        Ok(app
             .with_worker(server.worker.clone())
             .with_mcp(config.mcp.clone())
             .with_shutdown_grace(Duration::from_secs(server.shutdown_grace_seconds))
@@ -460,12 +466,14 @@ const READY_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The Pipeline `config` describes: its models, and the embedder and
 /// reranker when they are configured. Every call to one of them shares one
-/// cap of `server.max_model_calls` (#49, story 47).
+/// cap of `server.max_model_calls` (#49, story 47), of which one Tenant holds
+/// at most `limits.tenant_model_calls` (#300).
 fn pipeline(
     config: &Config,
     env: impl Fn(&str) -> Option<String> + Copy,
 ) -> Result<Pipeline, ConfigError> {
-    let cap = CallCap::new(config.server.max_model_calls.get());
+    let calls = config.server.max_model_calls;
+    let cap = CallCap::new(calls.get(), config.limits.tenant_model_calls(calls).get());
     let roles = Roles::from_config(&config.models, Callbacks::default(), env)?;
     let capped = Roles {
         models: roles.models.map_clients(|client| cap.model(client)),

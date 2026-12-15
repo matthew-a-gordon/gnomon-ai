@@ -56,7 +56,9 @@ In each test database the login role, which every caller connects as, has a `sta
 60 seconds (`support::STATEMENT_TIMEOUT`). No test's statement comes near it. A statement that runs
 for ever, such as a function a SQL mutant makes loop, then fails its test with SQLSTATE `57014`
 well inside nextest's time limit, rather than holding a test thread until the limit ends it. The
-operator's connections have no such bound.
+operator's connections have no such bound. A Store sets its own statement timeout in each
+transaction it opens, 30 seconds by default, over the role's 60, so a looping statement of a Store
+call fails after 30.
 
 `GNOMON_TEST_MIGRATIONS_DIR`, when set, names a directory the harness reads the migration files from,
 by their names, in place of the SQL compiled into the crate. The SQL mutation script sets it to a

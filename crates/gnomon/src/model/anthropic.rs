@@ -363,7 +363,14 @@ mod tests {
     fn an_error_gives_its_status_and_type_and_not_its_message() {
         let reply = parse(529, include_str!("responses/anthropic/overloaded.json"));
         let code = Some("overloaded_error".to_owned());
-        assert_eq!(reply, Err(ModelError::Status { status: 529, code }));
+        assert_eq!(
+            reply,
+            Err(ModelError::Status {
+                status: 529,
+                code,
+                retry_after: None
+            })
+        );
     }
 
     /// A stage record takes a code of at most 63 characters that starts with
@@ -381,7 +388,11 @@ mod tests {
             let code = kept.then_some(kind);
             assert_eq!(
                 parse(529, &body),
-                Err(ModelError::Status { status: 529, code })
+                Err(ModelError::Status {
+                    status: 529,
+                    code,
+                    retry_after: None
+                })
             );
         }
     }

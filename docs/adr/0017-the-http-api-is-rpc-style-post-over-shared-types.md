@@ -25,6 +25,10 @@ Each operation has one route, named after the method the bindings expose: `POST 
 
 The first release has no rate-limit policy, but the place for one exists. A middleware layer sits after JWT verification and before the handler, and HTTP and MCP both pass through it. It calls a `RateLimiter` trait with the verified identity (issuer, subject, Tenant, Scope) and the operation name, and the trait returns allow or a retry delay. The default implementation allows everything. The error enum reserves a `rate_limited` code that maps to HTTP 429 with `Retry-After`, and the configuration reserves a `limits` section. Enabling a limit later adds an implementation and configuration, and changes no route, error or existing configuration key. The bindings have no limiter, because the consumer controls how often it calls them.
 
+The `limits` section now holds `tenant_calls`, the most `add_episode` and `maintain` calls one Tenant has in flight on the server (#305). It is unset by default, and setting it puts a per-Tenant limiter in place of the default one. The verdict that allows a call carries a permit, which the handler holds until it returns.
+
+It also holds `tenant_model_calls`, the most of the server's model call slots one Tenant holds at once (#300). It bounds the server's own model calls and refuses no call, so it is not a rate limit and the `RateLimiter` trait plays no part in it.
+
 ## Considered options
 
 - Resource-style REST (`/episodes/{id}`, `/nodes/{id}/versions`) with the bi-temporal instants as query parameters. It reads familiar, but most operations do not fit a resource.

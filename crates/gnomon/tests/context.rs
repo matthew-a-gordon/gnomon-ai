@@ -54,6 +54,7 @@ impl Embedder for Fixed {
                 return Err(EmbedError::Status {
                     status: 503,
                     code: None,
+                    retry_after: None,
                 });
             }
             let mut v = vec![0.0; DIM];
@@ -89,6 +90,7 @@ impl Reranker for Scored {
             None => Err(RerankError::Http(HttpError::Status {
                 status: 500,
                 code: None,
+                retry_after: None,
             })),
             Some(f) => {
                 let mut r: Vec<Ranked> = documents

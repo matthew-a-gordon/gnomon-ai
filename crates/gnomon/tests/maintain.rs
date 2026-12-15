@@ -106,6 +106,7 @@ impl Embedder for Vectors {
                 return Err(EmbedError::Status {
                     status: 400,
                     code: None,
+                    retry_after: None,
                 });
             }
             Ok(Embedded {
@@ -907,6 +908,7 @@ async fn a_failure_that_may_pass_ends_its_step_and_leaves_the_gaps_for_the_next_
                     Err(EmbedError::Status {
                         status: 503,
                         code: None,
+                        retry_after: None,
                     })
                 });
             }
@@ -969,7 +971,13 @@ async fn a_text_that_fails_alone_in_a_way_that_may_pass_is_not_recorded_as_rejec
         fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
             if texts.iter().any(|t| t.contains("SHAKY")) {
                 let status = if texts.len() > 1 { 400 } else { 503 };
-                return Box::pin(async move { Err(EmbedError::Status { status, code: None }) });
+                return Box::pin(async move {
+                    Err(EmbedError::Status {
+                        status,
+                        code: None,
+                        retry_after: None,
+                    })
+                });
             }
             self.0.embed(texts, kind)
         }

@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
-use crate::connect::ConnectOptions;
+use crate::connect::{ConnectOptions, Limits};
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::{
     CLAIMS, Conn, SCHEMA_CHECK, Transaction, call_tenant, ledger_and_dimension,
@@ -63,6 +63,8 @@ impl CallerRole {
 /// [`Error::Unavailable`].
 pub struct Store {
     pool: deadpool_postgres::Pool,
+    /// The time limits every transaction sets.
+    limits: Limits,
     /// What the schema check found, once one has passed.
     dimension: OnceLock<EmbeddingDimension>,
 }
@@ -91,6 +93,7 @@ impl Store {
     pub async fn connect(connection: &str, options: &ConnectOptions) -> Result<Store, Error> {
         Ok(Store {
             pool: options.pool(connection)?,
+            limits: options.limits,
             dimension: OnceLock::new(),
         })
     }
@@ -203,7 +206,7 @@ impl Store {
     async fn connection(&self) -> Result<Conn, Error> {
         use deadpool_postgres::{PoolError, TimeoutType};
         match self.pool.get().await {
-            Ok(object) => Ok(Conn::new(object)),
+            Ok(object) => Ok(Conn::new(object, self.limits)),
             // The connect timeout expired while a new connection was being
             // opened: the server could not be reached in time.
             Err(PoolError::Timeout(TimeoutType::Create)) => Err(Error::Unavailable {
@@ -249,7 +252,7 @@ async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
                 found: None,
             });
         }
-        Err(e) => return Err(Error::from_driver(e)),
+        Err(e) => return Err(e),
     };
     conn.commit().await?;
 
@@ -266,12 +269,12 @@ async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
         .ok_or(Error::InvalidEmbeddingDimension(dimension))
 }
 
-fn is_missing_schema(e: &tokio_postgres::Error) -> bool {
+fn is_missing_schema(e: &Error) -> bool {
     matches!(
-        e.code(),
-        Some(c) if *c == SqlState::INVALID_SCHEMA_NAME
-            || *c == SqlState::UNDEFINED_TABLE
-            || *c == SqlState::UNDEFINED_FUNCTION
+        e.sqlstate(),
+        Some(c) if c == SqlState::INVALID_SCHEMA_NAME.code()
+            || c == SqlState::UNDEFINED_TABLE.code()
+            || c == SqlState::UNDEFINED_FUNCTION.code()
     )
 }
 
@@ -375,8 +378,7 @@ impl Caller<'_> {
                     (&tenant.map(|t| t.0), Type::UUID),
                 ],
             )
-            .await
-            .map_err(Error::from_driver)?;
+            .await?;
         call_tenant(&rows)
     }
 }
