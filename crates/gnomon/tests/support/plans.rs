@@ -2,10 +2,11 @@
 //! that reads (#124) with [`of_call`], and of one SQL call that writes
 //! (#301) with [`of_rolled_back_write`].
 //!
-//! For [`of_call`], the Store's call runs once through the recording proxy of [`wire`], which keeps
-//! what the Store sent for it: the caller's role, the claims, and each
-//! statement with its parameters. All of it is then sent again on a superuser
-//! connection that has loaded `auto_explain`, which only a superuser can.
+//! For [`of_call`], the Store's call runs once through the recording proxy of
+//! [`wire`], which keeps what the Store sent for it: the caller's role, the
+//! claims, and each statement with its parameters. All of it is then sent
+//! again on a superuser connection that has loaded `auto_explain`, which only
+//! a superuser can.
 //! Row-level security applies as it did to the call, because the transaction
 //! takes the caller's role.
 //!

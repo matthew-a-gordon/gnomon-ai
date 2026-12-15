@@ -1,7 +1,7 @@
 //! The query plans performance work reads (#124): those the performance suite
 //! saves in its records. They run here, in the ordinary suite, because CI does
-//! not run the performance suite. And the plans of an Erasure's checks on
-//! statements and bound statements (#301).
+//! not run the performance suite. The plans of an Erasure's checks on
+//! statements and bound statements (#301) are here too.
 
 #![allow(clippy::unwrap_used)]
 
