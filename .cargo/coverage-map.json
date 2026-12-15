@@ -3974,6 +3974,7 @@
     ],
     "gnomon.end_community": [
       "crates/gnomon/tests/communities.rs",
+      "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/summaries.rs"
     ],
     "gnomon.end_validity": [
