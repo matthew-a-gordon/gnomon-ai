@@ -4024,6 +4024,7 @@
       "crates/gnomon/tests/erase_graph.rs",
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/long_statement_timeout.rs",
+      "crates/gnomon/tests/query_plans.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/reserved_edge_kinds.rs",
       "crates/gnomon/tests/sql_boundary.rs",
@@ -4151,6 +4152,7 @@
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/full_text_search.rs",
       "crates/gnomon/tests/long_statement_timeout.rs",
+      "crates/gnomon/tests/query_plans.rs",
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/reserved_edge_kinds.rs",
@@ -4170,6 +4172,7 @@
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/full_text_search.rs",
       "crates/gnomon/tests/long_statement_timeout.rs",
+      "crates/gnomon/tests/query_plans.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/resolution.rs",
       "crates/gnomon/tests/search.rs",
@@ -4187,6 +4190,7 @@
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/full_text_search.rs",
       "crates/gnomon/tests/long_statement_timeout.rs",
+      "crates/gnomon/tests/query_plans.rs",
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/sql_boundary.rs",
@@ -4279,6 +4283,7 @@
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/full_text_search.rs",
       "crates/gnomon/tests/long_statement_timeout.rs",
+      "crates/gnomon/tests/query_plans.rs",
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/reserved_edge_kinds.rs",
@@ -4299,6 +4304,7 @@
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/full_text_search.rs",
       "crates/gnomon/tests/long_statement_timeout.rs",
+      "crates/gnomon/tests/query_plans.rs",
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/read_committed.rs",
       "crates/gnomon/tests/reserved_edge_kinds.rs",
@@ -7596,8 +7602,13 @@
       "crates/gnomon/tests/writable_scopes.rs"
     ],
     "gnomon.switch_to_multi_tenant": [
+      "crates/gnomon-server/tests/http.rs",
+      "crates/gnomon-server/tests/mcp.rs",
+      "crates/gnomon-server/tests/model_slots.rs",
+      "crates/gnomon-server/tests/tenant_calls.rs",
       "crates/gnomon/tests/sql_boundary.rs",
-      "crates/gnomon/tests/tenancy.rs"
+      "crates/gnomon/tests/tenancy.rs",
+      "crates/gnomon/tests/work_tenant.rs"
     ],
     "gnomon.tenant_id": [
       "crates/gnomon-server/tests/bounds.rs",

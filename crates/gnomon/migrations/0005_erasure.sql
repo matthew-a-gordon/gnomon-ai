@@ -861,7 +861,14 @@ create function gnomon.erase_versioned_rows(p_tenant_id uuid, p_ids uuid[])
   as $$
   declare
     v_texts gnomon.scoped_hash[];
+    v_scopes text[];
   begin
+    v_scopes := array(
+      select n.scope from gnomon.node n
+        where n.tenant_id = p_tenant_id and n.id = any(p_ids)
+      union
+      select e.scope from gnomon.edge e
+        where e.tenant_id = p_tenant_id and e.id = any(p_ids));
     v_texts := gnomon.erase_summaries_and_communities(
       p_tenant_id,
       array(select s.id from gnomon.summary s
@@ -871,12 +878,18 @@ create function gnomon.erase_versioned_rows(p_tenant_id uuid, p_ids uuid[])
     v_texts := v_texts || gnomon.erase_version_text(p_tenant_id, array(
       select v.id from gnomon.version v
       where v.tenant_id = p_tenant_id and v.versioned_id = any(p_ids)));
+    -- These tables' indexes by `versioned_id` lead with the Scope, so the
+    -- deletes name the Scopes of the Nodes and Edges, which are few. A row's
+    -- Scope is that of its Node or Edge, by the composite foreign keys (#409).
     delete from gnomon.bound_statement b
-      where b.tenant_id = p_tenant_id and b.versioned_id = any(p_ids);
+      where b.tenant_id = p_tenant_id and b.scope = any(v_scopes)
+        and b.versioned_id = any(p_ids);
     delete from gnomon.contribution c
-      where c.tenant_id = p_tenant_id and c.versioned_id = any(p_ids);
+      where c.tenant_id = p_tenant_id and c.scope = any(v_scopes)
+        and c.versioned_id = any(p_ids);
     delete from gnomon.statement s
-      where s.tenant_id = p_tenant_id and s.versioned_id = any(p_ids);
+      where s.tenant_id = p_tenant_id and s.scope = any(v_scopes)
+        and s.versioned_id = any(p_ids);
     delete from gnomon.citation c
       using gnomon.version v
       where c.tenant_id = p_tenant_id and v.tenant_id = p_tenant_id and v.id = c.version_id

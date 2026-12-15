@@ -15,7 +15,7 @@ gnomon is a library inside a deployment's own Postgres. Its callers are the appl
 | A query shows erased content | gnomon |
 | A connection drops, or a call is slow | gnomon. The Store sets statement, idle and connection-check timeouts in each transaction (ADR-0050), and the connection pool is separate work |
 | Someone floods the server's port or holds its connections open | The server bounds its own work. A TLS-terminating proxy owns TLS and per-client limits (ADR-0030) |
-| Erased bytes remain on disk, in WAL, in backups or on replicas | PostgreSQL and the operator |
+| Erased bytes remain on disk, in WAL, in backups, on replicas or in logs and traces | PostgreSQL and the operator. Telemetry holds only IDs and nothing a person wrote (ADR-0051) |
 | Someone holds the database login | No extra defence, because they can choose any Tenant through the claims. gnomon still follows the PostgreSQL rules for roles and definer functions |
 | The schema owner makes a harmful change | No defence. For example, they could return a deployment to single-tenant mode |
 
@@ -42,5 +42,5 @@ In the order of the table:
 - The login role can set any claims, so it must never reach end users. The database trusts the claims, and the Store does not verify them: the application verifies a token before it passes the claims to `Store::as_user`.
 - A deployment's own `gnomon.tenant_id()`, `gnomon.allowed_scopes()`, `gnomon.writable_scopes()` and `gnomon.user_id()` run as the caller, as `gnomon_writer`, as `gnomon_definer` and as `gnomon_eraser` (#83). They read only the claims or reach other data through a definer function of the deployment's, and do not depend on `current_user` (README).
 - gnomon records who recorded an Episode or its Retraction and nothing else about who made a write (ADR-0003). The application logs what it needs.
-- `VACUUM`, WAL, backups and replicas are the operator's. gnomon promises nothing about bytes on disk after an Erasure commits (ADR-0003).
+- `VACUUM`, WAL, backups, replicas, and the logs and traces a deployment keeps are the operator's. gnomon promises nothing about bytes on disk after an Erasure commits (ADR-0003), and offers no call to purge Telemetry (ADR-0051).
 - The schema owner can disable row-level security, rewrite the tenancy row or replace any function. gnomon does not defend against it, so the owner is a role the operator controls.

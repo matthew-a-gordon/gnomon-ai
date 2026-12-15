@@ -28,8 +28,15 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   read that is not through the index the test names fails it too. Its Erasure runs once, under
   `auto_explain`, in a transaction that is rolled back. Erase Node, Erase Edge and Erase Scope run
   the same foreign key checks and the same probe before a Node is deleted, and the test does not
-  run them. Their `erase_versioned_rows` also reads `statement`, `bound_statement` and
-  `contribution` by `versioned_id` with no Scope, and scans them.
+  run them.
+- `crates/gnomon/tests/query_plans.rs` also shows that the deletes of `statement`,
+  `bound_statement` and `contribution` rows in `erase_versioned_rows` go through an index (#409),
+  as Erase Node, Erase Edge and Erase Scope run them, on analyzed tables that hold 10,000 rows of
+  each kind of other Nodes and Edges. The IDs they delete may lie in several Scopes, so the deletes
+  name the Scopes of the Nodes and Edges, and use the indexes on `versioned_id` that lead with the
+  Scope. Each delete touches at most 24 blocks, where a scan of a table is over 200. An Erase Scope
+  of a small Scope may use any index that leads with the Scope, so the test names no index for it.
+  Each Erasure runs once, under `auto_explain`, in a transaction that is rolled back.
 
 ## Exploring query plans
 
