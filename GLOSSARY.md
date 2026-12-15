@@ -28,6 +28,10 @@ _Avoid_: type, label, class, entity type
 The Kinds a deployment registers, together with the hierarchy among them.
 _Avoid_: schema, taxonomy
 
+**Standing preference**:
+Something a person asked an agent to keep doing, whatever the task. An agent follows it unless its instructions or the current message say otherwise.
+_Avoid_: preference, instruction, rule, setting
+
 ### Time
 
 **Valid time**:
