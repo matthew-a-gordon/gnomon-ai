@@ -2377,6 +2377,48 @@ reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant
 [[accepted]]
 function = "gnomon.erase_versioned_rows"
 operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "and"
+original = "n.tenant_id = p_tenant_id and n.id = any(p_ids)"
+replacement = "n.tenant_id = p_tenant_id or n.id = any(p_ids)"
+reason = "Equivalent: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "and"
+original = "e.tenant_id = p_tenant_id and e.id = any(p_ids)"
+replacement = "e.tenant_id = p_tenant_id or e.id = any(p_ids)"
+reason = "Equivalent: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "n.id = any(p_ids)"
+replacement = "true"
+reason = "Equivalent: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
+original = "e.id = any(p_ids)"
+replacement = "true"
+reason = "Equivalent: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`."
+
+[[accepted]]
+function = "gnomon.erase_versioned_rows"
+operator = "drop term"
 original = "s.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
