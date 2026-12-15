@@ -176,3 +176,20 @@ statement that names it, and the foreign keys check again as the row is deleted.
 indexes `statement_node`, `statement_edge`, `bound_statement_node` and `bound_statement_edge` serve
 both (#301). Each leads with the Tenant, then the Node or Edge, then the Scope, because the foreign
 key checks give the Scope and Erasure's own probes do not. `query_plans.rs` shows the plans.
+
+The README's duration for an Erase Episode across 500 Nodes comes from one run at #301. Its Scope
+held 50,000 Nodes and 50,000 Edges, each with one Contribution, one Version, two statements and one
+bound statement, loaded directly. Beside them were the 500 Nodes, each with one property, that only
+the erased Episode held, so the Erasure deleted all 500. The same database was timed without the
+four indexes and then with them, three times over, each time after `vacuum analyze`, in a session of
+its own and in a transaction that was rolled back, so no time includes a commit. PostgreSQL 17.11 in
+the test container, with its data on a tmpfs, `shared_buffers` 128 MB,
+`max_locks_per_transaction` 64 and `max_connections` 100, on a 48-core machine:
+
+| Round | Without the indexes | With the indexes | Advisory locks |
+|---|---|---|---|
+| 1 | 29.0 s | 12.0 s | 501 |
+| 2 | 28.8 s | 11.7 s | 501 |
+| 3 | 28.9 s | 12.0 s | 501 |
+
+The load average over one minute was between 1.6 and 1.8.
