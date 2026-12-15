@@ -310,7 +310,10 @@ test('the pool comes from the pool section', () => {
   const options = { databaseUrl: 'postgres://nobody@127.0.0.1:1/none' }
   new Client({ ...NO_MODEL, pool: { max: 1, connect_timeout: 1 } }, options)
   assert.throws(() => new Client({ ...NO_MODEL, pool: { maxx: 1 } }, options), /maxx/)
-  assert.throws(() => new Client({ ...NO_MODEL, pool: { max: 0 } }, options))
+  assert.throws(() => new Client({ ...NO_MODEL, pool: { max: 0 } }, options), {
+    code: 'InvalidArg',
+    message: /pool\.max/,
+  })
 })
 
 test('the pool section takes the database limits', () => {

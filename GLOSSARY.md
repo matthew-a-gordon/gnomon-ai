@@ -14,6 +14,10 @@ _Avoid_: Entity, vertex, thing
 A stable identity for a verb: a directed relationship between two Nodes. It joins the Nodes themselves, not their Versions.
 _Avoid_: Fact, relationship, relation, link
 
+**Verb**:
+The short phrase a root Edge records to say how its source relates to its target, such as "works at".
+_Avoid_: relation type, predicate, label
+
 **Version**:
 One immutable state of a Node or an Edge, carrying its properties, its Valid time and its Recorded time.
 _Avoid_: revision, snapshot, record
@@ -25,8 +29,12 @@ A named class of Node or of Edge, declaring its properties and, for an Edge Kind
 _Avoid_: type, label, class, entity type
 
 **Ontology**:
-The Kinds a deployment registers, together with the hierarchy among them.
+The Kinds of one Tenant and the hierarchy among them: the ones gnomon ships to every Tenant and the ones registered in that Tenant.
 _Avoid_: schema, taxonomy
+
+**Standing preference**:
+Something a person asked an agent to keep doing, whatever the task. An agent follows it unless its instructions or the current message say otherwise.
+_Avoid_: preference, instruction, rule, setting
 
 ### Time
 
@@ -67,8 +75,20 @@ _Avoid_: Correction, update, enrichment
 ### Sources and removal
 
 **Episode**:
-An immutable source from which Versions are derived, such as a message, a document, an event or a person's edit.
+An immutable record of a source, such as a message, a document, an event or a person's edit. Versions are derived from an Episode that is evidence. One that is not, such as an agent's reply, is kept and read as background, and nothing is derived from it.
 _Avoid_: document, source, input
+
+**Note**:
+An Episode an agent records on its own judgment, to remember something. It is evidence, ranked below what people say.
+_Avoid_: memory, annotation
+
+**Conversation**:
+The ordered Episodes from one exchange with an agent. An Episode belongs to at most one Conversation, and need not belong to any.
+_Avoid_: thread, session
+
+**Speaker**:
+Who said what an Episode records, as the consumer names them. It is not who recorded the Episode.
+_Avoid_: author, actor, role
 
 **Reference time**:
 When an Episode's source was produced, such as when a message was sent or a document was dated. It is not when gnomon recorded the Episode.
@@ -103,8 +123,12 @@ _Avoid_: cluster, group, neighborhood
 ### Search
 
 **Search**:
-Finding the Versions, Summaries and Communities that match a query, as they stood at an As-of read's valid-at and known-at instants.
+Finding the Versions, Summaries, Communities and Episodes that match a query, as they stood at an As-of read's valid-at and known-at instants. An Episode has no Valid time, so only known-at applies to it.
 _Avoid_: retrieval, lookup, query
+
+**Passage**:
+A part of an Episode's content that Search matches and Context shows. A short Episode is one Passage.
+_Avoid_: chunk, snippet
 
 **Context**:
 The Search results and As-of reads the Pipeline selects for a model within a token budget, returned as typed rows and as text in a chosen format.

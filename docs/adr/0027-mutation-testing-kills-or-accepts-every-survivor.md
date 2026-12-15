@@ -57,5 +57,5 @@ The ticket brief keeps its named mutation (`docs/agents/orchestration.md`). The 
 
 - `cargo-llvm-cov` joins `cargo-mutants` as a development tool, on the developer's machine and in CI. Neither is a dependency, so `deny.toml` is unchanged.
 - A new test file must be added to the map before the generator passes.
-- A test that expects a failure asserts the error's variant or code. `clippy::assertions_on_result_states` is denied in a new `[workspace.lints.clippy]` table, which catches `assert!(x.is_err())`, and `CODING_STANDARDS.md` states the rest, which no lint can check.
+- A test that expects a failure asserts the error's variant or code. `clippy::assertions_on_result_states` is denied in a new `[workspace.lints.clippy]` table, which catches `assert!(x.is_err())`, Ruff (`B017`, `PT011`) catches a `pytest.raises` of a broad class with no `match`, and an ESLint `no-restricted-syntax` entry catches `assert.throws` and `assert.rejects` in the Node tests with no error to expect (#360). `CODING_STANDARDS.md` states the rule for the cases no lint covers, such as a Rust `unwrap_err()` or a base error class.
 - Dropping the explicit Tenant predicates in `gnomon.search_vector` fails no test, because row-level security repeats them. Whether a plan test should pin them is #200. If one does, those mutants are killed rather than accepted.

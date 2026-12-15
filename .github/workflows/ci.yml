@@ -203,7 +203,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      MISE_ENABLE_TOOLS: cargo-deny,github:EmbarkStudios/cargo-about,python
+      MISE_ENABLE_TOOLS: cargo-deny,github:EmbarkStudios/cargo-about,python,ruff,node
     steps:
       # The migration freeze check below needs the v* tags and the history
       # down to them. A shallow clone sees no tag and would pass, and any depth
@@ -227,6 +227,16 @@ jobs:
           cache: false
 
       - run: cargo fmt --all --check
+
+      # Both check only that a test which expects a failure says which one
+      # (ADR-0027). ruff.toml and crates/gnomon-node/eslint.config.js hold the
+      # rules.
+      - run: ruff check
+
+      - name: Lint the Node package's tests
+        run: |
+          npm ci --prefix crates/gnomon-node --ignore-scripts --no-audit --no-fund
+          npm run lint --prefix crates/gnomon-node
 
       - name: Test the release notes script
         run: python3 scripts/test_release_notes.py

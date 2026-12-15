@@ -23,7 +23,7 @@ File references are `path:line` at the commit above.
 
 ### Search
 
-**Fact.** `gnomon.search` ([`0004_search.sql`](../../crates/gnomon/migrations/0004_search.sql):2412) runs under row-level security at the As-of instants ([ADR-0010](../adr/0010-search-is-exact-over-the-visible-rows.md):7).
+**Fact.** `gnomon.search` ([`0004_search.sql`](../../crates/gnomon/migrations/0004_search.sql):2412) runs under row-level security at the As-of instants ([ADR-0010](../adr/0010-search-runs-over-the-visible-rows-and-trades-recall-on-common-words-for-time.md):7).
 
 | Part | How it works | Where |
 |---|---|---|
@@ -33,7 +33,7 @@ File references are `path:line` at the commit above.
 | Fusion | Weighted reciprocal rank fusion, k = 60; weights 1 per branch | `0004_search.sql`:2525-2527 |
 | Signals | Mentions and connectedness as two more ranked lists, weight 0.5 each | `0004_search.sql`:2582-2594; `crates/gnomon/src/search.rs`:81-89 |
 
-Each branch returns at least 100 candidates (`0004_search.sql`:2480). Node Versions, Edge Versions (through their Sentence), Summaries and Communities are searched. Episodes are not ([ADR-0010](../adr/0010-search-is-exact-over-the-visible-rows.md):60).
+Each branch returns at least 100 candidates (`0004_search.sql`:2480). Node Versions, Edge Versions (through their Sentence), Summaries and Communities are searched. Episodes are not ([ADR-0010](../adr/0010-search-runs-over-the-visible-rows-and-trades-recall-on-common-words-for-time.md):60).
 
 ### Context
 
@@ -51,10 +51,10 @@ Each branch returns at least 100 candidates (`0004_search.sql`:2480). Node Versi
 
 **Fact.**
 
-- Under row-level security only a leakproof condition can be an index condition. So neither a GIN index on `tsvector` nor a filtered HNSW scan works here; a prototype found HNSW recall@10 of 0.13 for a 100-row Tenant among 1M rows ([ADR-0010](../adr/0010-search-is-exact-over-the-visible-rows.md):25).
+- Under row-level security only a leakproof condition can be an index condition. So neither a GIN index on `tsvector` nor a filtered HNSW scan works here; a prototype found HNSW recall@10 of 0.13 for a 100-row Tenant among 1M rows ([ADR-0010](../adr/0010-search-runs-over-the-visible-rows-and-trades-recall-on-common-words-for-time.md):25).
 - Supabase and both DigitalOcean editions are required hosts. A missing extension on any of them blocks a dependency on it ([ADR-0023](../adr/0023-gnomon-runs-on-supabase-and-digitalocean-and-other-hosts-are-desirable.md):7-11).
 - Store functions run as the invoker ([ADR-0009](../adr/0009-store-functions-run-as-the-invoker.md)). Migrations are plain SQL ([ADR-0006](../adr/0006-migrations-are-plain-sql-files-copied-into-each-consumer-chain.md)).
-- Counts that depend on what a caller may see, or on the As-of instants, are computed at search time. Stored counters would leak across Scopes and be wrong for past reads ([ADR-0010](../adr/0010-search-is-exact-over-the-visible-rows.md):68).
+- Counts that depend on what a caller may see, or on the As-of instants, are computed at search time. Stored counters would leak across Scopes and be wrong for past reads ([ADR-0010](../adr/0010-search-runs-over-the-visible-rows-and-trades-recall-on-common-words-for-time.md):68).
 
 Extensions on the required hosts at PostgreSQL 17:
 
@@ -71,7 +71,7 @@ So gnomon can add `pg_trgm` or `unaccent`, and cannot depend on `pgrouting`, `ru
 
 ### Measured performance
 
-**Fact.** The budget for fused Search is 100 ms at p95 up to 50,000 visible rows and 250 ms up to 200,000 ([ADR-0010](../adr/0010-search-is-exact-over-the-visible-rows.md):45). After #87:
+**Fact.** The budget for fused Search is 100 ms at p95 up to 50,000 visible rows and 250 ms up to 200,000 ([ADR-0010](../adr/0010-search-runs-over-the-visible-rows-and-trades-recall-on-common-words-for-time.md):45). After #87:
 
 - Rare words, mid words and natural-language questions meet it: at 200,000 rows, 175-190 ms for words and 228-234 ms for questions (lines 98-103).
 - One common word does not: 157-165 ms at 50,000 and 618-641 ms at 200,000 (line 114).
@@ -107,7 +107,7 @@ So gnomon can add `pg_trgm` or `unaccent`, and cannot depend on `pgrouting`, `ru
 
 Helps: none directly; it decides everything below. Cost: medium.
 
-**Fact.** The performance suite uses synthetic data in which no Node has more than 2 Edges, and its Search settings disable parallel workers ([performance.md](../testing/performance.md); [ADR-0010](../adr/0010-search-is-exact-over-the-visible-rows.md):65). Vector recall is measured only on clustered synthetic 1,536-dimension vectors ([vector-search.md](../testing/vector-search.md):39-47). Full-text recall is measured against unpruned BM25, not against what is relevant. The live-model [prompt set](../testing/prompt-set.md) scores Valid time, Resolution and contradiction. Nothing scores Search or Context relevance.
+**Fact.** The performance suite uses synthetic data in which no Node has more than 2 Edges, and its Search settings disable parallel workers ([performance.md](../testing/performance.md); [ADR-0010](../adr/0010-search-runs-over-the-visible-rows-and-trades-recall-on-common-words-for-time.md):65). Vector recall is measured only on clustered synthetic 1,536-dimension vectors ([vector-search.md](../testing/vector-search.md):39-47). Full-text recall is measured against unpruned BM25, not against what is relevant. The live-model [prompt set](../testing/prompt-set.md) scores Valid time, Resolution and contradiction. Nothing scores Search or Context relevance.
 
 See section 5 for what to build.
 
@@ -181,7 +181,7 @@ Helps: S. Cost: low to medium.
 
 Helps: S. Cost: low to measure.
 
-**Fact.** [ADR-0010](../adr/0010-search-is-exact-over-the-visible-rows.md):56 plans a static partial HNSW index, not built, and says concurrent branches are to be measured first. pgvector says exact Search can be sped up by raising `max_parallel_workers_per_gather`, and documents indexes over `subvector` with a re-rank by the full vector ([README](https://github.com/pgvector/pgvector/blob/v0.8.7/README.md)). PostgreSQL lists when a parallel plan cannot be used ([documentation](https://www.postgresql.org/docs/17/when-can-parallel-query-be-used.html)).
+**Fact.** [ADR-0010](../adr/0010-search-runs-over-the-visible-rows-and-trades-recall-on-common-words-for-time.md):56 plans a static partial HNSW index, not built, and says concurrent branches are to be measured first. pgvector says exact Search can be sped up by raising `max_parallel_workers_per_gather`, and documents indexes over `subvector` with a re-rank by the full vector ([README](https://github.com/pgvector/pgvector/blob/v0.8.7/README.md)). PostgreSQL lists when a parallel plan cannot be used ([documentation](https://www.postgresql.org/docs/17/when-can-parallel-query-be-used.html)).
 
 **Inference.** Measure, in this order:
 
