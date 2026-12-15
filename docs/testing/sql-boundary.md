@@ -34,8 +34,8 @@
   replaces or ends. They show that no Citation or member joins a Summary or Community so marked,
   that a Version recorded or closed after the transaction started still refuses the write, and, with
   no restored marks, that a transaction deletes and reopens the rows it wrote itself (#487, #488).
-  Its inserts meet the checks the write functions make first: no Citation
-  of a closed Version, no Sentence of a Node's Version, no statement's Contribution that differs from
+  The writer's inserts meet the checks the write functions make first: no Citation of a closed
+  Version, no Sentence of a Node's Version, no statement's Contribution that differs from
   the statement, no bound statement naming another Node or Edge than its Contribution's, and no
   statement while another transaction holds its Node's lock. The checks it calls find nothing of
   the caller's when they name another Tenant. No function commits a Summary or Community without a Citation, or a
