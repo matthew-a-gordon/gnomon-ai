@@ -295,6 +295,17 @@ test('the request timeout is read and must be below the stage deadline', () => {
   )
 })
 
+test('the scope lock timeout is read and must be below the statement timeout', () => {
+  const options = { databaseUrl: 'postgres://nobody@127.0.0.1:1/none' }
+  const pipeline = (seconds) => ({ pipeline: { scope_lock_timeout_seconds: seconds } })
+  new Client({ ...NO_MODEL, ...pipeline(29) }, options)
+  assert.throws(
+    () => new Client({ ...NO_MODEL, ...pipeline(30) }, options),
+    /pipeline\.scope_lock_timeout_seconds.*pool\.statement_timeout/,
+  )
+  new Client({ ...NO_MODEL, ...pipeline(30), pool: { statement_timeout: 0 } }, options)
+})
+
 test('the pool comes from the pool section', () => {
   const options = { databaseUrl: 'postgres://nobody@127.0.0.1:1/none' }
   new Client({ ...NO_MODEL, pool: { max: 1, connect_timeout: 1 } }, options)

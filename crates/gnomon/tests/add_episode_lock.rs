@@ -341,6 +341,56 @@ async fn a_lock_timeout_runs_the_write_again_and_does_not_fail_the_episode() {
     assert_eq!(count_nodes(&w, "company").await, 1);
 }
 
+/// #303: a Pipeline built from a configuration with a one-second Scope lock
+/// timeout gives up on a held lock after about a second and runs the write
+/// again, as it does for the setter.
+#[tokio::test]
+async fn a_pipeline_built_from_configuration_times_out_on_a_held_lock_and_runs_again() {
+    let w = World::new().await;
+    let watch = Watch::new(&w).await;
+    let model = Script::new(
+        &watch,
+        None,
+        vec![("Jo", "account"), ("Initech", "company")],
+        json!({}),
+    );
+    let timing = Timing {
+        conflict_reruns: 12,
+        conflict_backoff: Duration::from_millis(20),
+        ..fast(1)
+    };
+    let config = gnomon::config::PipelineConfig {
+        scope_lock_timeout_seconds: std::num::NonZeroU64::new(1).unwrap(),
+        ..Default::default()
+    };
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(timing)
+        .with_config(&config);
+    let mut holder = w.caller().transaction(Some(w.tenant)).await.unwrap();
+    holder
+        .lock_scope(&Scope::new(SCOPE), Duration::from_secs(1))
+        .await
+        .unwrap();
+    let caller = w.caller();
+
+    let (result, ()) = tokio::join!(
+        pipeline.add_episode(&caller, request(&w, "Jo owns Initech.")),
+        async {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            holder.rollback().await.unwrap();
+        }
+    );
+
+    let result = result.unwrap();
+    assert!(result.is_complete(), "{:?}", result.stages);
+    let waits = pipeline.scope_lock_waits();
+    assert!(waits.waits >= 2, "the first attempts timed out: {waits:?}");
+    // The default of 5 seconds would have waited the whole 2.5 seconds in one
+    // attempt.
+    assert!(waits.longest < Duration::from_millis(2000), "{waits:?}");
+    assert_eq!(count_nodes(&w, "company").await, 1);
+}
+
 #[tokio::test]
 async fn each_graph_write_counts_its_wait_for_the_lock_and_keeps_its_hold_oldest_first() {
     const HELD: Duration = Duration::from_millis(300);

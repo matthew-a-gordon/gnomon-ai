@@ -671,9 +671,21 @@ pub struct PipelineConfig {
     /// out, it is 30 in the server and [`BINDING_QUEUE_GRACE`] in a binding
     /// ([`binding`](Self::binding)).
     pub queue_grace: Option<u64>,
+    /// How long a graph write or a Community write waits for its Scope's
+    /// lock before it rolls back and runs again, in seconds. It defaults to
+    /// 5. It is at least 1, because PostgreSQL's `lock_timeout` of 0 waits
+    /// forever. Configuration refuses a value at or above a non-zero
+    /// [`pool.statement_timeout`](PoolConfig::statement_timeout), so the
+    /// lock's own limit always ends the wait first.
+    pub scope_lock_timeout_seconds: std::num::NonZeroU64,
 }
 
-/// The `pipeline.queue_grace` of a binding when the configuration sets none:
+/// The Scope lock timeout of a Pipeline built with and without the
+/// configuration: 5 seconds (#32).
+pub(crate) const DEFAULT_SCOPE_LOCK_TIMEOUT: std::num::NonZeroU64 =
+    std::num::NonZeroU64::new(5).expect("5 is not zero");
+
+/// The `pipeline.queue_grace' of a binding when the configuration sets none:
 /// 0, so a binding's `run_queue` returns by its deadline, inside a
 /// function's time limit (#49, story 31). A stage cut off at the deadline
 /// is retried once its lease ends (story 34). The server keeps the
@@ -689,6 +701,12 @@ impl PipelineConfig {
     /// [`lease_margin`](Self::lease_margin) as a duration.
     pub fn lease_margin(&self) -> Duration {
         Duration::from_secs(self.lease_margin)
+    }
+
+    /// [`scope_lock_timeout_seconds`](Self::scope_lock_timeout_seconds) as a
+    /// duration.
+    pub fn scope_lock_timeout(&self) -> Duration {
+        Duration::from_secs(self.scope_lock_timeout_seconds.get())
     }
 
     /// [`queue_grace`](Self::queue_grace) as a duration, or the Pipeline's
@@ -726,6 +744,7 @@ impl Default for PipelineConfig {
                 .expect("the default stage deadline is at least a second"),
             lease_margin: timing.lease_margin.as_secs(),
             queue_grace: None,
+            scope_lock_timeout_seconds: DEFAULT_SCOPE_LOCK_TIMEOUT,
         }
     }
 }
@@ -1065,9 +1084,22 @@ impl Config {
             ))
         })?;
         config.check_request_timeout()?;
+        config.check_scope_lock_timeout()?;
         validate_issuers(&config.issuers)?;
         config.mcp.check_audiences(&config.issuers)?;
         Ok(config)
+    }
+
+    /// A lock wait that could outlast the statement limit would be cut off by
+    /// that limit, not by its own. A statement timeout of 0 is no limit.
+    fn check_scope_lock_timeout(&self) -> Result<(), ConfigError> {
+        let statement = self.pool.statement_timeout;
+        if statement == 0 || self.pipeline.scope_lock_timeout_seconds.get() < statement {
+            return Ok(());
+        }
+        Err(ConfigError::new(
+            "pipeline.scope_lock_timeout_seconds must be less than pool.statement_timeout",
+        ))
     }
 
     /// An attempt that could outlast its stage would never be cut off by its
