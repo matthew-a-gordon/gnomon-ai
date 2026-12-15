@@ -471,6 +471,59 @@ fn the_pool_section_has_defaults_and_takes_a_file_a_dict_and_the_overlay() {
     assert_eq!(pool.idle_timeout(), None);
 }
 
+/// The database's limits (spec #282): `pool.statement_timeout`,
+/// `pool.idle_in_transaction_timeout`, `pool.connection_check_interval` and
+/// `pool.long_statement_timeout`, in seconds, from a file, a dict or the
+/// overlay.
+#[test]
+fn the_pool_section_takes_the_database_limits() {
+    let pool = Config::from_value(dict(), env([])).unwrap().pool;
+    assert_eq!(pool.statement_timeout, 30);
+    assert_eq!(pool.idle_in_transaction_timeout, 60);
+    assert_eq!(pool.connection_check_interval, 5);
+    // No limit on an Erasure by default.
+    assert_eq!(pool.long_statement_timeout, 0);
+
+    let from_file = Config::from_toml(
+        &format!(
+            "{TOML}\n[pool]\nstatement_timeout = 90\nidle_in_transaction_timeout = 120\n\
+             connection_check_interval = 2\nlong_statement_timeout = 3600\n"
+        ),
+        env([]),
+    )
+    .unwrap()
+    .pool;
+    let mut d = dict();
+    d["pool"] = json!({
+        "statement_timeout": 90,
+        "idle_in_transaction_timeout": 120,
+        "connection_check_interval": 2,
+        "long_statement_timeout": 3600,
+    });
+    assert_eq!(Config::from_value(d, env([])).unwrap().pool, from_file);
+    assert_eq!(from_file.statement_timeout, 90);
+    assert_eq!(from_file.idle_in_transaction_timeout, 120);
+    assert_eq!(from_file.connection_check_interval, 2);
+    assert_eq!(from_file.long_statement_timeout, 3600);
+
+    // 0 is a value each takes: it turns the limit off.
+    let pool = Config::from_value(
+        dict(),
+        env([
+            ("GNOMON_POOL__STATEMENT_TIMEOUT", "0"),
+            ("GNOMON_POOL__IDLE_IN_TRANSACTION_TIMEOUT", "0"),
+            ("GNOMON_POOL__CONNECTION_CHECK_INTERVAL", "0"),
+            ("GNOMON_POOL__LONG_STATEMENT_TIMEOUT", "0"),
+        ]),
+    )
+    .unwrap()
+    .pool;
+    assert_eq!(pool.statement_timeout, 0);
+    assert_eq!(pool.idle_in_transaction_timeout, 0);
+    assert_eq!(pool.connection_check_interval, 0);
+    assert_eq!(pool.long_statement_timeout, 0);
+}
+
 #[test]
 fn a_pool_setting_out_of_range_is_refused_and_the_error_says_where() {
     for (key, value) in [
@@ -578,6 +631,66 @@ fn the_request_timeout_is_read_and_must_be_below_the_stage_deadline() {
     let mut d = dict();
     d["models"]["request_timeout_seconds"] = json!(0);
     assert!(error_of(d, env([])).contains("request_timeout_seconds"));
+}
+
+/// `pipeline.scope_lock_timeout_seconds` (#303): how long a graph write waits
+/// for its Scope's lock. It must end before the statement limit does, so the
+/// lock's own limit always fires first.
+#[test]
+fn the_scope_lock_timeout_is_read_and_must_be_below_the_statement_timeout() {
+    use std::time::Duration;
+
+    let pipeline = Config::from_value(dict(), env([])).unwrap().pipeline;
+    assert_eq!(pipeline.scope_lock_timeout(), Duration::from_secs(5));
+
+    let from_file = Config::from_toml("[pipeline]\nscope_lock_timeout_seconds = 7\n", env([]))
+        .unwrap()
+        .pipeline;
+    assert_eq!(from_file.scope_lock_timeout(), Duration::from_secs(7));
+    let mut d = dict();
+    d["pipeline"] = json!({"scope_lock_timeout_seconds": 7});
+    let from_dict = Config::from_value(d, env([])).unwrap();
+    assert_eq!(from_dict.pipeline, from_file);
+    let overlaid = Config::from_value(
+        dict(),
+        env([("GNOMON_PIPELINE__SCOPE_LOCK_TIMEOUT_SECONDS", "8")]),
+    )
+    .unwrap();
+    assert_eq!(
+        overlaid.pipeline.scope_lock_timeout(),
+        Duration::from_secs(8)
+    );
+
+    // At or above a non-zero statement timeout (30 by default) is refused,
+    // and the error names both keys.
+    for (lock, statement) in [(30, None), (31, None), (10, Some(10)), (11, Some(10))] {
+        let mut d = dict();
+        d["pipeline"] = json!({"scope_lock_timeout_seconds": lock});
+        if let Some(seconds) = statement {
+            d["pool"] = json!({"statement_timeout": seconds});
+        }
+        let error = error_of(d, env([]));
+        assert!(
+            error.contains("pipeline.scope_lock_timeout_seconds"),
+            "{error}"
+        );
+        assert!(error.contains("pool.statement_timeout"), "{error}");
+    }
+    // One second below the limit is inside it.
+    let mut d = dict();
+    d["pipeline"] = json!({"scope_lock_timeout_seconds": 29});
+    Config::from_value(d, env([])).unwrap();
+    // With no statement timeout, any value is accepted.
+    let mut d = dict();
+    d["pipeline"] = json!({"scope_lock_timeout_seconds": 100_000});
+    d["pool"] = json!({"statement_timeout": 0});
+    Config::from_value(d, env([])).unwrap();
+
+    // PostgreSQL's `lock_timeout = 0` waits forever, and a lock wait with no
+    // limit is not one this key can turn on.
+    let mut d = dict();
+    d["pipeline"] = json!({"scope_lock_timeout_seconds": 0});
+    assert!(error_of(d, env([])).contains("scope_lock_timeout_seconds"));
 }
 
 /// An operator finds a TOML mistake by the line the error names.
@@ -713,4 +826,50 @@ fn an_allowed_origin_is_a_scheme_a_host_and_a_port() {
             "{error}"
         );
     }
+}
+
+/// A Tenant holds half the model slots unless `[limits]` says otherwise, and
+/// at least one (#300).
+#[test]
+fn a_tenant_holds_half_the_model_calls_and_at_least_one_by_default() {
+    let share = |max: usize, limits: &str| {
+        let config = Config::from_toml(&format!("{TOML}\n[limits]\n{limits}\n"), env([])).unwrap();
+        let max = std::num::NonZeroUsize::new(max).unwrap();
+        config.limits.tenant_model_calls(max).get()
+    };
+    assert_eq!(share(16, ""), 8);
+    assert_eq!(share(5, ""), 2);
+    assert_eq!(share(2, ""), 1);
+    assert_eq!(share(1, ""), 1);
+    assert_eq!(share(16, "tenant_model_calls = 3"), 3);
+    assert_eq!(share(16, "tenant_model_calls = 40"), 40);
+
+    for (limits, key) in [
+        (
+            json!({"tenant_model_calls": 0}),
+            "limits.tenant_model_calls",
+        ),
+        (json!({"requests_per_second": 5}), "requests_per_second"),
+    ] {
+        let mut d = dict();
+        d["limits"] = limits;
+        let error = error_of(d, env([]));
+        assert!(error.contains(key), "{error}");
+    }
+}
+
+/// No Tenant's calls in flight are capped unless `[limits]` says so (#305).
+#[test]
+fn tenant_calls_is_unset_by_default() {
+    let tenant_calls = |limits: &str| {
+        let config = Config::from_toml(&format!("{TOML}\n[limits]\n{limits}\n"), env([])).unwrap();
+        config.limits.tenant_calls.map(std::num::NonZeroUsize::get)
+    };
+    assert_eq!(tenant_calls(""), None);
+    assert_eq!(tenant_calls("tenant_calls = 3"), Some(3));
+
+    let mut d = dict();
+    d["limits"] = json!({"tenant_calls": 0});
+    let error = error_of(d, env([]));
+    assert!(error.contains("limits.tenant_calls"), "{error}");
 }

@@ -171,26 +171,30 @@ impl Transaction {
             .await
     }
 
-    /// Runs `function`, one of the Erasures of a Node, an Edge or a Scope.
+    /// Runs `function`, one of the Erasures of a Node, an Edge or a Scope,
+    /// under the long statement timeout.
     pub(super) async fn erase_graph(
         &mut self,
         function: &'static str,
         target: &(dyn ToSql + Sync),
         target_type: Type,
     ) -> Result<GraphErasure, Error> {
-        let call = self.call();
-        let rows = self
-            .query(
-                &format!(
-                    "select {} from {function}($1, $2)",
-                    GRAPH_ERASURE.join(", ")
-                ),
-                &[(&self.tenant.0, Type::UUID), (target, target_type)],
-            )
-            .await?;
-        let row = only_row(&rows, function)?;
-        let erasure = graph_erasure(&Columns::new(row, 0, &GRAPH_ERASURE, function))?;
-        self.done(call, erasure)
+        self.under_long_statement_timeout(async |tx| {
+            let call = tx.call();
+            let rows = tx
+                .query(
+                    &format!(
+                        "select {} from {function}($1, $2)",
+                        GRAPH_ERASURE.join(", ")
+                    ),
+                    &[(&tx.tenant.0, Type::UUID), (target, target_type)],
+                )
+                .await?;
+            let row = only_row(&rows, function)?;
+            let erasure = graph_erasure(&Columns::new(row, 0, &GRAPH_ERASURE, function))?;
+            tx.done(call, erasure)
+        })
+        .await
     }
 }
 

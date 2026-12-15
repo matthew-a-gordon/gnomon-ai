@@ -130,6 +130,30 @@ fn the_guide_states_the_pool_defaults_the_code_has() {
             pool.connect_timeout
         ),
     );
+    for (key, seconds) in [
+        ("statement_timeout", pool.statement_timeout),
+        (
+            "idle_in_transaction_timeout",
+            pool.idle_in_transaction_timeout,
+        ),
+        ("connection_check_interval", pool.connection_check_interval),
+    ] {
+        assert_states(
+            GUIDE,
+            &guide,
+            &format!("`{key}` defaults to {seconds} seconds"),
+        );
+    }
+    // The long one has no limit by default, and the guide says so.
+    assert_eq!(pool.long_statement_timeout, 0);
+    assert_states(
+        GUIDE,
+        &guide,
+        &format!(
+            "`long_statement_timeout` defaults to {}, which is no limit",
+            pool.long_statement_timeout
+        ),
+    );
 }
 
 #[test]

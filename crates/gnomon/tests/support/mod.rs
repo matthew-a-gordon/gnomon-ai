@@ -55,13 +55,49 @@ const LOGIN_PASSWORD: &str = "gnomon-test-login";
 /// The longest a statement of the login role may run in a test database.
 pub const STATEMENT_TIMEOUT: &str = "60s";
 
+/// [`STATEMENT_TIMEOUT`] as the Store sets it.
+const LONG_STATEMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The settings the suites connect the Store with.
 ///
 /// The test servers run without TLS, so TLS is off, which a deployment
 /// must ask for explicitly. Every statement is sent unnamed, as the Store
 /// always sends them.
+///
+/// An Erasure runs under the long statement timeout, whose default of 0
+/// would lift the login role's [`STATEMENT_TIMEOUT`] off it. The suites set
+/// it to that limit, so an Erasure a SQL mutant makes loop fails its test
+/// within it, as every other call does (spec #282, story 45).
 pub fn connect_options() -> gnomon::ConnectOptions {
-    gnomon::ConnectOptions::default().tls(gnomon::Tls::plaintext())
+    gnomon::ConnectOptions::default()
+        .tls(gnomon::Tls::plaintext())
+        .long_statement_timeout(LONG_STATEMENT_TIMEOUT)
+}
+
+/// The statements of `query`, a simple query that opens a transaction: the
+/// first as sent, then the others sorted. The tests pin which statements open
+/// a Store transaction, in one round trip and BEGIN first, but not the order
+/// of the settings after BEGIN (spec #282).
+pub fn begin_statements(query: &str) -> Vec<String> {
+    let mut statements: Vec<String> = query.split(';').map(|s| s.trim().to_owned()).collect();
+    statements[1..].sort();
+    statements
+}
+
+/// What [`begin_statements`] reads from the one simple query that opens a
+/// transaction of a Store with [`connect_options`] as `role`: the isolation
+/// level, the role and the three time limits at their defaults.
+pub fn begin_as(role: &str) -> Vec<String> {
+    let millis = |limit: std::time::Duration| limit.as_millis();
+    begin_statements(&format!(
+        "begin isolation level read committed; set local role {role}; \
+         set local statement_timeout = {}; \
+         set local idle_in_transaction_session_timeout = {}; \
+         set local client_connection_check_interval = {}",
+        millis(gnomon::DEFAULT_STATEMENT_TIMEOUT),
+        millis(gnomon::DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT),
+        millis(gnomon::DEFAULT_CONNECTION_CHECK_INTERVAL),
+    ))
 }
 
 /// A Store for `url` that has run the schema check, as a server does at

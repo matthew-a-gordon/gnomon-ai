@@ -13,7 +13,7 @@ gnomon is a library inside a deployment's own Postgres. Its callers are the appl
 | SQL injection, or someone reading network traffic | gnomon |
 | A write happens during an Erasure | gnomon |
 | A query shows erased content | gnomon |
-| A connection drops, or a call is slow | gnomon, with the connection pool as separate work, and the operator sets timeouts |
+| A connection drops, or a call is slow | gnomon. The Store sets statement, idle and connection-check timeouts in each transaction (ADR-0050), and the connection pool is separate work |
 | Someone floods the server's port or holds its connections open | The server bounds its own work. A TLS-terminating proxy owns TLS and per-client limits (ADR-0030) |
 | Erased bytes remain on disk, in WAL, in backups or on replicas | PostgreSQL and the operator |
 | Someone holds the database login | No extra defence, because they can choose any Tenant through the claims. gnomon still follows the PostgreSQL rules for roles and definer functions |
@@ -30,7 +30,7 @@ In the order of the table:
 - The Store sends every value as a parameter, and every function pins a search path that ends in `pg_temp`. The Store connects with TLS and verifies the server's certificate by default (ADR-0021).
 - Writes and Erasures serialise on advisory locks of each Node and Edge, taken in order of ID (ADR-0007).
 - An Erasure deletes, in one transaction, every row derived from what it erases, Search's rows among them (ADR-0003, ADR-0010).
-- Every Store call is one transaction that sets its role and claims locally, so a dropped connection leaves nothing half done and a pooled connection carries nothing to the next caller. The operator sets statement and idle timeouts on the login role.
+- Every Store call is one transaction that sets its role and claims locally, so a dropped connection leaves nothing half done and a pooled connection carries nothing to the next caller. The Store sets statement, idle and connection-check timeouts locally in each of them, from `[pool]`, and its values take precedence over the login role's (ADR-0050).
 
 ## Considered options
 

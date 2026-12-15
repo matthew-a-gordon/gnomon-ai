@@ -212,6 +212,22 @@ def test_the_pool_section_sets_the_connect_timeout(model):
         gnomon.Client(model.config() | {"pool": {"max": 0}}, database_url=url)
 
 
+def test_the_pool_section_takes_the_database_limits(model):
+    url = "postgres://nobody@127.0.0.1:1/none"
+    limits = [
+        "statement_timeout",
+        "idle_in_transaction_timeout",
+        "connection_check_interval",
+        "long_statement_timeout",
+    ]
+    # 0 turns a limit off.
+    for seconds in (0, 90):
+        gnomon.Client(model.config() | {"pool": dict.fromkeys(limits, seconds)}, database_url=url)
+    for key in limits:
+        with pytest.raises(ValueError, match=f"pool.{key}"):
+            gnomon.Client(model.config() | {"pool": {key: -1}}, database_url=url)
+
+
 def test_the_request_timeout_is_read_and_must_be_below_the_stage_deadline(model):
     url = "postgres://nobody@127.0.0.1:1/none"
     config = model.config()
@@ -222,6 +238,21 @@ def test_the_request_timeout_is_read_and_must_be_below_the_stage_deadline(model)
     refused = r"models\.request_timeout_seconds.*pipeline\.stage_deadline"
     with pytest.raises(ValueError, match=refused):
         gnomon.Client(config, database_url=url)
+
+
+def test_the_scope_lock_timeout_is_read_and_must_be_below_the_statement_timeout(model):
+    url = "postgres://nobody@127.0.0.1:1/none"
+    config = model.config()
+    config["pipeline"] = {"scope_lock_timeout_seconds": 29}
+    gnomon.Client(config, database_url=url)
+
+    config["pipeline"] = {"scope_lock_timeout_seconds": 30}
+    with pytest.raises(ValueError, match=r"pipeline\.scope_lock_timeout_seconds") as refused:
+        gnomon.Client(config, database_url=url)
+    assert "pool.statement_timeout" in str(refused.value)
+
+    # With no statement timeout, any value is accepted.
+    gnomon.Client(config | {"pool": {"statement_timeout": 0}}, database_url=url)
 
 
 def test_a_client_needs_a_database_and_models(model, monkeypatch):

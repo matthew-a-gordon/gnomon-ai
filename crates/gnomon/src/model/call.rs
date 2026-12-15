@@ -10,6 +10,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::anthropic::Anthropic;
+use super::backoff::Backoff;
+use super::deadline;
 use super::http::{self, Http, HttpModelClient};
 use super::openai::OpenAi;
 use super::{
@@ -80,7 +82,8 @@ impl ChatRequest {
 
 /// How often one call is sent again after a
 /// [transient](ModelError::is_transient) failure, and how long it waits
-/// first. A call and its repair share one budget. The repair itself is not a
+/// first. A retry waits for the backoff, or for the vendor's `Retry-After`
+/// when that is longer. A call and its repair share one budget. The repair itself is not a
 /// retry and uses none of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
@@ -90,15 +93,20 @@ impl ChatRequest {
 pub struct AttemptBudget {
     /// The most times the call is sent again.
     pub retries: u32,
-    /// The wait before the first retry. Each later wait is twice the one
-    /// before it.
+    /// The most the backoff before the first retry can be. The most doubles
+    /// from each retry to the next, and each wait is a random time from zero
+    /// up to it.
     pub first_wait: Duration,
-    /// No wait is longer than this.
+    /// No backoff is longer than this. A wait the vendor asks for with
+    /// `Retry-After` can be, in a stage, where the stage's remaining time
+    /// bounds it. Outside a stage, a call that would have to wait longer
+    /// than this fails instead.
     pub longest_wait: Duration,
 }
 
 impl Default for AttemptBudget {
-    /// Three retries, after 1, 2 and 4 seconds, and no wait over 30 seconds.
+    /// Three retries, after up to 1, 2 and 4 seconds, and no backoff over 30
+    /// seconds.
     fn default() -> Self {
         AttemptBudget {
             retries: 3,
@@ -319,22 +327,47 @@ impl ModelClient for Models {
 }
 
 /// What is left of an [`AttemptBudget`].
-struct Retries {
+pub(crate) struct Retries {
     left: u32,
-    wait: Duration,
+    backoff: Backoff,
     longest_wait: Duration,
 }
 
 impl Retries {
-    fn new(budget: AttemptBudget) -> Retries {
+    pub(crate) fn new(budget: AttemptBudget) -> Retries {
         Retries {
             left: budget.retries,
-            wait: budget.first_wait,
+            backoff: Backoff::new(budget.first_wait, budget.longest_wait),
             longest_wait: budget.longest_wait,
         }
     }
 
-    /// Sends `request` until it succeeds, fails for good or no retry is left.
+    /// Whether to send a failed call again, after waiting as long as this
+    /// does. It does when the failure is `transient`, a retry is left and
+    /// there is time for the wait. The wait is the backoff, or `asked` when
+    /// the vendor asked for longer.
+    ///
+    /// In a stage there is time when the wait ends before the stage does.
+    /// Outside one there is time for a wait up to the longest wait.
+    pub(crate) async fn again(&mut self, transient: bool, asked: Option<Duration>) -> bool {
+        if !transient || self.left == 0 {
+            return false;
+        }
+        let wait = self.backoff.wait().max(asked.unwrap_or_default());
+        let too_long = match deadline::time_left() {
+            Some(left) => wait >= left,
+            None => wait > self.longest_wait,
+        };
+        if too_long {
+            return false;
+        }
+        tokio::time::sleep(wait).await;
+        self.left -= 1;
+        true
+    }
+
+    /// Sends `request` until it succeeds, fails for good or is not to be sent
+    /// again.
     async fn complete(
         &mut self,
         client: &dyn ModelClient,
@@ -343,12 +376,11 @@ impl Retries {
         loop {
             match client.complete(request).await {
                 Ok(reply) => return Ok(reply),
-                Err(error) if error.is_transient() && self.left > 0 => {
-                    tokio::time::sleep(self.wait.min(self.longest_wait)).await;
-                    self.left -= 1;
-                    self.wait = self.wait.saturating_mul(2);
+                Err(error) => {
+                    if !self.again(error.is_transient(), error.retry_after()).await {
+                        return Err(error);
+                    }
                 }
-                Err(error) => return Err(error),
             }
         }
     }
@@ -457,4 +489,26 @@ fn is_model_name(name: &str) -> bool {
     name.len() <= 128
         && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
         && chars.all(|c| c.is_ascii_alphanumeric() || "._:/@-".contains(c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wait that ends as the stage does would leave the retry no time.
+    #[tokio::test(start_paused = true)]
+    async fn in_a_stage_a_retry_is_made_only_when_its_wait_ends_before_the_stage() {
+        const STAGE: Duration = Duration::from_secs(10);
+        let budget = AttemptBudget {
+            retries: 1,
+            first_wait: Duration::ZERO,
+            longest_wait: Duration::ZERO,
+        };
+        for (asked, again) in [(STAGE - Duration::from_millis(1), true), (STAGE, false)] {
+            let mut retries = Retries::new(budget);
+            let made = deadline::within(STAGE, retries.again(true, Some(asked))).await;
+
+            assert_eq!(made, Some(again), "{asked:?}");
+        }
+    }
 }

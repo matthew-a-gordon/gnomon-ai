@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gnomon::StageUsage;
 use gnomon::config::{Config, process_env};
@@ -26,7 +26,7 @@ use gnomon::rerank::RerankError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
 
 /// The recordings checked in beside this file.
@@ -316,7 +316,11 @@ fn network() -> ModelError {
 }
 
 fn status(status: u16) -> ModelError {
-    ModelError::Status { status, code: None }
+    ModelError::Status {
+        status,
+        code: None,
+        retry_after: None,
+    }
 }
 
 #[tokio::test]
@@ -356,32 +360,63 @@ async fn each_call_goes_to_its_role_unless_the_configuration_names_another() {
     }
 }
 
+/// A model that fails as often as its errors say and then replies `{}`, and
+/// keeps when each request came.
+struct Failing {
+    errors: Mutex<VecDeque<ModelError>>,
+    came: Mutex<Vec<Instant>>,
+}
+
+impl ModelClient for Failing {
+    fn complete<'a>(&'a self, _: &'a ModelRequest) -> ModelFuture<'a> {
+        self.came.lock().unwrap().push(Instant::now());
+        let error = self.errors.lock().unwrap().pop_front();
+        Box::pin(async move { error.map_or_else(|| Ok(ModelReply::new("{}")), Err) })
+    }
+}
+
+/// The waits of one call whose first four attempts fail, under `budget`.
+async fn waits(budget: AttemptBudget) -> Vec<Duration> {
+    let model = Arc::new(Failing {
+        errors: Mutex::new([network(), status(429), status(503), ModelError::CutOff].into()),
+        came: Mutex::default(),
+    });
+    let models = Models::new(model.clone(), model.clone()).with_budget(budget);
+    let reply: Value = models
+        .call(Call::MentionExtraction, any_object())
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({}));
+    let came = model.came.lock().unwrap();
+    came.windows(2).map(|pair| pair[1] - pair[0]).collect()
+}
+
+/// Full jitter: each wait is anywhere from nothing to its bound, which doubles
+/// up to the longest wait.
 #[tokio::test(start_paused = true)]
-async fn a_transient_failure_is_retried_after_a_wait_that_doubles_up_to_its_limit() {
-    let model = Scripted::new([
-        Err(network()),
-        Err(status(429)),
-        Err(status(503)),
-        Err(ModelError::CutOff),
-        Ok(r#"{"age": 36}"#),
-    ]);
-    let models = Models::new(model.clone(), model.clone()).with_budget(AttemptBudget {
+async fn a_transient_failure_is_retried_after_a_random_wait_under_a_bound_that_doubles() {
+    let budget = AttemptBudget {
         retries: 4,
         first_wait: seconds(1),
         longest_wait: seconds(3),
-    });
+    };
+    let mut runs = Vec::new();
+    for _ in 0..200 {
+        runs.push(waits(budget).await);
+    }
 
-    let started = Instant::now();
-    let reply: Value = models
-        .call(Call::EdgeExtraction, age_request())
-        .await
-        .unwrap();
-
-    assert_eq!(reply, json!({"age": 36}));
-    assert_eq!(started.elapsed().as_secs(), 1 + 2 + 3 + 3);
-    let sent = model.sent();
-    assert_eq!(sent.len(), 5);
-    assert!(sent.iter().all(|request| *request == sent[0]));
+    assert_ne!(runs[0], runs[1], "the same failures, the same waits");
+    for (retry, bound) in [1, 2, 3, 3].map(seconds).into_iter().enumerate() {
+        let seen = runs.iter().map(|run| run[retry]);
+        let (least, most) = (seen.clone().min().unwrap(), seen.max().unwrap());
+        // The paused clock counts in whole milliseconds. 200 waits that leave
+        // either quarter of the range empty happen once in 10^24 runs.
+        assert!(
+            most <= bound + Duration::from_millis(2) && most > bound * 3 / 4,
+            "retry {retry}: {most:?}"
+        );
+        assert!(least < bound / 4, "retry {retry}: {least:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1077,7 +1112,12 @@ fn configured(base_url: &str) -> Models {
 
 /// Answers the next request `vendor` gets with `response`.
 async fn answer_once(vendor: &TcpListener, response: &str) {
-    let (mut stream, _) = vendor.accept().await.unwrap();
+    let (stream, _) = vendor.accept().await.unwrap();
+    answer(stream, response).await;
+}
+
+/// Writes `response` to a connection, and waits for the client to close it.
+async fn answer(mut stream: TcpStream, response: &str) {
     // The request is read first, so closing does not reset the connection
     // before the client has the response.
     let mut sent = [0; 4096];
@@ -1160,6 +1200,7 @@ fn a_status_error_shows_the_vendors_name_for_it_when_it_gave_one() {
     let named = ModelError::Status {
         status: 400,
         code: Some("invalid_request_error".to_owned()),
+        retry_after: None,
     };
 
     assert_eq!(
@@ -1594,4 +1635,251 @@ async fn a_chat_response_of_4_mib_passes_and_one_byte_more_is_unreadable() {
         ModelError::UnexpectedResponse("it is larger than the size limit")
     );
     assert!(!format!("{error} {error:?}").contains("Ada"));
+}
+
+/// A response with `status`, the given extra header lines and a JSON `body`.
+fn response(status: &str, headers: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\n{headers}content-type: application/json\r\n\
+         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// An Anthropic reply of `{}`.
+fn an_empty_reply() -> String {
+    let body = json!({"content": [{"type": "text", "text": "{}"}], "stop_reason": "end_turn"});
+    response("200 OK", "", &body.to_string())
+}
+
+/// A vendor that answers each request with the next of `responses`, and the
+/// last one again after that. It returns its base URL, and when each request
+/// came.
+async fn vendor(responses: Vec<String>) -> (String, Arc<Mutex<Vec<Instant>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let came = Arc::new(Mutex::new(Vec::new()));
+    let seen = came.clone();
+    tokio::spawn(async move {
+        let mut next = 0;
+        loop {
+            let response = &responses[next.min(responses.len() - 1)];
+            next += 1;
+            // It waits for the request before it says when that came.
+            let (stream, _) = listener.accept().await.unwrap();
+            seen.lock().unwrap().push(Instant::now());
+            answer(stream, response).await;
+        }
+    });
+    (url, came)
+}
+
+/// How long after the first request the second came.
+fn waited(came: &Mutex<Vec<Instant>>) -> Duration {
+    let came = came.lock().unwrap();
+    assert_eq!(came.len(), 2);
+    came[1] - came[0]
+}
+
+/// The first wait of these tests' budget, far under any `Retry-After` they send.
+fn quick(models: Models) -> Models {
+    models.with_budget(AttemptBudget {
+        retries: 3,
+        first_wait: Duration::from_millis(10),
+        longest_wait: Duration::from_secs(30),
+    })
+}
+
+#[tokio::test]
+async fn a_retry_waits_the_seconds_the_vendor_asks_for() {
+    let busy = response("429 Too Many Requests", "retry-after: 2\r\n", "{}");
+    let (url, came) = vendor(vec![busy, an_empty_reply()]).await;
+    let models = quick(configured(&url));
+
+    let reply: Value = models
+        .call(Call::MentionExtraction, any_object())
+        .await
+        .unwrap();
+
+    assert_eq!(reply, json!({}));
+    let waited = waited(&came);
+    assert!(
+        (Duration::from_secs(2)..Duration::from_secs(15)).contains(&waited),
+        "{waited:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_waits_until_the_date_the_vendor_asks_for() {
+    // An HTTP date holds whole seconds, so this one is over 3 seconds away.
+    let until = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(4));
+    let busy = response(
+        "503 Service Unavailable",
+        &format!("retry-after: {until}\r\n"),
+        "{}",
+    );
+    let (url, came) = vendor(vec![busy, an_empty_reply()]).await;
+    let models = quick(configured(&url));
+
+    let _: Value = models
+        .call(Call::MentionExtraction, any_object())
+        .await
+        .unwrap();
+
+    let waited = waited(&came);
+    assert!(
+        (Duration::from_secs(2)..Duration::from_secs(15)).contains(&waited),
+        "{waited:?}"
+    );
+}
+
+fn asking(seconds_asked: u64) -> ModelError {
+    ModelError::Status {
+        status: 429,
+        code: None,
+        retry_after: Some(seconds(seconds_asked)),
+    }
+}
+
+/// What a call with one attempt answered `error` returns outside a stage, how
+/// long it took, and how often it was sent.
+async fn once_failed(error: ModelError) -> (Result<Value, ModelError>, Duration, usize) {
+    let model = Arc::new(Failing {
+        errors: Mutex::new([error].into()),
+        came: Mutex::default(),
+    });
+    let models = Models::new(model.clone(), model.clone()).with_budget(AttemptBudget {
+        retries: 3,
+        first_wait: seconds(1),
+        longest_wait: seconds(30),
+    });
+    let started = Instant::now();
+    let reply = models.call(Call::MentionExtraction, any_object()).await;
+    let sent = model.came.lock().unwrap().len();
+    (reply, started.elapsed(), sent)
+}
+
+/// Outside a stage no deadline bounds a call, so the budget's longest wait is
+/// the most it sleeps.
+#[tokio::test(start_paused = true)]
+async fn outside_a_stage_a_retry_after_past_the_longest_wait_ends_the_retries() {
+    assert_eq!(
+        once_failed(asking(31)).await,
+        (Err(asking(31)), Duration::ZERO, 1)
+    );
+
+    let (reply, waited, sent) = once_failed(asking(30)).await;
+    assert_eq!((reply, sent), (Ok(json!({})), 2));
+    assert_eq!(waited.as_secs(), 30);
+}
+
+/// The vendor's codes for a spend or quota cap.
+const CAPS: [&str; 6] = [
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+];
+
+#[tokio::test]
+async fn a_429_that_reports_a_spend_or_quota_cap_is_sent_once() {
+    for cap in CAPS {
+        let body = json!({"type": "error", "error": {"type": cap, "message": "Ada"}});
+        let refused = response("429 Too Many Requests", "", &body.to_string());
+        let (url, came) = vendor(vec![refused, an_empty_reply()]).await;
+        let models = quick(configured(&url));
+
+        let failed = models
+            .call::<Value>(Call::MentionExtraction, any_object())
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            failed,
+            ModelError::Status {
+                status: 429,
+                code: Some(cap.into()),
+                retry_after: None,
+            }
+        );
+        assert!(!failed.is_transient());
+        assert_eq!(came.lock().unwrap().len(), 1, "{cap}");
+    }
+}
+
+/// OpenAI names the cap in `code` or in `type`, beside a broader name in the
+/// other, so the cap is the code kept whichever holds it.
+#[tokio::test]
+async fn a_cap_is_found_whichever_field_of_the_error_names_it() {
+    for (error, cap) in [
+        (
+            json!({"code": "project_spend_limit_exceeded", "type": "insufficient_quota"}),
+            "project_spend_limit_exceeded",
+        ),
+        (
+            json!({"code": "rate_limit_exceeded", "type": "insufficient_quota"}),
+            "insufficient_quota",
+        ),
+    ] {
+        let body = json!({"error": error}).to_string();
+        let refused = response("429 Too Many Requests", "", &body);
+        let (url, _) = vendor(vec![refused]).await;
+        let role = json!({"adapter": "openai", "base_url": url, "model": "m"});
+        let config =
+            Config::from_value(json!({"models": {"main": role, "small": role}}), []).unwrap();
+        let models = Models::from_config(&config.models, |_| None).unwrap();
+
+        let failed = models.complete(&model_request("Ada")).await;
+
+        let Err(ModelError::Status { code, .. }) = &failed else {
+            panic!("not a status: {failed:?}");
+        };
+        assert_eq!(code.as_deref(), Some(cap));
+    }
+}
+
+#[tokio::test]
+async fn an_embedder_and_a_reranker_report_what_their_endpoint_asks_and_its_cap() {
+    let body = json!({"error": {"code": "insufficient_quota"}}).to_string();
+    let refused = response("429 Too Many Requests", "retry-after: 7\r\n", &body);
+    let (url, _) = vendor(vec![refused]).await;
+    let config = Config::from_value(
+        json!({"models": {
+            "main": {"adapter": "openai", "base_url": url, "model": "m"},
+            "small": {"adapter": "openai", "base_url": url, "model": "m"},
+            "embedder": {
+                "adapter": "openai", "base_url": url, "model": "m",
+                "max_batch": 2, "max_input_tokens": 100
+            },
+            "reranker": {
+                "adapter": "cohere", "base_url": url, "model": "m",
+                "max_documents": 2, "max_input_tokens": 100
+            }
+        }}),
+        [],
+    )
+    .unwrap();
+    let roles = Roles::from_config(&config.models, Callbacks::default(), |_| None).unwrap();
+    let texts = ["a".to_owned()];
+    let expected = HttpError::Status {
+        status: 429,
+        code: Some("insufficient_quota".into()),
+        retry_after: Some(seconds(7)),
+    };
+
+    let embedded = roles
+        .embedder
+        .unwrap()
+        .embed(&texts, InputKind::Query)
+        .await;
+    let ranked = roles.reranker.unwrap().rerank("Ada", &texts).await;
+
+    assert_eq!(embedded.unwrap_err(), expected);
+    let Err(RerankError::Http(ranked)) = ranked else {
+        panic!("not an HTTP error: {ranked:?}");
+    };
+    assert_eq!(ranked, expected);
+    assert!(!expected.is_transient());
 }

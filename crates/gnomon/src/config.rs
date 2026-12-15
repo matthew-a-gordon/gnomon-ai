@@ -83,6 +83,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
 
@@ -153,6 +154,10 @@ pub const BINDING_MAX_CONNECTIONS: usize = 2;
 /// idle_timeout = 300
 /// wait_timeout = 30
 /// connect_timeout = 10
+/// statement_timeout = 30
+/// idle_in_transaction_timeout = 60
+/// connection_check_interval = 5
+/// long_statement_timeout = 0
 /// ```
 ///
 /// The pool opens a connection only when a call needs one and runs no
@@ -182,6 +187,29 @@ pub struct PoolConfig {
     /// the login, before the call fails with `Unavailable` and reason
     /// `Connect`. The default is 10.
     pub connect_timeout: std::num::NonZeroU64,
+    /// Seconds one statement of a Store transaction may run. The default is
+    /// 30. See
+    /// [`ConnectOptions::statement_timeout`](crate::ConnectOptions::statement_timeout),
+    /// which says what the limit does not cover. `0` sets nothing, so the
+    /// login role's own setting applies, as for the two limits below.
+    pub statement_timeout: u64,
+    /// Seconds a Store transaction may sit idle between two statements
+    /// before PostgreSQL ends its session. The default is 60. See
+    /// [`ConnectOptions::idle_in_transaction_timeout`](crate::ConnectOptions::idle_in_transaction_timeout).
+    pub idle_in_transaction_timeout: u64,
+    /// Seconds between the checks PostgreSQL makes, while a statement runs,
+    /// that the Store is still connected. The default is 5. Only a server on
+    /// Linux, macOS, illumos or a BSD can run the check: one on another
+    /// system, such as Windows, refuses any value but `0`, so every call
+    /// fails there unless this is `0`. See
+    /// [`ConnectOptions::connection_check_interval`](crate::ConnectOptions::connection_check_interval).
+    pub connection_check_interval: u64,
+    /// Seconds one statement of an Erasure may run, in place of
+    /// `statement_timeout`. The default is 0, no limit, and unlike the other
+    /// limits `0` here sets `statement_timeout` to 0 for the Erasure, which
+    /// also overrides a limit on the login role. See
+    /// [`ConnectOptions::long_statement_timeout`](crate::ConnectOptions::long_statement_timeout).
+    pub long_statement_timeout: u64,
 }
 
 impl Default for PoolConfig {
@@ -192,6 +220,10 @@ impl Default for PoolConfig {
             wait_timeout: crate::DEFAULT_WAIT_TIMEOUT.as_secs(),
             connect_timeout: std::num::NonZeroU64::new(crate::DEFAULT_CONNECT_TIMEOUT.as_secs())
                 .expect("the default connect timeout is not zero"),
+            statement_timeout: crate::DEFAULT_STATEMENT_TIMEOUT.as_secs(),
+            idle_in_transaction_timeout: crate::DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT.as_secs(),
+            connection_check_interval: crate::DEFAULT_CONNECTION_CHECK_INTERVAL.as_secs(),
+            long_statement_timeout: crate::DEFAULT_LONG_STATEMENT_TIMEOUT.as_secs(),
         }
     }
 }
@@ -228,19 +260,45 @@ impl PoolConfig {
             .idle_timeout(self.idle_timeout())
             .wait_timeout(self.wait_timeout())
             .connect_timeout(self.connect_timeout())
+            .statement_timeout(Duration::from_secs(self.statement_timeout))
+            .idle_in_transaction_timeout(Duration::from_secs(self.idle_in_transaction_timeout))
+            .connection_check_interval(Duration::from_secs(self.connection_check_interval))
+            .long_statement_timeout(Duration::from_secs(self.long_statement_timeout))
     }
 }
 
-/// The `[limits]` section, reserved for rate limits (ADR-0017). The first
-/// release has no policy, so it takes no key. A limit added later adds a key
-/// here and changes no other.
+/// The `[limits]` section (ADR-0017). It takes no key it does not know.
+///
+/// ```toml
+/// [limits]
+/// tenant_calls = 8
+/// tenant_model_calls = 4
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "input: the deployment's configuration, which a consumer may build"
 )]
-pub struct LimitsConfig {}
+pub struct LimitsConfig {
+    /// The most `add_episode` and `maintain` calls `gnomon serve` runs for one
+    /// Tenant at once, over its HTTP API and MCP. A call over it is refused
+    /// as `rate_limited`. Left out, no call is refused.
+    pub tenant_calls: Option<NonZeroUsize>,
+    /// The most of the server's `max_model_calls` slots one Tenant holds at
+    /// once. Left out, it is half of them, and at least one.
+    pub tenant_model_calls: Option<NonZeroUsize>,
+}
+
+impl LimitsConfig {
+    /// [`tenant_model_calls`](Self::tenant_model_calls) on a server that
+    /// makes at most `max_model_calls` at once.
+    pub fn tenant_model_calls(&self, max_model_calls: NonZeroUsize) -> NonZeroUsize {
+        self.tenant_model_calls.unwrap_or_else(|| {
+            NonZeroUsize::new(max_model_calls.get() / 2).unwrap_or(NonZeroUsize::MIN)
+        })
+    }
+}
 
 /// The settings of the MCP endpoint, `/mcp` (ADR-0019).
 ///
@@ -613,7 +671,19 @@ pub struct PipelineConfig {
     /// out, it is 30 in the server and [`BINDING_QUEUE_GRACE`] in a binding
     /// ([`binding`](Self::binding)).
     pub queue_grace: Option<u64>,
+    /// How long a graph write or a Community write waits for its Scope's
+    /// lock before it rolls back and runs again, in seconds. It defaults to
+    /// 5. It is at least 1, because PostgreSQL's `lock_timeout` of 0 waits
+    /// forever. Configuration refuses a value at or above a non-zero
+    /// [`pool.statement_timeout`](PoolConfig::statement_timeout), so the
+    /// lock's own limit always ends the wait first.
+    pub scope_lock_timeout_seconds: std::num::NonZeroU64,
 }
+
+/// The Scope lock timeout of a Pipeline built with and without the
+/// configuration: 5 seconds (#32).
+pub(crate) const DEFAULT_SCOPE_LOCK_TIMEOUT: std::num::NonZeroU64 =
+    std::num::NonZeroU64::new(5).expect("5 is not zero");
 
 /// The `pipeline.queue_grace` of a binding when the configuration sets none:
 /// 0, so a binding's `run_queue` returns by its deadline, inside a
@@ -631,6 +701,12 @@ impl PipelineConfig {
     /// [`lease_margin`](Self::lease_margin) as a duration.
     pub fn lease_margin(&self) -> Duration {
         Duration::from_secs(self.lease_margin)
+    }
+
+    /// [`scope_lock_timeout_seconds`](Self::scope_lock_timeout_seconds) as a
+    /// duration.
+    pub fn scope_lock_timeout(&self) -> Duration {
+        Duration::from_secs(self.scope_lock_timeout_seconds.get())
     }
 
     /// [`queue_grace`](Self::queue_grace) as a duration, or the Pipeline's
@@ -668,6 +744,7 @@ impl Default for PipelineConfig {
                 .expect("the default stage deadline is at least a second"),
             lease_margin: timing.lease_margin.as_secs(),
             queue_grace: None,
+            scope_lock_timeout_seconds: DEFAULT_SCOPE_LOCK_TIMEOUT,
         }
     }
 }
@@ -1007,9 +1084,22 @@ impl Config {
             ))
         })?;
         config.check_request_timeout()?;
+        config.check_scope_lock_timeout()?;
         validate_issuers(&config.issuers)?;
         config.mcp.check_audiences(&config.issuers)?;
         Ok(config)
+    }
+
+    /// A lock wait that could outlast the statement limit would be cut off by
+    /// that limit, not by its own. A statement timeout of 0 is no limit.
+    fn check_scope_lock_timeout(&self) -> Result<(), ConfigError> {
+        let statement = self.pool.statement_timeout;
+        if statement == 0 || self.pipeline.scope_lock_timeout_seconds.get() < statement {
+            return Ok(());
+        }
+        Err(ConfigError::new(
+            "pipeline.scope_lock_timeout_seconds must be less than pool.statement_timeout",
+        ))
     }
 
     /// An attempt that could outlast its stage would never be cut off by its

@@ -1,22 +1,26 @@
 //! The query plans performance work reads (#124): those the performance suite
 //! saves in its records. They run here, in the ordinary suite, because CI does
-//! not run the performance suite.
+//! not run the performance suite. The plans of an Erase Episode's reads of a
+//! Node's or an Edge's rows (#301, #377) are here too.
 
 #![allow(clippy::unwrap_used)]
 
 mod support;
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use gnomon::{
-    AsOf, Mention, NewEpisode, NewNode, Patch, ROOT_NODE_KIND, Scope, SearchRequest, Store,
-    TenantId, ValidTime,
+    AsOf, Mention, NewEpisode, NewNode, Patch, ROOT_NODE_KIND, Retraction, Scope, SearchRequest,
+    Store, TenantId, ValidTime,
 };
 use serde_json::{Value, json};
+use support::erasure::World;
 use support::perf::Record;
 use support::{TestDb, plans};
+use tokio_postgres::types::Type;
 
 const SCOPE: &str = "here";
 
@@ -233,4 +237,353 @@ async fn the_plans_script_shows_the_nested_plans_of_a_search_as_a_caller() {
     // Under the claims of another Scope, the same Search finds nothing.
     let (rows, notices) = plans_script(&db, &["-t", &tenant, "-s", "elsewhere"], &[], &search);
     assert!(rows.contains("found|0|gnomon_worker"), "{rows}{notices}");
+}
+
+/// Loads `n` Nodes and `n` Edges between them in `w`'s Scope, with one
+/// statement, bound statement, Contribution and Version about each and one
+/// Community member for each Node, and analyzes every table. They go in as the
+/// superuser with triggers and foreign keys off, so they need no Episode or
+/// Contribution of their own. Their IDs are time-ordered, as the Store's are,
+/// so the Nodes and Edges a test writes afterwards sort after them.
+async fn load_other_rows(w: &World, n: i32) {
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute(
+        "set local session_replication_role = replica;
+         create temporary table loaded (i int, node_id uuid, edge_id uuid) on commit drop;",
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "insert into loaded select i, gnomon.uuid_v7(), gnomon.uuid_v7()
+         from generate_series(1, $1) i",
+        &[(&n, Type::INT4)],
+    )
+    .await
+    .unwrap();
+    let scope = support::erasure::SCOPE;
+    for insert in [
+        "insert into gnomon.node (tenant_id, scope, id, kind)
+         select $1, $2, node_id, 'account' from loaded",
+        "insert into gnomon.edge (tenant_id, scope, id, kind, source_id, target_id)
+         select $1, $2, edge_id, 'owns', node_id, node_id from loaded",
+        "insert into gnomon.statement (
+           tenant_id, scope, node_id, edge_id, episode_id, kind,
+           valid_from, valid_from_precision, valid_to, valid_to_precision,
+           episode_reference_time, episode_recorded_at)
+         select $1, $2, x.node_id, x.edge_id, gen_random_uuid(), 'retraction',
+                '-infinity', 'unknown', 'infinity', 'unknown', now(), now()
+         from loaded l
+         cross join lateral (values (l.node_id, null::uuid), (null, l.edge_id))
+           x(node_id, edge_id)",
+        "insert into gnomon.bound_statement (
+           tenant_id, scope, node_id, edge_id, episode_id, contribution_id, side, kind,
+           bound_at, bound_precision, episode_reference_time, episode_recorded_at)
+         select $1, $2, x.node_id, x.edge_id, gen_random_uuid(), l.i, 'from', 'refinement',
+                now(), 'instant', now(), now()
+         from loaded l
+         cross join lateral (values (l.node_id, null::uuid), (null, l.edge_id))
+           x(node_id, edge_id)",
+        "insert into gnomon.contribution (
+           tenant_id, scope, node_id, edge_id, episode_id, property, value,
+           valid_from, valid_from_precision, valid_to, valid_to_precision,
+           episode_reference_time, episode_recorded_at)
+         select $1, $2, x.node_id, x.edge_id, gen_random_uuid(), 'plan', '1'::jsonb,
+                '-infinity', 'unknown', 'infinity', 'unknown', now(), now()
+         from loaded l
+         cross join lateral (values (l.node_id, null::uuid), (null, l.edge_id))
+           x(node_id, edge_id)",
+        "insert into gnomon.version (
+           tenant_id, scope, node_id, edge_id, props,
+           valid_from, valid_from_precision, valid_to, valid_to_precision, merge_rule)
+         select $1, $2, x.node_id, x.edge_id, '{\"plan\": 1}'::jsonb,
+                '-infinity', 'unknown', 'infinity', 'unknown', 'recency'
+         from loaded l
+         cross join lateral (values (l.node_id, null::uuid), (null, l.edge_id))
+           x(node_id, edge_id)",
+        "insert into gnomon.community_member (tenant_id, scope, community_id, node_id)
+         select $1, $2, gen_random_uuid(), node_id from loaded",
+    ] {
+        tx.execute_typed(insert, &[(&w.tenant.0, Type::UUID), (&scope, Type::TEXT)])
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    admin.batch_execute("analyze").await.unwrap();
+}
+
+/// A read of one table in a plan.
+struct Read {
+    table: String,
+    /// The index it went through, or the node's type when it went through
+    /// none.
+    through: String,
+    /// The shared blocks it touched each time it ran.
+    blocks: f64,
+}
+
+/// The index of a scan node: its own, or those of the bitmap scans under it.
+fn through(node: &Value) -> String {
+    let mut indexes = vec![];
+    fn collect(node: &Value, indexes: &mut Vec<String>) {
+        if let Some(index) = node["Index Name"].as_str() {
+            indexes.push(index.to_owned());
+        }
+        for child in node["Plans"].as_array().into_iter().flatten() {
+            collect(child, indexes);
+        }
+    }
+    collect(node, &mut indexes);
+    if indexes.is_empty() {
+        node["Node Type"].as_str().unwrap().to_owned()
+    } else {
+        indexes.join(" and ")
+    }
+}
+
+/// Each read of one of `tables` under `node`, a node of a plan. The delete or
+/// update that holds the reads is not one, and a node that never ran is not
+/// either.
+fn table_reads(node: &Value, tables: &[&str], out: &mut Vec<Read>) {
+    let loops = node["Actual Loops"].as_f64();
+    if let Some(table) = node["Relation Name"].as_str()
+        && tables.contains(&table)
+        && node["Node Type"] != "ModifyTable"
+        && loops.is_some_and(|loops| loops > 0.0)
+    {
+        let number = |key: &str| node[key].as_f64().unwrap();
+        let blocks = number("Shared Hit Blocks") + number("Shared Read Blocks");
+        out.push(Read {
+            table: table.to_owned(),
+            through: through(node),
+            blocks: blocks / number("Actual Loops"),
+        });
+    }
+    for child in node["Plans"].as_array().into_iter().flatten() {
+        table_reads(child, tables, out);
+    }
+}
+
+/// The tables whose reads an Erase Episode makes by the Node or Edge, or by
+/// the Episode.
+const NODE_TABLES: [&str; 5] = [
+    "statement",
+    "bound_statement",
+    "contribution",
+    "version",
+    "community_member",
+];
+
+/// The shared blocks a read may touch each time it runs: the pages from an
+/// index's root to one leaf, its metapage, and the next leaf when the key ends
+/// one. A read of the whole Scope, or of the whole Tenant's part of an index,
+/// touches tens or hundreds.
+const PROBE_BLOCKS: f64 = 6.0;
+
+/// The same for a history guard, which looks up the three Nodes and Edges the
+/// Episode touched in one read: a descent for each, and the pages of their
+/// rows.
+const GUARD_BLOCKS: f64 = 16.0;
+
+/// Each read the test follows, as the check it belongs to, its table and the
+/// index it goes through.
+const EXPECTED_READS: [(&str, &str, &str); 21] = [
+    ("foreign key check", "statement", "statement_node"),
+    ("foreign key check", "statement", "statement_edge"),
+    (
+        "foreign key check",
+        "bound_statement",
+        "bound_statement_node",
+    ),
+    (
+        "foreign key check",
+        "bound_statement",
+        "bound_statement_edge",
+    ),
+    (
+        "probe before a Node is deleted",
+        "statement",
+        "statement_node",
+    ),
+    (
+        "probe before a Node is deleted",
+        "bound_statement",
+        "bound_statement_node",
+    ),
+    (
+        "probe before a Node is deleted",
+        "contribution",
+        "contribution_node",
+    ),
+    ("probe before a Node is deleted", "version", "version_as_of"),
+    (
+        "probe before a Node is deleted",
+        "community_member",
+        "community_member_node",
+    ),
+    (
+        "probe before an Edge is deleted",
+        "statement",
+        "statement_edge",
+    ),
+    (
+        "probe before an Edge is deleted",
+        "bound_statement",
+        "bound_statement_edge",
+    ),
+    (
+        "probe before an Edge is deleted",
+        "contribution",
+        "contribution_edge",
+    ),
+    (
+        "probe before an Edge is deleted",
+        "version",
+        "version_edge_as_of",
+    ),
+    ("history guard", "contribution", "contribution_versioned"),
+    ("history guard", "version", "version_no_overlap"),
+    (
+        "history guard",
+        "bound_statement",
+        "bound_statement_versioned",
+    ),
+    (
+        "delete of the Episode's bound statements",
+        "bound_statement",
+        "bound_statement_episode",
+    ),
+    (
+        "delete of the Episode's bound statements",
+        "bound_statement",
+        "bound_statement_contribution",
+    ),
+    (
+        "delete of the Episode's bound statements",
+        "contribution",
+        "contribution_episode",
+    ),
+    (
+        "delete of a Retraction's statement",
+        "statement",
+        "statement_pkey",
+    ),
+    (
+        "reset of statements that name a Version",
+        "statement",
+        "statement_versioned",
+    ),
+];
+
+/// What an Erase Episode's reads of a Node's or an Edge's rows go through
+/// (#301, #377), on analyzed tables that hold 10,000 rows of each kind.
+#[tokio::test]
+async fn an_erasures_reads_of_a_node_or_an_edge_go_through_an_index() {
+    let w = World::new().await;
+    // Enough rows of other Nodes and Edges that a read of the whole Scope
+    // costs hundreds of blocks, and a read of the Tenant's part of an index
+    // tens.
+    load_other_rows(&w, 5_000).await;
+    let e = w.episode(support::utc(2024, 1, 1), None).await;
+    let r = w.episode(support::utc(2024, 2, 1), None).await;
+    // Two Nodes and an Edge that only `e` holds, so its Erasure deletes all
+    // three.
+    let plan = json!({ "plan": "basic" });
+    let account = w.node("account", e, ValidTime::UNKNOWN, plan).await;
+    let name = json!({ "name": "Acme" });
+    let company = w.node("company", e, ValidTime::UNKNOWN, name).await;
+    let share = json!({ "share": 100 });
+    w.edge(account, company, e, ValidTime::UNKNOWN, share).await;
+    // A Retraction by another Episode of a Version only `e` supplied, which
+    // the Erasure deletes with the statement that records it.
+    let version = w.read(account, support::utc(2024, 1, 1)).await.unwrap().id;
+    let retraction = Retraction {
+        episode: r,
+        version,
+    };
+    w.caller()
+        .retract_node_version(w.tenant, account, &retraction)
+        .await
+        .unwrap();
+    // The planner's statistics cover the Nodes and Edge under test too.
+    w.db.admin().await.batch_execute("analyze").await.unwrap();
+
+    let plans = plans::of_rolled_back_write(
+        &w.db.name,
+        &w.claims(),
+        "select from gnomon.erase_episode($1, $2)",
+        &[(&w.tenant.0, Type::UUID), (&e.0, Type::UUID)],
+    )
+    .await;
+
+    let mut checks = BTreeSet::new();
+    for plan in &plans {
+        let text = plan["explain"]["Query Text"].as_str().unwrap();
+        // The foreign keys on a Node or an Edge. An Erasure also checks those
+        // on an Episode and a Contribution, which this test leaves out. Nor
+        // does it follow the foreign key checks on Contributions, Versions
+        // and Community members: each gives the Scope, which their indexes
+        // have always led with.
+        let of_node_or_edge = text.contains("\"node_id\"") || text.contains("\"edge_id\"");
+        let (check, tables, blocks): (_, &[&str], f64) = if text.contains("FOR KEY SHARE")
+            && of_node_or_edge
+        {
+            (
+                "foreign key check",
+                &["statement", "bound_statement"],
+                PROBE_BLOCKS,
+            )
+        } else if text.contains("delete from gnomon.edge e") {
+            (
+                "probe before an Edge is deleted",
+                &NODE_TABLES,
+                PROBE_BLOCKS,
+            )
+        } else if text.contains("delete from gnomon.node n") {
+            ("probe before a Node is deleted", &NODE_TABLES, PROBE_BLOCKS)
+        } else if text.contains("versioned_id = any(v_touched)") {
+            // One descent for each of the three Nodes and Edges the
+            // Episode touched, and the pages of their rows.
+            ("history guard", &NODE_TABLES, GUARD_BLOCKS)
+        } else if text.contains("delete from gnomon.bound_statement b")
+            && text.contains("p_episode_id")
+        {
+            (
+                "delete of the Episode's bound statements",
+                &NODE_TABLES,
+                PROBE_BLOCKS,
+            )
+        } else if text.contains("delete from gnomon.statement s") && text.contains("v_retractions")
+        {
+            (
+                "delete of a Retraction's statement",
+                &NODE_TABLES,
+                PROBE_BLOCKS,
+            )
+        } else if text.contains("update gnomon.statement s set version_id = null") {
+            (
+                "reset of statements that name a Version",
+                &NODE_TABLES,
+                PROBE_BLOCKS,
+            )
+        } else {
+            continue;
+        };
+        let mut reads = vec![];
+        table_reads(&plan["explain"]["Plan"], tables, &mut reads);
+        for read in reads {
+            assert!(
+                read.blocks <= blocks,
+                "a {check} through {} touched {} blocks of {}: {plan:#}",
+                read.through,
+                read.blocks,
+                read.table,
+            );
+            checks.insert((check, read.table, read.through));
+        }
+    }
+    let expected: BTreeSet<_> = EXPECTED_READS
+        .map(|(check, table, index)| (check, table.to_owned(), index.to_owned()))
+        .into();
+    assert_eq!(checks, expected, "{plans:#?}");
 }

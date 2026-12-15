@@ -27,7 +27,7 @@ use super::rerun::{Committer, Finish, commit_with_usage};
 use super::usage::{self, Metered};
 use super::{EmbeddingWrite, Timing};
 use crate::embed::{EmbedError, Embedder, InputKind};
-use crate::model::AttemptBudget;
+use crate::model::{AttemptBudget, Retries};
 use crate::{
     Caller, EpisodeId, Error, Gap, GapCursor, Scope, StageOutcome, StageRecord, StageUsage,
     StageWrite, TenantId,
@@ -166,17 +166,18 @@ async fn gather_in(mut tx: crate::Transaction, scope: &Scope) -> Result<Vec<Miss
 /// within the budget. The vectors come back in the order of the batch.
 async fn embed(cx: &Context<'_>, batch: &[Missing]) -> Result<Vec<Vec<f32>>, Failure> {
     let texts: Vec<String> = batch.iter().map(|m| m.text.clone()).collect();
-    let mut left = cx.budget.retries;
-    let mut wait = cx.budget.first_wait;
+    let mut retries = Retries::new(cx.budget);
     let embedded = loop {
         match cx.embedder.embed(&texts, InputKind::Document).await {
             Ok(embedded) => break embedded,
-            Err(error) if error.is_transient() && left > 0 => {
-                tokio::time::sleep(wait.min(cx.budget.longest_wait)).await;
-                left -= 1;
-                wait = wait.saturating_mul(2);
+            Err(error) => {
+                if !retries
+                    .again(error.is_transient(), error.retry_after())
+                    .await
+                {
+                    return Err(Failure::Embed(error));
+                }
             }
-            Err(error) => return Err(Failure::Embed(error)),
         }
     };
     cx.models

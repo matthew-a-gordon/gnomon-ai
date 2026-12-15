@@ -22,7 +22,7 @@ use gnomon::{
 use serde_json::json;
 use support::erasure::{World, at, values};
 use support::wire::{self, Sent};
-use support::{LOGIN_ROLE, TestDb, tenant, user};
+use support::{LOGIN_ROLE, TestDb, begin_as, begin_statements, tenant, user};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
@@ -203,8 +203,8 @@ async fn a_connection_found_dead_when_its_transaction_starts_is_replaced_once_an
     // The schema check, the first call, and the second call's BEGIN, which
     // found the connection dead and went no further on it.
     assert_eq!(
-        dead.last().map(String::as_str),
-        Some("begin isolation level read committed; set local role authenticated"),
+        dead.last().map(|q| begin_statements(q)),
+        Some(begin_as("authenticated")),
         "{dead:#?}"
     );
     assert_eq!(dead.len(), 3 + 4 + 1, "{dead:#?}");
@@ -212,10 +212,7 @@ async fn a_connection_found_dead_when_its_transaction_starts_is_replaced_once_an
     // test the connection, and no second schema check.
     let replacement = queries(&connections[1]);
     assert_eq!(replacement.len(), 4, "{replacement:#?}");
-    assert_eq!(
-        replacement[0],
-        "begin isolation level read committed; set local role authenticated"
-    );
+    assert_eq!(begin_statements(&replacement[0]), begin_as("authenticated"));
     assert!(replacement[2].contains("gnomon.read_episode("));
     assert_eq!(replacement[3], "commit");
 }
@@ -287,8 +284,9 @@ async fn nothing_runs_between_calls_and_an_idle_connection_is_replaced_when_a_ca
     let connections = log.by_connection();
     assert_eq!(connections.len(), 2, "{connections:#?}");
     assert!(
-        connections[1].contains(&Sent::Query(
-            "begin isolation level read committed; set local role authenticated".into()
+        connections[1].iter().any(|m| matches!(
+            m,
+            Sent::Query(q) if begin_statements(q) == begin_as("authenticated")
         )),
         "the call ran on the new connection: {:#?}",
         connections[1]
@@ -681,22 +679,6 @@ fn boundary(m: &Sent) -> Option<Boundary> {
     }
 }
 
-/// Runs `call` until it finishes or the proxy has seen `n` more messages
-/// after `seen`, whichever comes first, and drops it there. Returns its
-/// output, or `None` when it was cancelled.
-async fn cancel_after<F: Future>(
-    log: &wire::WireLog,
-    seen: usize,
-    n: usize,
-    call: F,
-) -> Option<F::Output> {
-    tokio::select! {
-        biased;
-        () = log.until_seen(seen + n) => None,
-        done = call => Some(done),
-    }
-}
-
 #[tokio::test]
 async fn a_call_cancelled_at_any_point_leaves_no_open_transaction_on_a_connection_a_later_call_takes()
  {
@@ -722,12 +704,12 @@ async fn a_call_cancelled_at_any_point_leaves_no_open_transaction_on_a_connectio
                 0 => {
                     let new = episode(t, &content);
                     let call = alice.record_episode(&new);
-                    if cancel_after(&log, log.len(), n, call).await.is_none() {
+                    if log.cancel_after(n, call).await.is_none() {
                         cancelled[0] += 1;
                     }
                 }
                 // A transaction, while it starts.
-                1 => match cancel_after(&log, log.len(), n, alice.transaction(t)).await {
+                1 => match log.cancel_after(n, alice.transaction(t)).await {
                     None => cancelled[1] += 1,
                     Some(tx) => tx.unwrap().commit().await.unwrap(),
                 },
@@ -736,7 +718,7 @@ async fn a_call_cancelled_at_any_point_leaves_no_open_transaction_on_a_connectio
                     let mut tx = alice.transaction(t).await.unwrap();
                     let new = episode(t, &content);
                     let call = tx.record_episode(&new);
-                    match cancel_after(&log, log.len(), n, call).await {
+                    match log.cancel_after(n, call).await {
                         None => {
                             cancelled[2] += 1;
                             assert!(matches!(tx.commit().await, Err(Error::RolledBack)));

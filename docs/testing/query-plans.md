@@ -15,6 +15,21 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   row under another Scope's claims. The role holds on a connection `\connect` opens and under
   `psql`'s `-X`, and a Scope with quotes, a backslash and spaces reaches the claims unchanged. That
   test does nothing against a server `GNOMON_TEST_DATABASE_URL` names.
+- `crates/gnomon/tests/query_plans.rs` also shows that an Erase Episode's reads of a Node's or an
+  Edge's rows go through an index (#301, #377), on analyzed tables that hold 10,000 rows of
+  statements, bound statements, Contributions and Versions and 5,000 Community members, all of other
+  Nodes and Edges. The reads are the foreign key checks on statements and bound statements of the
+  Nodes and Edge it deletes; the `not exists` probes before it deletes them; the history guards on
+  the Nodes and Edges it touched; the deletes of the Episode's bound statements; the delete of the
+  statement of a Retraction the Erasure removes; and the reset of the statements that name a
+  rewound Version. Each probe or delete touches at most 6 blocks a time, the pages from an index's
+  root to one leaf, its metapage and the next leaf, and each guard at most 16, so a read of the
+  whole Scope, or of the Tenant's part of an index that leads with the Scope, fails the test. A
+  read that is not through the index the test names fails it too. Its Erasure runs once, under
+  `auto_explain`, in a transaction that is rolled back. Erase Node, Erase Edge and Erase Scope run
+  the same foreign key checks and the same probe before a Node is deleted, and the test does not
+  run them. Their `erase_versioned_rows` also reads `statement`, `bound_statement` and
+  `contribution` by `versioned_id` with no Scope, and scans them.
 
 ## Exploring query plans
 

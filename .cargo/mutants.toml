@@ -163,4 +163,10 @@ exclude_re = [
     # `<=`: it adds `b == d` alone, where the values are those at `d`, so the
     # second term drops it.
     'replace < with <= in version_end',
+
+    # src/transaction/mod.rs: Conn::answer reads a `57014` as a cancel request
+    # when the statement ended sooner than the statement timeout,
+    # `elapsed < limit`. `<=` differs only when the elapsed time is the limit
+    # to the nanosecond, an exact instant of the clock.
+    'replace < with <= in Conn::answer',
 ]

@@ -142,6 +142,18 @@ impl WireLog {
         }
     }
 
+    /// Runs `call` until it finishes or the proxy has seen `n` more messages
+    /// than now, whichever comes first, and drops it there. Returns its
+    /// output, or `None` when it was cancelled.
+    pub async fn cancel_after<F: Future>(&self, n: usize, call: F) -> Option<F::Output> {
+        let seen = self.len();
+        tokio::select! {
+            biased;
+            () = self.until_seen(seen + n) => None,
+            done = call => Some(done),
+        }
+    }
+
     /// How many connections the proxy has accepted.
     pub fn connections(&self) -> usize {
         self.0.lock().unwrap().connections

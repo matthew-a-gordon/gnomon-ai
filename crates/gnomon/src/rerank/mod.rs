@@ -185,11 +185,15 @@ impl<A: RerankApi> Reranker for HttpReranker<A> {
             };
             let response = post.send().await.map_err(network)?;
             let status = response.status().as_u16();
+            let asked = http::retry_after(response.headers());
             let body = http::json_body(response, http::RESPONSE_CAP)
                 .await
                 .map_err(network)?
                 .ok_or(HttpError::UnexpectedResponse(http::TOO_LARGE))?;
-            let mut ranked = self.api.parse(status, &body, documents.len())?;
+            let mut ranked = self
+                .api
+                .parse(status, &body, documents.len())
+                .map_err(|e| e.asking_to_wait(asked))?;
             sort(&mut ranked);
             Ok(ranked)
         })
@@ -371,6 +375,7 @@ mod tests {
                     Err(RerankError::Http(HttpError::Status {
                         status: 503,
                         code: None,
+                        retry_after: None,
                     }))
                 })
             }
