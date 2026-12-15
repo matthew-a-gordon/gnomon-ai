@@ -7485,7 +7485,7 @@ async fn a_restored_mark_that_matches_the_writers_transaction_lets_it_delete_no_
     restore_marks_of(&w.db, &me, "summary", d.support_summary, SUMMARY_CHILDREN).await;
     restore_marks_of(&w.db, &me, "community", d.community, COMMUNITY_CHILDREN).await;
     // Each child, with this transaction's own mark and a parent from an
-    // earlier time, and the parents behind them.
+    // earlier time. The parents follow once their children are gone.
     for (table, column, id) in [
         ("summary_citation", "summary_id", d.support_summary),
         ("community_citation", "community_id", d.community),
@@ -7683,9 +7683,10 @@ async fn a_restored_mark_that_matches_the_writers_transaction_lets_no_citation_o
 #[tokio::test]
 async fn a_transaction_still_deletes_the_summaries_and_communities_it_wrote_itself() {
     // The variant without a restored mark. One transaction writes a
-    // Summary and then another, and a Community, a second that replaces it
-    // and a third that ends it. Each row it wrote is deleted with its
-    // Citations and members, and each earlier row is closed and kept.
+    // Summary and then another. It writes a Community that replaces the
+    // committed one and a second that replaces the first, and then ends the
+    // second. Each row it wrote is deleted with its Citations and members,
+    // and each earlier row is closed and kept.
     let d = summarized().await;
     let w = &d.g.n.w;
     let before = summary_and_community_rows(&w.db).await;
