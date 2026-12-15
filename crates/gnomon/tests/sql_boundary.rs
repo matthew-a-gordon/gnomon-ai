@@ -5236,6 +5236,70 @@ async fn an_erasure_refuses_a_transaction_that_already_wrote_what_the_episode_to
     }
 }
 
+/// The refusal of an update of an Episode, whoever makes it.
+fn assert_immutable_episode(result: Result<u64, tokio_postgres::Error>, what: &str) {
+    match result {
+        Err(e) => {
+            assert_eq!(
+                e.code(),
+                Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+                "{what}: {e:?}"
+            );
+            assert_eq!(
+                e.as_db_error().map(|d| d.message()),
+                Some("an Episode is immutable: it never changes"),
+                "{what}: {e:?}"
+            );
+        }
+        Ok(rows) => panic!("{what} updated {rows} rows"),
+    }
+}
+
+#[tokio::test]
+async fn no_role_updates_an_episode_not_even_the_eraser_that_may_lock_it() {
+    // An Episode never changes (ADR-0007). The eraser holds UPDATE of its
+    // content only so that an Erasure can lock the row, and the migrating
+    // role owns the table, so neither grants nor policies stop them
+    // (ADR-0009).
+    let w = world().await;
+    let rewrite = "update gnomon.episode set content = 'rewritten' where id = $1";
+
+    let mut client = w.db.admin().await;
+    let tx = as_caller(&mut client, "gnomon_eraser", &claims(w.t1, &["support"])).await;
+    // The eraser's policy allows the row: the role locks it.
+    let locked = tx
+        .query_typed(
+            "select id from gnomon.episode where id = $1 for update",
+            &[(&w.t1_support, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(locked.len(), 1);
+    assert_immutable_episode(
+        tx.execute_typed(rewrite, &[(&w.t1_support, Type::UUID)])
+            .await,
+        "the eraser",
+    );
+
+    let owner = w.db.operator().await;
+    assert_immutable_episode(
+        owner
+            .execute_typed(rewrite, &[(&w.t1_support, Type::UUID)])
+            .await,
+        "the migrating role",
+    );
+    // Every column, the ones no role holds UPDATE of included.
+    assert_immutable_episode(
+        owner
+            .execute_typed(
+                "update gnomon.episode set authority = 99 where id = $1",
+                &[(&w.t1_support, Type::UUID)],
+            )
+            .await,
+        "the migrating role, of the authority",
+    );
+}
+
 // Erase a Node, an Edge or a Scope (ADR-0003, ADR-0005, ADR-0009). Erasure
 // as the eraser: granted to no caller role, refused across Tenants and for
 // what the caller cannot see, and its reach into other Scopes, which erases

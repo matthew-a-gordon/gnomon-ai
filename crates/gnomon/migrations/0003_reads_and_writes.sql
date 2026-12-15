@@ -31,9 +31,9 @@
 --
 -- Episodes. An Episode is an immutable source of its own, not a Node
 -- (ADR-0003). It records who recorded it, `gnomon.user_id()` at its
--- insert, in `recorded_by`, and so does the row that marks it retracted. No
--- role may update or delete an Episode. Only Erasure, a definer function in
--- 0005, removes one.
+-- insert, in `recorded_by`, and so does the row that marks it retracted. A
+-- trigger refuses every update of an Episode, by any role. No caller may
+-- delete one. Only Erasure, a definer function in 0005, removes one.
 --
 -- Nodes, Contributions, Versions and Citations. A write states, for one Node and citing one Episode, a value for each of
 -- some properties over one Valid time. Each value is stored as a
@@ -456,6 +456,22 @@ create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)
       on r.tenant_id = e.tenant_id and r.episode_id = e.id
     where e.tenant_id = p_tenant_id and e.id = p_episode_id
   $$;
+
+-- An Episode never changes (ADR-0007). The eraser holds UPDATE of its
+-- content only because `select ... for update` needs an UPDATE right on some
+-- column (see 0006), and the tables' owner may update every row. So the
+-- trigger has no condition on the role (ADR-0009).
+create function gnomon.episode_refuse_update() returns trigger
+  language plpgsql security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    raise exception using errcode = 'insufficient_privilege',
+      message = 'an Episode is immutable: it never changes';
+  end
+  $$;
+
+create trigger episode_refuse_update before update on gnomon.episode
+  for each row execute function gnomon.episode_refuse_update();
 
 -- Checks one value of a property of a Node of `p_kind` against the Kind's
 -- compiled rule (ADR-0002). A null ends the property and is not checked, but
