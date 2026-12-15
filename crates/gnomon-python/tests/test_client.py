@@ -247,9 +247,8 @@ def test_the_scope_lock_timeout_is_read_and_must_be_below_the_statement_timeout(
     gnomon.Client(config, database_url=url)
 
     config["pipeline"] = {"scope_lock_timeout_seconds": 30}
-    with pytest.raises(ValueError) as refused:
+    with pytest.raises(ValueError, match=r"pipeline\.scope_lock_timeout_seconds") as refused:
         gnomon.Client(config, database_url=url)
-    assert "pipeline.scope_lock_timeout_seconds" in str(refused.value)
     assert "pool.statement_timeout" in str(refused.value)
 
     # With no statement timeout, any value is accepted.
