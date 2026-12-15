@@ -2095,7 +2095,8 @@ async fn version_state(db: &TestDb, version: Uuid) -> (Option<bool>, i64) {
 }
 
 #[tokio::test]
-async fn a_restored_mark_that_matches_the_writers_transaction_lets_it_delete_no_version_or_citation() {
+async fn a_restored_mark_that_matches_the_writers_transaction_lets_it_delete_no_version_or_citation()
+ {
     // After pg_dump and restore, a new cluster counts transaction ids from
     // the start again, so a later transaction can have the id an old row
     // carries. The writer's delete policies pair the mark with the start
@@ -2124,13 +2125,19 @@ async fn a_restored_mark_that_matches_the_writers_transaction_lets_it_delete_no_
         )
         .await
         .unwrap();
-    assert_eq!(deleted, 0, "a restored Citation with this transaction's mark");
+    assert_eq!(
+        deleted, 0,
+        "a restored Citation with this transaction's mark"
+    );
     // A Version with Citations: a delete that the policy let through would
     // fail on the foreign key, and a test that needs the policy alone to
     // stop it must not pass for that reason.
     restore_marks(
         &n.w.db,
-        &format!("delete from gnomon.citation where version_id = '{}'", n.open),
+        &format!(
+            "delete from gnomon.citation where version_id = '{}'",
+            n.open
+        ),
     )
     .await;
     let deleted = tx
@@ -2140,7 +2147,10 @@ async fn a_restored_mark_that_matches_the_writers_transaction_lets_it_delete_no_
         )
         .await
         .unwrap();
-    assert_eq!(deleted, 0, "a restored Version with this transaction's mark");
+    assert_eq!(
+        deleted, 0,
+        "a restored Version with this transaction's mark"
+    );
     drop(tx);
     assert_eq!(version_state(&n.w.db, n.open).await, (Some(false), 0));
 }
@@ -2328,18 +2338,17 @@ async fn a_transaction_still_deletes_and_reopens_the_rows_it_wrote_and_closed_it
         (2, 2),
         "the third Version and its Citation are gone"
     );
-    let open: Uuid = n
-        .w
-        .db
-        .admin()
-        .await
-        .query_typed(
-            "select id from gnomon.version where node_id = $1 and recorded_to = 'infinity'",
-            &[(&n.n1, Type::UUID)],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
+    let open: Uuid =
+        n.w.db
+            .admin()
+            .await
+            .query_typed(
+                "select id from gnomon.version where node_id = $1 and recorded_to = 'infinity'",
+                &[(&n.n1, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
     assert_eq!(open, n.open, "the closed second Version was reopened");
 }
 
