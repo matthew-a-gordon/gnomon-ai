@@ -62,8 +62,8 @@ use uuid::Uuid;
 
 pub use connect::{
     ConnectOptions, DEFAULT_CONNECT_TIMEOUT, DEFAULT_CONNECTION_CHECK_INTERVAL,
-    DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT, DEFAULT_MAX_CONNECTIONS, DEFAULT_STATEMENT_TIMEOUT,
-    DEFAULT_WAIT_TIMEOUT, Tls,
+    DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT, DEFAULT_LONG_STATEMENT_TIMEOUT, DEFAULT_MAX_CONNECTIONS,
+    DEFAULT_STATEMENT_TIMEOUT, DEFAULT_WAIT_TIMEOUT, Tls,
 };
 pub use edge::{
     Direction, EdgeId, EdgeVersion, EpisodeErasure, GraphErasure, NewEdge, ScopeEdge, Step,
@@ -357,7 +357,10 @@ pub enum Error {
     /// as one the statement timeout ends, `57014`. A statement that ended
     /// sooner than the Store's statement timeout is [`Error::Database`]
     /// instead. With no statement timeout in the options, a cancel request
-    /// arrives here too.
+    /// arrives here too. For an Erasure the statement timeout is the long
+    /// one ([`ConnectOptions::long_statement_timeout`]). Its default, 0,
+    /// leaves no limit in force at all, so a cancel request there is
+    /// [`Error::Database`].
     #[error("{}", limit.message())]
     Timeout {
         /// The limit it reached.

@@ -197,8 +197,9 @@ A client opens no connection when you create it. Create one per process, at modu
 - `statement_timeout` defaults to 30 seconds. A statement that runs longer is cancelled.
 - `idle_in_transaction_timeout` defaults to 60 seconds. A transaction that sits idle for longer between two statements has its session ended.
 - `connection_check_interval` defaults to 5 seconds. While a statement runs, the database server checks this often that the client is still connected, so a statement that a cancelled call left behind ends, and releases its locks.
+- `long_statement_timeout` defaults to 0, which is no limit. The four Erasure calls (`erase_episode`, `erase_node`, `erase_edge` and `erase_scope`) and `maintain`'s reads across a whole Scope run under it in place of `statement_timeout`, because a large Erasure takes many seconds. Set it to bound them, to well over the time your largest Erasure takes. A statement that reaches it fails as one that reaches `statement_timeout` does.
 
-The last three are limits the database enforces. The Store sets them in every transaction it opens, so they hold behind a transaction-mode pooler, and they take precedence over the login role's `statement_timeout`, `idle_in_transaction_session_timeout` and `client_connection_check_interval`. To change one, change it here, not on the role. 0 sets nothing, so the role's own setting applies. PostgreSQL counts a limit up to about 24.8 days, and a longer value is set as that. The statement timeout does not cover the work the database does at COMMIT, such as gnomon's deferred checks.
+The last four are limits the database enforces. The Store sets the first three in every transaction it opens, and the fourth in the calls that use it, so they hold behind a transaction-mode pooler, and they take precedence over the login role's `statement_timeout`, `idle_in_transaction_session_timeout` and `client_connection_check_interval`. To change one, change it here, not on the role. 0 sets nothing for the first three, so the role's own setting applies. For `long_statement_timeout`, 0 is no limit, and it also overrides a `statement_timeout` on the role. PostgreSQL counts a limit up to about 24.8 days, and a longer value is set as that. The statement timeout does not cover the work the database does at COMMIT, such as gnomon's deferred checks.
 
 Only a PostgreSQL server on Linux, macOS, illumos or a BSD can run the connection check. A server on another system, such as Windows, refuses a non-zero value, so every call fails there unless `connection_check_interval` is 0.
 
@@ -251,7 +252,7 @@ The message of an error is its public detail, which is safe to show to your own 
 
 In Python and Node the full text is on the error's `private_detail`. Log it on purpose, and do not show it to your own users.
 
-A call that reaches the statement timeout or the idle timeout ([Connections and the pool](#connections-and-the-pool)) fails with `database`, and the transaction that reached it saves nothing. `private_detail` says which limit it was, and a Rust caller gets `Error::Timeout`, which names it. With `idle_in_transaction_timeout` at 0, a session that the login role's own idle timeout ends usually fails with `unavailable` instead, as a lost connection does.
+A call that reaches the statement timeout, the long statement timeout or the idle timeout ([Connections and the pool](#connections-and-the-pool)) fails with `database`, and the transaction that reached it saves nothing. `private_detail` says which limit it was, and a Rust caller gets `Error::Timeout`, which names it. With `idle_in_transaction_timeout` at 0, a session that the login role's own idle timeout ends usually fails with `unavailable` instead, as a lost connection does.
 
 Only the server's Surfaces raise the codes `unauthenticated` and `rate_limited`, so an in-process client never sees them. The Python package keeps `UnauthenticatedError` and `RateLimitedError` so that every code has a class.
 

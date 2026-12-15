@@ -157,6 +157,7 @@ pub const BINDING_MAX_CONNECTIONS: usize = 2;
 /// statement_timeout = 30
 /// idle_in_transaction_timeout = 60
 /// connection_check_interval = 5
+/// long_statement_timeout = 0
 /// ```
 ///
 /// The pool opens a connection only when a call needs one and runs no
@@ -203,6 +204,12 @@ pub struct PoolConfig {
     /// fails there unless this is `0`. See
     /// [`ConnectOptions::connection_check_interval`](crate::ConnectOptions::connection_check_interval).
     pub connection_check_interval: u64,
+    /// Seconds one statement of an Erasure may run, in place of
+    /// `statement_timeout`. The default is 0, no limit, and unlike the other
+    /// limits `0` here sets `statement_timeout` to 0 for the Erasure, which
+    /// also overrides a limit on the login role. See
+    /// [`ConnectOptions::long_statement_timeout`](crate::ConnectOptions::long_statement_timeout).
+    pub long_statement_timeout: u64,
 }
 
 impl Default for PoolConfig {
@@ -216,6 +223,7 @@ impl Default for PoolConfig {
             statement_timeout: crate::DEFAULT_STATEMENT_TIMEOUT.as_secs(),
             idle_in_transaction_timeout: crate::DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT.as_secs(),
             connection_check_interval: crate::DEFAULT_CONNECTION_CHECK_INTERVAL.as_secs(),
+            long_statement_timeout: crate::DEFAULT_LONG_STATEMENT_TIMEOUT.as_secs(),
         }
     }
 }
@@ -255,6 +263,7 @@ impl PoolConfig {
             .statement_timeout(Duration::from_secs(self.statement_timeout))
             .idle_in_transaction_timeout(Duration::from_secs(self.idle_in_transaction_timeout))
             .connection_check_interval(Duration::from_secs(self.connection_check_interval))
+            .long_statement_timeout(Duration::from_secs(self.long_statement_timeout))
     }
 }
 

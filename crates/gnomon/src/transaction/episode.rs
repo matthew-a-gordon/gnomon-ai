@@ -106,19 +106,22 @@ impl Transaction {
     /// As [`Caller::erase_episode`](crate::Caller::erase_episode), in this
     /// transaction.
     pub async fn erase_episode(&mut self, episode: EpisodeId) -> Result<EpisodeErasure, Error> {
-        let call = self.call();
-        let rows = self
-            .query(
-                &format!(
-                    "select {} from gnomon.erase_episode($1, $2)",
-                    ERASURE.join(", ")
-                ),
-                &[(&self.tenant.0, Type::UUID), (&episode.0, Type::UUID)],
-            )
-            .await?;
-        let row = only_row(&rows, "gnomon.erase_episode")?;
-        let erasure = erasure(&Columns::new(row, 0, &ERASURE, "gnomon.erase_episode"))?;
-        self.done(call, erasure)
+        self.under_long_statement_timeout(async |tx| {
+            let call = tx.call();
+            let rows = tx
+                .query(
+                    &format!(
+                        "select {} from gnomon.erase_episode($1, $2)",
+                        ERASURE.join(", ")
+                    ),
+                    &[(&tx.tenant.0, Type::UUID), (&episode.0, Type::UUID)],
+                )
+                .await?;
+            let row = only_row(&rows, "gnomon.erase_episode")?;
+            let erasure = erasure(&Columns::new(row, 0, &ERASURE, "gnomon.erase_episode"))?;
+            tx.done(call, erasure)
+        })
+        .await
     }
 }
 

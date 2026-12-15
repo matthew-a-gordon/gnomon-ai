@@ -36,7 +36,7 @@ mod search;
 mod stage;
 mod summary;
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio_postgres::Row;
@@ -87,6 +87,11 @@ pub(crate) struct Conn {
     object: Option<deadpool_postgres::Object>,
     open: bool,
     limits: Limits,
+    /// The statement timeout in force, which `answer` compares the time a
+    /// statement took with, and the setting to put back before the next
+    /// statement after a call that ran under a limit of its own. Shared with
+    /// that call's [`OwnLimit`].
+    statement: Arc<Mutex<StatementTimeout>>,
     /// When the server last answered a statement on this Conn, which is how
     /// long an open transaction has been idle.
     answered: Mutex<Instant>,
@@ -98,6 +103,11 @@ impl Conn {
             object: Some(object),
             open: false,
             limits,
+            statement: Arc::new(Mutex::new(StatementTimeout {
+                in_force: InForce::ordinary(limits.statement),
+                put_back: None,
+                own_limit: false,
+            })),
             answered: Mutex::new(Instant::now()),
         }
     }
@@ -129,8 +139,32 @@ impl Conn {
         .await
     }
 
-    /// Runs one unnamed statement.
+    /// Runs one unnamed statement, after putting back the statement timeout
+    /// a call left switched.
     pub(crate) async fn query(
+        &self,
+        sql: &str,
+        params: &[(&(dyn ToSql + Sync), Type)],
+    ) -> Result<Vec<Row>, Error> {
+        let put_back = {
+            let timeout = self.statement_timeout();
+            timeout.put_back.clone().filter(|_| !timeout.own_limit)
+        };
+        if let Some(setting) = put_back {
+            self.send(
+                "select pg_catalog.set_config('statement_timeout', $1, true)",
+                &[(&setting, Type::TEXT)],
+            )
+            .await?;
+            let mut timeout = self.statement_timeout();
+            timeout.in_force = InForce::ordinary(self.limits.statement);
+            timeout.put_back = None;
+        }
+        self.send(sql, params).await
+    }
+
+    /// Sends one unnamed statement.
+    async fn send(
         &self,
         sql: &str,
         params: &[(&(dyn ToSql + Sync), Type)],
@@ -174,6 +208,50 @@ impl Conn {
         Ok(())
     }
 
+    /// The setting of the statement timeout in force, as PostgreSQL gives
+    /// it, to put back after a call that switched it.
+    async fn statement_timeout_setting(&self) -> Result<String, Error> {
+        let rows = self
+            .query(
+                "select pg_catalog.current_setting('statement_timeout')",
+                &[],
+            )
+            .await?;
+        scalar(&rows, "pg_catalog.current_setting")
+    }
+
+    /// Starts a call under a statement timeout of its own: until the
+    /// [`OwnLimit`] drops, statements run under whatever the call sets, and
+    /// after it the next statement first puts `previous` back.
+    fn own_limit(&self, previous: String) -> OwnLimit {
+        let mut timeout = self.statement_timeout();
+        timeout.put_back = Some(previous);
+        timeout.own_limit = true;
+        OwnLimit(Arc::clone(&self.statement))
+    }
+
+    /// Makes `limit` the statement timeout of the statements that follow, in
+    /// a call that holds an [`OwnLimit`]. The setting is local to the
+    /// transaction, as the ones it began with are. Zero sets no limit, which
+    /// also overrides a limit on the login role.
+    async fn switch_statement_timeout(&self, limit: Duration) -> Result<(), Error> {
+        // From the moment it is sent: a call cancelled before the answer
+        // leaves the server to run it.
+        self.statement_timeout().in_force = InForce::switched(limit);
+        self.send(
+            "select pg_catalog.set_config('statement_timeout', $1, true)",
+            &[(&Limits::millis(limit).to_string(), Type::TEXT)],
+        )
+        .await?;
+        Ok(())
+    }
+
+    fn statement_timeout(&self) -> std::sync::MutexGuard<'_, StatementTimeout> {
+        self.statement
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Waits for a statement's answer and converts its error. `lost` is the
     /// reason of a connection lost under it, and `in_transaction` says that
     /// a transaction was open when it was sent.
@@ -209,8 +287,13 @@ impl Conn {
         // did not say why.
         let silent = error.code().is_none();
         // A cancel request has the statement timeout's SQLSTATE.
+        let in_force = self.statement_timeout().in_force;
         let too_soon = error.code() == Some(&SqlState::QUERY_CANCELED)
-            && sent.elapsed() < self.limits.statement;
+            && match in_force {
+                InForce::Unknown => false,
+                InForce::NoLimit => true,
+                InForce::Limit(limit) => sent.elapsed() < limit,
+            };
         if too_soon {
             return Err(Error::Database(DatabaseError(error)));
         }
@@ -225,6 +308,64 @@ impl Conn {
 
     fn answered(&self) -> std::sync::MutexGuard<'_, Instant> {
         self.answered.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The statement timeout of the statements on a [`Conn`].
+struct StatementTimeout {
+    in_force: InForce,
+    /// The setting to put back before the next statement: that of the
+    /// transaction before a call switched it.
+    put_back: Option<String>,
+    /// Whether the call that switched it is still running, so that its own
+    /// statements run under its limit.
+    own_limit: bool,
+}
+
+/// A call running under a statement timeout of its own, from
+/// [`Conn::own_limit`]. When it drops, whether the call returned, failed or
+/// was cancelled, the next statement on the connection puts the ordinary
+/// limit back.
+struct OwnLimit(Arc<Mutex<StatementTimeout>>);
+
+impl Drop for OwnLimit {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .own_limit = false;
+    }
+}
+
+/// The statement timeout in force, as far as the Store knows it.
+#[derive(Clone, Copy)]
+enum InForce {
+    /// The login role's or the server's, which the Store did not set.
+    Unknown,
+    /// None: `statement_timeout` is 0, so only a cancel request ends a
+    /// statement with its SQLSTATE.
+    NoLimit,
+    Limit(Duration),
+}
+
+impl InForce {
+    /// The ordinary limit, which a transaction begins with: a limit of 0
+    /// sets nothing, and leaves the login role's.
+    fn ordinary(limit: Duration) -> InForce {
+        if limit.is_zero() {
+            InForce::Unknown
+        } else {
+            InForce::Limit(limit)
+        }
+    }
+
+    /// A limit a call switched to: 0 is set as no limit.
+    fn switched(limit: Duration) -> InForce {
+        if limit.is_zero() {
+            InForce::NoLimit
+        } else {
+            InForce::Limit(limit)
+        }
     }
 }
 
@@ -272,7 +413,9 @@ impl Drop for Conn {
 /// - It runs under the time limits of
 ///   [`ConnectOptions`](crate::ConnectOptions): each statement under the
 ///   statement timeout, and the time between two statements under the
-///   idle-in-transaction timeout. The call that finds a limit reached fails
+///   idle-in-transaction timeout. An Erasure runs under the long statement
+///   timeout instead, and the calls after it under the statement timeout
+///   again. The call that finds a limit reached fails
 ///   with [`Error::Timeout`], and nothing in the transaction is saved.
 /// - Dropping it without a commit saves nothing. The Store closes its
 ///   connection rather than return it to the pool with a transaction open.
@@ -422,6 +565,46 @@ impl Transaction {
         let default: Option<uuid::Uuid> = columns::scalar(&rows, "gnomon.default_tenant")?;
         let share = (default != Some(self.tenant.0)).then_some(self.tenant);
         self.done(call, share)
+    }
+}
+
+/// The statement timeout of a call.
+impl Transaction {
+    /// Runs `call` with `limit` as the statement timeout. Zero is no limit.
+    /// The next statement after it, in the same transaction, first puts
+    /// back the one the transaction ran under before, as
+    /// [`lock_scope`](Self::lock_scope) does for the lock timeout. It does
+    /// so after a call that failed or was cancelled too, because PostgreSQL
+    /// may have run the switch and left the transaction open: a call can
+    /// fail on a row the Store cannot read, and a cancelled one leaves its
+    /// statement running. COMMIT and ROLLBACK put nothing back, so a single
+    /// call sends no statement for it: PostgreSQL stops the statement clock
+    /// when COMMIT arrives, and ROLLBACK runs none of the call's work. Calls
+    /// under a limit of their own do not nest.
+    pub(crate) async fn under_statement_timeout<T>(
+        &mut self,
+        limit: Duration,
+        call: impl AsyncFnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let started = self.call();
+        let previous = self.conn.statement_timeout_setting().await?;
+        // Before the switch is sent, so that it holds whatever happens next.
+        let _own = self.conn.own_limit(previous);
+        self.conn.switch_statement_timeout(limit).await?;
+        let value = call(self).await?;
+        self.done(started, value)
+    }
+
+    /// [`under_statement_timeout`](Self::under_statement_timeout) with the
+    /// long statement timeout of
+    /// [`ConnectOptions`](crate::ConnectOptions::long_statement_timeout), for
+    /// a call that may run long: an Erasure.
+    pub(crate) async fn under_long_statement_timeout<T>(
+        &mut self,
+        call: impl AsyncFnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.under_statement_timeout(self.conn.limits.long_statement, call)
+            .await
     }
 }
 
