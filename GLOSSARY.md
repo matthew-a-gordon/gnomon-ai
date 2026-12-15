@@ -25,7 +25,7 @@ A named class of Node or of Edge, declaring its properties and, for an Edge Kind
 _Avoid_: type, label, class, entity type
 
 **Ontology**:
-The Kinds a deployment registers, together with the hierarchy among them.
+The Kinds of one Tenant and the hierarchy among them: the ones gnomon ships to every Tenant and the ones registered in that Tenant.
 _Avoid_: schema, taxonomy
 
 ### Time
