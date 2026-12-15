@@ -564,8 +564,9 @@ mod tests {
     use super::accept_verify_full;
 
     /// The pool's defaults (ADR-0016, #62): 10 connections in the core and
-    /// the server, 2 in a binding, a 30 s wait, a 10 s connect timeout, and
-    /// a configuration's `[pool]` reaching the options as it says.
+    /// the server, 2 in a binding, a 30 s wait, a 10 s connect timeout, the
+    /// database's limits (spec #282), and a configuration's `[pool]`
+    /// reaching the options as it says.
     #[test]
     fn the_pool_defaults_and_the_configuration_reach_the_options() {
         use std::time::Duration;
@@ -587,10 +588,28 @@ mod tests {
             assert_eq!(options.idle_timeout, Some(Duration::from_secs(300)));
             assert_eq!(options.wait_timeout, Duration::from_secs(30));
             assert_eq!(options.connect_timeout, Duration::from_secs(10));
+            assert_eq!(options.limits.statement, Duration::from_secs(30));
+            assert_eq!(options.limits.idle_in_transaction, Duration::from_secs(60));
+            assert_eq!(options.limits.connection_check, Duration::from_secs(5));
+        }
+
+        let limits = Config::from_toml(
+            "[pool]\nstatement_timeout = 90\nidle_in_transaction_timeout = 120\n\
+             connection_check_interval = 2\n",
+            [],
+        )
+        .unwrap()
+        .pool;
+        for options in [limits.binding_options(), limits.server_options()] {
+            assert_eq!(options.limits.statement, Duration::from_secs(90));
+            assert_eq!(options.limits.idle_in_transaction, Duration::from_secs(120));
+            assert_eq!(options.limits.connection_check, Duration::from_secs(2));
         }
 
         let set = Config::from_toml(
-            "[pool]\nmax = 7\nidle_timeout = 0\nwait_timeout = 0\nconnect_timeout = 2\n",
+            "[pool]\nmax = 7\nidle_timeout = 0\nwait_timeout = 0\nconnect_timeout = 2\n\
+             statement_timeout = 0\nidle_in_transaction_timeout = 0\n\
+             connection_check_interval = 0\n",
             [],
         )
         .unwrap()
@@ -600,6 +619,8 @@ mod tests {
             assert_eq!(options.idle_timeout, None);
             assert_eq!(options.wait_timeout, Duration::ZERO);
             assert_eq!(options.connect_timeout, Duration::from_secs(2));
+            // A limit of zero sets nothing on a transaction.
+            assert_eq!(options.limits.set_local(), "");
         }
     }
 

@@ -194,6 +194,13 @@ A client opens no connection when you create it. Create one per process, at modu
 - `idle_timeout` defaults to 300 seconds. A connection idle for longer is closed when a call would take it next. 0 turns this off.
 - `wait_timeout` defaults to 30 seconds. A call that waits that long for a free connection fails with `unavailable`.
 - `connect_timeout` defaults to 10 seconds, from the DNS lookup to the login.
+- `statement_timeout` defaults to 30 seconds. A statement that runs longer is cancelled.
+- `idle_in_transaction_timeout` defaults to 60 seconds. A transaction that sits idle for longer between two statements has its session ended.
+- `connection_check_interval` defaults to 5 seconds. While a statement runs, the database server checks this often that the client is still connected, so a statement that a cancelled call left behind ends, and releases its locks.
+
+The last three are limits the database enforces. The Store sets them in every transaction it opens, so they hold behind a transaction-mode pooler, and they take precedence over the login role's `statement_timeout`, `idle_in_transaction_session_timeout` and `client_connection_check_interval`. To change one, change it here, not on the role. 0 sets nothing, so the role's own setting applies. The statement timeout does not cover the work the database does at COMMIT, such as gnomon's deferred checks.
+
+Only a PostgreSQL server on Linux, macOS, illumos or a BSD can run the connection check. A server on another system, such as Windows, refuses a non-zero value, so every call fails there unless `connection_check_interval` is 0.
 
 A connection is checked when a call takes it. One that died while it sat idle, for example while a serverless process was frozen, is replaced once, and a second failure fails the call with `unavailable`.
 
@@ -243,6 +250,8 @@ Every failed call carries one of the stable error codes, such as `forbidden`, `t
 The message of an error is its public detail, which is safe to show to your own users. `database`, `invalid_connection`, `forbidden` and `conflict` get a fixed text, because the full text can name a host, a table or a value (ADR-0030). Every other code keeps its own text.
 
 In Python and Node the full text is on the error's `private_detail`. Log it on purpose, and do not show it to your own users.
+
+A call that reaches the statement timeout or the idle timeout ([Connections and the pool](#connections-and-the-pool)) fails with `database`, and the transaction that reached it saves nothing. `private_detail` says which limit it was, and a Rust caller gets `Error::Timeout`, which names it. With `idle_in_transaction_timeout` at 0, a session that the login role's own idle timeout ends usually fails with `unavailable` instead, as a lost connection does.
 
 Only the server's Surfaces raise the codes `unauthenticated` and `rate_limited`, so an in-process client never sees them. The Python package keeps `UnauthenticatedError` and `RateLimitedError` so that every code has a class.
 

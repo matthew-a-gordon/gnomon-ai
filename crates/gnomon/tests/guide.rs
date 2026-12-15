@@ -130,6 +130,20 @@ fn the_guide_states_the_pool_defaults_the_code_has() {
             pool.connect_timeout
         ),
     );
+    for (key, seconds) in [
+        ("statement_timeout", pool.statement_timeout),
+        (
+            "idle_in_transaction_timeout",
+            pool.idle_in_transaction_timeout,
+        ),
+        ("connection_check_interval", pool.connection_check_interval),
+    ] {
+        assert_states(
+            GUIDE,
+            &guide,
+            &format!("`{key}` defaults to {seconds} seconds"),
+        );
+    }
 }
 
 #[test]
