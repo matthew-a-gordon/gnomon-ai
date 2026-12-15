@@ -14,6 +14,10 @@ _Avoid_: Entity, vertex, thing
 A stable identity for a verb: a directed relationship between two Nodes. It joins the Nodes themselves, not their Versions.
 _Avoid_: Fact, relationship, relation, link
 
+**Verb**:
+The short phrase a root Edge records to say how its source relates to its target, such as "works at".
+_Avoid_: relation type, predicate, label
+
 **Version**:
 One immutable state of a Node or an Edge, carrying its properties, its Valid time and its Recorded time.
 _Avoid_: revision, snapshot, record
