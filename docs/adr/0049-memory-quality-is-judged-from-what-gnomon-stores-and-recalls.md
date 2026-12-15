@@ -52,7 +52,7 @@ A failed trial is harmful when memory holds or recalls something nobody said, su
 
 The first eve release waits for a recorded run. Too many harmful trials block it. A behaviour below 0.90 is the maintainer's call, written down with the run.
 
-The section runs again after a change to an Extraction or Resolution prompt, to what `context` selects, or to the recommended models. It never runs in CI.
+The section runs again after a change to an Extraction or Resolution prompt, to what `context` selects, or to the recommended models. It never runs on a pull request. A weekly scheduled workflow runs the prompt set against the pinned models, under a hard spend cap on the provider key, to catch a model that changes behind its name. The cap decides whether that run includes this section.
 
 ## Considered options
 
@@ -75,4 +75,4 @@ None of this is built.
 - The runner copies the adapters' query rule (ADR-0037). Each adapter's tests check the query it sends against shared examples.
 - A run is estimated at about US$4 from the existing set's cost per call, which is the set's default budget. This section needs a higher limit.
 - If preference extraction proves unreliable, ADR-0043 has to change after the spec is written.
-- Nothing forces the run after a prompt change.
+- The run after a prompt change stays manual. A check on pull requests that makes no model call fails when a prompt changes and the prompt hash recorded with the last run is stale.

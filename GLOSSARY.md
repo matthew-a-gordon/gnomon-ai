@@ -173,3 +173,13 @@ _Avoid_: endpoint, method, tool, route
 **Surface**:
 One way to reach the Operations: the Rust API, HTTP, MCP, the Python binding or the Node binding. A Surface may expose only some Operations, as MCP does.
 _Avoid_: transport, interface, frontend
+
+### Observing gnomon
+
+**Usage**:
+What the model calls of one **Pipeline** stage, `maintain` run or `context` call used, counted by model: calls, input tokens, output tokens and the cost the provider reported.
+_Avoid_: spend, metering, billing record
+
+**Telemetry**:
+What gnomon sends out of a call besides its response: logs, spans, metrics and events. It never holds an **Episode**'s text, a token, a claim or a name a consumer chose, such as a **Scope**.
+_Avoid_: observability data, diagnostics

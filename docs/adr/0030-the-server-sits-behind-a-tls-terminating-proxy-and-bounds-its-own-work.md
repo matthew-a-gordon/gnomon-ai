@@ -34,7 +34,7 @@ We chose this because a proxy cannot check a gnomon token, cannot know which ope
   - The gate catches a panic in the call it runs, which MCP needs because rmcp runs each call in a task of its own. A layer on the router catches one that reaches it. Over MCP the error carries the same code and text.
 - `/readyz` keeps its result for one second, and probes that arrive while a check runs wait for that check. A flood of probes holds at most one pool connection.
 - After a JWKS's cache time, a request whose `kid` the cached set holds is verified with the cached key at once, up to `MAX_STALE` past the cache time, and the refresh runs in a task of its own. An unknown `kid` and the first load still wait for a fetch, within the cooldown. The bindings never verify tokens, so ADR-0016's rule against background tasks does not reach this.
-- A worker loop that panics is logged at `error` with its Scope and, as for a handler, with the panic's location and not its message. The server then shuts down as on SIGTERM, draining within its grace period, and exits non-zero, so the orchestrator restarts it. Readiness would not: a worker-only replica takes no traffic to stop.
+- A worker loop that panics is logged at `error` with its Scope and, as for a handler, with the panic's location and not its message. ADR-0051 removes the Scope from this event, because a Scope can name a person. The server then shuts down as on SIGTERM, draining within its grace period, and exits non-zero, so the orchestrator restarts it. Readiness would not: a worker-only replica takes no traffic to stop.
 
 ## Considered options
 
