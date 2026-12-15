@@ -7420,6 +7420,330 @@ async fn as_the_writer_role_a_summary_row_is_of_a_visible_node_and_its_citations
     tx.rollback().await.unwrap();
 }
 
+/// Sets the mark of a Summary or Community, and of the rows written with
+/// it, to `me`, as a restore leaves them when the new cluster's counter
+/// reaches an old transaction's id again. `children` are the child tables
+/// and the column of each that names the parent.
+async fn restore_marks_of(
+    db: &TestDb,
+    me: &str,
+    parent: &str,
+    id: Uuid,
+    children: &[(&str, &str)],
+) {
+    let mut sql =
+        format!("update gnomon.{parent} set written_in = '{me}'::xid8 where id = '{id}';");
+    for (table, column) in children {
+        sql.push_str(&format!(
+            "update gnomon.{table} set written_in = '{me}'::xid8 where {column} = '{id}';"
+        ));
+    }
+    restore_marks(db, &sql).await;
+}
+
+const SUMMARY_CHILDREN: &[(&str, &str)] = &[("summary_citation", "summary_id")];
+const COMMUNITY_CHILDREN: &[(&str, &str)] = &[
+    ("community_citation", "community_id"),
+    ("community_member", "community_id"),
+];
+
+/// Whether a Summary or Community is closed, past RLS. `None` when it is
+/// gone.
+async fn is_closed(db: &TestDb, table: &str, id: Uuid) -> Option<bool> {
+    db.admin()
+        .await
+        .query_typed(
+            &format!("select recorded_to <> 'infinity' from gnomon.{table} where id = $1"),
+            &[(&id, Type::UUID)],
+        )
+        .await
+        .unwrap()
+        .first()
+        .map(|r| r.get(0))
+}
+
+/// The row counts of the five tables, `after` less `before`.
+fn grew(before: &[i64], after: &[i64]) -> Vec<i64> {
+    before.iter().zip(after).map(|(b, a)| a - b).collect()
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_lets_it_delete_no_summary_or_community_row()
+ {
+    // After pg_dump and restore, a new cluster counts transaction ids from
+    // the start again, so a later transaction can have the id an old row
+    // carries. The writer's delete policies pair the mark with the start
+    // time, which a Citation or a member takes from its Summary or Community
+    // (#488).
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let c = claims(w.t1, &["support"]);
+    let before = summary_and_community_rows(&w.db).await;
+    let mut client = w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks_of(&w.db, &me, "summary", d.support_summary, SUMMARY_CHILDREN).await;
+    restore_marks_of(&w.db, &me, "community", d.community, COMMUNITY_CHILDREN).await;
+    // Each child, with this transaction's own mark and a parent from an
+    // earlier time, and the parents behind them.
+    for (table, column, id) in [
+        ("summary_citation", "summary_id", d.support_summary),
+        ("community_citation", "community_id", d.community),
+        ("community_member", "community_id", d.community),
+    ] {
+        let deleted = tx
+            .execute_typed(
+                &format!("delete from gnomon.{table} where {column} = $1"),
+                &[(&id, Type::UUID)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(deleted, 0, "a restored row of {table} with this mark");
+    }
+    assert_eq!(summary_and_community_rows(&w.db).await, before);
+    // A Summary or a Community with children: a delete that the policy let
+    // through would fail on the foreign key, and a test that needs the
+    // policy alone to stop it must not pass for that reason.
+    restore_marks(
+        &w.db,
+        &format!(
+            "delete from gnomon.summary_citation where summary_id = '{s}';
+             delete from gnomon.community_citation where community_id = '{c}';
+             delete from gnomon.community_member where community_id = '{c}'",
+            s = d.support_summary,
+            c = d.community
+        ),
+    )
+    .await;
+    for (table, id) in [("summary", d.support_summary), ("community", d.community)] {
+        let deleted = tx
+            .execute_typed(
+                &format!("delete from gnomon.{table} where id = $1"),
+                &[(&id, Type::UUID)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(deleted, 0, "a restored {table} with this mark");
+    }
+    drop(tx);
+    assert_eq!(
+        is_closed(&w.db, "summary", d.support_summary).await,
+        Some(false)
+    );
+    assert_eq!(
+        is_closed(&w.db, "community", d.community).await,
+        Some(false)
+    );
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_closes_and_keeps_the_old_summary_and_community()
+ {
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let c = claims(w.t1, &["support"]);
+    let before = summary_and_community_rows(&w.db).await;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks_of(&w.db, &me, "summary", d.support_summary, SUMMARY_CHILDREN).await;
+    restore_marks_of(&w.db, &me, "community", d.community, COMMUNITY_CHILDREN).await;
+    let new_summary: Uuid = tx
+        .query_typed(
+            "select gnomon.write_summary($1, 'support', $2, 'again', '2024-06-01',
+                                         array[$3], null, null)",
+            &[
+                (&w.t1, Type::UUID),
+                (&d.g.n.n1, Type::UUID),
+                (&w.t1_support, Type::UUID),
+            ],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let new_community: Uuid = tx
+        .query_typed(
+            "select gnomon.write_community($1, 'support', array[$2]::uuid[], $2, array[$3]::uuid[],
+                                           'again', '2024-06-01', array[$4], null, null)",
+            &[
+                (&w.t1, Type::UUID),
+                (&d.community, Type::UUID),
+                (&d.g.n.n1, Type::UUID),
+                (&w.t1_support, Type::UUID),
+            ],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    tx.commit().await.unwrap();
+    assert_eq!(
+        is_closed(&w.db, "summary", d.support_summary).await,
+        Some(true)
+    );
+    assert_eq!(is_closed(&w.db, "community", d.community).await, Some(true));
+    assert_eq!(is_closed(&w.db, "summary", new_summary).await, Some(false));
+    assert_eq!(
+        is_closed(&w.db, "community", new_community).await,
+        Some(false)
+    );
+    assert_eq!(
+        grew(&before, &summary_and_community_rows(&w.db).await),
+        vec![1, 1, 1, 1, 1],
+        "the old rows stay, with their Citations and members, and the new ones are added"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_keeps_a_community_it_ends() {
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let before = summary_and_community_rows(&w.db).await;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+    let me = own_xid(&tx).await;
+    restore_marks_of(&w.db, &me, "community", d.community, COMMUNITY_CHILDREN).await;
+    tx.query_typed(
+        "select gnomon.end_community($1, 'support', $2)",
+        &[(&w.t1, Type::UUID), (&d.community, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(is_closed(&w.db, "community", d.community).await, Some(true));
+    assert_eq!(
+        summary_and_community_rows(&w.db).await,
+        before,
+        "the Community stays, with its members and Citations"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_lets_no_citation_or_member_join_the_old_row()
+ {
+    // A Citation or a member is added only to a Summary or Community this
+    // transaction wrote, and a restored one with this transaction's mark
+    // was written at an earlier time.
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let cite = |table: &str, column: &str| {
+        format!(
+            "insert into gnomon.{table}
+               (tenant_id, scope, {column}, episode_id, property, episode_reference_time,
+                episode_recorded_at)
+             select $1, 'support', $2, e.id, 'plan', e.reference_time, e.recorded_at
+             from gnomon.episode e where e.tenant_id = $1 and e.id = $3"
+        )
+    };
+    let member = "insert into gnomon.community_member (tenant_id, scope, community_id, node_id)
+                  values ($1, 'support', $2, $3)";
+    for (sql, parent, what, id, other) in [
+        (
+            cite("summary_citation", "summary_id"),
+            "summary",
+            "Summary",
+            d.support_summary,
+            w.t1_support,
+        ),
+        (
+            cite("community_citation", "community_id"),
+            "community",
+            "Community",
+            d.community,
+            w.t1_support,
+        ),
+        (
+            member.to_string(),
+            "community",
+            "Community",
+            d.community,
+            d.g.n.n1,
+        ),
+    ] {
+        // Each statement fails, so each goes in a transaction of its own.
+        let mut client = w.db.admin().await;
+        let tx = as_writer(&mut client, &claims(w.t1, &["support"])).await;
+        let me = own_xid(&tx).await;
+        restore_marks_of(&w.db, &me, parent, id, &[]).await;
+        let result = tx
+            .query_typed(
+                &sql,
+                &[(&w.t1, Type::UUID), (&id, Type::UUID), (&other, Type::UUID)],
+            )
+            .await;
+        assert_invalid_write(
+            result,
+            &format!(
+                "a {what}'s Citations and Nodes are written with it, and {id} was written earlier"
+            ),
+        );
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_transaction_still_deletes_the_summaries_and_communities_it_wrote_itself() {
+    // The variant without a restored mark. One transaction writes a
+    // Summary and then another, and a Community, a second that replaces it
+    // and a third that ends it. Each row it wrote is deleted with its
+    // Citations and members, and each earlier row is closed and kept.
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let before = summary_and_community_rows(&w.db).await;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+    for content in ["a first draft", "a second draft"] {
+        tx.query_typed(
+            "select gnomon.write_summary($1, 'support', $2, $3, '2024-06-01', array[$4],
+                                         null, null)",
+            &[
+                (&w.t1, Type::UUID),
+                (&d.g.n.n1, Type::UUID),
+                (&content, Type::TEXT),
+                (&w.t1_support, Type::UUID),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    let mut replaces = d.community;
+    for content in ["a first draft", "a second draft"] {
+        replaces = tx
+            .query_typed(
+                "select gnomon.write_community($1, 'support', array[$2]::uuid[], null,
+                                               array[$3]::uuid[], $4, '2024-06-01', array[$5],
+                                               null, null)",
+                &[
+                    (&w.t1, Type::UUID),
+                    (&replaces, Type::UUID),
+                    (&d.g.n.n1, Type::UUID),
+                    (&content, Type::TEXT),
+                    (&w.t1_support, Type::UUID),
+                ],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+    }
+    tx.query_typed(
+        "select gnomon.end_community($1, 'support', $2)",
+        &[(&w.t1, Type::UUID), (&replaces, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        is_closed(&w.db, "summary", d.support_summary).await,
+        Some(true)
+    );
+    assert_eq!(is_closed(&w.db, "community", d.community).await, Some(true));
+    assert_eq!(is_closed(&w.db, "community", replaces).await, None);
+    assert_eq!(
+        grew(&before, &summary_and_community_rows(&w.db).await),
+        vec![1, 1, 0, 0, 0],
+        "one Summary and its Citation, and no Community or Citation or member"
+    );
+}
+
 #[tokio::test]
 async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_only_its_nodes_summaries_in_every_scope()
  {

@@ -3411,6 +3411,9 @@ create trigger summary_check_insert before insert on gnomon.summary
 
 -- A Citation or a member is added only to a Summary or Community the current
 -- transaction wrote, so what a row cites and holds is fixed when it commits.
+-- The parent is the transaction's own only when its mark is the transaction's
+-- id and its `recorded_from` is the transaction's start: after a restore with
+-- pg_dump a later transaction's id can equal an old row's mark (ADR-0009).
 -- `tg_argv[0]` names the parent table and `tg_argv[1]` the column naming it.
 create function gnomon.derived_check_insert() returns trigger
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
@@ -3418,15 +3421,19 @@ create function gnomon.derived_check_insert() returns trigger
   declare
     v_parent uuid := (pg_catalog.to_jsonb(new) ->> tg_argv[1])::uuid;
     v_written_in xid8;
+    v_recorded_from timestamptz;
   begin
     if tg_argv[0] = 'summary' then
-      select s.written_in into v_written_in from gnomon.summary s
+      select s.written_in, s.recorded_from into v_written_in, v_recorded_from
+        from gnomon.summary s
         where s.tenant_id = new.tenant_id and s.scope = new.scope and s.id = v_parent;
     else
-      select c.written_in into v_written_in from gnomon.community c
+      select c.written_in, c.recorded_from into v_written_in, v_recorded_from
+        from gnomon.community c
         where c.tenant_id = new.tenant_id and c.scope = new.scope and c.id = v_parent;
     end if;
-    if v_written_in is distinct from pg_current_xact_id() then
+    if v_written_in is distinct from pg_current_xact_id()
+       or v_recorded_from is distinct from transaction_timestamp() then
       raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'a %s''s Citations and Nodes are written with it, and %s was written earlier',
@@ -3604,7 +3611,11 @@ create function gnomon.write_summary(
       where s.tenant_id = p_tenant_id and s.scope = p_scope and s.node_id = p_node_id
         and s.recorded_to = 'infinity';
     if found then
-      if v_old.written_in = pg_current_xact_id() then
+      -- The row is this transaction's own only when its start time is `t` as
+      -- well as its mark: after a restore with pg_dump a later transaction's
+      -- id can equal an old row's mark (ADR-0009). The delete policies need
+      -- both too.
+      if v_old.written_in = pg_current_xact_id() and v_old.recorded_from = t then
         delete from gnomon.summary_citation c
           where c.tenant_id = p_tenant_id and c.scope = p_scope and c.summary_id = v_old.id;
         delete from gnomon.summary s where s.tenant_id = p_tenant_id and s.id = v_old.id;
@@ -3701,7 +3712,8 @@ create function gnomon.write_community(
       if v_old.id = p_inherits then
         v_lasting := v_old.lasting_id;
       end if;
-      if v_old.written_in = pg_current_xact_id() then
+      -- Its own only by mark and start time, as in `write_summary`.
+      if v_old.written_in = pg_current_xact_id() and v_old.recorded_from = t then
         delete from gnomon.community_citation c
           where c.tenant_id = p_tenant_id and c.scope = p_scope and c.community_id = v_old.id;
         delete from gnomon.community_member m
@@ -3771,7 +3783,8 @@ create function gnomon.end_community(
     loop
       perform from gnomon.lock_for_write(p_tenant_id, v_member, false);
     end loop;
-    if v_old.written_in = pg_current_xact_id() then
+    -- Its own only by mark and start time, as in `write_summary`.
+    if v_old.written_in = pg_current_xact_id() and v_old.recorded_from = t then
       delete from gnomon.community_citation c
         where c.tenant_id = p_tenant_id and c.scope = p_scope and c.community_id = p_community_id;
       delete from gnomon.community_member m

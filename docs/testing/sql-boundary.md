@@ -27,7 +27,14 @@
   committed Version, Citation, Summary, Community, member or Citation of either, can reopen or move
   no closed Recorded time, can close an open one only at its own start, and can change no value,
   Recorded-time start or closing mark, while it may delete the rows its own write made and reopen a
-  Version it closed itself. Its inserts meet the checks the write functions make first: no Citation
+  Version it closed itself. A restore with pg_dump keeps old transaction marks that a later
+  transaction's id can equal, so the tests give committed rows the writer's own id as their mark, as
+  the superuser can with triggers off, and show the writer still deletes none of them, reopens no
+  closed Version among them, and closes and keeps the Version, Summary or Community its write
+  replaces or ends. They show that no Citation or member joins a Summary or Community so marked,
+  that a Version recorded or closed after the transaction started still refuses the write, and, with
+  no restored marks, that a transaction deletes and reopens the rows it wrote itself (#487, #488).
+  Its inserts meet the checks the write functions make first: no Citation
   of a closed Version, no Sentence of a Node's Version, no statement's Contribution that differs from
   the statement, no bound statement naming another Node or Edge than its Contribution's, and no
   statement while another transaction holds its Node's lock. The checks it calls find nothing of
