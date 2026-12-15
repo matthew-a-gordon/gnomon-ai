@@ -2425,6 +2425,7 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
   as $$
   declare
     v_scope text;
+    v_id uuid;
     t record;
     v_cited uuid[];
   begin
@@ -2449,10 +2450,12 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
       return;
     end if;
 
-    -- Every Node and Edge the Episode touched, locked in id order. A
-    -- statement's Contributions are the Episode's too, so they name every
-    -- Node and Edge its statements do.
-    perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, x.id))
+    -- Every Node and Edge the Episode touched, locked in id order, one lock
+    -- per row: PostgreSQL does not promise to evaluate a select list in the
+    -- order of its `order by`. A statement's Contributions are the
+    -- Episode's too, so they name every Node and Edge its statements do.
+    for v_id in
+      select x.id
       from (
         select c.versioned_id as id from gnomon.contribution c
           where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id
@@ -2460,7 +2463,10 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
         select b.versioned_id from gnomon.bound_statement b
           where b.tenant_id = p_tenant_id and b.episode_id = p_episode_id
       ) x
-      order by x.id;
+      order by x.id
+    loop
+      perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_id));
+    end loop;
 
     -- The Versions current now that cite the Episode, which the report
     -- draws from.
