@@ -81,8 +81,17 @@ impl Default for ConnectOptions {
     }
 }
 
+/// The longest time limit PostgreSQL counts: `i32::MAX` milliseconds, about
+/// 24.8 days.
+const LONGEST_LIMIT: Duration = Duration::from_millis(i32::MAX as u64);
+
 /// The time limits every transaction the Store opens sets on itself (spec
 /// #282). Zero sets nothing, so the login role's own setting applies.
+///
+/// Each is at most [`LONGEST_LIMIT`], the setters see to that. A longer one
+/// would end a statement at the longest all the same, and `Conn::answer`,
+/// which compares the time it took with the limit, would not read that as
+/// the timeout.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     pub(crate) statement: Duration,
@@ -105,9 +114,10 @@ impl Limits {
         .into_iter()
         .filter(|(_, limit)| !limit.is_zero())
         .map(|(setting, limit)| {
-            // Postgres counts each in whole milliseconds, in an `int`. A
-            // part of one rounds up, because 0 would turn the limit off.
-            let millis = limit.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128);
+            // Postgres counts each in whole milliseconds, in an `int`, which
+            // the longest limit fits. A part of one rounds up, because 0
+            // would turn the limit off.
+            let millis = limit.as_nanos().div_ceil(1_000_000);
             format!("; set local {setting} = {millis}")
         })
         .collect()
@@ -171,9 +181,10 @@ impl ConnectOptions {
     /// The Store sets it in each transaction it opens, so it holds behind a
     /// transaction-mode pooler and takes precedence over the login role's
     /// `statement_timeout`. [`Duration::ZERO`] sets nothing, and the login
-    /// role's setting applies.
+    /// role's setting applies. PostgreSQL counts each of the three limits in
+    /// milliseconds up to about 24.8 days, and a longer one is set as that.
     pub fn statement_timeout(mut self, limit: Duration) -> Self {
-        self.limits.statement = limit;
+        self.limits.statement = limit.min(LONGEST_LIMIT);
         self
     }
 
@@ -190,7 +201,7 @@ impl ConnectOptions {
     /// setting then ends may arrive as a lost connection, because the Store
     /// does not know that limit.
     pub fn idle_in_transaction_timeout(mut self, limit: Duration) -> Self {
-        self.limits.idle_in_transaction = limit;
+        self.limits.idle_in_transaction = limit.min(LONGEST_LIMIT);
         self
     }
 
@@ -206,7 +217,7 @@ impl ConnectOptions {
     /// Windows, refuses any other value, so every call fails there unless
     /// this is zero.
     pub fn connection_check_interval(mut self, interval: Duration) -> Self {
-        self.limits.connection_check = interval;
+        self.limits.connection_check = interval.min(LONGEST_LIMIT);
         self
     }
 
@@ -622,6 +633,36 @@ mod tests {
             // A limit of zero sets nothing on a transaction.
             assert_eq!(options.limits.set_local(), "");
         }
+    }
+
+    /// PostgreSQL counts each limit in an `int` of milliseconds, so it ends a
+    /// statement or an idle session at about 24.8 days however long the
+    /// limit. The Store holds the limit it sets, because `Conn::answer`
+    /// compares the time a statement took or a transaction sat idle with
+    /// it: a longer one would read a real timeout as `Error::Database`.
+    #[test]
+    fn a_limit_longer_than_postgres_counts_is_held_as_the_one_it_sets() {
+        use std::time::Duration;
+
+        let most = Duration::from_millis(i32::MAX as u64);
+        for limit in [most + Duration::from_nanos(1), Duration::MAX] {
+            let options = super::ConnectOptions::default()
+                .statement_timeout(limit)
+                .idle_in_transaction_timeout(limit)
+                .connection_check_interval(limit);
+            assert_eq!(options.limits.statement, most, "{limit:?}");
+            assert_eq!(options.limits.idle_in_transaction, most, "{limit:?}");
+            assert_eq!(options.limits.connection_check, most, "{limit:?}");
+            assert_eq!(
+                options.limits.set_local(),
+                "; set local statement_timeout = 2147483647\
+                 ; set local idle_in_transaction_session_timeout = 2147483647\
+                 ; set local client_connection_check_interval = 2147483647"
+            );
+        }
+        // Up to the most, a limit is held as given.
+        let options = super::ConnectOptions::default().statement_timeout(most);
+        assert_eq!(options.limits.statement, most);
     }
 
     #[test]

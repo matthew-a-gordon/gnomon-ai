@@ -198,7 +198,7 @@ A client opens no connection when you create it. Create one per process, at modu
 - `idle_in_transaction_timeout` defaults to 60 seconds. A transaction that sits idle for longer between two statements has its session ended.
 - `connection_check_interval` defaults to 5 seconds. While a statement runs, the database server checks this often that the client is still connected, so a statement that a cancelled call left behind ends, and releases its locks.
 
-The last three are limits the database enforces. The Store sets them in every transaction it opens, so they hold behind a transaction-mode pooler, and they take precedence over the login role's `statement_timeout`, `idle_in_transaction_session_timeout` and `client_connection_check_interval`. To change one, change it here, not on the role. 0 sets nothing, so the role's own setting applies. The statement timeout does not cover the work the database does at COMMIT, such as gnomon's deferred checks.
+The last three are limits the database enforces. The Store sets them in every transaction it opens, so they hold behind a transaction-mode pooler, and they take precedence over the login role's `statement_timeout`, `idle_in_transaction_session_timeout` and `client_connection_check_interval`. To change one, change it here, not on the role. 0 sets nothing, so the role's own setting applies. PostgreSQL counts a limit up to about 24.8 days, and a longer value is set as that. The statement timeout does not cover the work the database does at COMMIT, such as gnomon's deferred checks.
 
 Only a PostgreSQL server on Linux, macOS, illumos or a BSD can run the connection check. A server on another system, such as Windows, refuses a non-zero value, so every call fails there unless `connection_check_interval` is 0.
 
