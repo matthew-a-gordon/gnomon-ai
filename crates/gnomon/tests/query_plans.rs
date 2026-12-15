@@ -632,6 +632,10 @@ async fn an_erasures_deletes_of_a_nodes_or_an_edges_rows_go_through_an_index() {
         .await;
     w.edge_in(other, a, b, other_episode, json!({ "share": 100 }))
         .await;
+    // An Edge of that Scope that joins a Node of the first, so that erasing
+    // the Node deletes rows in two Scopes.
+    w.edge_in(other, account, b, other_episode, json!({ "share": 50 }))
+        .await;
     w.db.admin().await.batch_execute("analyze").await.unwrap();
     let other_claims = json!({
         "role": "gnomon_worker",

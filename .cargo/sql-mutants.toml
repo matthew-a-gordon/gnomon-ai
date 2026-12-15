@@ -2393,28 +2393,28 @@ function = "gnomon.erase_versioned_rows"
 operator = "and"
 original = "n.tenant_id = p_tenant_id and n.id = any(p_ids)"
 replacement = "n.tenant_id = p_tenant_id or n.id = any(p_ids)"
-reason = "Equivalent: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`."
+reason = "Equivalent in the rows it deletes, not in cost: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`, but probe the index once for each extra Scope. No test makes that cost visible, because a Tenant has few Scopes."
 
 [[accepted]]
 function = "gnomon.erase_versioned_rows"
 operator = "and"
 original = "e.tenant_id = p_tenant_id and e.id = any(p_ids)"
 replacement = "e.tenant_id = p_tenant_id or e.id = any(p_ids)"
-reason = "Equivalent: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`."
+reason = "Equivalent in the rows it deletes, not in cost: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`, but probe the index once for each extra Scope. No test makes that cost visible, because a Tenant has few Scopes."
 
 [[accepted]]
 function = "gnomon.erase_versioned_rows"
 operator = "drop term"
 original = "n.id = any(p_ids)"
 replacement = "true"
-reason = "Equivalent: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`."
+reason = "Equivalent in the rows it deletes, not in cost: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`, but probe the index once for each extra Scope. No test makes that cost visible, because a Tenant has few Scopes."
 
 [[accepted]]
 function = "gnomon.erase_versioned_rows"
 operator = "drop term"
 original = "e.id = any(p_ids)"
 replacement = "true"
-reason = "Equivalent: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`."
+reason = "Equivalent in the rows it deletes, not in cost: `v_scopes` only has to hold every Scope of the Nodes and Edges `p_ids` names. A wider list names more Scopes, and the deletes then remove the same rows, since each also matches `versioned_id`, but probe the index once for each extra Scope. No test makes that cost visible, because a Tenant has few Scopes."
 
 [[accepted]]
 function = "gnomon.erase_versioned_rows"
