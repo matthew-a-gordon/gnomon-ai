@@ -206,3 +206,35 @@ made at a ref that predates #139 stays unsampled, so a pair rerun at such a ref 
 Lane 3 (the Supabase CLI stack) is not needed: the `supabase/postgres` image is the server under
 test, and the budgets do not depend on PostgREST or the CLI's roles. The cases take a lock, so they
 never overlap, but the run still shares the machine with whatever else runs on it.
+
+## The longest statement of `maintain`
+
+The README's figure for `maintain`'s longest statement comes from one run at #376, with a
+temporary harness that is not committed. It loaded a Scope with set-based SQL as the superuser, with
+`session_replication_role = replica`, and the numbers of #301 and #377: 50,000 Nodes and 50,000
+Edges, each with one Contribution, one Version, a Citation, two statements and one bound statement.
+Then it added the rows `maintain` reads, as a Scope that `maintain` had kept up holds them, apart
+from a backlog of one in a hundred: a Sentence for each Edge Version but every 250th, a Summary for
+each Node but every hundredth with its Citation, 500 Communities of 100 consecutive Nodes with their
+members and Citations, the search texts and names of the Versions, Summaries and Communities
+(through `gnomon.index_search_text`) and the bits of every text and name but about one in a hundred.
+A Store with no statement timeout of its own ran `maintain` twice, with a scripted chat model and
+embedder. The server logged every statement over 100 ms (`log_min_duration_statement`) and every
+plan over a second (`auto_explain`).
+
+The first run repaired the backlog (200 Sentences, 1,709 embeddings) and took 674 s. The second
+changed nothing and took 277 s. Both are thousands of short statements, mostly the check of each
+Node's Summary. The longest of `maintain`'s statements over both runs:
+
+| Statement | Longest | Calls over 100 ms |
+|---|---|---|
+| `gnomon.read_scope_edges` | 784 ms | 4 (760 to 784 ms) |
+| `gnomon.read_scope_summaries` | 386 ms | 6 (334 to 386 ms) |
+| `gnomon.list_gaps`, a page of 200 gaps | 237 ms | 15 (114 to 237 ms) |
+| any write | under 100 ms | 0 |
+
+No statement of `maintain` reached a second, so `auto_explain` logged no plan of one. Read from
+the client, the first `read_scope_edges` on the Scope before anything was derived took 0.88 s and
+the first 40 pages of the gap listing at most 0.18 s. PostgreSQL 17 in the test container, with its
+data on a tmpfs and its default settings, on a 48-core machine. The one-minute load average was 3.13
+before the run and 2.00 after it, and between 1.6 and 3.1 at the start of each phase.
