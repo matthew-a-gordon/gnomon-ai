@@ -169,13 +169,36 @@ Episodes cited across many thousands of Nodes, or texts that share many thousand
 with other rows, raises the setting first. No test exceeds the table, because the suites share one
 server and a test that filled its lock table would fail the tests running beside it.
 
-## Erasure's checks on statements and bound statements
+## Erasure's checks on statements and bound statements, and its other reads
 
 Before an Erasure deletes a Node or Edge that holds nothing, it looks for a statement or bound
 statement that names it, and the foreign keys check again as the row is deleted. The partial
 indexes `statement_node`, `statement_edge`, `bound_statement_node` and `bound_statement_edge` serve
 both (#301). Each leads with the Tenant, then the Node or Edge, then the Scope, because the foreign
 key checks give the Scope and Erasure's own probes do not. `query_plans.rs` shows the plans.
+
+The other reads of an Erase Episode that lacked an index read a whole table or the whole Tenant's
+part of one, and #377 changes them with no change of what Erasure deletes:
+
+- The `not exists` probes on `contribution`, `version` and `community_member`, in
+  `erase_empty_nodes` and in the Edge delete of `erase_episode`, and the history guards on
+  `contribution` and `bound_statement`, named no Scope, so the indexes that lead with the Tenant and
+  the Scope were read over the Tenant's whole range, or not used. They name it now. A row of a Node
+  or an Edge is in that Node's or Edge's Scope, by the foreign key from `(tenant_id, scope, node_id)`
+  or `(tenant_id, scope, edge_id)`, and the Nodes and Edges an Episode touched are in the Episode's
+  Scope, since each Contribution, statement, bound statement and Citation also names an Episode of
+  its own Scope. So no row that the old condition found is outside the new one. The probes in
+  `erase_empty_nodes` name each Node's own Scope and not the Episode's, because an endpoint of an
+  Edge the Erasure deletes can be a Node of another Scope.
+- The history guard on `version` stays as it was. It goes through `version_no_overlap`, which leads
+  with the Tenant and the Node or Edge, at 10 blocks for three of them.
+- The reset of the statements that name a rewound Version, in the same loop, also names the Scope.
+  It read the whole `statement` table.
+- The delete of the Episode's bound statements was one statement with an `or` between the Episode
+  and its Contributions, which no index serves. It is two, one through `bound_statement_episode` and
+  one a join through `bound_statement_contribution`.
+- The delete of a Retraction's statement is by primary key, `statement_pkey`, and needed no change.
+  The statement #282 quotes, a delete of retraction rows by their Episode, is in no migration file.
 
 The README's duration for an Erase Episode across 500 Nodes comes from one run at #301. Its Scope
 held 50,000 Nodes and 50,000 Edges, each with one Contribution, one Version, two statements and one

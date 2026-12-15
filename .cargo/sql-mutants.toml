@@ -2279,7 +2279,7 @@ reason = "Equivalent: a statement takes effect through Contributions of its Epis
 [[accepted]]
 function = "gnomon.erase_empty_nodes"
 operator = "drop term"
-original = "not exists (select from gnomon.version v where v.tenant_id = n.tenant_id and v.node_id = n.id)"
+original = "not exists (select from gnomon.version v where v.tenant_id = n.tenant_id and v.scope = n.scope and v.node_id = n.id)"
 replacement = "true"
 reason = "Equivalent: a Version cites the Episodes whose Contributions it holds, and an Erasure deletes or replays every Version recorded from the erased Episode's first write, so a Node left with a Version has a Contribution and the Contribution check before it keeps it."
 
@@ -2647,7 +2647,7 @@ reason = "Equivalent: the bound check then passes for every Edge. A bound statem
 [[accepted]]
 function = "gnomon.erase_episode"
 operator = "drop term"
-original = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.edge_id = e.id)"
+original = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.scope = e.scope and c.edge_id = e.id)"
 replacement = "true"
 reason = "Equivalent: the contribution check then passes for every Edge. Every write to an Edge states that it holds over its Valid time, so an Edge with a Contribution has a Version, before the Erasure and after its replay, and the version check keeps the same Edges."
 
@@ -2682,7 +2682,7 @@ reason = "Equivalent: the statement check then passes for every Edge. An Edge wi
 [[accepted]]
 function = "gnomon.erase_episode"
 operator = "drop term"
-original = "not exists (select from gnomon.version v where v.tenant_id = e.tenant_id and v.edge_id = e.id)"
+original = "not exists (select from gnomon.version v where v.tenant_id = e.tenant_id and v.scope = e.scope and v.edge_id = e.id)"
 replacement = "true"
 reason = "Equivalent: the version check then passes for every Edge. A Version cites the Episodes whose Contributions it holds, and the Erasure deletes or replays every Version of the Edge recorded from the erased Episode's first write, so an Edge left with a Version has a Contribution and the contribution check before it keeps it."
 
@@ -2724,8 +2724,8 @@ reason = "Equivalent at the Edge delete, the occurrence that survives (the two i
 [[accepted]]
 function = "gnomon.erase_episode"
 operator = "and"
-original = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.edge_id = e.id) and not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id)"
-replacement = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.edge_id = e.id) or not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id)"
+original = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.scope = e.scope and c.edge_id = e.id) and not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id)"
+replacement = "not exists (select from gnomon.contribution c where c.tenant_id = e.tenant_id and c.scope = e.scope and c.edge_id = e.id) or not exists (select from gnomon.statement s where s.tenant_id = e.tenant_id and s.edge_id = e.id)"
 reason = "Equivalent: with `or`, the checks after it take on their own any Edge in v_touched with no Version and none of the rows they check. Every write to an Edge states that it holds over its Valid time, so such an Edge has no Contribution either, and outside an Erasure every Edge has one, so the only such Edges are those the Erasure left with nothing, which the first half takes as before."
 
 [[accepted]]

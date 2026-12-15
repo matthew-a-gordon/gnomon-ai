@@ -186,8 +186,7 @@
 -- because a batch would have to commit, and an Erasure is one transaction. A
 -- deployment that erases Episodes cited across many thousands of Nodes, or
 -- texts that share many thousands of full vectors with other rows, raises
--- `max_locks_per_transaction` first. Prototype 4 needed 1024 for 500 Nodes
--- on a server with few connections.
+-- `max_locks_per_transaction` first.
 --
 -- No caller writes a table, and the writer role's policies refuse every
 -- delete or rewrite of committed history (#81). Erasure writes it because
@@ -399,12 +398,14 @@ create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
       where s.tenant_id = p_tenant_id and s.id = any(v_retractions)
         and not exists (select from gnomon.retracted_version_episode r
                         where r.tenant_id = s.tenant_id and r.statement_id = s.id);
+    -- Two deletes, each through an index. One delete with an `or` between the
+    -- two conditions reads every bound statement of the Tenant (#377).
     delete from gnomon.bound_statement b
-      where b.tenant_id = p_tenant_id
-        and (b.episode_id = p_episode_id
-             or b.contribution_id in (select c.id from gnomon.contribution c
-                                      where c.tenant_id = p_tenant_id
-                                        and c.episode_id = p_episode_id));
+      where b.tenant_id = p_tenant_id and b.episode_id = p_episode_id;
+    delete from gnomon.bound_statement b
+      using gnomon.contribution c
+      where b.tenant_id = p_tenant_id and c.tenant_id = p_tenant_id
+        and c.episode_id = p_episode_id and b.contribution_id = c.id;
     delete from gnomon.contribution c
       where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id;
     delete from gnomon.statement s
@@ -527,20 +528,23 @@ create function gnomon.erase_empty_nodes(p_tenant_id uuid, p_candidates uuid[])
       delete from gnomon.node n
         where n.tenant_id = p_tenant_id and n.id = any(p_candidates)
           and not exists (select from gnomon.contribution c
-                          where c.tenant_id = n.tenant_id and c.node_id = n.id)
+                          where c.tenant_id = n.tenant_id and c.scope = n.scope
+                            and c.node_id = n.id)
           and not exists (select from gnomon.statement s
                           where s.tenant_id = n.tenant_id and s.node_id = n.id)
           and not exists (select from gnomon.bound_statement b
                           where b.tenant_id = n.tenant_id and b.node_id = n.id)
           and not exists (select from gnomon.version v
-                          where v.tenant_id = n.tenant_id and v.node_id = n.id)
+                          where v.tenant_id = n.tenant_id and v.scope = n.scope
+                            and v.node_id = n.id)
           and not exists (select from gnomon.edge e
                           where e.tenant_id = n.tenant_id
                             and (e.source_id = n.id or e.target_id = n.id))
           and not exists (select from gnomon.summary s
                           where s.tenant_id = n.tenant_id and s.node_id = n.id)
           and not exists (select from gnomon.community_member m
-                          where m.tenant_id = n.tenant_id and m.node_id = n.id)
+                          where m.tenant_id = n.tenant_id and m.scope = n.scope
+                            and m.node_id = n.id)
         returning n.id, n.scope
     )
     select coalesce(pg_catalog.array_agg(g.id order by g.id), '{}')
@@ -644,16 +648,23 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     end loop;
 
     -- History is rewritten up to the Erasure's own start, and no further.
+    -- Every Node and Edge in `v_touched` is in the Episode's Scope, so each
+    -- guard names it: a Contribution, statement, bound statement or Version
+    -- is in the Scope of the Node or Edge it names and of the Episode it
+    -- cites, by their foreign keys. The Scope makes each an index lookup
+    -- (#377).
     if exists (
       select from gnomon.contribution c
-      where c.tenant_id = p_tenant_id and c.versioned_id = any(v_touched) and c.recorded_at > t
+      where c.tenant_id = p_tenant_id and c.scope = v_scope
+        and c.versioned_id = any(v_touched) and c.recorded_at > t
     ) or exists (
       select from gnomon.version v
       where v.tenant_id = p_tenant_id and v.versioned_id = any(v_touched)
         and (v.recorded_from > t or (v.recorded_to > t and v.recorded_to <> 'infinity'))
     ) or exists (
       select from gnomon.bound_statement b
-      where b.tenant_id = p_tenant_id and b.versioned_id = any(v_touched) and b.recorded_at > t
+      where b.tenant_id = p_tenant_id and b.scope = v_scope
+        and b.versioned_id = any(v_touched) and b.recorded_at > t
     ) then
       raise exception using errcode = 'serialization_failure',
         message = format('a later transaction wrote what Episode %s touched first; retry the Erasure',
@@ -661,14 +672,16 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     end if;
     if exists (
       select from gnomon.contribution c
-      where c.tenant_id = p_tenant_id and c.versioned_id = any(v_touched) and c.recorded_at = t
+      where c.tenant_id = p_tenant_id and c.scope = v_scope
+        and c.versioned_id = any(v_touched) and c.recorded_at = t
     ) or exists (
       select from gnomon.version v
       where v.tenant_id = p_tenant_id and v.versioned_id = any(v_touched)
         and (v.recorded_from = t or v.recorded_to = t)
     ) or exists (
       select from gnomon.bound_statement b
-      where b.tenant_id = p_tenant_id and b.versioned_id = any(v_touched) and b.recorded_at = t
+      where b.tenant_id = p_tenant_id and b.scope = v_scope
+        and b.versioned_id = any(v_touched) and b.recorded_at = t
     ) or exists (
       select from gnomon.episode_retraction r
       where r.tenant_id = p_tenant_id and r.episode_id = p_episode_id and r.recorded_at = t
@@ -760,7 +773,7 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
           and v.versioned_id = it.id
           and (v.recorded_from >= it.t0 or (v.recorded_to >= it.t0 and c.recorded_at >= it.t0));
       update gnomon.statement s set version_id = null
-        where s.tenant_id = p_tenant_id and s.versioned_id = it.id
+        where s.tenant_id = p_tenant_id and s.scope = v_scope and s.versioned_id = it.id
           and s.version_id in (select v.id from gnomon.version v
                                where v.tenant_id = p_tenant_id and v.versioned_id = it.id
                                  and v.recorded_from >= it.t0);
@@ -802,13 +815,15 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
       delete from gnomon.edge e
         where e.tenant_id = p_tenant_id and e.id = any(v_touched)
           and not exists (select from gnomon.contribution c
-                          where c.tenant_id = e.tenant_id and c.edge_id = e.id)
+                          where c.tenant_id = e.tenant_id and c.scope = e.scope
+                            and c.edge_id = e.id)
           and not exists (select from gnomon.statement s
                           where s.tenant_id = e.tenant_id and s.edge_id = e.id)
           and not exists (select from gnomon.bound_statement b
                           where b.tenant_id = e.tenant_id and b.edge_id = e.id)
           and not exists (select from gnomon.version v
-                          where v.tenant_id = e.tenant_id and v.edge_id = e.id)
+                          where v.tenant_id = e.tenant_id and v.scope = e.scope
+                            and v.edge_id = e.id)
         returning e.id, e.scope, e.source_id, e.target_id
     )
     select coalesce(array_agg(g.id) filter (where g.scope = any(gnomon.allowed_scopes())), '{}'),
