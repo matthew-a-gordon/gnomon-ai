@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use support::erasure::World;
 use support::perf::Record;
 use support::{TestDb, plans};
-use tokio_postgres::types::Type;
+use tokio_postgres::types::{ToSql, Type};
 
 const SCOPE: &str = "here";
 
@@ -586,4 +586,129 @@ async fn an_erasures_reads_of_a_node_or_an_edge_go_through_an_index() {
         .map(|(check, table, index)| (check, table.to_owned(), index.to_owned()))
         .into();
     assert_eq!(checks, expected, "{plans:#?}");
+}
+
+/// The shared blocks a delete of one table's rows may touch when it deletes
+/// those of three Nodes and Edges: a descent for each and the pages of their
+/// rows. A scan of the table, which at 10,000 rows is over two hundred blocks,
+/// fails it.
+const DELETE_BLOCKS: f64 = 24.0;
+
+/// What an Erase Node, an Erase Edge and an Erase Scope read to delete the
+/// statements, bound statements and Contributions of the Nodes and Edges they
+/// erase (#409), on analyzed tables that hold 10,000 rows of each kind of
+/// other Nodes and Edges. The IDs they delete may lie in several Scopes, so
+/// the deletes cannot name one.
+#[tokio::test]
+async fn an_erasures_deletes_of_a_nodes_or_an_edges_rows_go_through_an_index() {
+    let w = World::new().await;
+    load_other_rows(&w, 5_000).await;
+    let e = w.episode(support::utc(2024, 1, 1), None).await;
+    let account = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    let company = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let share = w
+        .edge(
+            account,
+            company,
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "share": 100 }),
+        )
+        .await;
+    // A Scope of its own that holds little, to erase whole.
+    let other = "billing";
+    let other_episode = w
+        .episode_in(other, support::utc(2024, 1, 1), "an account")
+        .await;
+    let a = w
+        .node_in(other, "account", other_episode, json!({ "plan": "basic" }))
+        .await;
+    let b = w
+        .node_in(other, "company", other_episode, json!({ "name": "Acme" }))
+        .await;
+    w.edge_in(other, a, b, other_episode, json!({ "share": 100 }))
+        .await;
+    // An Edge of that Scope that joins a Node of the first, so that erasing
+    // the Node deletes rows in two Scopes.
+    w.edge_in(other, account, b, other_episode, json!({ "share": 50 }))
+        .await;
+    w.db.admin().await.batch_execute("analyze").await.unwrap();
+    let other_claims = json!({
+        "role": "gnomon_worker",
+        "app_metadata": { "tenant_id": w.tenant.0.to_string(), "scopes": [other] }
+    })
+    .to_string();
+
+    let mut deletes = BTreeSet::new();
+    for (erasure, claims, sql, id) in [
+        (
+            "Erase Node",
+            w.claims(),
+            "select from gnomon.erase_node($1, $2)",
+            (&account.0 as &(dyn ToSql + Sync), Type::UUID),
+        ),
+        (
+            "Erase Edge",
+            w.claims(),
+            "select from gnomon.erase_edge($1, $2)",
+            (&share.0 as &(dyn ToSql + Sync), Type::UUID),
+        ),
+        (
+            "Erase Scope",
+            other_claims,
+            "select from gnomon.erase_scope($1, $2)",
+            (&other as &(dyn ToSql + Sync), Type::TEXT),
+        ),
+    ] {
+        let tenant = (&w.tenant.0 as &(dyn ToSql + Sync), Type::UUID);
+        let plans = plans::of_rolled_back_write(&w.db.name, &claims, sql, &[tenant, id]).await;
+        for plan in &plans {
+            let text = plan["explain"]["Query Text"].as_str().unwrap();
+            if !text.contains("p_ids") {
+                continue;
+            }
+            for table in ["statement", "bound_statement", "contribution"] {
+                if !text.contains(&format!("delete from gnomon.{table} ")) {
+                    continue;
+                }
+                let mut reads = vec![];
+                table_reads(&plan["explain"]["Plan"], &[table], &mut reads);
+                for read in reads {
+                    assert!(
+                        read.blocks <= DELETE_BLOCKS,
+                        "{erasure}'s delete of {table} through {} touched {} blocks: {plan:#}",
+                        read.through,
+                        read.blocks,
+                    );
+                    // The Scope an Erase Scope erases holds a few rows, so the
+                    // planner may use any index that leads with it. The
+                    // bound on the blocks is what fails a scan of the table.
+                    let through = if erasure == "Erase Scope" {
+                        "an index".to_owned()
+                    } else {
+                        read.through
+                    };
+                    deletes.insert((erasure, read.table, through));
+                }
+            }
+        }
+    }
+    let expected: BTreeSet<_> = [
+        ("Erase Node", "statement", "statement_versioned"),
+        ("Erase Node", "bound_statement", "bound_statement_versioned"),
+        ("Erase Node", "contribution", "contribution_versioned"),
+        ("Erase Edge", "statement", "statement_versioned"),
+        ("Erase Edge", "bound_statement", "bound_statement_versioned"),
+        ("Erase Edge", "contribution", "contribution_versioned"),
+        ("Erase Scope", "statement", "an index"),
+        ("Erase Scope", "bound_statement", "an index"),
+        ("Erase Scope", "contribution", "an index"),
+    ]
+    .map(|(erasure, table, index)| (erasure, table.to_owned(), index.to_owned()))
+    .into();
+    assert_eq!(deletes, expected);
 }
