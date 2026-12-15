@@ -200,14 +200,17 @@ part of one, and #377 changes them with no change of what Erasure deletes:
 - The delete of a Retraction's statement is by primary key, `statement_pkey`, and needed no change.
   The statement #282 quotes, a delete of retraction rows by their Episode, is in no migration file.
 
-The README's duration for an Erase Episode across 500 Nodes comes from one run at #301. Its Scope
-held 50,000 Nodes and 50,000 Edges, each with one Contribution, one Version, two statements and one
-bound statement, loaded directly. Beside them were the 500 Nodes, each with one property, that only
-the erased Episode held, so the Erasure deleted all 500. The same database was timed without the
-four indexes and then with them, three times over, each time after `vacuum analyze`, in a session of
-its own and in a transaction that was rolled back, so no time includes a commit. PostgreSQL 17.11 in
-the test container, with its data on a tmpfs, `shared_buffers` 128 MB,
-`max_locks_per_transaction` 64 and `max_connections` 100, on a 48-core machine:
+The README's durations for an Erase Episode across 500 Nodes come from two runs, one at #301 and one
+at #377. Their Scope held 50,000 Nodes and 50,000 Edges, each with one Contribution, one Version, two
+statements and one bound statement, loaded directly. Beside them were the 500 Nodes, each with one
+property, that only the erased Episode held, so the Erasure deleted all 500. Each run timed the same
+database twice over, three times, each time after `vacuum analyze`, in a session of its own and in a
+transaction that was rolled back, so no time includes a commit. Both ran on PostgreSQL 17.11 in the
+test container, with its data on a tmpfs, `shared_buffers` 128 MB, `max_locks_per_transaction` 64 and
+`max_connections` 100, on a 48-core machine.
+
+At #301 the database was timed without the four indexes on `statement` and `bound_statement` and then
+with them. The load average over one minute was between 1.6 and 1.8.
 
 | Round | Without the indexes | With the indexes | Advisory locks |
 |---|---|---|---|
@@ -215,4 +218,15 @@ the test container, with its data on a tmpfs, `shared_buffers` 128 MB,
 | 2 | 28.8 s | 11.7 s | 501 |
 | 3 | 28.9 s | 12.0 s | 501 |
 
-The load average over one minute was between 1.6 and 1.8.
+At #377 the database, with those indexes, was timed with the Erasure functions
+`erase_episode_rows`, `erase_empty_nodes` and `erase_episode` as they stood before and after #377. The
+load average over one minute was between 1.71 and 1.76, 1.79 before the first run.
+
+| Round | Before #377 | After #377 | Advisory locks |
+|---|---|---|---|
+| 1 | 12.143 s | 1.101 s | 501 |
+| 2 | 12.020 s | 1.102 s | 501 |
+| 3 | 12.131 s | 1.086 s | 501 |
+
+The median is 12.131 s before and 1.101 s after. The 12 s of the first table is the second table's
+"before". The harness for both runs was temporary and is not committed.
