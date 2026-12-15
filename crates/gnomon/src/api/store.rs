@@ -13,7 +13,12 @@
 //! even when the first left `valid_at` out. A traversal that leaves
 //! `known_at` out reads the current belief on each page, so a write between
 //! two pages can move an item across the page boundary. Name `known_at` to
-//! page over a fixed belief.
+//! page over a fixed belief. The pages are fixed only once every
+//! transaction that started at or before that `known_at` has ended, because
+//! a write's rows take the start of its transaction as their Recorded time
+//! but other transactions see them only at commit. An Erasure can still
+//! change them then. A caller that needs the same pages every time picks a
+//! `known_at` older than its longest write transaction (ADR-0007).
 //!
 //! `limit` defaults to [`DEFAULT_PAGE_SIZE`]. A larger one than
 //! [`MAX_PAGE_SIZE`] gets a page of that size, and 0 is `invalid_request`.

@@ -365,6 +365,49 @@ async fn as_of_reads_at_a_past_known_at_return_what_gnomon_believed_then() {
     assert_eq!(w.now(node, day(1)).await, Some(name("B")));
 }
 
+/// A write's rows take the start of its transaction as their Recorded time,
+/// but another transaction sees them only at commit (ADR-0007). So a read at
+/// a known-at after the writer started gains the Node when the writer
+/// commits, while a read at a known-at before it started never changes.
+#[tokio::test]
+async fn a_known_at_read_after_a_writers_start_gains_its_rows_at_commit_and_one_before_never_does()
+{
+    let w = World::new().await;
+    let ep = w.episode(day(1)).await;
+
+    let mut writer = w.caller().transaction(w.tenant).await.unwrap();
+    let (node, outcome) = writer
+        .create_node(
+            &w.new_node(ROOT_NODE_KIND),
+            &Patch::new(ep, ValidTime::UNKNOWN, name("Ada")),
+        )
+        .await
+        .unwrap();
+    let started = outcome.recorded_at;
+    let before_start = AsOf::at(day(5), started - SignedDuration::from_micros(1));
+    let after_start = AsOf::at(day(5), started + SignedDuration::from_micros(1));
+
+    // The writer is still open: a second caller sees neither read's Node.
+    assert_eq!(w.read(node, before_start).await, None);
+    assert_eq!(
+        w.read(node, after_start).await,
+        None,
+        "uncommitted rows are invisible to a read at a known-at after their Recorded time"
+    );
+
+    writer.commit().await.unwrap();
+
+    // The same read, made again after the commit, now returns the Node.
+    let gained = w
+        .read(node, after_start)
+        .await
+        .expect("the committed Node is there at a known-at after the writer started");
+    assert_eq!(gained.values, name("Ada"));
+    assert_eq!(gained.recorded_from, started);
+    // A known-at before the writer started returns what it did before.
+    assert_eq!(w.read(node, before_start).await, None);
+}
+
 #[tokio::test]
 async fn a_write_that_changes_nothing_is_unchanged_and_cites_its_episode_from_the_version() {
     let w = World::new().await;
