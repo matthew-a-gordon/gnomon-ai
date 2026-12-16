@@ -46,14 +46,16 @@ test('the error codes are the core codes', () => {
 })
 
 test('an error keeps a private detail apart from its message', () => {
-  const error = new GnomonError('forbidden', 'the caller may not make this call', 'permission denied for table episodes')
+  // Checked whole: the stack also holds the checkout's path (#514).
+  const detail = 'permission denied for table episodes'
+  const error = new GnomonError('forbidden', 'the caller may not make this call', detail)
   assert.equal(error.message, 'the caller may not make this call')
-  assert.equal(error.private_detail, 'permission denied for table episodes')
+  assert.equal(error.private_detail, detail)
   // The stack, which a consumer may log or show, starts with the public message.
-  assert.ok(!String(error.stack).includes('episodes'))
+  assert.ok(!String(error.stack).includes(detail))
   // Nor does serializing the error, which a consumer may send to its users.
-  assert.ok(!JSON.stringify(error).includes('episodes'))
-  assert.ok(!JSON.stringify({ ...error }).includes('episodes'))
+  assert.ok(!JSON.stringify(error).includes(detail))
+  assert.ok(!JSON.stringify({ ...error }).includes(detail))
   // Built with a message alone, the private detail is that message.
   assert.equal(new GnomonError('database', 'boom').private_detail, 'boom')
 })
