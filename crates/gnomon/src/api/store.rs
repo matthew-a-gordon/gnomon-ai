@@ -405,7 +405,9 @@ pub struct TraverseRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
     /// The `next_cursor` of the page before. A page after the first reads
-    /// at the first page's instants.
+    /// at the first page's instants. With `known_at` named, the pages are
+    /// fixed only once every transaction that started at or before it has
+    /// ended, and an Erasure can still change them then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
