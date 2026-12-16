@@ -184,8 +184,17 @@ async fn a_worker_whose_model_panics_drains_the_server_and_serve_returns_an_erro
         }
         other => panic!("serve returned {other:?}, not a worker panic"),
     }
-    // The log of the panic names no Scope.
-    Capture::install().assert_only_allowed("a worker panic");
+    // The names of what the panic and the drain logged. The unit test in
+    // `serve.rs` reads the values of the panic's line.
+    let telemetry = Capture::install();
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon_server::serve"),
+        "the capture missed the server's events"
+    );
+    telemetry.assert_only_allowed("a worker panic");
 }
 
 /// The loop of another Scope finishes the stage it is running before the
@@ -275,6 +284,7 @@ async fn a_worker_panic_is_reported_when_the_grace_period_ends_the_drain() {
 /// A shutdown signal with no panic is a clean stop: `serve` returns `Ok`.
 #[tokio::test]
 async fn a_shutdown_signal_with_no_panic_returns_ok() {
+    Capture::install();
     let db = TestDb::migrated().await;
     let (signal, signalled) = tokio::sync::oneshot::channel::<()>();
     let worker = WorkerConfig {

@@ -333,4 +333,48 @@ mod tests {
         assert_eq!(io_kind(&broken), Some(ErrorKind::BrokenPipe));
         assert_eq!(io_kind(&Failed(None)), None);
     }
+
+    /// Bytes of a log, written by a subscriber and read by the test.
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The whole line, values among it: the allowlist's capture reads names
+    /// only, so it cannot see a Scope in the message or under an allowed
+    /// name.
+    #[tokio::test]
+    async fn the_log_of_a_worker_panic_holds_no_scope_and_no_panic_message() {
+        let mut loops: JoinSet<WorkerReport> = JoinSet::new();
+        let id = loops.spawn(async { panic!("the model panicked") }).id();
+        let scope = Scope::new("user:jo");
+        let workers = Workers {
+            loops: JoinSet::new(),
+            scopes: HashMap::from([(id, scope)]),
+            first_panic: Arc::default(),
+        };
+        let ended = loops.join_next_with_id().await.unwrap();
+
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let panicked = tracing::subscriber::with_default(subscriber, || workers.record(ended));
+
+        assert!(panicked);
+        let line = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert!(line.contains("a worker loop panicked"), "{line}");
+        assert!(!line.contains("user:jo"), "{line}");
+        assert!(!line.contains("the model panicked"), "{line}");
+    }
 }
