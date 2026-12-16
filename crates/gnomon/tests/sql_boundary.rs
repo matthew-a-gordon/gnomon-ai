@@ -2058,6 +2058,300 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
     assert_eq!(history_rows(&n.w.db).await, before);
 }
 
+/// The id of the open transaction `tx`, as text. Reading it assigns the id.
+async fn own_xid(tx: &Transaction<'_>) -> String {
+    tx.query_typed("select pg_current_xact_id()::text", &[])
+        .await
+        .unwrap()[0]
+        .get(0)
+}
+
+/// What a restore with pg_dump onto a new cluster leaves: committed rows
+/// that carry a transaction mark the new cluster's counter reaches again.
+/// The superuser sets it, as only a restore can, and with the triggers off,
+/// as `pg_restore --disable-triggers` loads rows.
+async fn restore_marks(db: &TestDb, sql: &str) {
+    db.admin()
+        .await
+        .batch_execute(&format!("set session_replication_role = replica; {sql}"))
+        .await
+        .unwrap();
+}
+
+/// Whether a Version is closed, and how many Citations it has, past RLS.
+/// `None` when the Version is gone.
+async fn version_state(db: &TestDb, version: Uuid) -> (Option<bool>, i64) {
+    let row = db
+        .admin()
+        .await
+        .query_typed(
+            "select (select recorded_to <> 'infinity' from gnomon.version where id = $1),
+                    (select count(*) from gnomon.citation where version_id = $1)",
+            &[(&version, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    (row[0].get(0), row[0].get(1))
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_lets_it_delete_no_version_or_citation()
+ {
+    // After pg_dump and restore, a new cluster counts transaction ids from
+    // the start again, so a later transaction can have the id an old row
+    // carries. The writer's delete policies pair the mark with the start
+    // time, so that row is committed history and stays (#487).
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let (_, cited) = version_state(&n.w.db, n.open).await;
+    assert!(cited > 0, "the open Version has a Citation");
+
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "update gnomon.citation set written_in = '{me}'::xid8 where version_id = '{}';
+             update gnomon.version set written_in = '{me}'::xid8 where id = '{}'",
+            n.open, n.open
+        ),
+    )
+    .await;
+    let deleted = tx
+        .execute_typed(
+            "delete from gnomon.citation where version_id = $1",
+            &[(&n.open, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        deleted, 0,
+        "a restored Citation with this transaction's mark"
+    );
+    // A Version with Citations: a delete that the policy let through would
+    // fail on the foreign key, and a test that needs the policy alone to
+    // stop it must not pass for that reason.
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "delete from gnomon.citation where version_id = '{}'",
+            n.open
+        ),
+    )
+    .await;
+    let deleted = tx
+        .execute_typed(
+            "delete from gnomon.version where id = $1",
+            &[(&n.open, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        deleted, 0,
+        "a restored Version with this transaction's mark"
+    );
+    drop(tx);
+    assert_eq!(version_state(&n.w.db, n.open).await, (Some(false), 0));
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_closes_and_keeps_the_old_version() {
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let (_, cited) = version_state(&n.w.db, n.open).await;
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "update gnomon.citation set written_in = '{me}'::xid8 where version_id = '{}';
+             update gnomon.version set written_in = '{me}'::xid8 where id = '{}'",
+            n.open, n.open
+        ),
+    )
+    .await;
+    write_node(
+        &tx,
+        n.w.t1,
+        n.n1,
+        Some(n.w.t1_support),
+        json!({ "name": "third" }),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        version_state(&n.w.db, n.open).await,
+        (Some(true), cited),
+        "the old Version is closed and kept with its Citations"
+    );
+    let (versions, _) = version_rows(&n.w.db, n.n1).await;
+    assert_eq!(versions, 3, "first, second and third");
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_reopens_no_closed_version() {
+    // The test leaves the Node its closed Version alone, so that reopening
+    // it would break no table rule: only the update policy stands in the way.
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "delete from gnomon.citation where version_id = '{open}';
+             delete from gnomon.version where id = '{open}';
+             update gnomon.version set closed_in = '{me}'::xid8 where id = '{closed}'",
+            open = n.open,
+            closed = n.closed
+        ),
+    )
+    .await;
+    let reopened = tx
+        .execute_typed(
+            "update gnomon.version set recorded_to = 'infinity' where id = $1",
+            &[(&n.closed, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(reopened, 0, "a restored closed Version with this mark");
+    // The merge writes the closed Version's values again. It records them as
+    // a new Version and leaves the old one closed.
+    write_node(
+        &tx,
+        n.w.t1,
+        n.n1,
+        Some(n.w.t1_support),
+        json!({ "name": "first" }),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(version_state(&n.w.db, n.closed).await.0, Some(true));
+    let (versions, _) = version_rows(&n.w.db, n.n1).await;
+    assert_eq!(versions, 2, "the closed Version and a new one");
+}
+
+#[tokio::test]
+async fn a_restored_mark_on_a_row_from_a_later_time_still_refuses_the_write() {
+    // Another transaction's write shows as a Version recorded at or after
+    // this transaction's start. A restored mark equal to this transaction's
+    // id does not make that row this transaction's own.
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "update gnomon.version
+               set written_in = '{me}'::xid8, recorded_from = now() + interval '1 day'
+               where id = '{}'",
+            n.open
+        ),
+    )
+    .await;
+    let err = write_node(
+        &tx,
+        n.w.t1,
+        n.n1,
+        Some(n.w.t1_support),
+        json!({ "name": "third" }),
+    )
+    .await
+    .expect_err("a Version recorded after this transaction started");
+    assert_eq!(
+        err.code(),
+        Some(&SqlState::T_R_SERIALIZATION_FAILURE),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_close_mark_on_a_row_closed_at_a_later_time_still_refuses_the_write() {
+    // The same for a Version closed at or after this transaction's start.
+    // The test leaves the Node one closed Version, so the table's no-overlap
+    // rule lets its Recorded time end later.
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks(
+        &n.w.db,
+        &format!(
+            "delete from gnomon.citation where version_id = '{open}';
+             delete from gnomon.version where id = '{open}';
+             update gnomon.version
+               set closed_in = '{me}'::xid8, recorded_to = now() + interval '1 day'
+               where id = '{closed}'",
+            open = n.open,
+            closed = n.closed
+        ),
+    )
+    .await;
+    let err = write_node(
+        &tx,
+        n.w.t1,
+        n.n1,
+        Some(n.w.t1_support),
+        json!({ "name": "third" }),
+    )
+    .await
+    .expect_err("a Version closed after this transaction started");
+    assert_eq!(
+        err.code(),
+        Some(&SqlState::T_R_SERIALIZATION_FAILURE),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_transaction_still_deletes_and_reopens_the_rows_it_wrote_and_closed_itself() {
+    // The variant without a restored mark. One transaction writes a third
+    // value, which is deleted with its Citation when the transaction writes
+    // the second value again, and the second Version, which it closed, is
+    // reopened rather than recorded anew.
+    let n = nodes().await;
+    let c = claims(n.w.t1, &["support"]);
+    let mut client = n.w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    for name in ["third", "second"] {
+        write_node(
+            &tx,
+            n.w.t1,
+            n.n1,
+            Some(n.w.t1_support),
+            json!({ "name": name }),
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(
+        version_rows(&n.w.db, n.n1).await,
+        (2, 2),
+        "the third Version and its Citation are gone"
+    );
+    let open: Uuid =
+        n.w.db
+            .admin()
+            .await
+            .query_typed(
+                "select id from gnomon.version where node_id = $1 and recorded_to = 'infinity'",
+                &[(&n.n1, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+    assert_eq!(open, n.open, "the closed second Version was reopened");
+}
+
 #[tokio::test]
 async fn a_write_with_no_episode_fails() {
     let n = nodes().await;
@@ -4942,6 +5236,72 @@ async fn an_erasure_refuses_a_transaction_that_already_wrote_what_the_episode_to
     }
 }
 
+/// The refusal of an update of an Episode, whoever makes it.
+fn assert_immutable_episode(result: Result<u64, tokio_postgres::Error>, what: &str) {
+    match result {
+        Err(e) => {
+            assert_eq!(
+                e.code(),
+                Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+                "{what}: {e:?}"
+            );
+            assert_eq!(
+                e.as_db_error().map(|d| d.message()),
+                Some("an Episode is immutable: it never changes"),
+                "{what}: {e:?}"
+            );
+        }
+        Ok(rows) => panic!("{what} updated {rows} rows"),
+    }
+}
+
+#[tokio::test]
+async fn no_role_updates_an_episode_not_even_the_eraser_that_may_lock_it() {
+    // An Episode never changes (ADR-0003). The eraser holds UPDATE of its
+    // content only so that an Erasure can lock the row, and the migrating
+    // role owns the table, so neither grants nor policies stop them
+    // (ADR-0009).
+    let w = world().await;
+    let rewrite = "update gnomon.episode set content = 'rewritten' where id = $1";
+
+    let mut client = w.db.admin().await;
+    let tx = as_caller(&mut client, "gnomon_eraser", &claims(w.t1, &["support"])).await;
+    // The eraser's policy allows the row: the role locks it.
+    let locked = tx
+        .query_typed(
+            "select id from gnomon.episode where id = $1 for update",
+            &[(&w.t1_support, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(locked.len(), 1);
+    assert_immutable_episode(
+        tx.execute_typed(rewrite, &[(&w.t1_support, Type::UUID)])
+            .await,
+        "the eraser",
+    );
+
+    // The refusal aborts the eraser's transaction, which releases its lock
+    // on the row, so the migrating role's update does not wait for it.
+    let owner = w.db.operator().await;
+    assert_immutable_episode(
+        owner
+            .execute_typed(rewrite, &[(&w.t1_support, Type::UUID)])
+            .await,
+        "the migrating role",
+    );
+    // Every column, the ones no role holds UPDATE of included.
+    assert_immutable_episode(
+        owner
+            .execute_typed(
+                "update gnomon.episode set authority = 99 where id = $1",
+                &[(&w.t1_support, Type::UUID)],
+            )
+            .await,
+        "the migrating role, of the authority",
+    );
+}
+
 // Erase a Node, an Edge or a Scope (ADR-0003, ADR-0005, ADR-0009). Erasure
 // as the eraser: granted to no caller role, refused across Tenants and for
 // what the caller cannot see, and its reach into other Scopes, which erases
@@ -7124,6 +7484,331 @@ async fn as_the_writer_role_a_summary_row_is_of_a_visible_node_and_its_citations
     .await
     .unwrap();
     tx.rollback().await.unwrap();
+}
+
+/// Sets the mark of a Summary or Community, and of the rows written with
+/// it, to `me`, as a restore leaves them when the new cluster's counter
+/// reaches an old transaction's id again. `children` are the child tables
+/// and the column of each that names the parent.
+async fn restore_marks_of(
+    db: &TestDb,
+    me: &str,
+    parent: &str,
+    id: Uuid,
+    children: &[(&str, &str)],
+) {
+    let mut sql =
+        format!("update gnomon.{parent} set written_in = '{me}'::xid8 where id = '{id}';");
+    for (table, column) in children {
+        sql.push_str(&format!(
+            "update gnomon.{table} set written_in = '{me}'::xid8 where {column} = '{id}';"
+        ));
+    }
+    restore_marks(db, &sql).await;
+}
+
+const SUMMARY_CHILDREN: &[(&str, &str)] = &[("summary_citation", "summary_id")];
+const COMMUNITY_CHILDREN: &[(&str, &str)] = &[
+    ("community_citation", "community_id"),
+    ("community_member", "community_id"),
+];
+
+/// Whether a Summary or Community is closed, past RLS. `None` when it is
+/// gone.
+async fn is_closed(db: &TestDb, table: &str, id: Uuid) -> Option<bool> {
+    db.admin()
+        .await
+        .query_typed(
+            &format!("select recorded_to <> 'infinity' from gnomon.{table} where id = $1"),
+            &[(&id, Type::UUID)],
+        )
+        .await
+        .unwrap()
+        .first()
+        .map(|r| r.get(0))
+}
+
+/// The row counts of the five tables, `after` less `before`.
+fn grew(before: &[i64], after: &[i64]) -> Vec<i64> {
+    before.iter().zip(after).map(|(b, a)| a - b).collect()
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_lets_it_delete_no_summary_or_community_row()
+ {
+    // After pg_dump and restore, a new cluster counts transaction ids from
+    // the start again, so a later transaction can have the id an old row
+    // carries. The writer's delete policies pair the mark with the start
+    // time, which a Citation or a member takes from its Summary or Community
+    // (#488).
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let c = claims(w.t1, &["support"]);
+    let before = summary_and_community_rows(&w.db).await;
+    let mut client = w.db.admin().await;
+    let tx = as_writer(&mut client, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks_of(&w.db, &me, "summary", d.support_summary, SUMMARY_CHILDREN).await;
+    restore_marks_of(&w.db, &me, "community", d.community, COMMUNITY_CHILDREN).await;
+    // Each child, with this transaction's own mark and a parent from an
+    // earlier time. The parents follow once their children are gone.
+    for (table, column, id) in [
+        ("summary_citation", "summary_id", d.support_summary),
+        ("community_citation", "community_id", d.community),
+        ("community_member", "community_id", d.community),
+    ] {
+        let deleted = tx
+            .execute_typed(
+                &format!("delete from gnomon.{table} where {column} = $1"),
+                &[(&id, Type::UUID)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(deleted, 0, "a restored row of {table} with this mark");
+    }
+    assert_eq!(summary_and_community_rows(&w.db).await, before);
+    // A Summary or a Community with children: a delete that the policy let
+    // through would fail on the foreign key, and a test that needs the
+    // policy alone to stop it must not pass for that reason.
+    restore_marks(
+        &w.db,
+        &format!(
+            "delete from gnomon.summary_citation where summary_id = '{s}';
+             delete from gnomon.community_citation where community_id = '{c}';
+             delete from gnomon.community_member where community_id = '{c}'",
+            s = d.support_summary,
+            c = d.community
+        ),
+    )
+    .await;
+    for (table, id) in [("summary", d.support_summary), ("community", d.community)] {
+        let deleted = tx
+            .execute_typed(
+                &format!("delete from gnomon.{table} where id = $1"),
+                &[(&id, Type::UUID)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(deleted, 0, "a restored {table} with this mark");
+    }
+    drop(tx);
+    assert_eq!(
+        is_closed(&w.db, "summary", d.support_summary).await,
+        Some(false)
+    );
+    assert_eq!(
+        is_closed(&w.db, "community", d.community).await,
+        Some(false)
+    );
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_closes_and_keeps_the_old_summary_and_community()
+ {
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let c = claims(w.t1, &["support"]);
+    let before = summary_and_community_rows(&w.db).await;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &c).await;
+    let me = own_xid(&tx).await;
+    restore_marks_of(&w.db, &me, "summary", d.support_summary, SUMMARY_CHILDREN).await;
+    restore_marks_of(&w.db, &me, "community", d.community, COMMUNITY_CHILDREN).await;
+    let new_summary: Uuid = tx
+        .query_typed(
+            "select gnomon.write_summary($1, 'support', $2, 'again', '2024-06-01',
+                                         array[$3], null, null)",
+            &[
+                (&w.t1, Type::UUID),
+                (&d.g.n.n1, Type::UUID),
+                (&w.t1_support, Type::UUID),
+            ],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let new_community: Uuid = tx
+        .query_typed(
+            "select gnomon.write_community($1, 'support', array[$2]::uuid[], $2, array[$3]::uuid[],
+                                           'again', '2024-06-01', array[$4], null, null)",
+            &[
+                (&w.t1, Type::UUID),
+                (&d.community, Type::UUID),
+                (&d.g.n.n1, Type::UUID),
+                (&w.t1_support, Type::UUID),
+            ],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    tx.commit().await.unwrap();
+    assert_eq!(
+        is_closed(&w.db, "summary", d.support_summary).await,
+        Some(true)
+    );
+    assert_eq!(is_closed(&w.db, "community", d.community).await, Some(true));
+    assert_eq!(is_closed(&w.db, "summary", new_summary).await, Some(false));
+    assert_eq!(
+        is_closed(&w.db, "community", new_community).await,
+        Some(false)
+    );
+    assert_eq!(
+        grew(&before, &summary_and_community_rows(&w.db).await),
+        vec![1, 1, 1, 1, 1],
+        "the old rows stay, with their Citations and members, and the new ones are added"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_keeps_a_community_it_ends() {
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let before = summary_and_community_rows(&w.db).await;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+    let me = own_xid(&tx).await;
+    restore_marks_of(&w.db, &me, "community", d.community, COMMUNITY_CHILDREN).await;
+    tx.query_typed(
+        "select gnomon.end_community($1, 'support', $2)",
+        &[(&w.t1, Type::UUID), (&d.community, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(is_closed(&w.db, "community", d.community).await, Some(true));
+    assert_eq!(
+        summary_and_community_rows(&w.db).await,
+        before,
+        "the Community stays, with its members and Citations"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_mark_that_matches_the_writers_transaction_lets_no_citation_or_member_join_the_old_row()
+ {
+    // A Citation or a member is added only to a Summary or Community this
+    // transaction wrote, and a restored one with this transaction's mark
+    // was written at an earlier time.
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let cite = |table: &str, column: &str| {
+        format!(
+            "insert into gnomon.{table}
+               (tenant_id, scope, {column}, episode_id, property, episode_reference_time,
+                episode_recorded_at)
+             select $1, 'support', $2, e.id, 'plan', e.reference_time, e.recorded_at
+             from gnomon.episode e where e.tenant_id = $1 and e.id = $3"
+        )
+    };
+    let member = "insert into gnomon.community_member (tenant_id, scope, community_id, node_id)
+                  values ($1, 'support', $2, $3)";
+    for (sql, parent, what, id, other) in [
+        (
+            cite("summary_citation", "summary_id"),
+            "summary",
+            "Summary",
+            d.support_summary,
+            w.t1_support,
+        ),
+        (
+            cite("community_citation", "community_id"),
+            "community",
+            "Community",
+            d.community,
+            w.t1_support,
+        ),
+        (
+            member.to_string(),
+            "community",
+            "Community",
+            d.community,
+            d.g.n.n1,
+        ),
+    ] {
+        // Each statement fails, so each goes in a transaction of its own.
+        let mut client = w.db.admin().await;
+        let tx = as_writer(&mut client, &claims(w.t1, &["support"])).await;
+        let me = own_xid(&tx).await;
+        restore_marks_of(&w.db, &me, parent, id, &[]).await;
+        let result = tx
+            .query_typed(
+                &sql,
+                &[(&w.t1, Type::UUID), (&id, Type::UUID), (&other, Type::UUID)],
+            )
+            .await;
+        assert_invalid_write(
+            result,
+            &format!(
+                "a {what}'s Citations and Nodes are written with it, and {id} was written earlier"
+            ),
+        );
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_transaction_still_deletes_the_summaries_and_communities_it_wrote_itself() {
+    // The variant without a restored mark. One transaction writes a
+    // Summary and then another. It writes a Community that replaces the
+    // committed one and a second that replaces the first, and then ends the
+    // second. Each row it wrote is deleted with its Citations and members,
+    // and each earlier row is closed and kept.
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let before = summary_and_community_rows(&w.db).await;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+    for content in ["a first draft", "a second draft"] {
+        tx.query_typed(
+            "select gnomon.write_summary($1, 'support', $2, $3, '2024-06-01', array[$4],
+                                         null, null)",
+            &[
+                (&w.t1, Type::UUID),
+                (&d.g.n.n1, Type::UUID),
+                (&content, Type::TEXT),
+                (&w.t1_support, Type::UUID),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    let mut replaces = d.community;
+    for content in ["a first draft", "a second draft"] {
+        replaces = tx
+            .query_typed(
+                "select gnomon.write_community($1, 'support', array[$2]::uuid[], null,
+                                               array[$3]::uuid[], $4, '2024-06-01', array[$5],
+                                               null, null)",
+                &[
+                    (&w.t1, Type::UUID),
+                    (&replaces, Type::UUID),
+                    (&d.g.n.n1, Type::UUID),
+                    (&content, Type::TEXT),
+                    (&w.t1_support, Type::UUID),
+                ],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+    }
+    tx.query_typed(
+        "select gnomon.end_community($1, 'support', $2)",
+        &[(&w.t1, Type::UUID), (&replaces, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        is_closed(&w.db, "summary", d.support_summary).await,
+        Some(true)
+    );
+    assert_eq!(is_closed(&w.db, "community", d.community).await, Some(true));
+    assert_eq!(is_closed(&w.db, "community", replaces).await, None);
+    assert_eq!(
+        grew(&before, &summary_and_community_rows(&w.db).await),
+        vec![1, 1, 0, 0, 0],
+        "one Summary and its Citation, and no Community or Citation or member"
+    );
 }
 
 #[tokio::test]

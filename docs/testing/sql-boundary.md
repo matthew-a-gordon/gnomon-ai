@@ -27,8 +27,15 @@
   committed Version, Citation, Summary, Community, member or Citation of either, can reopen or move
   no closed Recorded time, can close an open one only at its own start, and can change no value,
   Recorded-time start or closing mark, while it may delete the rows its own write made and reopen a
-  Version it closed itself. Its inserts meet the checks the write functions make first: no Citation
-  of a closed Version, no Sentence of a Node's Version, no statement's Contribution that differs from
+  Version it closed itself. A restore with pg_dump keeps old transaction marks that a later
+  transaction's id can equal, so the tests give committed rows the writer's own id as their mark, as
+  the superuser can with triggers off, and show the writer still deletes none of them, reopens no
+  closed Version among them, and closes and keeps the Version, Summary or Community its write
+  replaces or ends. They show that no Citation or member joins a Summary or Community so marked,
+  that a Version recorded or closed after the transaction started still refuses the write, and, with
+  no restored marks, that a transaction deletes and reopens the rows it wrote itself (#487, #488).
+  The writer's inserts meet the checks the write functions make first: no Citation of a closed
+  Version, no Sentence of a Node's Version, no statement's Contribution that differs from
   the statement, no bound statement naming another Node or Edge than its Contribution's, and no
   statement while another transaction holds its Node's lock. The checks it calls find nothing of
   the caller's when they name another Tenant. No function commits a Summary or Community without a Citation, or a
@@ -64,8 +71,10 @@
   it cannot become `gnomon_eraser`, `gnomon_definer` or `gnomon_writer`, no setting turns
   `gnomon.running_as_eraser()` on and no caller may even call it, Erasure's parts and the shared
   merge are refused to it, and after an Erasure in its own transaction it still cannot delete or
-  rewrite what the Erasure replayed. Last, an Erasure refuses a transaction that already wrote what
-  the Episode touched. For erasing a Node, an Edge or a Scope they show that the migrations grant
+  rewrite what the Erasure replayed. No role can update an Episode, not even the eraser, which may
+  lock one for an Erasure, or the migrating role, which owns the table. Last, an Erasure refuses a
+  transaction that already wrote what the Episode touched. For erasing a Node, an Edge or a Scope
+  they show that the migrations grant
   `gnomon.erase_node`, `gnomon.erase_edge` and `gnomon.erase_scope` to no role and hand them to
   `gnomon_eraser`. A caller without the grant cannot run them. A caller with it cannot erase in
   another Tenant, under another Tenant's claims, or in the nil Tenant. It cannot erase another

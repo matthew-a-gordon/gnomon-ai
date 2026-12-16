@@ -31,9 +31,9 @@
 --
 -- Episodes. An Episode is an immutable source of its own, not a Node
 -- (ADR-0003). It records who recorded it, `gnomon.user_id()` at its
--- insert, in `recorded_by`, and so does the row that marks it retracted. No
--- role may update or delete an Episode. Only Erasure, a definer function in
--- 0005, removes one.
+-- insert, in `recorded_by`, and so does the row that marks it retracted. A
+-- trigger refuses every update of an Episode, by any role. No caller may
+-- delete one. Only Erasure, a definer function in 0005, removes one.
 --
 -- Nodes, Contributions, Versions and Citations. A write states, for one Node and citing one Episode, a value for each of
 -- some properties over one Valid time. Each value is stored as a
@@ -456,6 +456,22 @@ create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)
       on r.tenant_id = e.tenant_id and r.episode_id = e.id
     where e.tenant_id = p_tenant_id and e.id = p_episode_id
   $$;
+
+-- An Episode never changes (ADR-0003). The eraser holds UPDATE of its
+-- content only because `select ... for update` needs an UPDATE right on some
+-- column (see 0006), and the tables' owner may update every row. So the
+-- trigger has no condition on the role (ADR-0009).
+create function gnomon.episode_refuse_update() returns trigger
+  language plpgsql security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    raise exception using errcode = 'insufficient_privilege',
+      message = 'an Episode is immutable: it never changes';
+  end
+  $$;
+
+create trigger episode_refuse_update before update on gnomon.episode
+  for each row execute function gnomon.episode_refuse_update();
 
 -- Checks one value of a property of a Node of `p_kind` against the Kind's
 -- compiled rule (ADR-0002). A null ends the property and is not checked, but
@@ -1043,7 +1059,11 @@ create function gnomon.lock_for_write(
 -- close none, or close one and open none: withdrawing a bound can give a
 -- Contribution back a Valid time where nothing held, or take one away. So
 -- both tests are needed. An open Version has no `closed_in`, so the second
--- test passes it by. An Episode Retraction recorded after `t`, of an
+-- test passes it by. A Version is this transaction's own only when its mark
+-- is this transaction's id and its time is this transaction's start (a
+-- restore with pg_dump keeps old marks, which a later transaction's id can
+-- equal, ADR-0009), so a mark alone clears no Version recorded or closed
+-- after `t`. An Episode Retraction recorded after `t`, of an
 -- Episode with a Contribution here, refuses the write too, though it may
 -- have changed no Version: the merge would still count that Contribution
 -- (#258). An Erasure's replay writes and closes Versions only at instants
@@ -1074,8 +1094,9 @@ create function gnomon.refuse_overtaken_write(
     ) or exists (
       select from gnomon.version x
       where x.tenant_id = p_tenant_id and x.scope = p_scope and x.versioned_id = p_id
-        and ((x.recorded_from >= t and x.written_in <> me)
-             or (x.recorded_to >= t and x.closed_in <> me))
+        and ((x.recorded_from > t or (x.recorded_from = t and x.written_in <> me))
+             or (x.recorded_to > t and x.closed_in is not null)
+             or (x.recorded_to = t and x.closed_in <> me))
     ) or exists (
       select from gnomon.contribution c
       join gnomon.episode_retraction r
@@ -2420,6 +2441,7 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
   as $$
   declare
     v_scope text;
+    v_id uuid;
     t record;
     v_cited uuid[];
   begin
@@ -2444,10 +2466,12 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
       return;
     end if;
 
-    -- Every Node and Edge the Episode touched, locked in id order. A
-    -- statement's Contributions are the Episode's too, so they name every
-    -- Node and Edge its statements do.
-    perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, x.id))
+    -- Every Node and Edge the Episode touched, locked in id order, one lock
+    -- per row: PostgreSQL does not promise to evaluate a select list in the
+    -- order of its `order by`. A statement's Contributions are the
+    -- Episode's too, so they name every Node and Edge its statements do.
+    for v_id in
+      select x.id
       from (
         select c.versioned_id as id from gnomon.contribution c
           where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id
@@ -2455,7 +2479,10 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
         select b.versioned_id from gnomon.bound_statement b
           where b.tenant_id = p_tenant_id and b.episode_id = p_episode_id
       ) x
-      order by x.id;
+      order by x.id
+    loop
+      perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_id));
+    end loop;
 
     -- The Versions current now that cite the Episode, which the report
     -- draws from.
@@ -2899,14 +2926,19 @@ create function gnomon.merge_versions(
 
     -- The stale Versions. One the step wrote is deleted with its Citations,
     -- so no empty Recorded time is left; every other is closed at the step
-    -- and loses the Citations the step added to it.
+    -- and loses the Citations the step added to it. A write's `t` is the
+    -- start of its transaction, so a row is this transaction's own only when
+    -- its start time is `t` as well as its mark `me`: after a restore with
+    -- pg_dump a later transaction's id can equal an old row's mark
+    -- (ADR-0009). The same holds for a Version "the step closed" in step 4,
+    -- which also needs `recorded_to = t`.
     changed := cardinality(stale) > 0;
     delete from gnomon.citation x
       where x.tenant_id = p_tenant_id and x.version_id = any(stale)
-        and case when p_replay then x.recorded_at = t else x.written_in = me end;
+        and x.recorded_at = t and (p_replay or x.written_in = me);
     delete from gnomon.version v
       where v.tenant_id = p_tenant_id and v.id = any(stale)
-        and case when p_replay then v.recorded_from = t else v.written_in = me end;
+        and v.recorded_from = t and (p_replay or v.written_in = me);
     update gnomon.version v set recorded_to = t
       where v.tenant_id = p_tenant_id and v.id = any(stale);
 
@@ -3401,6 +3433,9 @@ create trigger summary_check_insert before insert on gnomon.summary
 
 -- A Citation or a member is added only to a Summary or Community the current
 -- transaction wrote, so what a row cites and holds is fixed when it commits.
+-- The parent is the transaction's own only when its mark is the transaction's
+-- id and its `recorded_from` is the transaction's start: after a restore with
+-- pg_dump a later transaction's id can equal an old row's mark (ADR-0009).
 -- `tg_argv[0]` names the parent table and `tg_argv[1]` the column naming it.
 create function gnomon.derived_check_insert() returns trigger
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
@@ -3408,15 +3443,19 @@ create function gnomon.derived_check_insert() returns trigger
   declare
     v_parent uuid := (pg_catalog.to_jsonb(new) ->> tg_argv[1])::uuid;
     v_written_in xid8;
+    v_recorded_from timestamptz;
   begin
     if tg_argv[0] = 'summary' then
-      select s.written_in into v_written_in from gnomon.summary s
+      select s.written_in, s.recorded_from into v_written_in, v_recorded_from
+        from gnomon.summary s
         where s.tenant_id = new.tenant_id and s.scope = new.scope and s.id = v_parent;
     else
-      select c.written_in into v_written_in from gnomon.community c
+      select c.written_in, c.recorded_from into v_written_in, v_recorded_from
+        from gnomon.community c
         where c.tenant_id = new.tenant_id and c.scope = new.scope and c.id = v_parent;
     end if;
-    if v_written_in is distinct from pg_current_xact_id() then
+    if v_written_in is distinct from pg_current_xact_id()
+       or v_recorded_from is distinct from transaction_timestamp() then
       raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'a %s''s Citations and Nodes are written with it, and %s was written earlier',
@@ -3594,7 +3633,11 @@ create function gnomon.write_summary(
       where s.tenant_id = p_tenant_id and s.scope = p_scope and s.node_id = p_node_id
         and s.recorded_to = 'infinity';
     if found then
-      if v_old.written_in = pg_current_xact_id() then
+      -- The row is this transaction's own only when its start time is `t` as
+      -- well as its mark: after a restore with pg_dump a later transaction's
+      -- id can equal an old row's mark (ADR-0009). The delete policies need
+      -- both too.
+      if v_old.written_in = pg_current_xact_id() and v_old.recorded_from = t then
         delete from gnomon.summary_citation c
           where c.tenant_id = p_tenant_id and c.scope = p_scope and c.summary_id = v_old.id;
         delete from gnomon.summary s where s.tenant_id = p_tenant_id and s.id = v_old.id;
@@ -3691,7 +3734,8 @@ create function gnomon.write_community(
       if v_old.id = p_inherits then
         v_lasting := v_old.lasting_id;
       end if;
-      if v_old.written_in = pg_current_xact_id() then
+      -- Its own only by mark and start time, as in `write_summary`.
+      if v_old.written_in = pg_current_xact_id() and v_old.recorded_from = t then
         delete from gnomon.community_citation c
           where c.tenant_id = p_tenant_id and c.scope = p_scope and c.community_id = v_old.id;
         delete from gnomon.community_member m
@@ -3761,7 +3805,8 @@ create function gnomon.end_community(
     loop
       perform from gnomon.lock_for_write(p_tenant_id, v_member, false);
     end loop;
-    if v_old.written_in = pg_current_xact_id() then
+    -- Its own only by mark and start time, as in `write_summary`.
+    if v_old.written_in = pg_current_xact_id() and v_old.recorded_from = t then
       delete from gnomon.community_citation c
         where c.tenant_id = p_tenant_id and c.scope = p_scope and c.community_id = p_community_id;
       delete from gnomon.community_member m

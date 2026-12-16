@@ -1598,38 +1598,62 @@ begin
   for t in
     select * from (values
       -- table, the writer reads it, inserts, update (old row), update (new row), deletes,
-      -- the definer's policy
-      ('episode',              true,  true,  null, null, false, null),
-      ('node',                 true,  true,  null, null, false, 'select'),
-      ('edge',                 true,  true,  null, null, false, 'select'),
-      ('statement',            true,  true,  null, null, false, null),
-      ('contribution',         true,  true,  null, null, false, null),
+      -- the definer's policy, the start-time column the delete policy pairs with the mark,
+      -- the parent a table without such a column takes the start time from
+      --
+      -- A restore with pg_dump keeps each row's `written_in` and `closed_in`,
+      -- and the new cluster counts transaction ids from the start again, so
+      -- a later transaction can hold an id an old row carries. A policy that
+      -- trusts a mark alone would then let it delete or reopen committed
+      -- history. So where a table has a start-time column, the writer's
+      -- delete policy also needs that column to be `transaction_timestamp()`,
+      -- and the Version update policy needs the same of `recorded_to` for a
+      -- row this transaction closed (ADR-0009). A table with no start-time
+      -- column of its own, a Summary's or a Community's Citation or a
+      -- Community's member, names its parent table and the column that holds
+      -- the parent's ID. Its delete policy needs the parent to have been
+      -- written by this transaction too: `recorded_from` is the parent's
+      -- start time, which a primary-key lookup finds. That keeps those three
+      -- tables free of a column of their own that a restore would also
+      -- carry. A table whose last two fields are null is checked by its mark
+      -- alone.
+      ('episode',              true,  true,  null, null, false, null, null, null),
+      ('node',                 true,  true,  null, null, false, 'select', null, null),
+      ('edge',                 true,  true,  null, null, false, 'select', null, null),
+      ('statement',            true,  true,  null, null, false, null, null, null),
+      ('contribution',         true,  true,  null, null, false, null, null, null),
       ('version',              true,  true,
-         'recorded_to = ''infinity'' or closed_in = pg_current_xact_id()',
+         'recorded_to = ''infinity'''
+         ' or (recorded_to = transaction_timestamp() and closed_in = pg_current_xact_id())',
          '(recorded_to = transaction_timestamp() and closed_in = pg_current_xact_id())'
          ' or (recorded_to = ''infinity'' and closed_in is null)',
-         true, 'select'),
-      ('citation',             true,  true,  null, null, true,  null),
-      ('retracted_version_episode', true,  true,  null, null, false, null),
-      ('bound_statement',      true,  true,  null, null, false, null),
-      ('sentence',             true,  true,  'true', 'true', false, 'select'),
-      ('episode_retraction',   true,  true,  null, null, false, null),
-      ('stage_record',         true,  true,  'true', 'true', false, null),
-      ('stage_usage',          true,  true,  'true', 'true', false, null),
-      ('search_text',          true,  false, 'true', 'true', false, 'all'),
-      ('search_token',         false, false, null, null, false, 'all'),
-      ('embedding',            true,  true,  null, null, false, 'all'),
+         true, 'select', 'recorded_from', null),
+      ('citation',             true,  true,  null, null, true,  null, 'recorded_at', null),
+      ('retracted_version_episode', true,  true,  null, null, false, null, null, null),
+      ('bound_statement',      true,  true,  null, null, false, null, null, null),
+      ('sentence',             true,  true,  'true', 'true', false, 'select', null, null),
+      ('episode_retraction',   true,  true,  null, null, false, null, null, null),
+      ('stage_record',         true,  true,  'true', 'true', false, null, null, null),
+      ('stage_usage',          true,  true,  'true', 'true', false, null, null, null),
+      ('search_text',          true,  false, 'true', 'true', false, 'all', null, null),
+      ('search_token',         false, false, null, null, false, 'all', null, null),
+      ('embedding',            true,  true,  null, null, false, 'all', null, null),
       ('summary',              true,  true,
-         'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select'),
-      ('summary_citation',     true,  true,  null, null, true,  null),
+         'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select',
+         'recorded_from', null),
+      ('summary_citation',     true,  true,  null, null, true,  null, null,
+         array['summary', 'summary_id']),
       ('community',            true,  true,
-         'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select'),
-      ('community_member',     true,  true,  null, null, true,  null),
-      ('community_citation',   true,  true,  null, null, true,  null),
-      ('node_name',            true,  false, 'true', 'true', false, 'all'),
-      ('gap_failure',          true,  true,  'true', 'true', false, null),
-      ('maintain_request',     true,  true,  'true', 'true', false, null)
-    ) x(name, reads, inserts, update_using, update_check, deletes, definer)
+         'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select',
+         'recorded_from', null),
+      ('community_member',     true,  true,  null, null, true,  null, null,
+         array['community', 'community_id']),
+      ('community_citation',   true,  true,  null, null, true,  null, null,
+         array['community', 'community_id']),
+      ('node_name',            true,  false, 'true', 'true', false, 'all', null, null),
+      ('gap_failure',          true,  true,  'true', 'true', false, null, null, null),
+      ('maintain_request',     true,  true,  'true', 'true', false, null, null, null)
+    ) x(name, reads, inserts, update_using, update_check, deletes, definer, start_time, start_parent)
   loop
     execute format(
       'create policy %1$s_tenant_scope on gnomon.%1$I for select to %2$s using (%3$s)',
@@ -1665,7 +1689,15 @@ begin
     if t.deletes then
       execute format(
         'create policy %1$s_writer_delete on gnomon.%1$I for delete to gnomon_writer
-           using (%2$s and written_in = pg_current_xact_id())', t.name, v_write);
+           using (%2$s and written_in = pg_current_xact_id()%3$s%4$s)',
+        t.name, v_write,
+        case when t.start_time is null then ''
+             else format(' and %I = transaction_timestamp()', t.start_time) end,
+        case when t.start_parent is null then ''
+             else format(
+               ' and exists (select from gnomon.%2$I p where p.tenant_id = %1$I.tenant_id'
+               ' and p.id = %1$I.%3$I and p.recorded_from = transaction_timestamp())',
+               t.name, t.start_parent[1], t.start_parent[2]) end);
     end if;
   end loop;
 end

@@ -819,11 +819,14 @@ async fn a_background_episode_that_moved_to_another_scope_after_the_check_fails_
     let background = w.episode(at(2024, 1, 1), None).await;
     // The check of the call passes. Then, as the graph stage is claimed, the
     // Episode is found in another Scope: a database trigger moves it, as a
-    // write that raced the call could.
+    // write that raced the call could if an Episode could change. No role may
+    // update one, so the trigger that refuses it is disabled here, and only
+    // that trigger.
     w.db.admin()
         .await
         .batch_execute(&format!(
-            "create function public.move_background() returns trigger
+            "alter table gnomon.episode disable trigger episode_refuse_update;
+             create function public.move_background() returns trigger
                language plpgsql security definer as $$
                begin
                  update gnomon.episode set scope = 'billing' where id = '{}';

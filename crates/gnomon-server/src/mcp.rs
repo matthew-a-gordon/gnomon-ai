@@ -306,7 +306,9 @@ const GET_AS_OF_DESCRIPTION: &str = "Returns one Episode, Node or Edge as it sto
 const TRAVERSE_DESCRIPTION: &str = "Returns the Edges of a Node, one page at a time in Edge ID \
     order, each with its Version and the Node at its other end with that Node's Version, as \
     of `valid_at` and `known_at`, each now when left out. Pass `next_cursor` back as `cursor` \
-    for the next page; it is null on the last page.";
+    for the next page; it is null on the last page. With `known_at` named, the pages are fixed \
+    only once every transaction that started at or before it has ended, and an Erasure can \
+    still change them then.";
 
 const CITATIONS_DESCRIPTION: &str = "Returns the Citations of a Version of a Node or an Edge, \
     one page at a time: each Episode the Version was derived from, the property that Episode \

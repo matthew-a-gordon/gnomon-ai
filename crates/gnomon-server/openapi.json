@@ -2956,7 +2956,7 @@
         "description": "Traverses the Edges of a Node As-of a valid-at and a known-at instant.",
         "properties": {
           "cursor": {
-            "description": "The `next_cursor` of the page before. A page after the first reads\nat the first page's instants.",
+            "description": "The `next_cursor` of the page before. A page after the first reads\nat the first page's instants. With `known_at` named, the pages are\nfixed only once every transaction that started at or before it has\nended, and an Erasure can still change them then.",
             "type": [
               "string",
               "null"

@@ -3036,6 +3036,26 @@ original = "x.valid_to >= w0"
 replacement = "x.valid_to > w0"
 reason = "Equivalent: an open Version that ends at the window's start gives an end precision there, which only a Version ending at the window's start would take, and the merge makes none before the window."
 
+# The stale deletes of step 4 find a Version or Citation the step wrote by its
+# start time `t` and, for the write path, by its mark `me` (#487). The mark is
+# the term the writer's delete policy repeats, beside the same start time, so
+# a row the policy would refuse is not reached either way: with the mark
+# dropped, the delete reaches the same rows. The replay path (`p_replay`) skips
+# the mark already.
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "(p_replay or x.written_in = me)"
+replacement = "true"
+reason = "Equivalent: the delete policy on citation, which the writer runs under, needs written_in = pg_current_xact_id() and recorded_at = transaction_timestamp(), so a Citation with another mark is not deleted either way."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "(p_replay or v.written_in = me)"
+replacement = "true"
+reason = "Equivalent: the delete policy on version, which the writer runs under, needs written_in = pg_current_xact_id() and recorded_from = transaction_timestamp(), so a Version with another mark is not deleted either way."
+
 # Step 4. The same term in the stale list is killed, so a run notes it as
 # accepted but killed.
 [[accepted]]
@@ -3168,20 +3188,6 @@ operator = "drop term"
 original = "x.scope = p_scope"
 replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it picks Versions of its Scope only, because the foreign key that joins them includes the Scope."
-
-[[accepted]]
-function = "gnomon.refuse_overtaken_write"
-operator = ">="
-original = "x.recorded_from >= t"
-replacement = "x.recorded_from > t"
-reason = "Differs only for a Version another transaction opened at the exact microsecond this transaction started, an exact clock instant (ADR-0027)."
-
-[[accepted]]
-function = "gnomon.refuse_overtaken_write"
-operator = ">="
-original = "x.recorded_to >= t"
-replacement = "x.recorded_to > t"
-reason = "Differs only for a Version another transaction closed at the exact microsecond this transaction started, an exact clock instant (ADR-0027)."
 
 [[accepted]]
 function = "gnomon.refuse_overtaken_write"
