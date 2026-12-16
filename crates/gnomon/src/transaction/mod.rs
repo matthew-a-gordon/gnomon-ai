@@ -618,7 +618,9 @@ impl Transaction {
     /// the same new name cannot both decide it is new. A write that takes it
     /// takes it first, before any Node lock, so it adds no order to the Node
     /// locks of ADR-0007. Erasure does not take it, and a write inside the
-    /// lock queues behind an Erasure on the Node locks like any write.
+    /// lock queues behind an Erasure like any write: on the Scope's write
+    /// lock behind an Erase Scope (ADR-0052), and on the Node locks behind
+    /// another Erasure.
     ///
     /// Returns how long the wait took.
     ///

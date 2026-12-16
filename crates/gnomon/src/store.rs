@@ -890,6 +890,11 @@ impl Caller<'_> {
     /// the Scope changes. The caller must be able to read and write the Scope.
     /// It is granted as [`erase_node`](Self::erase_node) is, on
     /// `gnomon.erase_scope`.
+    ///
+    /// Every write to the Scope that arrives while it runs waits, and then
+    /// lands in the Scope, unless it reaches its statement timeout first
+    /// (ADR-0052). So stop recording for a user before you erase their
+    /// Scopes.
     pub async fn erase_scope(
         &self,
         tenant: impl Into<Option<TenantId>>,

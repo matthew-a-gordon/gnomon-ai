@@ -433,6 +433,14 @@ grant execute on function gnomon.check_node_value(uuid, text, text, jsonb)
   to gnomon_writer;
 grant execute on function gnomon.node_lock_key(uuid, uuid)
   to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.scope_lock_key(uuid, text)
+  to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.lock_scopes(uuid, text[], text)
+  to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.reached_scopes(uuid, uuid[], uuid[])
+  to gnomon_eraser;
+grant execute on function gnomon.refuse_further_scope(text[], text[])
+  to gnomon_eraser;
 grant execute on function gnomon.create_node(uuid, text, text)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.list_citations(uuid, uuid)

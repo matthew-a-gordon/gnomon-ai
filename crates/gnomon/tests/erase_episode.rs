@@ -1515,11 +1515,11 @@ async fn an_erasure_of_many_nodes_holds_one_advisory_lock_for_each_and_runs_on_t
         .unwrap()[0]
         .get(0);
     tx.commit().await.unwrap();
-    // One lock for the Episode and one for each Node, as the migration's
-    // header documents: more than max_locks_per_transaction, within the
+    // One lock for the Scope, one for the Episode and one for each Node, as
+    // the migration's header documents: more than max_locks_per_transaction, within the
     // shared table of max_locks_per_transaction * (max_connections +
     // max_prepared_transactions).
-    assert_eq!(held, 1 + NODES as i64);
+    assert_eq!(held, 2 + NODES as i64);
     assert!(
         held > i64::from(per_transaction),
         "the server allows {per_transaction}"
