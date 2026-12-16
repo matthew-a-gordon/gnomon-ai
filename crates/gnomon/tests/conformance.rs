@@ -12,6 +12,9 @@
 //! need no database: they only reach it when a token is accepted and the
 //! request is valid, and their requests are not.
 //!
+//! Every test here also holds what gnomon emitted while it ran to the
+//! Telemetry allowlist of ADR-0051 (`support/telemetry.rs`).
+//!
 //! A runner for another surface implements `gnomon_conformance::Surface`
 //! the same way and replays the same files; see `docs/testing/conformance.md`.
 
@@ -19,6 +22,8 @@
 
 mod issuer;
 mod support;
+#[path = "support/telemetry.rs"]
+mod telemetry;
 
 use std::future::Future;
 
@@ -33,9 +38,12 @@ use gnomon_conformance::{
     cases_dir, default_token, is_queue_operation, load_cases, run_case, tokens_dir,
 };
 use issuer::TestIssuer;
+use opentelemetry::KeyValue;
+use opentelemetry::metrics::MeterProvider;
 use serde::Serialize;
 use serde_json::{Value, json};
 use support::TestDb;
+use telemetry::{Capture, Emitted, Kind};
 
 /// The conformance suite's scripted model.
 struct Scripted;
@@ -162,6 +170,7 @@ impl Surface for Rust {
 
 #[tokio::test]
 async fn every_case_passes_on_the_rust_api() {
+    let telemetry = Capture::install();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
     for (file, case) in cases {
@@ -177,7 +186,16 @@ async fn every_case_passes_on_the_rust_api() {
             ),
             Err(e) => panic!("{file}: {e}"),
         }
+        telemetry.assert_only_allowed(&file);
     }
+    // A capture that saw nothing would pass every case.
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon::pipeline::usage"),
+        "the capture missed the usage events"
+    );
 }
 
 /// The token cases: an expired token, a wrong audience, `alg: none`, a
@@ -185,6 +203,7 @@ async fn every_case_passes_on_the_rust_api() {
 /// each refusal between user and worker tokens. No database is started.
 #[tokio::test]
 async fn every_token_case_passes_on_the_rust_api() {
+    let telemetry = Capture::install();
     let cases = load_cases(&tokens_dir()).unwrap();
     assert!(cases.len() >= 8, "the token cases were lost");
     for (file, case) in cases {
@@ -193,6 +212,7 @@ async fn every_token_case_passes_on_the_rust_api() {
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
             panic!("tokens/{file}: {e}");
         }
+        telemetry.assert_only_allowed(&file);
     }
 }
 
@@ -202,10 +222,91 @@ async fn every_token_case_passes_on_the_rust_api() {
 /// both poolers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tenants_stay_apart_under_concurrency_on_the_rust_api() {
+    let telemetry = Capture::install();
     let db = TestDb::migrated().await;
     let surfaces = [
         Rust::with_database(&db).await,
         Rust::with_database(&db).await,
     ];
     support::isolation::tenants_stay_apart(&db, &surfaces).await;
+    telemetry.assert_only_allowed("the isolation run");
+}
+
+// The tests below prove the capture fails on what the list does not name.
+// Each emits into a capture of its own, so the runner's never holds it.
+
+/// Runs `emit` with a capture of its own as the thread's subscriber, then
+/// checks what it captured.
+fn check_emitted(emit: impl FnOnce()) {
+    Capture::install();
+    let capture = Capture::new();
+    tracing::subscriber::with_default(capture.subscriber(), emit);
+    capture.assert_only_allowed("a test emitter");
+}
+
+#[test]
+#[should_panic(expected = "event of gnomon::test: field `scope`")]
+fn an_event_with_a_scope_name_fails_the_capture() {
+    check_emitted(|| tracing::info!(target: "gnomon::test", scope = "user:42", "a test event"));
+}
+
+/// A field a span declares and records later counts too.
+#[test]
+#[should_panic(expected = "span of gnomon::test: field `content`")]
+fn a_span_with_episode_text_fails_the_capture() {
+    check_emitted(|| {
+        let span = tracing::info_span!(
+            target: "gnomon::test",
+            "a test span",
+            operation = "add_episode",
+            content = tracing::field::Empty,
+        );
+        span.record("content", "Jo's account owns Acme Ltd.");
+    });
+}
+
+#[test]
+#[should_panic(expected = "metric gnomon.test: attribute `token`")]
+fn a_metric_attribute_with_a_token_fails_the_capture() {
+    count_one(KeyValue::new("token", "eyJhbGciOi"));
+}
+
+/// An ID may be in an event or a span and never in a metric label, where
+/// each one is a new series.
+#[test]
+#[should_panic(expected = "metric gnomon.test: attribute `episode`")]
+fn a_metric_attribute_with_an_id_fails_the_capture() {
+    count_one(KeyValue::new("episode", "0199f0c2"));
+}
+
+/// Counts one on a counter of a capture of its own, then checks it.
+fn count_one(attribute: KeyValue) {
+    let capture = Capture::new();
+    let meter = capture.meters().meter("gnomon");
+    meter
+        .u64_counter("gnomon.test")
+        .build()
+        .add(1, &[attribute]);
+    capture.assert_only_allowed("a test emitter");
+}
+
+/// The server runners need what a spawned task emits, on another thread,
+/// and what gnomon records through the global meter provider.
+#[test]
+fn the_installed_capture_sees_other_threads_and_the_global_meter() {
+    let telemetry = Capture::install();
+    std::thread::spawn(|| tracing::info!(target: "gnomon::test::thread", code = "database"))
+        .join()
+        .unwrap();
+    opentelemetry::global::meter("gnomon")
+        .u64_counter("gnomon.test.global")
+        .build()
+        .add(1, &[KeyValue::new("operation", "search")]);
+    let emitted = telemetry.emitted();
+    for expected in [
+        Emitted::new(Kind::Event, "gnomon::test::thread", ["code"]),
+        Emitted::new(Kind::Metric, "gnomon.test.global", ["operation"]),
+    ] {
+        assert!(emitted.contains(&expected), "{expected:?} in {emitted:?}");
+    }
 }
