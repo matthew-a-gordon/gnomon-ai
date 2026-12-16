@@ -71,8 +71,10 @@
   it cannot become `gnomon_eraser`, `gnomon_definer` or `gnomon_writer`, no setting turns
   `gnomon.running_as_eraser()` on and no caller may even call it, Erasure's parts and the shared
   merge are refused to it, and after an Erasure in its own transaction it still cannot delete or
-  rewrite what the Erasure replayed. Last, an Erasure refuses a transaction that already wrote what
-  the Episode touched. For erasing a Node, an Edge or a Scope they show that the migrations grant
+  rewrite what the Erasure replayed. No role can update an Episode, not even the eraser, which may
+  lock one for an Erasure, or the migrating role, which owns the table. Last, an Erasure refuses a
+  transaction that already wrote what the Episode touched. For erasing a Node, an Edge or a Scope
+  they show that the migrations grant
   `gnomon.erase_node`, `gnomon.erase_edge` and `gnomon.erase_scope` to no role and hand them to
   `gnomon_eraser`. A caller without the grant cannot run them. A caller with it cannot erase in
   another Tenant, under another Tenant's claims, or in the nil Tenant. It cannot erase another
