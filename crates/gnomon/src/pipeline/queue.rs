@@ -26,6 +26,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::{Pipeline, PipelineError, Recorded, graph, usage};
+use crate::api::ApiError;
 use crate::model::{deadline, for_tenant};
 use crate::{Caller, DueCount, Error, MaintainClaim, MaintainOutcome, StageStatus, TenantId};
 
@@ -464,9 +465,18 @@ impl Pipeline {
                 }
                 Err(e) => {
                     total.errors += 1;
+                    // The error's text can name a host, a table or a value
+                    // from a request, so the log gets the code and the
+                    // SQLSTATE only (ADR-0030, ADR-0051).
+                    let error = ApiError::from(e);
+                    let sqlstate = match &error {
+                        ApiError::Store(e) => e.sqlstate(),
+                        _ => None,
+                    };
                     tracing::warn!(
                         target: "gnomon::pipeline::queue",
-                        error = %e,
+                        code = error.code().as_str(),
+                        sqlstate,
                         "the queue call failed"
                     );
                     true
