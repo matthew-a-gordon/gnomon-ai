@@ -25,7 +25,7 @@ We chose this for two reasons. One lock for each Episode, Node and Edge made the
 ## Consequences
 
 - Each write takes one more lock for each Scope it touches.
-- While a Scope is erased, every write to it waits. A write that waited then goes ahead, so a Scope can be written again after its Erasure. An application stops recording for a user before it erases their Scopes.
+- While a Scope is erased, every write to it waits. A write that waited then goes ahead, unless it reaches its statement timeout first (ADR-0050), so a Scope can be written again after its Erasure. An application stops recording for a user before it erases their Scopes.
 - A transaction that writes to several Scopes takes their locks as it goes, so it can deadlock with an Erasure. PostgreSQL rolls one of the two back, and it is run again.
 - A write path that takes no Scope lock lets Erase Scope leave its rows behind. Tests cover every write path against a held exclusive lock.
 - Erase Scope can still fill the lock table through what reaches in from other Scopes, and through the full vectors that rows of other Scopes share with what it deletes.
