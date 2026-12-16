@@ -796,6 +796,8 @@ async fn a_call_that_waited_for_an_erase_scope_that_erased_what_it_names_is_refu
     let acme = w
         .node_in("billing", "company", e, json!({ "name": "Acme" }))
         .await;
+    // Another Episode the callers see, which the Erasure leaves.
+    w.episode_in("hr", at(2024, 1, 1), "kept").await;
     let (t, e, acme_id) = (w.tenant.0, e.0, acme.0);
 
     let holder = w.hold_row(acme_id).await;
@@ -814,7 +816,7 @@ async fn a_call_that_waited_for_an_erase_scope_that_erased_what_it_names_is_refu
         ),
     ] {
         let client = w.db.login().await;
-        let claims = claims(&w, &["billing"]);
+        let claims = claims(&w, &["billing", "hr"]);
         calls.push((sql.clone(), failing(client, claims, sql)));
     }
     for _ in 0..200 {
@@ -952,6 +954,8 @@ async fn a_claim_and_a_schedule_leave_out_a_scope_that_is_erased_and_do_not_wait
         let pending = format!("select gnomon.stage_pending('{t}', '{}', 'due')", e.0);
         run(&mut client, &both, &pending, true).await.unwrap();
     }
+    let schedule = format!("select gnomon.schedule_maintain('{t}', interval '1 hour')");
+    run(&mut client, &both, &schedule, true).await.unwrap();
 
     let _erasing = w.hold_scope("billing").await;
     let admin = w.db.admin().await;
@@ -1054,4 +1058,289 @@ async fn a_community_with_a_node_of_another_scope_locks_no_node_before_that_scop
     holder.batch_execute("rollback").await.unwrap();
     assert_eq!(node_locks, 0);
     assert_eq!(finished(call).await, Some(SqlState::from_code("9GW01")));
+}
+
+/// The Scopes whose locks the transaction that runs `sql` holds. It is rolled
+/// back.
+async fn scopes_locked(w: &World, admin: &Client, sql: &str) -> BTreeSet<&'static str> {
+    let client = open(w, sql).await;
+    let mut locked = BTreeSet::new();
+    for &scope in ALL_SCOPES {
+        if !modes(w, admin, scope).await.is_empty() {
+            locked.insert(scope);
+        }
+    }
+    client.batch_execute("rollback").await.unwrap();
+    locked
+}
+
+#[tokio::test]
+async fn a_call_locks_the_scopes_it_reaches_and_no_other() {
+    let w = World::new().await;
+    let t = w.tenant.0;
+    let admin = w.db.admin().await;
+    let all = claims(&w, ALL_SCOPES);
+    let mut client = w.db.login().await;
+    // hr is filled first, so that a lookup that takes any row takes one of
+    // hr's.
+    let h = w.episode_in("hr", at(2024, 1, 1), "hr").await;
+    let theirs = w
+        .node_in("hr", "account", h, json!({ "plan": "basic" }))
+        .await;
+    let their_company = w
+        .node_in("hr", "company", h, json!({ "name": "Theirs" }))
+        .await;
+    let their_edge = w
+        .edge_in("hr", theirs, their_company, h, json!({ "share": 1 }))
+        .await;
+    let summary = format!(
+        "select gnomon.write_summary('{t}', 'hr', '{}', 'pays', now(), array['{}']::uuid[], \
+         array['name'], array[null]::text[])",
+        their_company.0, h.0
+    );
+    run(&mut client, &all, &summary, true).await.unwrap();
+
+    let e = w.episode_in("billing", at(2024, 1, 2), "first").await;
+    let f = w.episode_in("billing", at(2024, 1, 3), "second").await;
+    let s = w.episode(at(2024, 1, 4), None).await;
+    let a = w
+        .node_in("billing", "account", e, json!({ "plan": "basic" }))
+        .await;
+    let c = w
+        .node_in("billing", "company", e, json!({ "name": "Acme" }))
+        .await;
+    let lone = w
+        .node_in("billing", "company", e, json!({ "name": "Lone" }))
+        .await;
+    let edge = w.edge_in("billing", a, c, e, json!({ "share": 1 })).await;
+    // An Edge of support that joins two of billing's Nodes, and one of hr
+    // that joins a Node of hr to one of billing.
+    let across = w.edge_in(SCOPE, a, c, s, json!({ "share": 2 })).await;
+    let reaching = w.edge_in("hr", theirs, c, h, json!({ "share": 3 })).await;
+    let (e, f, a, c, lone) = (e.0, f.0, a.0, c.0, lone.0);
+    let (edge, across) = (edge.0, across.0);
+    for sql in [
+        format!("select gnomon.stage_pending('{t}', '{f}', 'claimed')"),
+        format!("select gnomon.claim_stage('{t}', '{f}', interval '1 hour')"),
+    ] {
+        run(&mut client, &all, &sql, true).await.unwrap();
+    }
+
+    let write = |f: &str, id: Uuid, value: &str| {
+        format!(
+            "select gnomon.{f}('{t}', '{id}', '{e}', null, null, null, null, '{value}', '{{}}')"
+        )
+    };
+    // A write in hr, which a lookup that takes the first Scope by name would
+    // get wrong.
+    let theirs_write = |f: &str, id: Uuid, value: &str| {
+        format!(
+            "select gnomon.{f}('{t}', '{id}', '{}', null, null, null, null, '{value}', '{{}}')",
+            h.0
+        )
+    };
+    let billing: &[&str] = &["billing"];
+    let hr: &[&str] = &["hr"];
+    let both: &[&str] = &["billing", SCOPE];
+    for (sql, reached) in [
+        (
+            format!("select gnomon.create_edge('{t}', 'billing', 'owns', '{a}', '{c}')"),
+            billing,
+        ),
+        (write("write_node", a, r#"{"plan": "gold"}"#), billing),
+        (write("write_edge", edge, r#"{"share": 4}"#), billing),
+        (
+            theirs_write("write_node", theirs.0, r#"{"plan": "gold"}"#),
+            hr,
+        ),
+        (
+            theirs_write("write_edge", their_edge.0, r#"{"share": 5}"#),
+            hr,
+        ),
+        (
+            format!("select gnomon.retract_episode('{t}', '{e}')"),
+            billing,
+        ),
+        (
+            format!("select gnomon.stage_pending('{t}', '{e}', 'another')"),
+            billing,
+        ),
+        (
+            format!("select gnomon.add_stage_usage('{t}', '{f}', 'claimed', 'm', 1, 1, 1, null)"),
+            billing,
+        ),
+        (
+            format!(
+                "select gnomon.finish_stage('{t}', '{f}', 'claimed', 1, 'succeeded', null, null, \
+                 null)"
+            ),
+            billing,
+        ),
+        (
+            format!(
+                "select gnomon.write_summary('{t}', 'billing', '{a}', 'pays', now(), \
+                 array['{e}']::uuid[], array['plan'], array[null]::text[])"
+            ),
+            billing,
+        ),
+        (
+            format!(
+                "select gnomon.write_community('{t}', 'billing', '{{}}', null, \
+                 array['{a}']::uuid[], 'who pays', now(), array['{e}']::uuid[], array['plan'], \
+                 array[null]::text[])"
+            ),
+            billing,
+        ),
+        (
+            format!("select gnomon.erase_episode('{t}', '{f}')"),
+            billing,
+        ),
+        (
+            format!("select gnomon.erase_node('{t}', '{lone}')"),
+            billing,
+        ),
+        (format!("select gnomon.erase_edge('{t}', '{across}')"), both),
+        (format!("select gnomon.erase_node('{t}', '{a}')"), both),
+    ] {
+        let locked = scopes_locked(&w, &admin, &sql).await;
+        assert_eq!(locked, reached.iter().copied().collect(), "{sql}");
+    }
+
+    // Erase Episode locks the row of the Episode it erases, and of no other.
+    let erasing = open(&w, &format!("select gnomon.erase_episode('{t}', '{f}')")).await;
+    admin
+        .execute_typed(
+            "select from gnomon.episode where id = $1 for update nowait",
+            &[(&e, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    erasing.batch_execute("rollback").await.unwrap();
+
+    // What reaches into billing from hr is locked, the Edge and its far end.
+    let erasing = open(&w, &format!("select gnomon.erase_scope('{t}', 'billing')")).await;
+    for id in [reaching.0, theirs.0] {
+        let held: i64 = admin
+            .query_typed(
+                "select count(*) from pg_locks l, gnomon.node_lock_key($1, $2) k
+                 where l.locktype = 'advisory' and l.granted
+                   and l.classid::bigint = (k >> 32) & 4294967295
+                   and l.objid::bigint = k & 4294967295",
+                &[(&t, Type::UUID), (&id, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(held, 1, "{id}");
+    }
+    erasing.batch_execute("rollback").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_claim_locks_the_scopes_with_due_work_and_no_other() {
+    let w = World::new().await;
+    let t = w.tenant.0;
+    let admin = w.db.admin().await;
+    let all = claims(&w, ALL_SCOPES);
+    let mut client = w.db.login().await;
+    let due = w.episode_in("billing", at(2024, 1, 1), "due").await.0;
+    let waiting = w.episode_in("hr", at(2024, 1, 1), "waiting").await.0;
+    for (episode, stage) in [
+        (due, "due"),
+        (waiting, "retried_later"),
+        (waiting, "running"),
+        (waiting, "done"),
+    ] {
+        let sql = format!("select gnomon.stage_pending('{t}', '{episode}', '{stage}')");
+        run(&mut client, &all, &sql, true).await.unwrap();
+    }
+    let schedule = format!("select gnomon.schedule_maintain('{t}', interval '1 hour')");
+    run(&mut client, &all, &schedule, true).await.unwrap();
+    // billing has work due. hr's records wait on a retry, on a lease and on
+    // nothing, and its request is not due. support's request is leased.
+    admin
+        .batch_execute(
+            "update gnomon.stage_record
+               set status = 'retry', last_error_code = 'x', retry_at = now() + interval '1 day'
+               where stage = 'retried_later';
+             update gnomon.stage_record
+               set status = 'running', lease_until = now() + interval '1 day'
+               where stage = 'running';
+             update gnomon.stage_record set status = 'succeeded' where stage = 'done';
+             update gnomon.maintain_request set due_at = now() + interval '1 day'
+               where scope = 'hr';
+             update gnomon.maintain_request set lease_until = now() + interval '1 day'
+               where scope = 'support';",
+        )
+        .await
+        .unwrap();
+
+    let claim =
+        |episode: &str| format!("select gnomon.claim_stage('{t}', {episode}, interval '1 hour')");
+    let billing = BTreeSet::from(["billing"]);
+    for sql in [
+        claim("null"),
+        format!("select gnomon.claim_maintain('{t}', interval '1 hour')"),
+    ] {
+        assert_eq!(scopes_locked(&w, &admin, &sql).await, billing, "{sql}");
+    }
+    // A claim that names another Tenant takes no lock at all.
+    let other = format!(
+        "select gnomon.claim_stage('{}', null, interval '1 hour')",
+        Uuid::new_v4()
+    );
+    let claiming = open(&w, &other).await;
+    let held: i64 = admin
+        .query_typed(
+            "select count(*) from pg_locks
+             where locktype = 'advisory'
+               and database = (select oid from pg_database where datname = current_database())",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(held, 0);
+    claiming.batch_execute("rollback").await.unwrap();
+    // A claim for one Episode leaves out another's due record.
+    let other = format!("select gnomon.stage_pending('{t}', '{waiting}', 'due_too')");
+    run(&mut client, &all, &other, true).await.unwrap();
+    let sql = claim(&format!("'{due}'"));
+    assert_eq!(scopes_locked(&w, &admin, &sql).await, billing, "{sql}");
+}
+
+#[tokio::test]
+async fn a_summary_of_another_scopes_node_takes_both_scope_locks_in_order() {
+    let w = World::new().await;
+    let admin = w.db.admin().await;
+    let scopes: Vec<String> = admin
+        .query_typed(
+            "select s from unnest(array['billing', 'hr']) s
+             order by gnomon.scope_lock_key($1, s)",
+            &[(&w.tenant.0, Type::UUID)],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    // The Node's Scope has the lower key, and the Summary's the higher.
+    let (of_node, of_summary) = (&scopes[0], &scopes[1]);
+    let n = w.episode_in(of_node, at(2024, 1, 1), "node").await;
+    let s = w.episode_in(of_summary, at(2024, 1, 2), "summary").await;
+    let acme = w
+        .node_in(of_node, "company", n, json!({ "name": "Acme" }))
+        .await;
+    let sql = format!(
+        "select gnomon.write_summary('{}', '{of_summary}', '{}', 'pays', now(), \
+         array['{}']::uuid[], array['name'], array[null]::text[])",
+        w.tenant.0, acme.0, s.0
+    );
+
+    let holder = w.hold_scope(of_node).await;
+    let call = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql);
+    assert!(waits(&w, &admin, of_node, &call).await);
+    assert_eq!(held_while_waiting(&admin).await, 0);
+    holder.batch_execute("rollback").await.unwrap();
+    assert_eq!(finished(call).await, None);
 }

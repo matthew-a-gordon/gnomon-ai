@@ -742,7 +742,9 @@ create function gnomon.lock_scopes(p_tenant_id uuid, p_scopes text[], p_erased t
 -- `p_scopes` that is free, without waiting, and returns those Scopes. So a
 -- Scope that is being erased holds up no work in the others. When none is
 -- free it waits for them all, as `gnomon.lock_scopes` does, and returns
--- `p_scopes`. The caller has checked the Tenant.
+-- `p_scopes`. It does not check the Tenant: its caller has, or has read
+-- `p_scopes` from rows of `p_tenant_id`, which row-level security hides when
+-- that is not the caller's.
 create function gnomon.lock_free_scopes(p_tenant_id uuid, p_scopes text[])
   returns text[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
@@ -2558,12 +2560,6 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
     perform gnomon.refuse_read_only_scope(v_scope);
     perform gnomon.lock_scopes(p_tenant_id, array[v_scope]);
     perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, p_episode_id));
-    -- Again, because an Erasure that held the Scope may have erased it.
-    if not exists (select from gnomon.episode e
-                   where e.tenant_id = p_tenant_id and e.id = p_episode_id) then
-      raise exception using errcode = '9GW01',
-        message = format('Episode %s is not visible to the caller', p_episode_id);
-    end if;
     recorded_at := transaction_timestamp();
     if exists (select from gnomon.episode_retraction r
                where r.tenant_id = p_tenant_id and r.episode_id = p_episode_id) then
