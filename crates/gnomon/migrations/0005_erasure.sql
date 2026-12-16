@@ -22,9 +22,11 @@
 --
 --   * The Scope of the named Episode, Node or Edge, or the named Scope, must
 --     be one the caller may read (`gnomon.allowed_scopes()`) and write
---     (`gnomon.writable_scopes()`, #81). One it cannot read gets the error
---     an absent one gets, so a caller learns nothing of a hidden Scope. One
---     it may only read is refused with `insufficient_privilege`.
+--     (`gnomon.writable_scopes()`, #81), which
+--     `gnomon.require_writable_scope` checks. One it cannot read, or is not
+--     known to read, gets the error an absent one gets, so a caller learns
+--     nothing of a hidden Scope. One it may only read is refused with
+--     `insufficient_privilege`.
 --   * A result names only Nodes and Edges in Scopes the caller can read.
 --   * Every other query names its Scope, or reads by IDs that came from a
 --     row of the named Scope, so the Tenant policy alone never widens what
@@ -65,8 +67,8 @@
 -- that instant can fall where no Version held, and the Store would then have
 -- refused the End of validity. ADR-0031's T1b states when the two readings
 -- agree. The checked `example` beside T1b in
--- `lean/GnomonModel/Theorems.lean`, first written at the
--- `prototype/lean-merge-model` tag, shows a case where they differ.
+-- `lean/GnomonModel/Theorems.lean` at the `archive/lean-reference-model`
+-- tag shows a case where they differ.
 --
 -- A statement that lost to a value the erased Episode alone supplied, such as
 -- a lower-Authority End of validity, takes effect at the step that recorded
@@ -116,20 +118,32 @@
 -- (ADR-0007). A Node no Edge joins and the Episode never touched is left
 -- alone, bare or not.
 --
--- Locks (ADR-0007). An Erasure takes these, for the rest of its transaction:
+-- Locks (ADR-0007, ADR-0052). An Erasure takes these, for the rest of its
+-- transaction:
 --
---   1. the advisory lock of the Episode's ID, which Retract Episode also
+--   1. in shared mode, the advisory lock (`gnomon.scope_lock_key`) of the
+--      Episode's Scope and of the Scopes of the endpoints of the Edges the
+--      Episode touched, which may be erased with them, in order of their
+--      keys (`gnomon.lock_scopes`). Every write takes the lock of each Scope
+--      it writes to before any other, and Erase Scope holds its own in
+--      exclusive mode;
+--   2. the advisory lock of the Episode's ID, which Retract Episode also
 --      takes;
---   2. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge the
+--   3. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge the
 --      Episode touched and of both endpoints of every such Edge, in order of
 --      their IDs, so two Erasures, or an Erasure and a Retract Episode,
 --      cannot deadlock on these locks;
---   3. the Episode's row FOR UPDATE. A write takes its Node's or Edge's lock
+--   4. the Episode's row FOR UPDATE. A write takes its Node's or Edge's lock
 --      and then, through a Contribution's foreign key, a share lock on the
 --      Episode's row, so this is the same order. Taking the row waits for
 --      every write citing the Episode that is still running. The Erasure
 --      then locks whatever those writes touched, and from then on a write
 --      that cites the Episode waits for the Erasure and fails its foreign key.
+--
+-- A Scope that the Erasure finds it reaches only after its Scope locks, such
+-- as that of an endpoint of an Edge written meanwhile, fails it with a
+-- serialization failure (`gnomon.refuse_further_scope`), because the Scope's
+-- lock would come out of order.
 --
 -- Then, for each full vector its deleted texts used, it takes the advisory
 -- lock of that vector, in order of Scope and hash (`gnomon.embedding_lock_key`,
@@ -161,7 +175,8 @@
 -- 7.0 to 8.7 s, against 5.4 to 7.0 ms alone (ADR-0010). An Edge cannot join
 -- a Node while an Erasure decides whether to erase it. Reads never wait.
 -- A transaction that writes several Nodes takes their locks in the order it
--- writes them, so it can still deadlock with an Erasure. Postgres detects the
+-- writes them, and one that writes to several Scopes takes their locks as it
+-- goes, so it can still deadlock with an Erasure. Postgres detects the
 -- deadlock and rolls one of them back in full.
 --
 -- Conflicts and the isolation level (ADR-0026, #132). A deadlock (40P01) or
@@ -178,9 +193,10 @@
 -- holds `max_locks_per_transaction * (max_connections +
 -- max_prepared_transactions)` entries for every session together. One
 -- transaction may hold more than `max_locks_per_transaction` while the table
--- has room. An Erasure holds one advisory lock for the Episode, one for each
--- Node and Edge it touched, one for each endpoint of those Edges and one for
--- each full vector it locks, beside its ordinary table locks. An Erasure that
+-- has room. An Erase Episode holds one advisory lock for each Scope it
+-- locks, one for the Episode, one for each Node and Edge it touched, one for
+-- each endpoint of those Edges and one for each full vector it locks, beside
+-- its ordinary table locks. An Erasure that
 -- needs more than the table has free fails with SQLSTATE 53200 (out of shared
 -- memory). It rolls back and erases nothing. The locks are not batched,
 -- because a batch would have to commit, and an Erasure is one transaction. A
@@ -260,29 +276,41 @@
 -- `gnomon_eraser`, and granted to no caller role. The Node, Edge or Scope
 -- must be one the caller can read and write, as the header says.
 --
--- Locks (ADR-0007), in the order Erase Episode takes them:
+-- Locks (ADR-0007, ADR-0052), in this order:
 --
---   1. for a Scope, the advisory lock of each of its Episodes' IDs, in order
---      of ID, which Retract Episode and Erase Episode take too;
+--   1. the advisory lock (`gnomon.scope_lock_key`) of each Scope it writes
+--      to, in order of their keys: those of the Nodes and Edges it erases,
+--      of the Edges' endpoints and of the Summaries of the Nodes
+--      (`gnomon.reached_scopes`). Erase Scope takes the lock of the Scope it
+--      erases in exclusive mode, so every write to it waits, and the others
+--      in shared mode, as Erase Node and Erase Edge take all of theirs;
 --   2. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge it
 --      erases and of both endpoints of every such Edge, in order of their
 --      IDs. A write to one of them, and an Edge that would join one, waits
---      until the Erasure commits;
---   3. for a Scope, its Episodes' rows FOR UPDATE, so a write citing one of
---      them waits, and fails its foreign key once the Erasure commits;
---   4. the advisory lock (`gnomon.embedding_lock_key`) of each full vector
+--      until the Erasure commits. Erase Scope takes none for the Episodes,
+--      Nodes and Edges of its own Scope, which its Scope lock covers, so the
+--      number of locks it holds does not grow with its Scope. It takes them
+--      for what reaches in from other Scopes: the Edges that join its Nodes,
+--      and the endpoints of the Edges it erases;
+--   3. the advisory lock (`gnomon.embedding_lock_key`) of each full vector
 --      its deleted texts used that another row still appears to use, once,
 --      in order of Scope and hash. Erase Episode locks every one, used or
 --      not, because it replays; these replay nothing.
 --
 -- Each lock step re-reads what it erases, since a write that held a lock
--- first may have added an Edge or a Node, and locks what is new until nothing
--- is. An Episode recorded in the Scope after step 1 fails the Erasure with a
--- serialization failure, because its lock would come after the Nodes'
--- locks. The paragraph on conflicts above says who runs it again. Each
--- advisory lock is an entry in the shared lock table, as Erase Episode's
--- locks are: an Erasure that needs more than the table has free fails with
--- SQLSTATE 53200 and erases nothing.
+-- first may have added an Edge, and locks what is new until nothing is. A
+-- Scope found only after the Scope locks fails the Erasure with a
+-- serialization failure, because its lock would come out of order. So two
+-- Erase Scopes of Scopes that Edges join do not deadlock on their Scope
+-- locks: one waits for the other. The paragraph on conflicts above says who
+-- runs an Erasure again. Each advisory lock is an entry in the shared lock
+-- table, as Erase Episode's locks are: an Erasure that needs more than the
+-- table has free fails with SQLSTATE 53200 and erases nothing.
+--
+-- A write that arrives during an Erase Scope waits, and then goes ahead,
+-- unless it reaches its statement timeout first. What it adds lands in the
+-- Scope, and one that names something erased is refused. So an application
+-- stops recording for a user before it erases their Scopes.
 --
 -- An Erasure tells the caller only of what it can see. Its result names the
 -- Nodes and Edges it erased in the caller's Scopes, and not those of other
@@ -580,6 +608,9 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     v_lock uuid[];
     v_locked uuid[] := '{}';
     v_row_locked boolean := false;
+    -- The Scopes whose locks are held, null until they are taken.
+    v_scopes text[];
+    v_reached text[];
     v_id uuid;
   begin
     perform gnomon.require_read_committed();
@@ -587,21 +618,17 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
       raise exception using errcode = 'insufficient_privilege',
         message = 'Erasure may erase only in the caller''s own Tenant';
     end if;
-    perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, p_episode_id));
-    -- The eraser's policies show every Scope of the Tenant, so a hidden
-    -- Episode is refused here as an absent one is.
+    -- The eraser's policies show every Scope of the Tenant, so the check
+    -- refuses a hidden Episode as it does an absent one, whose Scope is NULL.
     select e.scope into v_scope
       from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.id = p_episode_id
-        and e.scope = any(gnomon.allowed_scopes());
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Episode %s is not visible to the caller', p_episode_id);
-    end if;
-    perform gnomon.refuse_read_only_scope(v_scope);
+      where e.tenant_id = p_tenant_id and e.id = p_episode_id;
+    perform gnomon.require_writable_scope(
+      v_scope, format('Episode %s is not visible to the caller', p_episode_id));
 
-    -- The locks of every Node and Edge the Episode touched and of their
-    -- Edges' endpoints, in order of ID, then the Episode's row, as a write
+    -- The Scope locks and the Episode's, then the locks of every Node and
+    -- Edge the Episode touched and of their Edges' endpoints, in order of ID,
+    -- then the Episode's row, as a write
     -- takes its Node's lock and then, through a foreign key, a lock on the
     -- Episode's row. Locking the row waits for every write citing the
     -- Episode that is still running, and what those wrote is locked next.
@@ -622,6 +649,23 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
             join gnomon.version v on v.tenant_id = c.tenant_id and v.id = c.version_id
             where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id
         ) x;
+      -- The Episode's Scope, and those of the endpoints of the Edges it
+      -- touched, which may be erased with them.
+      v_reached := v_scope || gnomon.reached_scopes(p_tenant_id, '{}', v_touched);
+      if v_scopes is null then
+        v_scopes := v_reached;
+        perform gnomon.lock_scopes(p_tenant_id, v_scopes);
+        perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, p_episode_id));
+        -- Again, because an Erasure that held one of the locks may have
+        -- erased it.
+        if not exists (select from gnomon.episode e
+                       where e.tenant_id = p_tenant_id and e.id = p_episode_id) then
+          raise exception using errcode = '9GW01',
+            message = format('Episode %s is not visible to the caller', p_episode_id);
+        end if;
+        continue;
+      end if;
+      perform gnomon.refuse_further_scope(v_scopes, v_reached);
       v_lock := array(
         select distinct l.id from (
           select unnest(v_touched) as id
@@ -900,6 +944,44 @@ create function gnomon.erase_versioned_rows(p_tenant_id uuid, p_ids uuid[])
   end
   $$;
 
+-- The Scopes an Erasure of the Nodes `p_nodes` and the Edges `p_edges`
+-- writes to: theirs, those of the Edges' endpoints, which may be erased with
+-- the Edges, and those of the Summaries of the Nodes, which go with them.
+create function gnomon.reached_scopes(p_tenant_id uuid, p_nodes uuid[], p_edges uuid[])
+  returns text[]
+  language sql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select coalesce(pg_catalog.array_agg(x.scope), '{}') from (
+      select n.scope from gnomon.node n
+        where n.tenant_id = p_tenant_id and n.id = any(p_nodes)
+      union
+      select e.scope from gnomon.edge e
+        where e.tenant_id = p_tenant_id and e.id = any(p_edges)
+      union
+      select n.scope from gnomon.edge e
+        join gnomon.node n on n.tenant_id = e.tenant_id and n.id in (e.source_id, e.target_id)
+        where e.tenant_id = p_tenant_id and e.id = any(p_edges)
+      union
+      select s.scope from gnomon.summary s
+        where s.tenant_id = p_tenant_id and s.node_id = any(p_nodes)
+    ) x
+  $$;
+
+-- The failure of an Erasure that finds, after it has taken its Scope locks,
+-- a Scope it holds no lock of. Its lock would come out of order, so the
+-- Erasure is run again (ADR-0052).
+create function gnomon.refuse_further_scope(p_locked text[], p_reached text[]) returns void
+  language plpgsql immutable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if not p_reached <@ p_locked then
+      raise exception using errcode = 'serialization_failure',
+        message = 'what the Erasure reaches grew into another Scope while it took its locks; '
+          'retry the Erasure';
+    end if;
+  end
+  $$;
+
 -- The Erasure the three definers share (see the header). It erases the Nodes
 -- `p_nodes`, the Edges `p_edges`, and, when `p_scope` is given, every Episode,
 -- Node and Edge of that Scope. The caller has checked that it sees them.
@@ -923,9 +1005,9 @@ create function gnomon.erase_graph(
     v_edges uuid[];
     v_lock uuid[];
     v_locked uuid[] := '{}';
-    -- Whether the Episodes' rows are locked. An Erasure of a Node or an Edge
-    -- erases no Episode, so it has none to lock.
-    v_episodes_locked boolean := p_scope is null;
+    -- The Scopes whose locks are held, null until they are taken.
+    v_scopes text[];
+    v_reached text[];
     v_texts gnomon.scoped_hash[];
     v_candidates uuid[];
     v_bare uuid[];
@@ -937,21 +1019,11 @@ create function gnomon.erase_graph(
         message = 'only Erasure erases Nodes, Edges and Scopes';
     end if;
 
-    -- 1. The Scope's Episodes, each locked as Retract Episode and Erase
-    -- Episode lock one.
-    if p_scope is not null then
-      v_episodes := array(
-        select e.id from gnomon.episode e
-        where e.tenant_id = p_tenant_id and e.scope = p_scope order by e.id);
-      foreach v_id in array v_episodes loop
-        perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_id));
-      end loop;
-    end if;
-
-    -- 2 and 3. The Nodes and Edges, the Edges that join the Nodes in every
-    -- Scope, and their endpoints, locked in order of ID; then the Episodes'
-    -- rows. Each pass reads them again and locks what a write that held a
-    -- lock first added, until nothing is new.
+    -- The Scope locks, then the locks of the Nodes and Edges, the Edges that
+    -- join the Nodes in every Scope, and their endpoints, in order of ID. The
+    -- Scope of `p_scope` is held in exclusive mode, so nothing of it needs a
+    -- lock of its own. Each pass reads them again and locks what a write that
+    -- held a lock first added, until nothing is new.
     loop
       v_nodes := array(
         select distinct x.id from (
@@ -971,6 +1043,15 @@ create function gnomon.erase_graph(
             where e.tenant_id = p_tenant_id
               and (e.source_id = any(v_nodes) or e.target_id = any(v_nodes))
         ) x order by x.id);
+      -- `p_scope` is null for a Node or an Edge.
+      v_reached := pg_catalog.array_remove(
+        gnomon.reached_scopes(p_tenant_id, v_nodes, v_edges) || p_scope, null);
+      if v_scopes is null then
+        v_scopes := v_reached;
+        perform gnomon.lock_scopes(p_tenant_id, v_scopes, p_scope);
+        continue;
+      end if;
+      perform gnomon.refuse_further_scope(v_scopes, v_reached);
       v_lock := array(
         select distinct l.id from (
           select unnest(v_nodes || v_edges) as id
@@ -982,27 +1063,35 @@ create function gnomon.erase_graph(
             where e.tenant_id = p_tenant_id and e.id = any(v_edges)
         ) l
         where l.id <> all (v_locked)
+          and not exists (select from gnomon.node n
+                          where n.tenant_id = p_tenant_id and n.id = l.id and n.scope = p_scope)
+          and not exists (select from gnomon.edge e
+                          where e.tenant_id = p_tenant_id and e.id = l.id and e.scope = p_scope)
         order by l.id);
-      exit when cardinality(v_lock) = 0 and v_episodes_locked;
+      exit when cardinality(v_lock) = 0;
       foreach v_id in array v_lock loop
         perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_id));
       end loop;
       v_locked := v_locked || v_lock;
-      if not v_episodes_locked then
-        perform from gnomon.episode e
-          where e.tenant_id = p_tenant_id and e.id = any(v_episodes)
-          for update;
-        v_episodes_locked := true;
-      end if;
-      if p_scope is not null and exists (
-        select from gnomon.episode e
-        where e.tenant_id = p_tenant_id and e.scope = p_scope and e.id <> all (v_episodes)
-      ) then
-        raise exception using errcode = 'serialization_failure',
-          message = format('an Episode was recorded in Scope %s while it was erased; '
-                           'retry the Erasure', p_scope);
-      end if;
     end loop;
+    -- The caller found the Node or Edge it names before any lock was held,
+    -- and an Erasure that held one may have erased it since. Such a call is
+    -- refused, as one made afterwards is.
+    if exists (select from pg_catalog.unnest(p_nodes) u(id)
+               where not exists (select from gnomon.node n
+                                 where n.tenant_id = p_tenant_id and n.id = u.id)) then
+      raise exception using errcode = '9GW01',
+        message = format('Node %s is not visible to the caller', p_nodes[1]);
+    end if;
+    if exists (select from pg_catalog.unnest(p_edges) u(id)
+               where not exists (select from gnomon.edge e
+                                 where e.tenant_id = p_tenant_id and e.id = u.id)) then
+      raise exception using errcode = '9GW01',
+        message = format('Edge %s is not visible to the caller', p_edges[1]);
+    end if;
+    v_episodes := array(
+      select e.id from gnomon.episode e
+      where e.tenant_id = p_tenant_id and e.scope = p_scope order by e.id);
 
     -- The erased Edges the caller can see, which are all it is told of, and
     -- the endpoints the erased Edges may leave with nothing, read before the
@@ -1074,15 +1163,12 @@ create function gnomon.erase_node(p_tenant_id uuid, p_node_id uuid)
   begin
     perform gnomon.require_read_committed();
     perform gnomon.erasure_check_tenant(p_tenant_id);
+    -- As in Erase Episode, the check refuses a hidden Node as an absent one.
     select n.scope into v_scope
       from gnomon.node n
-      where n.tenant_id = p_tenant_id and n.id = p_node_id
-        and n.scope = any(gnomon.allowed_scopes());
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Node %s is not visible to the caller', p_node_id);
-    end if;
-    perform gnomon.refuse_read_only_scope(v_scope);
+      where n.tenant_id = p_tenant_id and n.id = p_node_id;
+    perform gnomon.require_writable_scope(
+      v_scope, format('Node %s is not visible to the caller', p_node_id));
     return query select * from gnomon.erase_graph(p_tenant_id, null, array[p_node_id], '{}');
   end
   $$;
@@ -1102,17 +1188,12 @@ create function gnomon.erase_edge(p_tenant_id uuid, p_edge_id uuid)
   begin
     perform gnomon.require_read_committed();
     perform gnomon.erasure_check_tenant(p_tenant_id);
-    -- The eraser's policies show every Scope of the Tenant, so a hidden Edge
-    -- is refused here as an absent one is.
+    -- As in Erase Episode, the check refuses a hidden Edge as an absent one.
     select e.scope into v_scope
       from gnomon.edge e
-      where e.tenant_id = p_tenant_id and e.id = p_edge_id
-        and e.scope = any(gnomon.allowed_scopes());
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Edge %s is not visible to the caller', p_edge_id);
-    end if;
-    perform gnomon.refuse_read_only_scope(v_scope);
+      where e.tenant_id = p_tenant_id and e.id = p_edge_id;
+    perform gnomon.require_writable_scope(
+      v_scope, format('Edge %s is not visible to the caller', p_edge_id));
     return query select * from gnomon.erase_graph(p_tenant_id, null, '{}', array[p_edge_id]);
   end
   $$;
@@ -1130,11 +1211,7 @@ create function gnomon.erase_scope(p_tenant_id uuid, p_scope text)
   begin
     perform gnomon.require_read_committed();
     perform gnomon.erasure_check_tenant(p_tenant_id);
-    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = '9GW01',
-        message = format('Scope %s is not visible to the caller', p_scope);
-    end if;
-    perform gnomon.refuse_read_only_scope(p_scope);
+    perform gnomon.require_writable_scope(p_scope);
     return query select * from gnomon.erase_graph(p_tenant_id, p_scope, '{}', '{}');
   end
   $$;

@@ -149,6 +149,8 @@ The grant is made to a Postgres role, and every signed-in user's calls run as th
 
 MCP offers `erase_episode` only when `mcp.erasure` is on, and the grant applies there as well.
 
+While `erase_scope` runs, every write to that Scope waits. A write that waited then goes ahead, unless it reaches its statement timeout first. What it adds lands in the Scope, and one that names something the Erasure removed is refused. So stop recording for a user before you erase their Scopes, or what arrives meanwhile is kept.
+
 ## Cancellation and deadlines
 
 Python and Node differ in what happens to a call you stop waiting for.

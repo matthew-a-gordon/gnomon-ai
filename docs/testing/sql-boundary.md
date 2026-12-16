@@ -7,7 +7,10 @@
   functions, the helpers they call and the write functions the test lists (#81). Among the helpers
   is `gnomon.check_write_scope`, the check every write function runs first, which `maintain` runs as
   the caller before its first model call. Called directly, it passes for a Scope the caller may
-  write and refuses another Tenant and a Scope the caller cannot see (#49). The write functions
+  write and refuses another Tenant and a Scope the caller cannot see (#49). It asks
+  `gnomon.require_writable_scope`, as the four Erasures do, and the gap reads ask
+  `gnomon.require_visible_scope`. Both refuse a Scope that is not known to be among the caller's,
+  as with a JSON `null` in the claim, as they refuse an absent one (ADR-0024). The write functions
   are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the search
   index trigger are owned by `gnomon_definer`. The four Erasures are definers owned by
   `gnomon_eraser` (#83). The three roles are NOLOGIN and NOINHERIT, cannot bypass RLS, own no table

@@ -255,6 +255,86 @@ impl World {
         panic!("nothing waits for the lock of {id}");
     }
 
+    /// Holds the advisory lock of the Scope `scope` in exclusive mode, as
+    /// Erase Scope does, until the returned client ends its transaction.
+    pub async fn hold_scope(&self, scope: &str) -> Client {
+        let holder = self.db.admin().await;
+        holder.batch_execute("begin").await.unwrap();
+        holder
+            .query_typed(
+                "select pg_advisory_xact_lock(gnomon.scope_lock_key($1, $2))",
+                &[(&self.tenant.0, Type::UUID), (&scope, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+        holder
+    }
+
+    /// How many transactions wait for the advisory lock of the Scope `scope`.
+    pub async fn waiting_for_scope(&self, admin: &Client, scope: &str) -> i64 {
+        admin
+            .query_typed(
+                "select count(*) from pg_locks l, gnomon.scope_lock_key($1, $2) k
+                 where l.locktype = 'advisory' and not l.granted
+                   and l.database = (select oid from pg_database where datname = current_database())
+                   and l.classid::bigint = (k >> 32) & 4294967295
+                   and l.objid::bigint = k & 4294967295",
+                &[(&self.tenant.0, Type::UUID), (&scope, Type::TEXT)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0)
+    }
+
+    /// Returns once a transaction waits for the advisory lock of the Scope
+    /// `scope`.
+    pub async fn until_one_waits_for_scope(&self, scope: &str) {
+        let admin = self.db.admin().await;
+        for _ in 0..200 {
+            if self.waiting_for_scope(&admin, scope).await > 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("nothing waits for the lock of Scope {scope}");
+    }
+
+    /// Holds the row of the Node `id`, so an Erasure of it stops at its
+    /// delete, with every lock it takes held.
+    pub async fn hold_row(&self, id: Uuid) -> Client {
+        let holder = self.db.admin().await;
+        holder.batch_execute("begin").await.unwrap();
+        holder
+            .execute_typed(
+                "select from gnomon.node where id = $1 for update",
+                &[(&id, Type::UUID)],
+            )
+            .await
+            .unwrap();
+        holder
+    }
+
+    /// Returns once `count` transactions of this database wait for a lock.
+    pub async fn until_waiting(&self, count: i64) {
+        let admin = self.db.admin().await;
+        for _ in 0..200 {
+            let waiting: i64 = admin
+                .query_typed(
+                    "select count(*) from pg_stat_activity
+                     where datname = current_database() and wait_event_type = 'Lock'",
+                    &[],
+                )
+                .await
+                .unwrap()[0]
+                .get(0);
+            if waiting >= count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("{count} transactions never waited");
+    }
+
     /// A user who sees these Scopes of the Tenant. Erasure is not granted to
     /// users, so this caller writes and reads but does not erase.
     pub fn seeing(&self, scopes: &[&str]) -> gnomon::Caller<'_> {

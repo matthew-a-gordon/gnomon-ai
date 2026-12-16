@@ -382,12 +382,18 @@ grant execute on function gnomon.allowed_scopes()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 -- Callers run `gnomon.writable_scopes()` and `refuse_read_only_scope` as
 -- the invoker only through `gnomon.check_write_scope`, the write check
--- `maintain` runs before its first model call.
+-- `maintain` runs before its first model call. That check also runs
+-- `require_writable_scope` and `require_visible_scope`, and the gap reads
+-- run `require_visible_scope`.
 grant execute on function gnomon.writable_scopes()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.user_id()
   to gnomon_writer;
 grant execute on function gnomon.refuse_read_only_scope(text)
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.require_visible_scope(text, text)
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.require_writable_scope(text, text)
   to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.default_tenant()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
@@ -433,6 +439,18 @@ grant execute on function gnomon.check_node_value(uuid, text, text, jsonb)
   to gnomon_writer;
 grant execute on function gnomon.node_lock_key(uuid, uuid)
   to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.scope_lock_key(uuid, text)
+  to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.lock_scopes(uuid, text[], text)
+  to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.lock_free_scopes(uuid, text[])
+  to gnomon_writer;
+grant execute on function gnomon.lock_episode_scope(uuid, uuid)
+  to gnomon_writer;
+grant execute on function gnomon.reached_scopes(uuid, uuid[], uuid[])
+  to gnomon_eraser;
+grant execute on function gnomon.refuse_further_scope(text[], text[])
+  to gnomon_eraser;
 grant execute on function gnomon.create_node(uuid, text, text)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.list_citations(uuid, uuid)

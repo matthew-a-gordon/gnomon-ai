@@ -1744,6 +1744,7 @@ create function gnomon.store_embedding(
     perform gnomon.require_read_committed();
     v_vector := gnomon.embedding_vector(p_embedding);
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
+    perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
     if not exists (select from gnomon.search_text t
                    where t.tenant_id = p_tenant_id and t.scope = p_scope
                      and t.text_hash = p_text_hash and t.q is null)
@@ -2808,14 +2809,15 @@ create function gnomon.store_sentence(
       raise exception using errcode = 'insufficient_privilege',
         message = 'a Sentence is stored only in the caller''s own Tenant';
     end if;
-    -- The Edge's lock, as every write to the Edge takes it, and then the
-    -- Version again. A write or an Erasure of the Edge that held the lock
+    -- The locks of the Edge's Scope and of the Edge, as every write to the
+    -- Edge takes them, and then the Version again. A write or an Erasure of the Edge that held the lock
     -- may have closed or erased it. Without the lock, a replaced Sentence
     -- and a write that closes the Version can each wait for the other (#86).
-    select v.edge_id into v_edge
+    select v.edge_id, v.scope into v_edge, v_scope
       from gnomon.version v
       where v.tenant_id = p_tenant_id and v.id = p_version_id and v.edge_id is not null;
     if found then
+      perform gnomon.lock_scopes(p_tenant_id, array[v_scope]);
       perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_edge));
       select v.scope into v_scope
         from gnomon.version v
@@ -2888,10 +2890,7 @@ create function gnomon.list_gaps(
       raise exception using errcode = 'insufficient_privilege',
         message = 'the gaps are listed only in the caller''s own Tenant';
     end if;
-    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = '9GW01',
-        message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
-    end if;
+    perform gnomon.require_visible_scope(p_scope);
     return query
       with page as materialized (
         select g.*
@@ -3043,10 +3042,7 @@ create function gnomon.list_episode_gaps(
       raise exception using errcode = 'insufficient_privilege',
         message = 'the gaps are listed only in the caller''s own Tenant';
     end if;
-    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = '9GW01',
-        message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
-    end if;
+    perform gnomon.require_visible_scope(p_scope);
     return query
       with cited as materialized (
         select distinct c.version_id
@@ -3139,6 +3135,7 @@ create function gnomon.record_gap_failure(
   begin
     perform gnomon.require_read_committed();
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
+    perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
     if p_kind is null or p_kind <> all (array['sentence', 'embedding', 'summary', 'community'])
        or (p_kind = 'embedding') <> (p_text_hash is not null)
        or (p_kind = 'embedding') = (p_id is not null) then
@@ -3223,6 +3220,7 @@ create function gnomon.reset_gap_failures(
       raise exception using errcode = 'invalid_parameter_value',
         message = pg_catalog.format('%s %s %s does not name gaps', p_kind, p_id, p_text_hash);
     end if;
+    perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
     delete from gnomon.gap_failure f
       where f.tenant_id = p_tenant_id and f.scope = p_scope
         and (p_kind is null
@@ -3250,10 +3248,7 @@ create function gnomon.read_gap_failures(p_tenant_id uuid, p_scope text)
       raise exception using errcode = 'insufficient_privilege',
         message = 'the failure records are read only in the caller''s own Tenant';
     end if;
-    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = '9GW01',
-        message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
-    end if;
+    perform gnomon.require_visible_scope(p_scope);
     return query
       select case when f.version_id is not null then 'sentence'
                   when f.text_hash is not null then 'embedding'

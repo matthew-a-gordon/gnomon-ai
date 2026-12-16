@@ -722,63 +722,6 @@ async fn erasing_a_scope_erases_its_edge_between_nodes_of_other_scopes() {
 }
 
 #[tokio::test]
-async fn an_erasure_of_a_scope_locks_no_other_scopes_episode() {
-    let w = World::new().await;
-    let e = w.episode(at(2024, 1, 1), None).await;
-    let billing = w
-        .episode_in("billing", at(2024, 1, 2), "billing's Episode")
-        .await;
-    let acme = w
-        .node_in("billing", "company", billing, json!({ "name": "Acme" }))
-        .await;
-
-    // The operator holds Acme's lock, as a write would, so the Erasure waits
-    // there before it locks billing's Episodes. A Node recorded meanwhile,
-    // whose lock the operator holds too, makes it wait again after it has
-    // locked them.
-    let holds_acme = w.hold_lock(acme.0).await;
-    let tenant = w.tenant;
-    let erasure = tokio::spawn({
-        let other = w.db.store().await;
-        async move {
-            other
-                .as_worker(tenant, Scope::new("billing"), None)
-                .erase_scope(tenant, &Scope::new("billing"))
-                .await
-        }
-    });
-    w.until_one_waits_for(acme.0).await;
-    let later = w
-        .node_in("billing", "company", billing, json!({ "name": "Later" }))
-        .await;
-    let holds_later = w.hold_lock(later.0).await;
-    holds_acme.batch_execute("commit").await.unwrap();
-    w.until_one_waits_for(later.0).await;
-
-    // A new Node another Scope's Episode describes goes on.
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        w.caller().create_node(
-            &gnomon::NewNode {
-                tenant: Some(w.tenant),
-                scope: Scope::new(SCOPE),
-                kind: "account".into(),
-            },
-            &Patch::new(e, ValidTime::UNKNOWN, values(json!({ "plan": "basic" }))),
-        ),
-    )
-    .await
-    .expect("a write citing another Scope's Episode does not wait")
-    .unwrap();
-    holds_later.batch_execute("commit").await.unwrap();
-    tokio::time::timeout(Duration::from_secs(30), erasure)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-}
-
-#[tokio::test]
 async fn an_erasure_locks_each_endpoint_of_the_edges_it_erases_and_no_endpoint_of_another_edge() {
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
@@ -838,8 +781,7 @@ async fn an_erasure_locks_each_endpoint_of_the_edges_it_erases_and_no_endpoint_o
 }
 
 #[tokio::test]
-async fn a_write_citing_a_scopes_episode_once_its_erasure_has_locked_the_episodes_waits_and_fails()
-{
+async fn a_write_citing_a_scopes_episode_while_the_scope_is_erased_waits_and_fails() {
     let w = World::new().await;
     let b1 = w
         .episode_in("billing", at(2024, 1, 1), "billing's Episode")
@@ -848,9 +790,9 @@ async fn a_write_citing_a_scopes_episode_once_its_erasure_has_locked_the_episode
         .node_in("billing", "company", b1, json!({ "name": "Acme" }))
         .await;
 
-    // The operator holds Acme's lock, as a write would, so the Erasure waits
-    // there before it locks billing's Episodes.
-    let holds_acme = w.hold_lock(acme.0).await;
+    // The operator holds Acme's row, so the Erasure stops at its delete, with
+    // every lock it takes held.
+    let holder = w.hold_row(acme.0).await;
     let tenant = w.tenant;
     let erasure = tokio::spawn({
         let other = w.db.store().await;
@@ -861,15 +803,7 @@ async fn a_write_citing_a_scopes_episode_once_its_erasure_has_locked_the_episode
                 .await
         }
     });
-    w.until_one_waits_for(acme.0).await;
-    // A Node recorded meanwhile, whose lock the operator holds too, so the
-    // Erasure's next pass waits there, after it has locked the Episodes.
-    let later = w
-        .node_in("billing", "company", b1, json!({ "name": "Later" }))
-        .await;
-    let holds_later = w.hold_lock(later.0).await;
-    holds_acme.batch_execute("commit").await.unwrap();
-    w.until_one_waits_for(later.0).await;
+    w.until_waiting(1).await;
 
     // A new Node billing's Episode describes waits for the Erasure, and
     // fails once the Episode is gone.
@@ -889,8 +823,8 @@ async fn a_write_citing_a_scopes_episode_once_its_erasure_has_locked_the_episode
                 .await
         }
     });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    holds_later.batch_execute("commit").await.unwrap();
+    w.until_one_waits_for_scope("billing").await;
+    holder.batch_execute("commit").await.unwrap();
     tokio::time::timeout(Duration::from_secs(30), erasure)
         .await
         .unwrap()
@@ -900,70 +834,10 @@ async fn a_write_citing_a_scopes_episode_once_its_erasure_has_locked_the_episode
         .await
         .unwrap()
         .unwrap();
-    // The write checked the Episode before it waited, so its insert fails
-    // on the Episode's foreign key.
     assert!(
-        matches!(
-            &written,
-            Err(gnomon::Error::Database(e))
-                if e.code() == Some(tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION.code())
-        ),
+        matches!(written, Err(gnomon::Error::InvalidWrite(_))),
         "{written:?}"
     );
-}
-
-#[tokio::test]
-async fn an_episode_recorded_in_a_scope_while_its_erasure_waits_is_erased_on_the_retry() {
-    let w = World::new().await;
-    let b1 = w
-        .episode_in("billing", at(2024, 1, 1), "billing's Episode")
-        .await;
-    let acme = w
-        .node_in("billing", "company", b1, json!({ "name": "Acme" }))
-        .await;
-
-    // A write to Acme holds Acme's lock, so the Erasure waits there after it
-    // has locked billing's Episodes.
-    let holds_acme = w.hold_lock(acme.0).await;
-    let tenant = w.tenant;
-    let erasure = tokio::spawn({
-        let other = w.db.store().await;
-        async move {
-            other
-                .as_worker(tenant, Scope::new("billing"), None)
-                .erase_scope(tenant, &Scope::new("billing"))
-                .await
-        }
-    });
-    w.until_one_waits_for(acme.0).await;
-    // Meanwhile billing records another Episode, whose lock would come after
-    // the Nodes' locks.
-    let b2 = w
-        .episode_in("billing", at(2024, 1, 2), "recorded meanwhile")
-        .await;
-    holds_acme.batch_execute("commit").await.unwrap();
-
-    let erasure = tokio::time::timeout(Duration::from_secs(30), erasure)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let mut episodes = vec![b1, b2];
-    episodes.sort_by_key(|e| e.0);
-    assert_eq!(erasure.erased_episodes, episodes, "the retry erased both");
-    assert_eq!(erasure.erased_nodes, vec![acme]);
-    let admin = w.db.admin().await;
-    for table in tables_with_a_scope(&admin).await {
-        let n: i64 = admin
-            .query_typed(
-                &format!("select count(*) from gnomon.{table} where scope = 'billing'"),
-                &[],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        assert_eq!(n, 0, "gnomon.{table} still holds rows of billing");
-    }
 }
 
 #[tokio::test]
