@@ -38,8 +38,8 @@ use gnomon_conformance::{
     cases_dir, default_token, is_queue_operation, load_cases, run_case, tokens_dir,
 };
 use issuer::TestIssuer;
-use opentelemetry::KeyValue;
-use opentelemetry::metrics::MeterProvider;
+use opentelemetry::metrics::{Meter, MeterProvider};
+use opentelemetry::{InstrumentationScope, KeyValue};
 use serde::Serialize;
 use serde_json::{Value, json};
 use support::TestDb;
@@ -268,7 +268,13 @@ fn a_span_with_episode_text_fails_the_capture() {
 #[test]
 #[should_panic(expected = "metric gnomon.test: attribute `token`")]
 fn a_metric_attribute_with_a_token_fails_the_capture() {
-    count_one(KeyValue::new("token", "eyJhbGciOi"));
+    check_metric(|meter| {
+        let attribute = KeyValue::new("token", "eyJhbGciOi");
+        meter
+            .u64_counter("gnomon.test")
+            .build()
+            .add(1, &[attribute]);
+    });
 }
 
 /// An ID may be in an event or a span and never in a metric label, where
@@ -276,18 +282,67 @@ fn a_metric_attribute_with_a_token_fails_the_capture() {
 #[test]
 #[should_panic(expected = "metric gnomon.test: attribute `episode`")]
 fn a_metric_attribute_with_an_id_fails_the_capture() {
-    count_one(KeyValue::new("episode", "0199f0c2"));
+    check_metric(|meter| {
+        let attribute = KeyValue::new("episode", "0199f0c2");
+        meter
+            .u64_counter("gnomon.test")
+            .build()
+            .add(1, &[attribute]);
+    });
 }
 
-/// Counts one on a counter of a capture of its own, then checks it.
-fn count_one(attribute: KeyValue) {
+#[test]
+#[should_panic(expected = "metric gnomon.test: attribute `content`")]
+fn a_histogram_attribute_with_episode_text_fails_the_capture() {
+    check_metric(|meter| {
+        let attribute = KeyValue::new("content", "Jo's account owns Acme Ltd.");
+        meter
+            .f64_histogram("gnomon.test")
+            .build()
+            .record(0.5, &[attribute]);
+    });
+}
+
+#[test]
+#[should_panic(expected = "metric gnomon.test: attribute `scope`")]
+fn a_gauge_attribute_with_a_scope_name_fails_the_capture() {
+    check_metric(|meter| {
+        let attribute = KeyValue::new("scope", "user:42");
+        meter
+            .i64_gauge("gnomon.test")
+            .build()
+            .record(1, &[attribute]);
+    });
+}
+
+/// The attributes of a meter label every series it records.
+#[test]
+#[should_panic(expected = "metric gnomon.test: attribute `sub`")]
+fn an_attribute_of_the_meter_itself_fails_the_capture() {
     let capture = Capture::new();
-    let meter = capture.meters().meter("gnomon");
-    meter
-        .u64_counter("gnomon.test")
-        .build()
-        .add(1, &[attribute]);
+    let scope = InstrumentationScope::builder("gnomon")
+        .with_attributes([KeyValue::new("sub", "42")])
+        .build();
+    let meter = capture.meters().meter_with_scope(scope);
+    meter.u64_counter("gnomon.test").build().add(1, &[]);
     capture.assert_only_allowed("a test emitter");
+}
+
+/// Records on a meter of a capture of its own, then checks it.
+fn check_metric(record: impl FnOnce(&Meter)) {
+    let capture = Capture::new();
+    record(&capture.meters().meter("gnomon"));
+    capture.assert_only_allowed("a test emitter");
+}
+
+/// An event of gnomon's with a target of its own is still checked, and a
+/// dependency's is not.
+#[test]
+fn the_capture_checks_what_gnomon_names_by_target_or_by_module() {
+    assert!(telemetry::is_gnomons("gnomon::pipeline::usage", None));
+    assert!(telemetry::is_gnomons("audit", Some("gnomon::pipeline")));
+    assert!(!telemetry::is_gnomons("sqlx::query", Some("sqlx::query")));
+    assert!(!telemetry::is_gnomons("audit", None));
 }
 
 /// The server runners need what a spawned task emits, on another thread,

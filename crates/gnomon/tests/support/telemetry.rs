@@ -105,6 +105,13 @@ impl Emitted {
     }
 }
 
+/// Whether an event or a span is gnomon's, by its target or by the module
+/// that emits it: the driver, the HTTP stack and the container library log
+/// through tracing too.
+pub fn is_gnomons(target: &str, module_path: Option<&str>) -> bool {
+    target.starts_with("gnomon") || module_path.is_some_and(|m| m.starts_with("gnomon"))
+}
+
 /// The events and spans, as the subscriber that collects them. A clone
 /// collects into the same place.
 #[derive(Clone, Default)]
@@ -124,13 +131,8 @@ impl Traces {
 }
 
 impl Subscriber for Traces {
-    /// gnomon's own, by target or by the module that emits: the driver, the
-    /// HTTP stack and the container library log through tracing too.
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target().starts_with("gnomon")
-            || metadata
-                .module_path()
-                .is_some_and(|m| m.starts_with("gnomon"))
+        is_gnomons(metadata.target(), metadata.module_path())
     }
     fn new_span(&self, span: &Attributes<'_>) -> Id {
         self.keep(Kind::Span, span.metadata());
@@ -207,7 +209,9 @@ impl Capture {
     }
 
     /// Fails when anything captured has a name outside the list. `context`
-    /// says what ran, such as a case's file.
+    /// says what ran before the check, such as a case's file. Under `cargo
+    /// test` the installed capture also holds what the tests running beside
+    /// it emitted, so the failure's target says where the name came from.
     pub fn assert_only_allowed(&self, context: &str) {
         let mut outside = Vec::new();
         for e in self.emitted() {
