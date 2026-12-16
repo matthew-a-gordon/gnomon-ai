@@ -68,6 +68,10 @@ base64 = "0.23"
 bytes = "1"
 gnomon-conformance = { path = "../gnomon-conformance" }
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
+# Capture metric attributes for the Telemetry allowlist (ADR-0051), at the
+# versions of the `otlp` feature.
+opentelemetry = { version = "0.33", default-features = false, features = ["metrics"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["metrics", "testing"] }
 postgres-protocol = "0.6.12"
 # The MCP tests drive the server with rmcp's client over HTTP.
 rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }

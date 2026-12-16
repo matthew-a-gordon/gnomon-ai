@@ -7,6 +7,9 @@
 //! checks a Tenant the body names against it, reads the body and runs the
 //! call as `Store::as_user` with the verified claims, the order the Rust
 //! runner follows.
+//!
+//! The runners also hold what gnomon emitted to the Telemetry allowlist of
+//! ADR-0051 (`support/telemetry.rs`).
 
 #![allow(clippy::unwrap_used)]
 
@@ -15,6 +18,8 @@ mod issuer;
 mod running;
 #[path = "../../gnomon/tests/support/mod.rs"]
 mod support;
+#[path = "../../gnomon/tests/support/telemetry.rs"]
+mod telemetry;
 
 use std::future::Future;
 use std::time::Duration;
@@ -29,6 +34,7 @@ use gnomon_server::Components;
 use running::Running;
 use serde_json::{Value, json};
 use support::TestDb;
+use telemetry::Capture;
 
 /// The HTTP API as a surface.
 struct Http(Running);
@@ -77,6 +83,7 @@ async fn grant(db: &TestDb, grants: &[String]) {
 
 #[tokio::test]
 async fn every_case_passes_over_http() {
+    let telemetry = Capture::install();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
     for (file, case) in cases {
@@ -92,7 +99,16 @@ async fn every_case_passes_over_http() {
             ),
             Err(e) => panic!("{file}: {e}"),
         }
+        telemetry.assert_only_allowed(&file);
     }
+    // A capture that saw nothing would pass every case.
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon_server::http"),
+        "the capture missed the request spans"
+    );
 }
 
 /// Tenant isolation under concurrency (#63): 24 callers in 12 Tenants at
@@ -101,6 +117,7 @@ async fn every_case_passes_over_http() {
 /// connections watching beside them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tenants_stay_apart_under_concurrency_over_http() {
+    let telemetry = Capture::install();
     let db = TestDb::migrated().await;
     let url = db.login_url();
     let surfaces = [
@@ -108,12 +125,14 @@ async fn tenants_stay_apart_under_concurrency_over_http() {
         Http(Running::start(&url, Components::all()).await),
     ];
     support::isolation::tenants_stay_apart(&db, &surfaces).await;
+    telemetry.assert_only_allowed("the isolation run");
 }
 
 /// The token cases need no database: a request reaches it only when its
 /// token is accepted and its body is valid, and their bodies are not.
 #[tokio::test]
 async fn every_token_case_passes_over_http() {
+    let telemetry = Capture::install();
     let cases = load_cases(&tokens_dir()).unwrap();
     assert!(cases.len() >= 8, "the token cases were lost");
     for (file, case) in cases {
@@ -122,7 +141,16 @@ async fn every_token_case_passes_over_http() {
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
             panic!("tokens/{file}: {e}");
         }
+        telemetry.assert_only_allowed(&file);
     }
+    // A capture that saw nothing would pass every case.
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon_server::app"),
+        "the capture missed the refusals"
+    );
 }
 
 /// A read whose `known_at` is not a time: an accepted token ends in
@@ -133,6 +161,7 @@ const PROBE: &str = r#"{"target": {"type": "episode", "id": "0192e5a0-0000-7000-
 /// and `status`, and gnomon adds the stable `code` and a `detail`.
 #[tokio::test]
 async fn errors_are_problem_details_with_the_shared_code() {
+    Capture::install();
     let server = Running::without_database().await;
 
     let missing = server.post("get_as_of", None, PROBE).await;
@@ -213,6 +242,7 @@ async fn errors_are_problem_details_with_the_shared_code() {
 /// `unavailable`, which a caller may try again.
 #[tokio::test]
 async fn a_database_that_cannot_be_reached_is_unavailable() {
+    Capture::install();
     let server = Running::without_database().await;
     let tenant = support::tenant().to_string();
     let token = server.token(&tenant, &["support"]);
@@ -232,6 +262,7 @@ async fn a_database_that_cannot_be_reached_is_unavailable() {
 /// not make the call (spec #281), with the same code and status as before.
 #[tokio::test]
 async fn a_forbidden_call_carries_the_public_detail() {
+    Capture::install();
     let db = TestDb::migrated().await;
     db.switch_to_multi_tenant().await;
     let server = Running::start(&db.login_url(), Components::all()).await;
@@ -282,6 +313,7 @@ fn without_tenant(server: &Running) -> String {
 /// even the default one, is refused (#49, story 66).
 #[tokio::test]
 async fn a_single_tenant_caller_may_leave_the_tenant_out() {
+    Capture::install();
     let db = TestDb::migrated().await;
     let default = db.default_tenant().await.to_string();
     let server = Running::start(&db.login_url(), Components::all()).await;
@@ -319,6 +351,7 @@ async fn a_single_tenant_caller_may_leave_the_tenant_out() {
 /// and a Tenant other than the token's is refused.
 #[tokio::test]
 async fn a_multi_tenant_caller_runs_in_its_tokens_tenant() {
+    Capture::install();
     let db = TestDb::migrated().await;
     db.switch_to_multi_tenant().await;
     let server = Running::start(&db.login_url(), Components::all()).await;
@@ -363,6 +396,7 @@ async fn a_multi_tenant_caller_runs_in_its_tokens_tenant() {
 /// run by the server's worker, and with it off they stay pending.
 #[tokio::test]
 async fn the_worker_runs_the_stages_of_an_episode_that_did_not_wait() {
+    Capture::install();
     let db = TestDb::migrated().await;
     let tenant = db.default_tenant().await.to_string();
     let scopes = WorkerConfig {
@@ -416,6 +450,7 @@ async fn the_worker_runs_the_stages_of_an_episode_that_did_not_wait() {
 /// With the HTTP API off, its routes are not served.
 #[tokio::test]
 async fn the_http_api_can_be_turned_off() {
+    Capture::install();
     let server = Running::start(
         "postgres://nobody@127.0.0.1:1/none",
         Components {
@@ -436,6 +471,7 @@ async fn the_http_api_can_be_turned_off() {
 /// and every route it lists is served.
 #[tokio::test]
 async fn the_openapi_document_is_served_without_a_token() {
+    Capture::install();
     let server = Running::without_database().await;
     let url = format!("{}{}", server.base, gnomon_server::openapi::PATH);
     let response = server.http.get(&url).send().await.unwrap();
@@ -463,6 +499,7 @@ async fn the_openapi_document_is_served_without_a_token() {
 /// describe, so it runs the stages of its own Scope and none of another's.
 #[tokio::test]
 async fn a_worker_token_runs_the_queue_in_its_own_scope() {
+    Capture::install();
     let db = TestDb::migrated().await;
     let tenant = db.default_tenant().await.to_string();
     let no_worker = Components {
@@ -525,6 +562,7 @@ async fn a_worker_token_runs_the_queue_in_its_own_scope() {
 /// database is needed.
 #[tokio::test]
 async fn the_two_trust_sets_are_refused_on_each_others_routes() {
+    Capture::install();
     let server = Running::without_database().await;
     let tenant = support::tenant().to_string();
     let worker = server.worker_token(&tenant, "support");

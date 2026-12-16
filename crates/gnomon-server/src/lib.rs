@@ -74,8 +74,9 @@
 //!   new stage. Requests in flight and the running stage get
 //!   `server.shutdown_grace_seconds` (20) to finish. A stage still running
 //!   then is abandoned to its lease (ADR-0011).
-//! - A worker loop that panics is logged at `error` with its Scope, and the
-//!   server shuts down as on SIGTERM. No log line or error holds the panic's
+//! - A worker loop that panics is logged at `error`, and the server shuts
+//!   down as on SIGTERM. The log names no Scope, which can name a person
+//!   (ADR-0051). No log line or error holds the panic's
 //!   message, which could hold a stored value: the panic hook `main`
 //!   installs first ([`telemetry::log_panic_location`]) logs its file and
 //!   line only. [`serve`] then returns

@@ -9,6 +9,8 @@ mod issuer;
 mod running;
 #[path = "../../gnomon/tests/support/mod.rs"]
 mod support;
+#[path = "../../gnomon/tests/support/telemetry.rs"]
+mod telemetry;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +22,7 @@ use gnomon_conformance::script::scripted_reply;
 use gnomon_server::{Components, ServeError};
 use running::Running;
 use support::TestDb;
+use telemetry::Capture;
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
@@ -81,6 +84,8 @@ fn episode(scope: &str, wait: bool) -> String {
 
 /// A server on `db` whose model is `model` and whose worker works `scopes`.
 async fn serving(db: &TestDb, model: &Arc<Model>, scopes: &[&str], grace: Duration) -> Running {
+    // Before the server emits anything.
+    Capture::install();
     let worker = WorkerConfig {
         scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
         ..WorkerConfig::default()
@@ -171,13 +176,16 @@ async fn a_worker_whose_model_panics_drains_the_server_and_serve_returns_an_erro
     match &served {
         Err(error @ ServeError::WorkerPanicked { scope }) => {
             assert_eq!(scope.as_str(), "support");
-            // The error names the Scope and carries nothing the panic said.
+            // The error reaches the log, so it names no Scope (ADR-0051) and
+            // carries nothing the panic said.
             let text = error.to_string();
-            assert!(text.contains("support"), "{text}");
+            assert!(!text.contains("support"), "{text}");
             assert!(!text.contains("the model panicked"), "{text}");
         }
         other => panic!("serve returned {other:?}, not a worker panic"),
     }
+    // The log of the panic names no Scope.
+    Capture::install().assert_only_allowed("a worker panic");
 }
 
 /// The loop of another Scope finishes the stage it is running before the

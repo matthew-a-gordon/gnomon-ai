@@ -8,6 +8,8 @@
 mod issuer;
 #[path = "../../gnomon/tests/support/mod.rs"]
 mod support;
+#[path = "../../gnomon/tests/support/telemetry.rs"]
+mod telemetry;
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -73,7 +75,10 @@ async fn start(file: &std::path::Path, url: &str, args: &[&str]) -> (Child, Stri
     let address = tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(line) = lines.next_line().await.unwrap() {
             if let Some((_, rest)) = line.split_once("listening on ") {
-                return rest.split_whitespace().next().unwrap().to_owned();
+                let mut words = rest.split_whitespace();
+                let address = words.next().unwrap().to_owned();
+                assert_startup_fields(words);
+                return address;
             }
         }
         panic!("the server ended before it listened");
@@ -83,6 +88,16 @@ async fn start(file: &std::path::Path, url: &str, args: &[&str]) -> (Child, Stri
     // Keep reading its log, so a full pipe never blocks it.
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     (child, address)
+}
+
+/// The fields of the startup line, one `name=value` a word, are on the
+/// Telemetry allowlist (ADR-0051).
+fn assert_startup_fields<'a>(words: impl Iterator<Item = &'a str>) {
+    let names: Vec<&str> = words.map(|w| w.split_once('=').unwrap().0).collect();
+    assert_eq!(names, ["api", "mcp", "worker"]);
+    for name in names {
+        assert!(telemetry::FIELDS.contains(&name), "`{name}` is not listed");
+    }
 }
 
 async fn post(base: &str, operation: &str, token: &str, body: &Value) -> (u16, Value) {

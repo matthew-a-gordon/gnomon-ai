@@ -54,6 +54,14 @@ pub const FIELDS: &[&str] = &[
     "edge",
     "version",
     "stage_record",
+    // The server's own events: the kind of a failed connection or accept,
+    // where a panic was, and which components the startup line started.
+    "error_kind",
+    "file",
+    "line",
+    "api",
+    "mcp",
+    "worker",
     // The fields of gnomon's own events (#517).
     "stage",
     "bound",
