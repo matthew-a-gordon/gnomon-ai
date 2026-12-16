@@ -95,7 +95,10 @@
   and fails. Erase Scope holds one advisory lock for a small Scope and for a larger one. Two Erase
   Scopes of Scopes that Edges join, run in either order, both complete. Erase Scope, Erase Node and
   Erase Episode each fail with a serialization failure when a further Scope appears after their
-  Scope locks.
+  Scope locks. A write that waits for a Scope's lock holds no other, an Erasure waits first for the
+  lock with the lower key, and it holds the lock of each Scope it reaches, one reached by a Summary
+  alone among them. A queue claim and scheduling `maintain` leave out a Scope that is being erased
+  and do not wait for it, and a call of another Tenant is refused without waiting.
 - `crates/gnomon/tests/erase_oracle.rs` is the oracle test for Erasure, and its oracle is the Rust
   reference model alone ([The reference model](reference-model.md), ADR-0031). Random sequences of
   writes from up to four Episodes in two Scopes, some batched in one transaction, go to three Nodes
@@ -131,9 +134,9 @@
 Every write takes the advisory lock (`gnomon.scope_lock_key`) of each Scope it writes to, in shared
 mode, before any other lock (`gnomon.lock_scopes`, ADR-0052). So does every Erasure, in order of the
 locks' keys, except that Erase Scope takes the lock of the Scope it erases in exclusive mode. A
-write to a Scope therefore waits while that Scope is erased, then goes ahead and lands in it, unless
-it reaches its statement timeout first. An application stops recording for a user before it erases
-their Scopes.
+write to a Scope therefore waits while that Scope is erased, then goes ahead, unless it reaches its
+statement timeout first. What it adds lands in the Scope, and one that names something the Erasure
+removed is refused. An application stops recording for a user before it erases their Scopes.
 
 An Erase Episode then takes the advisory lock of the Episode's ID, then the advisory lock
 (`gnomon.node_lock_key`) of every Node and Edge the Episode touched and of both endpoints of every

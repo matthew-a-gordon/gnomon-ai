@@ -437,6 +437,10 @@ grant execute on function gnomon.scope_lock_key(uuid, text)
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.lock_scopes(uuid, text[], text)
   to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.lock_free_scopes(uuid, text[])
+  to gnomon_writer;
+grant execute on function gnomon.lock_episode_scope(uuid, uuid)
+  to gnomon_writer;
 grant execute on function gnomon.reached_scopes(uuid, uuid[], uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.refuse_further_scope(text[], text[])

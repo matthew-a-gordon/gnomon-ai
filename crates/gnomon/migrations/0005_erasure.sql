@@ -305,9 +305,10 @@
 -- table, as Erase Episode's locks are: an Erasure that needs more than the
 -- table has free fails with SQLSTATE 53200 and erases nothing.
 --
--- A write that arrives during an Erase Scope waits, and then goes ahead and
--- lands in the Scope, unless it reaches its statement timeout first. So an
--- application stops recording for a user before it erases their Scopes.
+-- A write that arrives during an Erase Scope waits, and then goes ahead,
+-- unless it reaches its statement timeout first. What it adds lands in the
+-- Scope, and one that names something erased is refused. So an application
+-- stops recording for a user before it erases their Scopes.
 --
 -- An Erasure tells the caller only of what it can see. Its result names the
 -- Nodes and Edges it erased in the caller's Scopes, and not those of other

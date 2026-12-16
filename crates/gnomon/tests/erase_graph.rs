@@ -792,15 +792,7 @@ async fn a_write_citing_a_scopes_episode_while_the_scope_is_erased_waits_and_fai
 
     // The operator holds Acme's row, so the Erasure stops at its delete, with
     // every lock it takes held.
-    let holder = w.db.admin().await;
-    holder.batch_execute("begin").await.unwrap();
-    holder
-        .execute_typed(
-            "select from gnomon.node where id = $1 for update",
-            &[(&acme.0, Type::UUID)],
-        )
-        .await
-        .unwrap();
+    let holder = w.hold_row(acme.0).await;
     let tenant = w.tenant;
     let erasure = tokio::spawn({
         let other = w.db.store().await;
@@ -811,22 +803,7 @@ async fn a_write_citing_a_scopes_episode_while_the_scope_is_erased_waits_and_fai
                 .await
         }
     });
-    let admin = w.db.admin().await;
-    for _ in 0..200 {
-        let waiting: i64 = admin
-            .query_typed(
-                "select count(*) from pg_stat_activity
-                 where datname = current_database() and wait_event = 'transactionid'",
-                &[],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        if waiting > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    w.until_waiting(1).await;
 
     // A new Node billing's Episode describes waits for the Erasure, and
     // fails once the Episode is gone.

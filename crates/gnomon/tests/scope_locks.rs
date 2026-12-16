@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gnomon::{Error, GraphErasure, NewEdge, Patch, Scope, ValidTime};
 use serde_json::json;
-use support::erasure::{ALL_SCOPES, World, at, tables_with_a_scope, values};
+use support::erasure::{ALL_SCOPES, SCOPE, World, at, tables_with_a_scope, values};
 use tokio::task::JoinHandle;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -72,6 +72,23 @@ async fn waits<T>(w: &World, admin: &Client, scope: &str, done: &JoinHandle<T>) 
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     false
+}
+
+/// How many advisory locks the transactions that wait for one already hold.
+async fn held_while_waiting(admin: &Client) -> i64 {
+    admin
+        .query_typed(
+            "select count(*) from pg_locks h
+             where h.locktype = 'advisory' and h.granted and h.pid in (
+                 select w.pid from pg_locks w
+                 where w.locktype = 'advisory' and not w.granted
+                   and w.database = (select oid from pg_database
+                                     where datname = current_database()))",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0)
 }
 
 #[tokio::test]
@@ -349,12 +366,15 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
         let claims = mine.clone();
         let call = tokio::spawn(async move { run(&mut client, &claims, &sql, false).await });
         let waited = waits(&w, &admin, "billing", &call).await;
+        // Scope locks come before every other lock.
+        let held = held_while_waiting(&admin).await;
         holder.batch_execute("rollback").await.unwrap();
         let outcome = tokio::time::timeout(Duration::from_secs(30), call)
             .await
             .unwrap()
             .unwrap();
         assert!(waited, "{function} did not wait: {outcome:?}");
+        assert_eq!(held, 0, "{function} waits holding another lock");
         assert!(outcome.is_ok(), "{function}: {outcome:?}");
     }
 }
@@ -369,41 +389,6 @@ async fn erasing(w: &World, scope: &'static str) -> JoinHandle<Result<GraphErasu
             .erase_scope(tenant, &Scope::new(scope))
             .await
     })
-}
-
-/// Holds the row of the Node `id`, so an Erasure of it stops at its delete,
-/// with every lock it takes held.
-async fn hold_row(w: &World, id: Uuid) -> Client {
-    let holder = w.db.admin().await;
-    holder.batch_execute("begin").await.unwrap();
-    holder
-        .execute_typed(
-            "select from gnomon.node where id = $1 for update",
-            &[(&id, Type::UUID)],
-        )
-        .await
-        .unwrap();
-    holder
-}
-
-/// Returns once `count` transactions of this database wait for a lock.
-async fn until_waiting(admin: &Client, count: i64) {
-    for _ in 0..200 {
-        let waiting: i64 = admin
-            .query_typed(
-                "select count(*) from pg_stat_activity
-                 where datname = current_database() and wait_event_type = 'Lock'",
-                &[],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        if waiting >= count {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("{count} transactions never waited");
 }
 
 async fn finished<T>(task: JoinHandle<T>) -> T {
@@ -424,10 +409,10 @@ async fn what_is_written_while_a_scope_is_erased_waits_and_lands_after_it() {
         .await;
     let h1 = w.episode_in("hr", at(2024, 1, 1), "hr's Episode").await;
 
-    let holder = hold_row(&w, acme.0).await;
+    let holder = w.hold_row(acme.0).await;
     let erasure = erasing(&w, "billing").await;
     let admin = w.db.admin().await;
-    until_waiting(&admin, 1).await;
+    w.until_waiting(1).await;
 
     // A write to a Scope that no Edge connects to billing goes on.
     tokio::time::timeout(
@@ -555,21 +540,37 @@ async fn erase_scope_takes_as_many_advisory_locks_for_a_large_scope_as_for_a_sma
 
 #[tokio::test]
 async fn an_edge_that_would_join_a_node_of_an_erased_scope_waits_and_fails() {
-    for (erased, kept) in [("billing", "hr"), ("hr", "billing")] {
+    for (erased, kept, erased_is_source) in [
+        ("billing", "hr", false),
+        ("hr", "billing", false),
+        ("billing", "hr", true),
+    ] {
         let w = World::new().await;
         let g = w.episode_in(erased, at(2024, 1, 1), "erased").await;
-        let gone = w
-            .node_in(erased, "company", g, json!({ "name": "Gone" }))
-            .await;
         let k = w.episode_in(kept, at(2024, 1, 1), "kept").await;
-        let stays = w
-            .node_in(kept, "account", k, json!({ "plan": "basic" }))
+        // An `owns` Edge goes from an account to a company.
+        let (account_of, account_by, company_of, company_by) = if erased_is_source {
+            (erased, g, kept, k)
+        } else {
+            (kept, k, erased, g)
+        };
+        let account = w
+            .node_in(
+                account_of,
+                "account",
+                account_by,
+                json!({ "plan": "basic" }),
+            )
             .await;
+        let company = w
+            .node_in(company_of, "company", company_by, json!({ "name": "Acme" }))
+            .await;
+        let gone = if erased_is_source { account } else { company };
 
-        let holder = hold_row(&w, gone.0).await;
+        let holder = w.hold_row(gone.0).await;
         let erasure = erasing(&w, erased).await;
         let admin = w.db.admin().await;
-        until_waiting(&admin, 1).await;
+        w.until_waiting(1).await;
 
         let tenant = w.tenant;
         let join = tokio::spawn({
@@ -588,8 +589,8 @@ async fn an_edge_that_would_join_a_node_of_an_erased_scope_waits_and_fails() {
                             tenant: Some(tenant),
                             scope: Scope::new(kept),
                             kind: "owns".into(),
-                            source: stays,
-                            target: gone,
+                            source: account,
+                            target: company,
                         },
                         &Patch::new(k, ValidTime::UNKNOWN, values(json!({ "share": 1 }))),
                     )
@@ -631,12 +632,12 @@ async fn two_erasures_of_scopes_that_edges_join_both_complete() {
         w.edge_in(first, a1, c2, e1, json!({ "share": 1 })).await;
         w.edge_in(second, a2, c1, e2, json!({ "share": 2 })).await;
 
-        let holder = hold_row(&w, a1.0).await;
+        let holder = w.hold_row(a1.0).await;
         let one = erasing(&w, first).await;
         let admin = w.db.admin().await;
-        until_waiting(&admin, 1).await;
+        w.until_waiting(1).await;
         let other = erasing(&w, second).await;
-        until_waiting(&admin, 2).await;
+        w.until_waiting(2).await;
         holder.batch_execute("commit").await.unwrap();
 
         finished(one).await.unwrap();
@@ -742,7 +743,6 @@ async fn erase_node_and_erase_episode_fail_to_be_run_again_when_a_further_scope_
         .node_in("hr", "account", h, json!({ "plan": "pro" }))
         .await;
     let t = w.tenant.0;
-    let admin = w.db.admin().await;
 
     // An Edge of hr that joins Acme, not committed when the Erasure reads
     // what joins it. The Erasure then waits for Acme's lock.
@@ -781,7 +781,7 @@ async fn erase_node_and_erase_episode_fail_to_be_run_again_when_a_further_scope_
     .await;
     let sql = format!("select gnomon.erase_episode('{t}', '{}')", c.0);
     let erasure = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql);
-    until_waiting(&admin, 1).await;
+    w.until_waiting(1).await;
     writer.batch_execute("commit").await.unwrap();
     assert_eq!(
         finished(erasure).await,
@@ -798,10 +798,10 @@ async fn a_call_that_waited_for_an_erase_scope_that_erased_what_it_names_is_refu
         .await;
     let (t, e, acme_id) = (w.tenant.0, e.0, acme.0);
 
-    let holder = hold_row(&w, acme_id).await;
+    let holder = w.hold_row(acme_id).await;
     let erasure = erasing(&w, "billing").await;
     let admin = w.db.admin().await;
-    until_waiting(&admin, 1).await;
+    w.until_waiting(1).await;
 
     let mut calls = Vec::new();
     for sql in [
@@ -834,4 +834,224 @@ async fn a_call_that_waited_for_an_erase_scope_that_erased_what_it_names_is_refu
             "{sql}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_erasure_takes_its_scope_locks_in_the_order_of_their_keys() {
+    let w = World::new().await;
+    let b = w.episode_in("billing", at(2024, 1, 1), "billing").await;
+    let h = w.episode_in("hr", at(2024, 1, 1), "hr").await;
+    let acme = w
+        .node_in("billing", "company", b, json!({ "name": "Acme" }))
+        .await;
+    let owner = w
+        .node_in("hr", "account", h, json!({ "plan": "basic" }))
+        .await;
+    // An Edge of hr joins billing's Node, and one of billing joins hr's, so
+    // each Erasure takes both Scopes' locks.
+    w.edge_in("hr", owner, acme, h, json!({ "share": 1 })).await;
+    w.edge_in("billing", owner, acme, b, json!({ "share": 2 }))
+        .await;
+
+    let admin = w.db.admin().await;
+    let first: String = admin
+        .query_typed(
+            "select s from unnest(array['billing', 'hr']) s
+             order by gnomon.scope_lock_key($1, s) limit 1",
+            &[(&w.tenant.0, Type::UUID)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    for erased in ["billing", "hr"] {
+        let billing = w.hold_scope("billing").await;
+        let hr = w.hold_scope("hr").await;
+        let erasure = erasing(&w, erased).await;
+        assert!(waits(&w, &admin, &first, &erasure).await, "{erased}");
+        assert_eq!(held_while_waiting(&admin).await, 0, "{erased}");
+        erasure.abort();
+        billing.batch_execute("rollback").await.unwrap();
+        hr.batch_execute("rollback").await.unwrap();
+    }
+}
+
+/// The modes in which the lock of `scope` is held.
+async fn modes(w: &World, admin: &Client, scope: &str) -> Vec<String> {
+    admin
+        .query_typed(
+            "select l.mode from pg_locks l, gnomon.scope_lock_key($1, $2) k
+             where l.locktype = 'advisory' and l.granted
+               and l.database = (select oid from pg_database where datname = current_database())
+               and l.classid::bigint = (k >> 32) & 4294967295
+               and l.objid::bigint = k & 4294967295",
+            &[(&w.tenant.0, Type::UUID), (&scope, Type::TEXT)],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_erasure_holds_the_lock_of_each_scope_it_reaches() {
+    let w = World::new().await;
+    let b = w.episode_in("billing", at(2024, 1, 1), "billing").await;
+    let h = w.episode_in("hr", at(2024, 1, 1), "hr").await;
+    let s = w.episode(at(2024, 1, 1), None).await;
+    let acme = w
+        .node_in("billing", "company", b, json!({ "name": "Acme" }))
+        .await;
+    let owner = w
+        .node_in("hr", "account", h, json!({ "plan": "basic" }))
+        .await;
+    // hr is reached through an Edge, and support through a Summary of Acme
+    // alone.
+    w.edge_in("hr", owner, acme, h, json!({ "share": 1 })).await;
+    let summary = format!(
+        "select gnomon.write_summary('{}', '{SCOPE}', '{}', 'pays', now(), \
+         array['{}']::uuid[], array['name'], array[null]::text[])",
+        w.tenant.0, acme.0, s.0
+    );
+    let mut client = w.db.login().await;
+    run(&mut client, &claims(&w, ALL_SCOPES), &summary, true)
+        .await
+        .unwrap();
+
+    let admin = w.db.admin().await;
+    let t = w.tenant.0;
+    for (sql, billing) in [
+        (
+            format!("select gnomon.erase_node('{t}', '{}')", acme.0),
+            "ShareLock",
+        ),
+        (
+            format!("select gnomon.erase_scope('{t}', 'billing')"),
+            "ExclusiveLock",
+        ),
+    ] {
+        let holder = w.hold_row(acme.0).await;
+        let erasure = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql.clone());
+        w.until_waiting(1).await;
+        assert_eq!(modes(&w, &admin, "billing").await, [billing], "{sql}");
+        assert_eq!(modes(&w, &admin, "hr").await, ["ShareLock"], "{sql}");
+        assert_eq!(modes(&w, &admin, SCOPE).await, ["ShareLock"], "{sql}");
+        erasure.abort();
+        holder.batch_execute("rollback").await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_claim_and_a_schedule_leave_out_a_scope_that_is_erased_and_do_not_wait() {
+    let w = World::new().await;
+    let t = w.tenant.0;
+    let both = claims(&w, &["billing", "hr"]);
+    let mut client = w.db.login().await;
+    for scope in ["billing", "hr"] {
+        let e = w.episode_in(scope, at(2024, 1, 1), scope).await;
+        let pending = format!("select gnomon.stage_pending('{t}', '{}', 'due')", e.0);
+        run(&mut client, &both, &pending, true).await.unwrap();
+    }
+
+    let _erasing = w.hold_scope("billing").await;
+    let admin = w.db.admin().await;
+    for sql in [
+        format!("select gnomon.schedule_maintain('{t}', interval '1 hour')"),
+        format!("select gnomon.claim_stage('{t}', null, interval '1 hour')"),
+        format!("select gnomon.claim_maintain('{t}', interval '1 hour')"),
+    ] {
+        tokio::time::timeout(Duration::from_secs(10), run(&mut client, &both, &sql, true))
+            .await
+            .unwrap_or_else(|_| panic!("waited: {sql}"))
+            .unwrap();
+    }
+    let claimed: Vec<String> = admin
+        .query_typed(
+            "select 'stage ' || scope from gnomon.stage_record where status = 'running'
+             union all
+             select 'maintain ' || scope from gnomon.maintain_request
+             where lease_until is not null
+             order by 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(claimed, ["maintain hr", "stage hr"]);
+}
+
+#[tokio::test]
+async fn a_call_of_another_tenant_is_refused_without_waiting_for_the_scope_lock() {
+    let w = World::new().await;
+    let t = w.tenant.0;
+    let stranger = json!({
+        "role": "gnomon_worker",
+        "app_metadata": { "tenant_id": Uuid::new_v4().to_string(), "scopes": ["billing"] }
+    })
+    .to_string();
+    let _erasing = w.hold_scope("billing").await;
+    let mut client = w.db.login().await;
+    // Row-level security refuses the Episode, and the Node's Kind check finds
+    // no Kind of that Tenant.
+    for (sql, refusal) in [
+        (
+            format!("select gnomon.record_episode('{t}', 'billing', 'x', now(), null)"),
+            SqlState::INSUFFICIENT_PRIVILEGE,
+        ),
+        (
+            format!("select gnomon.create_node('{t}', 'billing', 'company')"),
+            SqlState::from_code("9GW01"),
+        ),
+    ] {
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(10),
+            run(&mut client, &stranger, &sql, false),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("waited: {sql}"));
+        assert_eq!(outcome.unwrap_err().code(), Some(&refusal), "{sql}");
+        client.batch_execute("rollback").await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_community_with_a_node_of_another_scope_locks_no_node_before_that_scope() {
+    let w = World::new().await;
+    let b = w.episode_in("billing", at(2024, 1, 1), "billing").await;
+    let h = w.episode_in("hr", at(2024, 1, 1), "hr").await;
+    let ours = w
+        .node_in("billing", "company", b, json!({ "name": "Ours" }))
+        .await;
+    let theirs = w
+        .node_in("hr", "company", h, json!({ "name": "Theirs" }))
+        .await;
+    // The Nodes are locked in order of ID, so billing's comes first.
+    assert!(ours.0 < theirs.0);
+    let sql = format!(
+        "select gnomon.write_community('{}', 'billing', '{{}}', null, \
+         array['{}', '{}']::uuid[], 'x', now(), array['{}']::uuid[], array['name'], \
+         array[null]::text[])",
+        w.tenant.0, ours.0, theirs.0, b.0
+    );
+
+    let holder = w.hold_scope("hr").await;
+    let admin = w.db.admin().await;
+    let call = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql);
+    assert!(waits(&w, &admin, "hr", &call).await);
+    let node_locks: i64 = admin
+        .query_typed(
+            "select count(*) from pg_locks l, gnomon.node_lock_key($1, $2) k
+             where l.locktype = 'advisory' and l.granted
+               and l.classid::bigint = (k >> 32) & 4294967295
+               and l.objid::bigint = k & 4294967295",
+            &[(&w.tenant.0, Type::UUID), (&ours.0, Type::UUID)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    holder.batch_execute("rollback").await.unwrap();
+    assert_eq!(node_locks, 0);
+    assert_eq!(finished(call).await, Some(SqlState::from_code("9GW01")));
 }

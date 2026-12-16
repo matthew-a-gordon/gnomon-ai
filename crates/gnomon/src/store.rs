@@ -892,8 +892,9 @@ impl Caller<'_> {
     /// `gnomon.erase_scope`.
     ///
     /// Every write to the Scope that arrives while it runs waits, and then
-    /// lands in the Scope, unless it reaches its statement timeout first
-    /// (ADR-0052). So stop recording for a user before you erase their
+    /// goes ahead, unless it reaches its statement timeout first (ADR-0052):
+    /// what it adds lands in the Scope, and one that names something erased
+    /// is refused. So stop recording for a user before you erase their
     /// Scopes.
     pub async fn erase_scope(
         &self,

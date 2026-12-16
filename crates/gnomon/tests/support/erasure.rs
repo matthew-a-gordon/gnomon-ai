@@ -299,6 +299,42 @@ impl World {
         panic!("nothing waits for the lock of Scope {scope}");
     }
 
+    /// Holds the row of the Node `id`, so an Erasure of it stops at its
+    /// delete, with every lock it takes held.
+    pub async fn hold_row(&self, id: Uuid) -> Client {
+        let holder = self.db.admin().await;
+        holder.batch_execute("begin").await.unwrap();
+        holder
+            .execute_typed(
+                "select from gnomon.node where id = $1 for update",
+                &[(&id, Type::UUID)],
+            )
+            .await
+            .unwrap();
+        holder
+    }
+
+    /// Returns once `count` transactions of this database wait for a lock.
+    pub async fn until_waiting(&self, count: i64) {
+        let admin = self.db.admin().await;
+        for _ in 0..200 {
+            let waiting: i64 = admin
+                .query_typed(
+                    "select count(*) from pg_stat_activity
+                     where datname = current_database() and wait_event_type = 'Lock'",
+                    &[],
+                )
+                .await
+                .unwrap()[0]
+                .get(0);
+            if waiting >= count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("{count} transactions never waited");
+    }
+
     /// A user who sees these Scopes of the Tenant. Erasure is not granted to
     /// users, so this caller writes and reads but does not erase.
     pub fn seeing(&self, scopes: &[&str]) -> gnomon::Caller<'_> {

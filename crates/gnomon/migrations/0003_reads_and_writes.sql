@@ -708,9 +708,11 @@ create function gnomon.scope_lock_key(p_tenant_id uuid, p_scope text)
   as $$ select pg_catalog.hashtextextended(p_tenant_id::text || '/' || p_scope, 2) $$;
 
 -- Takes the lock of each Scope of `p_scopes` for the rest of the
--- transaction, in order of their keys, and of `p_erased` in exclusive mode
--- and of the others in shared mode. A null Scope is left out. Every write
--- and Erasure calls it before it takes any Episode, Node or Edge lock
+-- transaction, in order of their keys: in shared mode, and `p_erased`, when
+-- it is one of them, in exclusive mode. A null Scope is left out. So is every
+-- Scope when `p_tenant_id` is not the caller's Tenant, whose write row-level
+-- security refuses, so no caller waits for another Tenant's lock. Every write
+-- and Erasure takes its Scope locks before any Episode, Node or Edge lock
 -- (ADR-0052).
 create function gnomon.lock_scopes(p_tenant_id uuid, p_scopes text[], p_erased text default null)
   returns void
@@ -720,9 +722,10 @@ create function gnomon.lock_scopes(p_tenant_id uuid, p_scopes text[], p_erased t
     l record;
   begin
     for l in
-      select gnomon.scope_lock_key(p_tenant_id, s) as key, bool_or(s is not distinct from p_erased) as erased
+      select gnomon.scope_lock_key(p_tenant_id, s) as key,
+             bool_or(s is not distinct from p_erased) as erased
       from pg_catalog.unnest(p_scopes) s
-      where s is not null
+      where s is not null and p_tenant_id = gnomon.tenant_id()
       group by 1
       order by 1
     loop
@@ -732,6 +735,44 @@ create function gnomon.lock_scopes(p_tenant_id uuid, p_scopes text[], p_erased t
         perform pg_catalog.pg_advisory_xact_lock_shared(l.key);
       end if;
     end loop;
+  end
+  $$;
+
+-- For a call that names no Scope: takes the shared lock of each Scope of
+-- `p_scopes` that is free, without waiting, and returns those Scopes. So a
+-- Scope that is being erased holds up no work in the others. When none is
+-- free it waits for them all, as `gnomon.lock_scopes` does, and returns
+-- `p_scopes`. The caller has checked the Tenant.
+create function gnomon.lock_free_scopes(p_tenant_id uuid, p_scopes text[])
+  returns text[]
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    v_scope text;
+    v_free text[] := '{}';
+  begin
+    foreach v_scope in array coalesce(p_scopes, '{}') loop
+      if pg_catalog.pg_try_advisory_xact_lock_shared(
+           gnomon.scope_lock_key(p_tenant_id, v_scope)) then
+        v_free := v_free || v_scope;
+      end if;
+    end loop;
+    if pg_catalog.cardinality(v_free) = 0 then
+      perform gnomon.lock_scopes(p_tenant_id, p_scopes);
+      return p_scopes;
+    end if;
+    return v_free;
+  end
+  $$;
+
+-- Takes the shared lock of the Scope of an Episode the caller sees.
+create function gnomon.lock_episode_scope(p_tenant_id uuid, p_episode_id uuid) returns void
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.lock_scopes(p_tenant_id, array(
+      select e.scope from gnomon.episode e
+      where e.tenant_id = p_tenant_id and e.id = p_episode_id));
   end
   $$;
 
@@ -1040,10 +1081,11 @@ create trigger sentence_check_insert before insert on gnomon.sentence
   for each row execute function gnomon.sentence_check_insert();
 
 -- Opens a write to a Node or an Edge: checks the Tenant against the
--- caller's, takes the lock of its Scope and then that of the Node or Edge, and returns its Scope and
--- Kind. It does not ask for the Scope to be writable: a Summary of a Node
--- in a read-only Scope locks the Node it describes, and the write that
--- changes the Node or Edge checks its Scope itself. An Edge's lock has the key `gnomon.node_lock_key` gives its ID, so
+-- caller's, takes the lock of its Scope and then that of the Node or Edge,
+-- and returns its Scope and Kind. It does not ask for the Scope to be
+-- writable: a Summary of a Node in a read-only Scope locks the Node it
+-- describes, and the write that changes the Node or Edge checks its Scope
+-- itself. An Edge's lock has the key `gnomon.node_lock_key` gives its ID, so
 -- writes to one Edge serialise as writes to one Node do (ADR-0007).
 create function gnomon.lock_for_write(
   p_tenant_id uuid,
@@ -3116,9 +3158,7 @@ create function gnomon.stage_pending(p_tenant_id uuid, p_episode_id uuid, p_stag
     v_scope text;
   begin
     perform gnomon.require_read_committed();
-    perform gnomon.lock_scopes(p_tenant_id, array(
-      select e.scope from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.id = p_episode_id));
+    perform gnomon.lock_episode_scope(p_tenant_id, p_episode_id);
     select e.scope into v_scope
       from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.id = p_episode_id;
@@ -3153,17 +3193,16 @@ create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease 
       perform gnomon.refuse_read_only_scope(e.scope)
         from gnomon.episode e where e.tenant_id = p_tenant_id and e.id = p_episode_id;
     end if;
-    -- A claim names no Scope, so it locks each one that holds a due record
-    -- and claims in those.
-    v_scopes := array(
+    -- A claim names no Scope, so it locks those with a due record that are
+    -- free, and claims in them.
+    v_scopes := gnomon.lock_free_scopes(p_tenant_id, array(
       select distinct d.scope from gnomon.stage_record d
       where d.tenant_id = p_tenant_id
         and d.scope = any(gnomon.writable_scopes())
         and (p_episode_id is null or d.episode_id = p_episode_id)
         and (d.status = 'pending'
              or (d.status = 'retry' and d.retry_at <= pg_catalog.now())
-             or (d.status = 'running' and d.lease_until <= pg_catalog.now())));
-    perform gnomon.lock_scopes(p_tenant_id, v_scopes);
+             or (d.status = 'running' and d.lease_until <= pg_catalog.now()))));
     return query
       update gnomon.stage_record r
         set status = 'running',
@@ -3224,9 +3263,7 @@ create function gnomon.finish_stage(
     end if;
     perform gnomon.refuse_read_only_scope(e.scope)
       from gnomon.episode e where e.tenant_id = p_tenant_id and e.id = p_episode_id;
-    perform gnomon.lock_scopes(p_tenant_id, array(
-      select e.scope from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.id = p_episode_id));
+    perform gnomon.lock_episode_scope(p_tenant_id, p_episode_id);
     update gnomon.stage_record r
       set status = p_status,
           lease_until = null,
@@ -3292,9 +3329,7 @@ create function gnomon.add_stage_usage(
     end if;
     perform gnomon.refuse_read_only_scope(e.scope)
       from gnomon.episode e where e.tenant_id = p_tenant_id and e.id = p_episode_id;
-    perform gnomon.lock_scopes(p_tenant_id, array(
-      select e.scope from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.id = p_episode_id));
+    perform gnomon.lock_episode_scope(p_tenant_id, p_episode_id);
     insert into gnomon.stage_usage as u
         (tenant_id, scope, episode_id, stage, model, calls, input_tokens, output_tokens, cost_usd)
       select r.tenant_id, r.scope, r.episode_id, r.stage, p_model, p_calls, p_input_tokens,
@@ -3364,7 +3399,8 @@ create function gnomon.read_stage_usage(p_tenant_id uuid, p_episode_id uuid)
 -- survives the Erasure that asks for it (0005 has the trigger that asks).
 -- `schedule_maintain` makes each writable Scope of the caller due at the end
 -- of `p_every` after its last run, or now for a Scope never run, and leaves
--- an earlier due time alone.
+-- an earlier due time alone. A Scope that is being erased while another is
+-- free is left for the next call.
 create function gnomon.schedule_maintain(p_tenant_id uuid, p_every interval)
   returns void
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
@@ -3378,9 +3414,10 @@ create function gnomon.schedule_maintain(p_tenant_id uuid, p_every interval)
     if p_every is null or p_every <= interval '0' then
       raise exception using errcode = '9GW01', message = 'a schedule is longer than zero';
     end if;
-    perform gnomon.lock_scopes(p_tenant_id, gnomon.writable_scopes());
     insert into gnomon.maintain_request as m (tenant_id, scope)
-      select p_tenant_id, s from pg_catalog.unnest(gnomon.writable_scopes()) s
+      select p_tenant_id, s
+      from pg_catalog.unnest(
+        gnomon.lock_free_scopes(p_tenant_id, gnomon.writable_scopes())) s
       on conflict (tenant_id, scope) do update
         set due_at = least(m.due_at, coalesce(m.last_run_at, pg_catalog.now()) + p_every)
         where m.due_at > coalesce(m.last_run_at, pg_catalog.now()) + p_every;
@@ -3407,14 +3444,14 @@ create function gnomon.claim_maintain(p_tenant_id uuid, p_lease interval)
     if p_lease is null or p_lease < interval '0' then
       raise exception using errcode = '9GW01', message = 'a lease is zero or longer';
     end if;
-    -- As `claim_stage`: the Scopes with a due request, then a claim in those.
-    v_scopes := array(
+    -- As `claim_stage`: the free Scopes with a due request, then a claim in
+    -- those.
+    v_scopes := gnomon.lock_free_scopes(p_tenant_id, array(
       select d.scope from gnomon.maintain_request d
       where d.tenant_id = p_tenant_id
         and d.scope = any(gnomon.writable_scopes())
         and d.due_at <= pg_catalog.now()
-        and (d.lease_until is null or d.lease_until <= pg_catalog.now()));
-    perform gnomon.lock_scopes(p_tenant_id, v_scopes);
+        and (d.lease_until is null or d.lease_until <= pg_catalog.now())));
     return query
       update gnomon.maintain_request r
         set lease_until = pg_catalog.now() + p_lease,
@@ -3814,7 +3851,11 @@ create function gnomon.write_community(
         message = pg_catalog.format(
           'Community %s passes its lasting ID on, so the write must replace it', p_inherits);
     end if;
-    perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
+    -- A Node of another Scope is refused below, and its Scope's lock must
+    -- not come after a Node's lock.
+    perform gnomon.lock_scopes(p_tenant_id, p_scope || array(
+      select n.scope from gnomon.node n
+      where n.tenant_id = p_tenant_id and n.id = any(v_members)));
     foreach v_member in array v_members loop
       select l.scope into v_member_scope
         from gnomon.lock_for_write(p_tenant_id, v_member, false) l;
