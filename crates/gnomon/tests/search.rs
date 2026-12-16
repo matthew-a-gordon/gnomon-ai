@@ -1822,7 +1822,7 @@ async fn the_neighbourhood_branch_reads_each_node_edge_and_version_it_reaches_by
     // The plans hold only while the tables have no statistics, as
     // `PlanScope` says. The test reads all three tables in one call at each
     // setting.
-    use support::graph_plans::PlanScope;
+    use support::graph_plans::{PlanScope, reltuples};
     use support::texts::{PLAN_SETTINGS, reads};
     use tokio_postgres::types::Type;
     let (w, scope) = PlanScope::load().await;
@@ -1858,17 +1858,21 @@ async fn the_neighbourhood_branch_reads_each_node_edge_and_version_it_reaches_by
         );
         for ((table, before), expected) in tables.into_iter().zip(before).zip(expected) {
             let r = reads(&tx, table).await - before;
-            assert_eq!(
-                (
-                    r.sequential_scans,
-                    r.index_scans,
-                    r.index_entries,
-                    r.rows_fetched
-                ),
-                expected,
-                "with {setting:?}, the neighbourhood of account 3 to depth 2 read {table} by \
-                 {r:?}; the Scope holds 60 Nodes, 120 Edges and 180 Versions"
+            let read = (
+                r.sequential_scans,
+                r.index_scans,
+                r.index_entries,
+                r.rows_fetched,
             );
+            if read != expected {
+                let reltuples = reltuples(&w).await;
+                assert_eq!(
+                    read, expected,
+                    "with {setting:?}, the neighbourhood of account 3 to depth 2 read {table} by \
+                     {r:?}; the Scope holds 60 Nodes, 120 Edges and 180 Versions, and the tables \
+                     have reltuples {reltuples:?}, where -1 means no statistics"
+                );
+            }
         }
         tx.rollback().await.unwrap();
     }

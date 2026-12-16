@@ -138,7 +138,7 @@ pub async fn assert_reads_as(
 /// Each of [`ASSERTED_TABLES`] with its `pg_class.reltuples`, which is -1
 /// until the table is first analyzed or vacuumed. Statistics on any of them
 /// can change the plan of a read of another.
-async fn reltuples(w: &World) -> Vec<(&'static str, f32)> {
+pub async fn reltuples(w: &World) -> Vec<(&'static str, f32)> {
     let admin = w.db.admin().await;
     let mut out = vec![];
     for table in ASSERTED_TABLES {
