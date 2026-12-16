@@ -453,6 +453,7 @@ pub(super) mod testing {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
+    use std::os::unix::net::SocketAddr;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -481,9 +482,15 @@ mod tests {
         task: tokio::task::JoinHandle<()>,
     }
 
+    /// A directory for a Unix socket. It is under `/tmp` whatever `TMPDIR`
+    /// says, because Linux refuses a socket path of 108 bytes or more.
+    fn socket_directory() -> tempfile::TempDir {
+        tempfile::tempdir_in("/tmp").unwrap()
+    }
+
     impl Vendor {
         fn start(response: String) -> Vendor {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = socket_directory();
             let listener = UnixListener::bind(directory.path().join("vendor")).unwrap();
             let seen = Arc::new(Mutex::new(Vec::new()));
             let task = tokio::spawn({
@@ -650,8 +657,11 @@ mod tests {
             "HTTP/1.1 200 OK\r\ncontent-length: 99\r\nconnection: close\r\n\r\n{".to_owned(),
         )
         .await;
-        let directory = tempfile::tempdir().unwrap();
-        let unreachable = client(http(&directory.path().join("none")))
+        let directory = socket_directory();
+        let nobody = directory.path().join("none");
+        // A path too long to be a socket address would fail the request too.
+        SocketAddr::from_pathname(&nobody).unwrap();
+        let unreachable = client(http(&nobody))
             .complete(&request(kind_schema()))
             .await
             .map(|reply| reply.text);
@@ -667,7 +677,7 @@ mod tests {
 
     #[tokio::test]
     async fn in_a_stage_an_attempt_ends_when_the_stage_has_no_time_left() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = socket_directory();
         // A connection waits to be accepted, so no request is ever answered.
         let _silent = UnixListener::bind(directory.path().join("vendor")).unwrap();
         let client = client(http(&directory.path().join("vendor")));
