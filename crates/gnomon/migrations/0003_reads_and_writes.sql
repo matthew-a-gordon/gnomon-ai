@@ -402,9 +402,9 @@ create function gnomon.require_visible_scope(p_scope text, p_refusal text defaul
   end
   $$;
 
--- Refuses a Scope the caller may not both read and write. The check of every
--- call that row-level security does not limit to the caller's Scopes, as an
--- Erasure's is not, or that must answer before it writes.
+-- Refuses a Scope the caller may not both read and write. A call uses it
+-- when row-level security does not hold it to the caller's Scopes, as in an
+-- Erasure, or when it must answer before it writes.
 create function gnomon.require_writable_scope(p_scope text, p_refusal text default null)
   returns void
   language plpgsql stable security invoker set search_path = pg_catalog, pg_temp

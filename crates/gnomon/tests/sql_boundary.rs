@@ -189,6 +189,54 @@ create or replace function gnomon.allowed_scopes() returns text[]
   language sql stable parallel safe security invoker set search_path = pg_catalog, pg_temp
   as $$ select null::text[] $$";
 
+/// Deployments' `gnomon.writable_scopes()` that name no Scope as writable:
+/// one answers NULL, the other a list holding a NULL.
+const NO_WRITABLE_SCOPE: [&str; 2] = [
+    "create or replace function gnomon.writable_scopes() returns text[]
+       language sql stable parallel safe security invoker set search_path = pg_catalog, pg_temp
+       as $$ select null::text[] $$",
+    "create or replace function gnomon.writable_scopes() returns text[]
+       language sql stable parallel safe security invoker set search_path = pg_catalog, pg_temp
+       as $$ select array['support', null] $$",
+];
+
+/// A Scope the caller reads and that is not known to be writable is read-only.
+#[tokio::test]
+async fn a_scope_not_known_to_be_writable_is_refused_as_read_only() {
+    let w = world().await;
+    w.db.grant_erasure(USER).await;
+    let mut client = w.db.login().await;
+    let both = claims(w.t1, &["support", "billing"]);
+    for replacement in NO_WRITABLE_SCOPE {
+        w.db.operator()
+            .await
+            .batch_execute(replacement)
+            .await
+            .unwrap();
+        for sql in [
+            "select * from gnomon.erase_scope($1, 'billing')".to_owned(),
+            format!("select * from gnomon.erase_episode($1, '{}')", w.t1_billing),
+            "select * from gnomon.check_write_scope($1, 'billing')".to_owned(),
+        ] {
+            let tx = as_caller(&mut client, USER, &both).await;
+            let err = tx
+                .query_typed(&sql, &[(&w.t1, Type::UUID)])
+                .await
+                .expect_err(&format!("{replacement}: {sql} is refused"));
+            assert_eq!(
+                err.code(),
+                Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+                "{replacement}: {sql}: {err:?}"
+            );
+            assert_eq!(
+                err.as_db_error().unwrap().message(),
+                "Scope billing is read-only for the caller",
+                "{replacement}: {sql}"
+            );
+        }
+    }
+}
+
 /// `= any` is neither true nor false for a key that matches none of a list
 /// holding a `null`, and for any key when there is no list. Both are a no
 /// (ADR-0024): every call that names a Scope, or an item in one, refuses it
@@ -210,11 +258,11 @@ async fn a_scope_not_known_to_be_among_the_callers_is_refused_as_an_absent_one_i
     .await;
     tx.commit().await.unwrap();
 
-    let scope = "Scope billing is not visible to the caller".to_owned();
+    let hidden_scope = "Scope billing is not visible to the caller".to_owned();
     let calls = [
         (
             "select * from gnomon.erase_scope($1, 'billing')".to_owned(),
-            scope.clone(),
+            hidden_scope.clone(),
         ),
         (
             format!("select * from gnomon.erase_episode($1, '{}')", w.t1_billing),
@@ -230,33 +278,36 @@ async fn a_scope_not_known_to_be_among_the_callers_is_refused_as_an_absent_one_i
         ),
         (
             "select * from gnomon.check_write_scope($1, 'billing')".to_owned(),
-            scope.clone(),
+            hidden_scope.clone(),
         ),
         (
             "select * from gnomon.list_gaps($1, 'billing', null, null, null, 10)".to_owned(),
-            scope.clone(),
+            hidden_scope.clone(),
         ),
         (
             format!(
                 "select * from gnomon.list_episode_gaps($1, 'billing', '{}', 10)",
                 w.t1_billing
             ),
-            scope.clone(),
+            hidden_scope.clone(),
         ),
         (
             "select * from gnomon.read_gap_failures($1, 'billing')".to_owned(),
-            scope,
+            hidden_scope,
         ),
     ];
 
-    let null_in_the_list = json!({ "role": "authenticated", "app_metadata": { "tenant_id": w.t1.to_string(), "scopes": ["support", null] } })
+    let claims_with_a_null = json!({ "role": "authenticated", "app_metadata": { "tenant_id": w.t1.to_string(), "scopes": ["support", null] } })
         .to_string();
-    for (what, replacement) in [("a null Scope", None), ("no list", Some(NO_SCOPE_LIST))] {
+    for (what, replacement) in [
+        ("a null in the list", None),
+        ("no list", Some(NO_SCOPE_LIST)),
+    ] {
         if let Some(sql) = replacement {
             w.db.operator().await.batch_execute(sql).await.unwrap();
         }
         for (sql, refusal) in &calls {
-            let tx = as_caller(&mut client, USER, &null_in_the_list).await;
+            let tx = as_caller(&mut client, USER, &claims_with_a_null).await;
             let err = tx
                 .query_typed(sql, &[(&w.t1, Type::UUID)])
                 .await
