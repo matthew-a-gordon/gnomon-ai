@@ -778,6 +778,7 @@ async fn recording_endpoint() -> (String, Received) {
 /// part of the token the client sent.
 #[tokio::test]
 async fn the_token_is_not_passed_through_to_another_service() {
+    Capture::install();
     let w = World::new().await;
     let e = w.episode_in("support", at(2024, 1, 1), "an Episode").await;
     w.node_in("support", "account", e, json!({"name": "gizmo one"}))
