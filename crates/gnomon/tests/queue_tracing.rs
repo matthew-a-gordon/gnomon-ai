@@ -1,5 +1,6 @@
 //! The queue worker's warning for a queue call that fails (#489, ADR-0030,
-//! ADR-0051): the error's code and SQLSTATE, and none of its text.
+//! ADR-0051): the error's code, its SQLSTATE where it has one, and none of
+//! its text.
 //!
 //! This is a test binary of its own, as `usage_tracing.rs` is and for the
 //! reason it gives: tracing caches whether a callsite is enabled.
@@ -29,7 +30,7 @@ impl ModelClient for NoModel {
 
 type EventFields = Vec<(&'static str, String)>;
 
-/// The fields of each of the queue's events, the message among them.
+/// The fields of each of gnomon's events, the message among them.
 #[derive(Default, Clone)]
 struct Events(Arc<Mutex<Vec<EventFields>>>);
 
@@ -52,7 +53,7 @@ impl Subscriber for Events {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
     fn event(&self, event: &Event<'_>) {
         // The driver and the container library log through tracing too.
-        if event.metadata().target() != "gnomon::pipeline::queue" {
+        if !event.metadata().target().starts_with("gnomon") {
             return;
         }
         let mut fields = Fields(Vec::new());
@@ -111,7 +112,14 @@ async fn first_warning(w: &World) -> EventFields {
     })
     .await
     .expect("the failed call is logged");
-    events.0.lock().unwrap()[0].clone()
+    let events = events.0.lock().unwrap();
+    // No event of gnomon's carries the text, under whatever target.
+    let all = format!("{events:?}");
+    assert!(
+        !all.contains("marker-7f3a9c"),
+        "an event holds the text: {all}"
+    );
+    events[0].clone()
 }
 
 #[tokio::test]
