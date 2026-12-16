@@ -65,8 +65,8 @@
 -- that instant can fall where no Version held, and the Store would then have
 -- refused the End of validity. ADR-0031's T1b states when the two readings
 -- agree. The checked `example` beside T1b in
--- `lean/GnomonModel/Theorems.lean`, first written at the
--- `prototype/lean-merge-model` tag, shows a case where they differ.
+-- `lean/GnomonModel/Theorems.lean` at the `archive/lean-reference-model`
+-- tag shows a case where they differ.
 --
 -- A statement that lost to a value the erased Episode alone supplied, such as
 -- a lower-Authority End of validity, takes effect at the step that recorded
