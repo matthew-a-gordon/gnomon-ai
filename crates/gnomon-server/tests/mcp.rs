@@ -6,6 +6,9 @@
 //! 401 challenge, accepts only a token whose `aud` is an issuer's
 //! `mcp_audience`, refuses a request from an Origin it does not trust, and
 //! runs each tool as `Store::as_user` with the verified claims.
+//!
+//! The conformance runners here also hold what gnomon emitted to the
+//! Telemetry allowlist of ADR-0051 (`support/telemetry.rs`).
 
 #![allow(clippy::unwrap_used)]
 
@@ -14,6 +17,8 @@ mod issuer;
 mod running;
 #[path = "../../gnomon/tests/support/mod.rs"]
 mod support;
+#[path = "../../gnomon/tests/support/telemetry.rs"]
+mod telemetry;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -36,6 +41,7 @@ use rmcp::{ClientLifecycleMode, ClientServiceExt, service::ClientInitializeError
 use running::{Running, Scripted};
 use serde_json::{Map, Value, json};
 use support::erasure::{World, at};
+use telemetry::Capture;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Where the metadata of the endpoint at `base` is (RFC 9728 section 3.1).
@@ -143,6 +149,7 @@ fn header(response: &reqwest::Response, name: &str) -> Option<String> {
 /// trusts a worker issuer, which is not listed: MCP refuses its tokens.
 #[tokio::test]
 async fn the_metadata_lists_the_issuers_as_authorization_servers() {
+    Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     let response = server
         .http
@@ -192,6 +199,7 @@ async fn the_metadata_lists_the_issuers_as_authorization_servers() {
 /// and a client that follows it finds the issuers there (ADR-0019).
 #[tokio::test]
 async fn an_unauthenticated_request_gets_the_challenge() {
+    Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     let expected = format!(
         r#"Bearer resource_metadata="{}""#,
@@ -237,6 +245,7 @@ async fn an_unauthenticated_request_gets_the_challenge() {
 /// `mcp_audience` names this server.
 #[tokio::test]
 async fn every_refused_token_gets_the_challenge() {
+    Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     let tenant = support::tenant().to_string();
     let scopes = vec!["support".to_owned()];
@@ -307,6 +316,7 @@ async fn every_refused_token_gets_the_challenge() {
 /// the MCP server is refused by the HTTP API.
 #[tokio::test]
 async fn a_token_for_the_mcp_server_is_refused_by_the_http_api() {
+    Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     let tenant = support::tenant().to_string();
     let token = server.mcp_token(&tenant, &["support"]);
@@ -325,6 +335,7 @@ async fn a_token_for_the_mcp_server_is_refused_by_the_http_api() {
 /// challenge, since a new token would not help.
 #[tokio::test]
 async fn keys_that_cannot_be_fetched_are_unavailable() {
+    Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     server.issuer.keys().fail_with(500);
     let tenant = support::tenant().to_string();
@@ -346,6 +357,7 @@ async fn keys_that_cannot_be_fetched_are_unavailable() {
 /// non-browser client does, passes.
 #[tokio::test]
 async fn a_request_from_an_untrusted_origin_is_refused() {
+    Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     let tenant = support::tenant().to_string();
     let token = server.mcp_token(&tenant, &["support"]);
@@ -416,6 +428,7 @@ async fn a_request_from_an_untrusted_origin_is_refused() {
 /// the listen address and the loopback names; with a list, only the list.
 #[tokio::test]
 async fn a_request_for_a_host_the_server_does_not_serve_is_refused() {
+    Capture::install();
     let tenant = support::tenant().to_string();
     let server = Running::start(no_database(), Components::all()).await;
     let listening = server.base.trim_start_matches("http://").to_owned();
@@ -482,6 +495,7 @@ fn an_origin_that_is_not_one_is_a_configuration_error() {
 /// read-only tool, and serves no session.
 #[tokio::test]
 async fn the_server_speaks_2026_07_28_and_lists_context_as_read_only() {
+    Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     let tenant = support::tenant().to_string();
     let token = server.mcp_token(&tenant, &["support"]);
@@ -540,6 +554,7 @@ async fn the_server_speaks_2026_07_28_and_lists_context_as_read_only() {
 /// are tool errors with the shared code, so the model can read them.
 #[tokio::test]
 async fn a_tool_error_carries_the_shared_code() {
+    Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     let tenant = support::tenant().to_string();
     let client = connect(
@@ -580,6 +595,7 @@ async fn a_tool_error_carries_the_shared_code() {
 /// the call (spec #281), with the same code.
 #[tokio::test]
 async fn a_forbidden_tool_error_carries_the_public_detail() {
+    Capture::install();
     let db = support::TestDb::migrated().await;
     db.switch_to_multi_tenant().await;
     let server = Running::start_with_mcp(
@@ -617,6 +633,7 @@ async fn a_forbidden_tool_error_carries_the_public_detail() {
 /// With MCP off, neither the endpoint nor its metadata is served.
 #[tokio::test]
 async fn mcp_can_be_turned_off() {
+    Capture::install();
     let server = Running::start(
         no_database(),
         Components {
@@ -652,6 +669,7 @@ fn claims(w: &World, scopes: &[&str]) -> Map<String, Value> {
 /// (#49, story 79). A caller who sees `support` does not get the `hr` Node.
 #[tokio::test]
 async fn context_runs_as_the_caller_and_matches_the_core() {
+    Capture::install();
     let w = World::new().await;
     let e = w.episode_in("support", at(2024, 1, 1), "an Episode").await;
     w.node_in("support", "account", e, json!({"name": "gizmo one"}))
@@ -760,6 +778,7 @@ async fn recording_endpoint() -> (String, Received) {
 /// part of the token the client sent.
 #[tokio::test]
 async fn the_token_is_not_passed_through_to_another_service() {
+    Capture::install();
     let w = World::new().await;
     let e = w.episode_in("support", at(2024, 1, 1), "an Episode").await;
     w.node_in("support", "account", e, json!({"name": "gizmo one"}))
@@ -848,6 +867,7 @@ async fn tool_names(server: &Running) -> Vec<String> {
 /// the switch off and on.
 #[tokio::test]
 async fn erase_episode_is_a_tool_only_with_the_switch_on() {
+    Capture::install();
     let reads = ["context", "search", "get_as_of", "traverse", "citations"];
     let writes = ["add_episode", "retract_episode"];
     let off = Running::start(no_database(), Components::all()).await;
@@ -890,6 +910,7 @@ async fn erase_episode_is_a_tool_only_with_the_switch_on() {
 /// schema.
 #[tokio::test]
 async fn the_tools_carry_their_hints_and_say_what_they_return() {
+    Capture::install();
     let server = Running::start_with_mcp(
         no_database(),
         McpConfig {
@@ -1112,6 +1133,7 @@ async fn grant(db: &support::TestDb, grants: &[String]) {
 /// surfaces give (ADR-0016, ADR-0019).
 #[tokio::test]
 async fn every_case_passes_over_mcp() {
+    let telemetry = Capture::install();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
     for (file, case) in cases {
@@ -1122,7 +1144,16 @@ async fn every_case_passes_over_mcp() {
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
             panic!("{file}: {e}");
         }
+        telemetry.assert_only_allowed(&file);
     }
+    // A capture that saw nothing would pass every case.
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon::pipeline::usage"),
+        "the capture missed the usage events"
+    );
 }
 
 /// Tenant isolation under concurrency (#63) through the MCP tools: 24
@@ -1131,10 +1162,12 @@ async fn every_case_passes_over_mcp() {
 /// login-role connections watching beside them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tenants_stay_apart_under_concurrency_over_mcp() {
+    let telemetry = Capture::install();
     let db = support::TestDb::migrated().await;
     let url = db.login_url();
     let surfaces = [Mcp::start(&url).await, Mcp::start(&url).await];
     support::isolation::tenants_stay_apart(&db, &surfaces).await;
+    telemetry.assert_only_allowed("the isolation run");
 }
 
 /// The surface report (#324): over MCP, a step whose operation is not a tool
@@ -1143,6 +1176,7 @@ async fn tenants_stay_apart_under_concurrency_over_mcp() {
 /// no database is needed.
 #[tokio::test]
 async fn the_mcp_runner_reports_which_surface_ran_each_step() {
+    let telemetry = Capture::install();
     let target = json!({ "type": "episode", "id": "0192e5a0-0000-7000-8000-000000000001" });
     let refused = json!({ "error": "invalid_request" });
     let case: gnomon_conformance::Case = serde_json::from_value(json!({
@@ -1175,11 +1209,13 @@ async fn the_mcp_runner_reports_which_surface_ran_each_step() {
             { "surfaces": ["mcp"], "setup": false },
         ])
     );
+    telemetry.assert_only_allowed("a step of each kind");
 }
 
 /// The token cases need no database, as over HTTP.
 #[tokio::test]
 async fn every_token_case_passes_over_mcp() {
+    let telemetry = Capture::install();
     let cases = load_cases(&tokens_dir()).unwrap();
     assert!(cases.len() >= 5, "the token cases were lost");
     for (file, case) in cases {
@@ -1188,7 +1224,16 @@ async fn every_token_case_passes_over_mcp() {
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
             panic!("tokens/{file}: {e}");
         }
+        telemetry.assert_only_allowed(&file);
     }
+    // A capture that saw nothing would pass every case.
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon_server::app"),
+        "the capture missed the refusals"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1208,6 +1253,7 @@ fn new_episode(scope: &str) -> Value {
 /// do not wait on a worker that will never come (#49, story 82).
 #[tokio::test]
 async fn add_episode_returns_at_once_when_the_worker_claims_the_scope() {
+    Capture::install();
     let db = support::TestDb::migrated().await;
     let tenant = db.default_tenant().await.to_string();
     let worker = WorkerConfig {
@@ -1257,6 +1303,7 @@ async fn add_episode_returns_at_once_when_the_worker_claims_the_scope() {
 /// a caller in another, whose stages no worker will run (ADR-0019).
 #[tokio::test]
 async fn add_episode_waits_unless_the_worker_works_in_the_callers_tenant() {
+    Capture::install();
     let db = support::TestDb::migrated().await;
     db.switch_to_multi_tenant().await;
     let (claimed, other) = (support::tenant(), support::tenant());
@@ -1287,6 +1334,7 @@ async fn add_episode_waits_unless_the_worker_works_in_the_callers_tenant() {
 /// one is refused, and the schema leaves it out.
 #[tokio::test]
 async fn add_episode_refuses_a_wait_argument() {
+    Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     let tenant = support::tenant().to_string();
     let client = connect(
@@ -1311,6 +1359,7 @@ async fn add_episode_refuses_a_wait_argument() {
 /// Tenant is still refused.
 #[tokio::test]
 async fn a_tenant_left_out_is_the_tokens() {
+    Capture::install();
     let db = support::TestDb::migrated().await;
     db.switch_to_multi_tenant().await;
     let off = Components {
@@ -1353,6 +1402,7 @@ async fn a_tenant_left_out_is_the_tokens() {
 /// are the operations that are never tools.
 #[tokio::test]
 async fn a_tool_that_is_not_listed_is_refused() {
+    Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     let tenant = support::tenant().to_string();
     let client = connect(

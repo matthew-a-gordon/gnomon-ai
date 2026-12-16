@@ -48,6 +48,33 @@ Python and Node runners assert the report each one prints. The MCP runner's is a
 `the_mcp_runner_reports_which_surface_ran_each_step` in `crates/gnomon-server/tests/mcp.rs`, which
 needs no database.
 
+## The Telemetry allowlist
+
+`crates/gnomon/tests/support/telemetry.rs` defines the field names and metric labels that Telemetry
+may carry (ADR-0051), and captures in memory the events, spans and metric attributes that gnomon
+emits. A name outside the list fails the test. The capture reads names only, never values. It
+checks events and spans whose target or module is gnomon's, not those of a dependency.
+
+The Rust, HTTP and MCP runners check after every case, the token cases included, and after the
+isolation run. They add no case of their own. The server runs in the test process, so the capture
+sees what it emits. In the two runners' test files, each test that starts a server there calls
+`Capture::install` first. The test emitters in
+`crates/gnomon/tests/conformance.rs` show that a Scope name, Episode text and a token each fail the
+capture.
+
+Some of the server's events come from no case, so other tests check them:
+
+- `crates/gnomon-server/tests/log_fields.rs`: a failed connection, and the panic hook.
+- `crates/gnomon-server/tests/worker_exit.rs`: the field names of a worker loop's panic. A unit test
+  in `crates/gnomon-server/src/serve.rs` reads the whole line, to show that it holds no Scope.
+- `crates/gnomon-server/tests/serve.rs`: the fields of the binary's startup line, read from its log.
+
+The listener's failure to accept a connection has no test. It logs `error_kind`, as a failed
+connection does.
+
+A test binary declares the module with `#[path]`, and its crate needs `tracing`, `opentelemetry`
+with `metrics`, and `opentelemetry_sdk` with `metrics` and `testing`.
+
 ## Tenant isolation under concurrency
 
 `crates/gnomon-conformance/src/isolation.rs` describes a run that the cases cannot express: 24

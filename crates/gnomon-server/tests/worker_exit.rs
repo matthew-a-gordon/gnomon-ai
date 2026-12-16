@@ -9,6 +9,8 @@ mod issuer;
 mod running;
 #[path = "../../gnomon/tests/support/mod.rs"]
 mod support;
+#[path = "../../gnomon/tests/support/telemetry.rs"]
+mod telemetry;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +22,7 @@ use gnomon_conformance::script::scripted_reply;
 use gnomon_server::{Components, ServeError};
 use running::Running;
 use support::TestDb;
+use telemetry::Capture;
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
@@ -81,6 +84,8 @@ fn episode(scope: &str, wait: bool) -> String {
 
 /// A server on `db` whose model is `model` and whose worker works `scopes`.
 async fn serving(db: &TestDb, model: &Arc<Model>, scopes: &[&str], grace: Duration) -> Running {
+    // Before the server emits anything.
+    Capture::install();
     let worker = WorkerConfig {
         scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
         ..WorkerConfig::default()
@@ -171,13 +176,25 @@ async fn a_worker_whose_model_panics_drains_the_server_and_serve_returns_an_erro
     match &served {
         Err(error @ ServeError::WorkerPanicked { scope }) => {
             assert_eq!(scope.as_str(), "support");
-            // The error names the Scope and carries nothing the panic said.
+            // The error reaches the log, so it names no Scope (ADR-0051) and
+            // carries nothing the panic said.
             let text = error.to_string();
-            assert!(text.contains("support"), "{text}");
+            assert!(!text.contains("support"), "{text}");
             assert!(!text.contains("the model panicked"), "{text}");
         }
         other => panic!("serve returned {other:?}, not a worker panic"),
     }
+    // The names of what the panic and the drain logged. The unit test in
+    // `serve.rs` reads the values of the panic's line.
+    let telemetry = Capture::install();
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon_server::serve"),
+        "the capture missed the server's events"
+    );
+    telemetry.assert_only_allowed("a worker panic");
 }
 
 /// The loop of another Scope finishes the stage it is running before the
@@ -267,6 +284,7 @@ async fn a_worker_panic_is_reported_when_the_grace_period_ends_the_drain() {
 /// A shutdown signal with no panic is a clean stop: `serve` returns `Ok`.
 #[tokio::test]
 async fn a_shutdown_signal_with_no_panic_returns_ok() {
+    Capture::install();
     let db = TestDb::migrated().await;
     let (signal, signalled) = tokio::sync::oneshot::channel::<()>();
     let worker = WorkerConfig {

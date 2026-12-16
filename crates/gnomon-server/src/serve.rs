@@ -54,11 +54,13 @@ pub enum ServeError {
     /// A worker loop panicked. The server drained as on SIGTERM and then
     /// stopped, so the orchestrator restarts it (ADR-0030).
     ///
-    /// The error carries no message from the panic, because a message can
-    /// hold a stored value and the error reaches the log.
-    #[error("the worker loop for Scope {scope} panicked")]
+    /// The error reaches the log, so its text names no Scope, which can name
+    /// a person (ADR-0051), and carries no message from the panic, which can
+    /// hold a stored value.
+    #[error("a worker loop panicked")]
     WorkerPanicked {
-        /// The Scope that loop worked.
+        /// The Scope that loop worked, for the caller of [`serve`]. It is
+        /// not part of the error's text.
         scope: Scope,
     },
 }
@@ -71,9 +73,9 @@ pub enum ServeError {
 /// running until its lease runs out, and another worker claims it again
 /// (ADR-0011).
 ///
-/// A worker loop that ends with a panic is logged at `error` with its Scope,
-/// and with none of the panic's message, and starts the same drain. Once the drain ends,
-/// or its grace period has, `serve` returns [`ServeError::WorkerPanicked`]
+/// A worker loop that ends with a panic is logged at `error`, with neither
+/// its Scope nor the panic's message, and starts the same drain. Once the
+/// drain ends, or its grace period has, `serve` returns [`ServeError::WorkerPanicked`]
 /// where a signal makes it return `Ok`, so the process can exit non-zero and
 /// its orchestrator restart it (ADR-0030). Readiness does not change.
 ///
@@ -199,10 +201,10 @@ struct Workers {
 }
 
 impl Workers {
-    /// Records a loop that ended. One that panicked is logged at `error` with
-    /// its Scope, and kept if it is the first. The panic's message is not
-    /// logged, because it can hold a stored value. It returns whether the loop
-    /// panicked.
+    /// Records a loop that ended. One that panicked is logged at `error`, and
+    /// its Scope kept if it is the first. Neither the Scope, which can name a
+    /// person, nor the panic's message, which can hold a stored value, is
+    /// logged. It returns whether the loop panicked.
     fn record(&self, ended: Result<(tokio::task::Id, WorkerReport), JoinError>) -> bool {
         let Err(error) = ended else { return false };
         if !error.is_panic() {
@@ -212,7 +214,7 @@ impl Workers {
         }
         // Every loop's Scope is stored when it is spawned.
         let scope = self.scopes[&error.id()].clone();
-        tracing::error!(scope = %scope, "a worker loop panicked");
+        tracing::error!("a worker loop panicked");
         self.first_panic
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -237,6 +239,13 @@ impl Workers {
             self.record(ended);
         }
     }
+}
+
+/// The kind of the IO failure that is `error` or one of its sources.
+fn io_kind(error: &(dyn std::error::Error + 'static)) -> Option<ErrorKind> {
+    std::iter::successors(Some(error), |e| e.source())
+        .find_map(|e| e.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind)
 }
 
 /// How long a client has to send a complete request header before the
@@ -273,7 +282,10 @@ async fn serve_connections(
                             | ErrorKind::ConnectionAborted
                             | ErrorKind::ConnectionReset
                     ) {
-                        tracing::warn!(%error, "the listener could not accept a connection");
+                        tracing::warn!(
+                            error_kind = ?error.kind(),
+                            "the listener could not accept a connection"
+                        );
                         tokio::select! {
                             () = tokio::time::sleep(Duration::from_secs(1)) => {}
                             () = &mut shutdown => break,
@@ -292,11 +304,77 @@ async fn serve_connections(
         let connection = graceful.watch(connection);
         tokio::spawn(async move {
             if let Err(error) = connection.await {
-                tracing::debug!(%error, "a connection ended with an error");
+                // The kind of an IO failure and never the error's text
+                // (ADR-0051). A failure that is not IO, such as a request
+                // that is not HTTP, has none.
+                let error_kind = io_kind(&error).map(tracing::field::debug);
+                tracing::debug!(error_kind, "a connection ended with an error");
             }
         });
     }
     drop(listener);
     graceful.shutdown().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("the connection failed")]
+    struct Failed(#[source] Option<std::io::Error>);
+
+    #[test]
+    fn the_kind_of_an_io_failure_is_found_among_an_errors_sources() {
+        let reset = std::io::Error::from(ErrorKind::ConnectionReset);
+        assert_eq!(io_kind(&reset), Some(ErrorKind::ConnectionReset));
+        let broken = Failed(Some(ErrorKind::BrokenPipe.into()));
+        assert_eq!(io_kind(&broken), Some(ErrorKind::BrokenPipe));
+        assert_eq!(io_kind(&Failed(None)), None);
+    }
+
+    /// Bytes of a log, written by a subscriber and read by the test.
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The whole line, values among it: the allowlist's capture reads names
+    /// only, so it cannot see a Scope in the message or under an allowed
+    /// name.
+    #[tokio::test]
+    async fn the_log_of_a_worker_panic_holds_no_scope_and_no_panic_message() {
+        let mut loops: JoinSet<WorkerReport> = JoinSet::new();
+        let id = loops.spawn(async { panic!("the model panicked") }).id();
+        let scope = Scope::new("user:jo");
+        let workers = Workers {
+            loops: JoinSet::new(),
+            scopes: HashMap::from([(id, scope)]),
+            first_panic: Arc::default(),
+        };
+        let ended = loops.join_next_with_id().await.unwrap();
+
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let panicked = tracing::subscriber::with_default(subscriber, || workers.record(ended));
+
+        assert!(panicked);
+        let line = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert!(line.contains("a worker loop panicked"), "{line}");
+        assert!(!line.contains("user:jo"), "{line}");
+        assert!(!line.contains("the model panicked"), "{line}");
+    }
 }
