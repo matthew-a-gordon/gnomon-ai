@@ -1768,9 +1768,10 @@ async fn search_texts_read_by_key(who: support::graph_plans::RunAs) {
 
 #[tokio::test]
 async fn the_plan_scope_keeps_autovacuum_off_the_citations_it_loads() {
-    // The neighbourhood branch reads the Citations to rank Edges, so
-    // statistics on them change its plan of `version` (#358). Autovacuum
-    // analyzes them only in some runs, so the setting is what is checked.
+    // A plan test asserts the reads of Citations, and with statistics on them
+    // a sequential scan of their few pages costs less than the keyed reads
+    // (#332, #358). Autovacuum analyzes them only in some runs, so the setting
+    // is what is checked.
     use support::graph_plans::PlanScope;
     let (w, _) = PlanScope::load().await;
     let off: bool =
@@ -1808,16 +1809,15 @@ async fn the_neighbourhood_branch_reads_each_node_edge_and_version_it_reaches_by
     //   the Scope at each depth, 480 index entries at the default settings
     //   and 88 with nested loops off (#262).
     // - `version`: one probe for each Edge's Version at each depth, 4 and 16,
-    //   and one for each of the 10 Nodes' Versions: 30 probes of one index
-    //   entry each. The rest are `search_mentions`, which the branch calls at
-    //   each depth to rank the Edges. At each call it reads the Version of
-    //   each of the Tenant's 180 Citations, in its Node part and in its Edge
-    //   part: at the default settings by a probe of the primary key each, 720
-    //   in all, and with nested loops off by one scan of 180 index entries in
-    //   the Edge part, 2 scans and 360 entries in all. So 750 probes of one
-    //   index entry at the default settings, and 32 scans and 390 index
-    //   entries with nested loops off. With each Edge's Version read by the
-    //   Tenant alone it read 4,330 and 3,970 index entries (#262).
+    //   and one for each of the 10 Nodes' Versions, 30 in all. The branch
+    //   also calls `search_mentions` at each depth to rank the Edges, which
+    //   probes the Version of each Edge it is passed, 4 and then 16: 50
+    //   probes of one index entry each. While `search_mentions` read the
+    //   Version of each of the Tenant's 180 Citations at each call, the
+    //   branch made 750 probes at the default settings, and 32 scans of 390
+    //   index entries with nested loops off (#332). Reading each Edge's
+    //   Version by the Tenant alone took 3,600 index entries for the 20
+    //   probes of the Edges followed (#262).
     //
     // The plans hold only while the tables have no statistics, as
     // `PlanScope` says. The test reads all three tables in one call at each
@@ -1831,8 +1831,8 @@ async fn the_neighbourhood_branch_reads_each_node_edge_and_version_it_reaches_by
     // For each table, as (sequential scans, index scans, index entries, rows
     // fetched): at the default settings, then with nested loops off.
     let expected = [
-        [(0, 31, 31, 31), (0, 10, 20, 20), (0, 750, 750, 750)],
-        [(0, 31, 31, 31), (0, 10, 20, 20), (0, 32, 390, 390)],
+        [(0, 31, 31, 31), (0, 10, 20, 20), (0, 50, 50, 50)],
+        [(0, 31, 31, 31), (0, 10, 20, 20), (0, 50, 50, 50)],
     ];
     let mut client = w.db.login().await;
     for (setting, expected) in PLAN_SETTINGS.into_iter().zip(expected) {
@@ -1875,6 +1875,76 @@ async fn the_neighbourhood_branch_reads_each_node_edge_and_version_it_reaches_by
             }
         }
         tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn mentions_read_each_thing_s_version_and_citation_by_key() {
+    // The mentions of 3 Nodes and 2 Edges probe `version` once by each
+    // thing's key, then `citation` once by that Version's key: 5 index scans
+    // of one entry each, at the default settings and with nested loops off,
+    // and no Version or Citation of another thing. Each Node and Edge of the
+    // Scope has one Version with one Citation. With plain joins it read all
+    // 180 Citations of the Tenant in each of its Node and Edge parts, and
+    // probed the Version of each (#332).
+    use support::graph_plans::{PlanScope, assert_reads};
+    use tokio_postgres::types::Type;
+    let (w, scope) = PlanScope::load().await;
+    let ids = vec![
+        scope.accounts[3].0,
+        scope.companies[7].0,
+        scope.companies[20].0,
+        scope.edges[0].0,
+        scope.edges[37].0,
+    ];
+    let kinds = vec!["node", "node", "node", "edge", "edge"];
+    let scopes = vec![support::erasure::SCOPE; 5];
+    for table in ["gnomon.version", "gnomon.citation"] {
+        assert_reads(
+            &w,
+            table,
+            "select count(*) from gnomon.search_mentions($1, $2, $3, $2, $4, now(), null)",
+            &[
+                (&w.tenant.0, Type::UUID),
+                (&ids, Type::UUID_ARRAY),
+                (&kinds, Type::TEXT_ARRAY),
+                (&scopes, Type::TEXT_ARRAY),
+            ],
+            5,
+            (0, 5, 5, 5),
+            "the mentions of 3 Nodes and 2 Edges",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_thing_named_as_the_other_kind_has_no_mentions() {
+    // `search_mentions` reads a Node's Versions by `node_id` and an Edge's by
+    // `edge_id`, beside the `versioned_id` it probes them by. So a Node's ID
+    // named as an Edge's, or an Edge's as a Node's, finds no Citation.
+    use support::graph_plans::PlanScope;
+    use tokio_postgres::types::Type;
+    let (w, scope) = PlanScope::load().await;
+    let ids = vec![scope.accounts[3].0, scope.edges[0].0];
+    let scopes = vec![support::erasure::SCOPE; 2];
+    let mut client = w.db.login().await;
+    let tx = w.raw(&mut client).await;
+    for (kinds, found) in [(vec!["node", "edge"], 2), (vec!["edge", "node"], 0)] {
+        let count: i64 = tx
+            .query_typed(
+                "select count(*) from gnomon.search_mentions($1, $2, $3, $2, $4, now(), null)",
+                &[
+                    (&w.tenant.0, Type::UUID),
+                    (&ids, Type::UUID_ARRAY),
+                    (&kinds, Type::TEXT_ARRAY),
+                    (&scopes, Type::TEXT_ARRAY),
+                ],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(count, found, "a Node and an Edge named as {kinds:?}");
     }
 }
 
