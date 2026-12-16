@@ -45,3 +45,16 @@ None of this is built.
 - Whatever holds a worker token can register Kinds, including a job that only runs the queue.
 - A Kind still cannot be changed or deleted. An application that needs a different declaration registers a new name.
 - A property schema still cannot describe a property. The profile of ADR-0002 refuses `description`.
+
+## Amendment: a property the vendors cannot express is left out (#147)
+
+Both vendors take only closed objects. For an object with no named properties, a model can only answer `{}`, and that could be written as the property's value. An object that requires a property it does not name cannot be satisfied at all.
+
+Extraction leaves out a whole top-level property of a Node Kind when any schema inside it is such an object. A direct write can still set it. A required property that is left out counts as one the Episode did not state, so the fallback to a parent Kind above applies.
+
+Considered options:
+
+- `register_kind` refuses the Kind. It would also block direct writes, which work today.
+- Leaving out only the inner object. A Contribution sets a whole property, so a trimmed value could replace a fuller one that a direct write set.
+
+This is not built.
