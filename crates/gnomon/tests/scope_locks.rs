@@ -1344,3 +1344,54 @@ async fn a_summary_of_another_scopes_node_takes_both_scope_locks_in_order() {
     holder.batch_execute("rollback").await.unwrap();
     assert_eq!(finished(call).await, None);
 }
+
+#[tokio::test]
+async fn an_erasure_that_waited_for_one_that_erased_what_it_names_is_refused() {
+    for first in ["erase_node", "erase_scope"] {
+        let w = World::new().await;
+        let t = w.tenant.0;
+        let e = w.episode_in("billing", at(2024, 1, 1), "erased").await;
+        let owner = w
+            .node_in("billing", "account", e, json!({ "plan": "basic" }))
+            .await;
+        let acme = w
+            .node_in("billing", "company", e, json!({ "name": "Acme" }))
+            .await;
+        let edge = w
+            .edge_in("billing", owner, acme, e, json!({ "share": 1 }))
+            .await;
+        // Another Edge and its end, which an Erasure of Acme leaves.
+        let other = w
+            .node_in("billing", "company", e, json!({ "name": "Other" }))
+            .await;
+        w.edge_in("billing", owner, other, e, json!({ "share": 2 }))
+            .await;
+        let erase_node = format!("select gnomon.erase_node('{t}', '{}')", acme.0);
+        let erase_edge = format!("select gnomon.erase_edge('{t}', '{}')", edge.0);
+        let sql = if first == "erase_node" {
+            erase_node.clone()
+        } else {
+            format!("select gnomon.erase_scope('{t}', 'billing')")
+        };
+
+        let holder = w.hold_row(acme.0).await;
+        let erasure = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql);
+        w.until_waiting(1).await;
+        let mut calls = Vec::new();
+        for sql in [erase_node, erase_edge] {
+            let client = w.db.login().await;
+            calls.push((sql.clone(), failing(client, claims(&w, ALL_SCOPES), sql)));
+        }
+        w.until_waiting(3).await;
+        holder.batch_execute("commit").await.unwrap();
+
+        assert_eq!(finished(erasure).await, None, "{first}");
+        for (sql, call) in calls {
+            assert_eq!(
+                finished(call).await,
+                Some(SqlState::from_code("9GW01")),
+                "{sql} behind {first}"
+            );
+        }
+    }
+}

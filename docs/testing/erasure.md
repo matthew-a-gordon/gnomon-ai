@@ -99,7 +99,9 @@
   lock with the lower key, and it holds the lock of each Scope it reaches, one reached by a Summary
   alone among them. A queue claim and scheduling `maintain` leave out a Scope that is being erased
   and do not wait for it, and a call of another Tenant is refused without waiting.
-  A write, a claim and an Erasure lock no Scope they do not reach.
+  A write, a claim and an Erasure lock no Scope they do not reach. A call
+  that waited for an Erasure which erased what it names is refused, an Erasure of a Node or an Edge
+  among them.
 - `crates/gnomon/tests/erase_oracle.rs` is the oracle test for Erasure, and its oracle is the Rust
   reference model alone ([The reference model](reference-model.md), ADR-0031). Random sequences of
   writes from up to four Episodes in two Scopes, some batched in one transaction, go to three Nodes

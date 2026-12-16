@@ -1076,6 +1076,21 @@ create function gnomon.erase_graph(
       end loop;
       v_locked := v_locked || v_lock;
     end loop;
+    -- The caller found the Node or Edge it names before any lock was held,
+    -- and an Erasure that held one may have erased it since. Such a call is
+    -- refused, as one made afterwards is.
+    if exists (select from pg_catalog.unnest(p_nodes) u(id)
+               where not exists (select from gnomon.node n
+                                 where n.tenant_id = p_tenant_id and n.id = u.id)) then
+      raise exception using errcode = '9GW01',
+        message = format('Node %s is not visible to the caller', p_nodes[1]);
+    end if;
+    if exists (select from pg_catalog.unnest(p_edges) u(id)
+               where not exists (select from gnomon.edge e
+                                 where e.tenant_id = p_tenant_id and e.id = u.id)) then
+      raise exception using errcode = '9GW01',
+        message = format('Edge %s is not visible to the caller', p_edges[1]);
+    end if;
     v_episodes := array(
       select e.id from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.scope = p_scope order by e.id);
