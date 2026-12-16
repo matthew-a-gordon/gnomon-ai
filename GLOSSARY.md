@@ -107,7 +107,7 @@ The link from a Version, Summary or Community to an Episode it was derived from,
 _Avoid_: support, cites edge, provenance link, reference
 
 **Erasure**:
-Physical deletion of an Episode, Node, Edge or Scope, of every Version derived from it alone, of every value it alone supplied to a Version that survives, and of every Summary or Community that drew on it, leaving no tombstone. The same request always removes the same rows.
+Physical deletion of an Episode, Node, Edge or Scope, of every Version derived from it alone, of every value it alone supplied to a Version that survives, and of every Summary or Community that drew on it, leaving no tombstone. The same request always removes the same rows. Erasing a Scope removes everything written to it before the Erasure completes, and does not close the Scope: a later write lands in it.
 _Avoid_: delete, purge, hard delete
 
 ### Derived content
