@@ -2233,25 +2233,50 @@ create function gnomon.search_mentions(
       select t.key, t.kind, t.id, t.scope
       from unnest(p_keys, p_kinds, p_ids, p_scopes) t(key, kind, id, scope)
     ),
+    -- Each Node's and Edge's Versions are found by its key, then each
+    -- Version's Citations by the Version's, in lateral subqueries with
+    -- `offset 0`. As plain joins, on tables with no statistics, they read
+    -- every Citation of the Tenant and probed the Version of each, in both
+    -- parts (#332). A Version is probed by `versioned_id`, the thing's ID,
+    -- as well as `node_id` or `edge_id`, as `search_connectedness` probes an
+    -- Edge's (#263). With `node_id` or `edge_id` alone, under RLS, each probe
+    -- read every Version of the Tenant: the mentions of 3 Nodes and 2 Edges
+    -- in a Scope of 180 Versions read, at the default settings, 542 Version
+    -- index entries with `node_id` alone and 363 with `edge_id` alone, where
+    -- they now read 5.
     cited as (
       select t.key, x.episode_id, x.recorded_at
       from things t
-      join gnomon.version v
-        on v.tenant_id = p_tenant_id and v.scope = t.scope and v.node_id = t.id
-       and v.valid_from <= p_valid_at and p_valid_at < v.valid_to
-       and (p_known_at is null or v.recorded_from <= p_known_at)
-      join gnomon.citation x
-        on x.tenant_id = v.tenant_id and x.scope = v.scope and x.version_id = v.id
+      cross join lateral (
+        select v.id, v.scope from gnomon.version v
+        where v.tenant_id = p_tenant_id and v.scope = t.scope and v.versioned_id = t.id
+          and v.node_id = t.id
+          and v.valid_from <= p_valid_at and p_valid_at < v.valid_to
+          and (p_known_at is null or v.recorded_from <= p_known_at)
+        offset 0
+      ) v
+      cross join lateral (
+        select x.episode_id, x.recorded_at from gnomon.citation x
+        where x.tenant_id = p_tenant_id and x.scope = v.scope and x.version_id = v.id
+        offset 0
+      ) x
       where t.kind = 'node'
       union all
       select t.key, x.episode_id, x.recorded_at
       from things t
-      join gnomon.version v
-        on v.tenant_id = p_tenant_id and v.scope = t.scope and v.edge_id = t.id
-       and v.valid_from <= p_valid_at and p_valid_at < v.valid_to
-       and (p_known_at is null or v.recorded_from <= p_known_at)
-      join gnomon.citation x
-        on x.tenant_id = v.tenant_id and x.scope = v.scope and x.version_id = v.id
+      cross join lateral (
+        select v.id, v.scope from gnomon.version v
+        where v.tenant_id = p_tenant_id and v.scope = t.scope and v.versioned_id = t.id
+          and v.edge_id = t.id
+          and v.valid_from <= p_valid_at and p_valid_at < v.valid_to
+          and (p_known_at is null or v.recorded_from <= p_known_at)
+        offset 0
+      ) v
+      cross join lateral (
+        select x.episode_id, x.recorded_at from gnomon.citation x
+        where x.tenant_id = p_tenant_id and x.scope = v.scope and x.version_id = v.id
+        offset 0
+      ) x
       where t.kind = 'edge'
       union all
       select t.key, x.episode_id, null

@@ -26,12 +26,10 @@ const ASSERTED_TABLES: [&str; 5] = [
 /// of `node`, `edge`, `version` and `citation`, and an autovacuum worker can
 /// visit the test's database while the test runs (#228). With statistics, a
 /// sequential scan of these few pages costs less than the keyed reads the
-/// tests assert. `citation` is on the list because the neighbourhood branch
-/// reads each Citation to rank Edges, and statistics on it change how that
-/// reads `version` (#358). So [`PlanScope::load`] turns autovacuum off for
-/// each table a test may assert reads of, in this database alone, before it
-/// inserts any row. Their `pg_class.reltuples` then stays -1, unless the test
-/// itself analyzes them, as [`super::texts::load`] does.
+/// tests assert. So [`PlanScope::load`] turns autovacuum off for each table a
+/// test may assert reads of, in this database alone, before it inserts any
+/// row. Their `pg_class.reltuples` then stays -1, unless the test itself
+/// analyzes them, as [`super::texts::load`] does.
 pub struct PlanScope {
     pub accounts: Vec<NodeId>,
     pub companies: Vec<NodeId>,

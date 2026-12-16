@@ -593,13 +593,6 @@ original = "v.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the caller's policy on version repeats the Tenant term, and the Episode join names the Tenant again (#200)."
 
-[[accepted]]
-function = "gnomon.search_mentions"
-operator = "drop term"
-original = "x.tenant_id = v.tenant_id"
-replacement = "true"
-reason = "Equivalent: the caller's policy on citation repeats the Tenant term, and a Citation is read by its Version's ID."
-
 # A Version's foreign key carries its Node's or Edge's Scope, and a
 # Citation's carries its Version's. Search passes each thing's own Scope.
 [[accepted]]
@@ -627,25 +620,11 @@ original = "(p_known_at is null or v.recorded_from <= p_known_at)"
 replacement = "true"
 reason = "Equivalent: a Citation is never recorded before its Version, so the later check that the Citation was recorded by the known-at covers it."
 
-# Node, Edge, Summary and Community IDs all come from gnomon.uuid_v7(), so
-# no ID of another kind of thing is a Node's or an Edge's.
-[[accepted]]
-function = "gnomon.search_mentions"
-operator = "drop term"
-original = "t.kind = 'node'"
-replacement = "true"
-reason = "Equivalent: an Edge, Summary or Community ID is never a Node's, since every ID comes from gnomon.uuid_v7()."
-
-[[accepted]]
-function = "gnomon.search_mentions"
-operator = "drop term"
-original = "t.kind = 'edge'"
-replacement = "true"
-reason = "Equivalent: a Node, Summary or Community ID is never an Edge's, since every ID comes from gnomon.uuid_v7()."
-
-# A Summary's or Community's Citations, in gnomon.search_mentions: the
-# caller's policies hold them to its Tenant, each is read by the Summary's
-# or Community's ID, unique in the Tenant, and its foreign key carries that
+# The Citations in gnomon.search_mentions: the caller's policies on citation,
+# summary_citation and community_citation hold them to its Tenant, so the
+# Tenant term below covers the Node, Edge, Summary and Community parts alike.
+# A Summary's or Community's Citation is read by the Summary's or
+# Community's ID, unique in the Tenant, and its foreign key carries that
 # source's Scope, which Search passes. Every ID comes from gnomon.uuid_v7(),
 # so no thing of another kind has a Summary's or a Community's ID.
 [[accepted]]
@@ -653,7 +632,7 @@ function = "gnomon.search_mentions"
 operator = "drop term"
 original = "x.tenant_id = p_tenant_id"
 replacement = "true"
-reason = "Equivalent: the caller's policies on summary_citation and community_citation repeat the Tenant term, and the Episode join names the Tenant again (#200)."
+reason = "Equivalent: the caller's policies on citation, summary_citation and community_citation repeat the Tenant term, and the Episode join names the Tenant again (#200)."
 
 [[accepted]]
 function = "gnomon.search_mentions"
