@@ -1020,6 +1020,8 @@ dependencies = [
  "httpdate",
  "jiff 1.0.3",
  "jsonwebtoken",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "proptest",
  "rand 0.9.5",
  "rcgen",
@@ -2117,6 +2119,7 @@ dependencies = [
  "portable-atomic",
  "rand 0.9.5",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
