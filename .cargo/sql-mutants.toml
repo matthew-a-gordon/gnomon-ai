@@ -620,9 +620,11 @@ original = "(p_known_at is null or v.recorded_from <= p_known_at)"
 replacement = "true"
 reason = "Equivalent: a Citation is never recorded before its Version, so the later check that the Citation was recorded by the known-at covers it."
 
-# A Summary's or Community's Citations, in gnomon.search_mentions: the
-# caller's policies hold them to its Tenant, each is read by the Summary's
-# or Community's ID, unique in the Tenant, and its foreign key carries that
+# The Citations in gnomon.search_mentions: the caller's policies on citation,
+# summary_citation and community_citation hold them to its Tenant, so the
+# Tenant term below covers the Node, Edge, Summary and Community parts alike.
+# A Summary's or Community's Citation is read by the Summary's or
+# Community's ID, unique in the Tenant, and its foreign key carries that
 # source's Scope, which Search passes. Every ID comes from gnomon.uuid_v7(),
 # so no thing of another kind has a Summary's or a Community's ID.
 [[accepted]]
