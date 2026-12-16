@@ -1767,6 +1767,30 @@ async fn search_texts_read_by_key(who: support::graph_plans::RunAs) {
 }
 
 #[tokio::test]
+async fn the_plan_scope_keeps_autovacuum_off_the_citations_it_loads() {
+    // The neighbourhood branch reads the Citations to rank Edges, so
+    // statistics on them change its plan of `version` (#358). Autovacuum
+    // analyzes them only in some runs, so the setting is what is checked.
+    use support::graph_plans::PlanScope;
+    let (w, _) = PlanScope::load().await;
+    let off: bool =
+        w.db.admin()
+            .await
+            .query_one(
+                "select coalesce(reloptions @> '{autovacuum_enabled=off}', false) \
+             from pg_class where oid = 'gnomon.citation'::regclass",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+    assert!(
+        off,
+        "PlanScope::load left autovacuum on for gnomon.citation"
+    );
+}
+
+#[tokio::test]
 async fn the_neighbourhood_branch_reads_each_node_edge_and_version_it_reaches_by_key() {
     // From account 3 to depth 2 the branch follows its 4 Edges to companies 3
     // to 6, then the 12 other Edges to those companies, from accounts 0 to 6.
@@ -1796,24 +1820,13 @@ async fn the_neighbourhood_branch_reads_each_node_edge_and_version_it_reaches_by
     //   Tenant alone it read 4,330 and 3,970 index entries (#262).
     //
     // The plans hold only while the tables have no statistics, as
-    // `PlanScope` says. Autovacuum may analyze them once the load has
-    // written them: with statistics the planner scans the 120 Edges
-    // sequentially at each probe instead. So the test turns it off for these
-    // tables, and reads all three tables in one call at each setting.
-    use support::graph_plans::PlanScope;
+    // `PlanScope` says. The test reads all three tables in one call at each
+    // setting.
+    use support::graph_plans::{PlanScope, reltuples};
     use support::texts::{PLAN_SETTINGS, reads};
     use tokio_postgres::types::Type;
     let (w, scope) = PlanScope::load().await;
     let tables = ["gnomon.node", "gnomon.edge", "gnomon.version"];
-    for table in tables {
-        w.db.admin()
-            .await
-            .batch_execute(&format!(
-                "alter table {table} set (autovacuum_enabled = false)"
-            ))
-            .await
-            .unwrap();
-    }
     let seeds = vec![scope.accounts[3].0];
     // For each table, as (sequential scans, index scans, index entries, rows
     // fetched): at the default settings, then with nested loops off.
@@ -1845,17 +1858,21 @@ async fn the_neighbourhood_branch_reads_each_node_edge_and_version_it_reaches_by
         );
         for ((table, before), expected) in tables.into_iter().zip(before).zip(expected) {
             let r = reads(&tx, table).await - before;
-            assert_eq!(
-                (
-                    r.sequential_scans,
-                    r.index_scans,
-                    r.index_entries,
-                    r.rows_fetched
-                ),
-                expected,
-                "with {setting:?}, the neighbourhood of account 3 to depth 2 read {table} by \
-                 {r:?}; the Scope holds 60 Nodes, 120 Edges and 180 Versions"
+            let read = (
+                r.sequential_scans,
+                r.index_scans,
+                r.index_entries,
+                r.rows_fetched,
             );
+            if read != expected {
+                let reltuples = reltuples(&w).await;
+                assert_eq!(
+                    read, expected,
+                    "with {setting:?}, the neighbourhood of account 3 to depth 2 read {table} by \
+                     {r:?}; the Scope holds 60 Nodes, 120 Edges and 180 Versions, and the tables \
+                     have reltuples {reltuples:?}, where -1 means no statistics"
+                );
+            }
         }
         tx.rollback().await.unwrap();
     }

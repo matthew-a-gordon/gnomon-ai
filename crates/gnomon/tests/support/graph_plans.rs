@@ -8,12 +8,13 @@ use tokio_postgres::types::{ToSql, Type};
 use super::erasure::World;
 pub use super::texts::RunAs;
 
-/// The tables the `PlanScope` tests assert reads of.
-const ASSERTED_TABLES: [&str; 4] = [
+/// The tables a `PlanScope` test may assert reads of.
+const ASSERTED_TABLES: [&str; 5] = [
     "gnomon.node",
     "gnomon.edge",
     "gnomon.version",
     "gnomon.sentence",
+    "gnomon.citation",
 ];
 
 /// One Scope of 60 Nodes and 120 Edges: each of 30 accounts owns 4 of 30
@@ -22,13 +23,15 @@ const ASSERTED_TABLES: [&str; 4] = [
 ///
 /// The tables have no statistics, so under RLS the planner estimates one row
 /// for every scan (ADR-0010). The load passes autovacuum's analyze threshold
-/// of `node`, `edge` and `version`, and an autovacuum worker can visit the
-/// test's database while the test runs (#228). With statistics, a sequential
-/// scan of these few pages costs less than the keyed reads the tests assert.
-/// So [`PlanScope::load`] turns autovacuum off for each table the tests
-/// assert reads of, in this database alone, before it inserts any row. Their
-/// `pg_class.reltuples` then stays -1, unless the test itself analyzes them,
-/// as [`super::texts::load`] does.
+/// of `node`, `edge`, `version` and `citation`, and an autovacuum worker can
+/// visit the test's database while the test runs (#228). With statistics, a
+/// sequential scan of these few pages costs less than the keyed reads the
+/// tests assert. `citation` is on the list because the neighbourhood branch
+/// reads each Citation to rank Edges, and statistics on it change how that
+/// reads `version` (#358). So [`PlanScope::load`] turns autovacuum off for
+/// each table a test may assert reads of, in this database alone, before it
+/// inserts any row. Their `pg_class.reltuples` then stays -1, unless the test
+/// itself analyzes them, as [`super::texts::load`] does.
 pub struct PlanScope {
     pub accounts: Vec<NodeId>,
     pub companies: Vec<NodeId>,
@@ -135,7 +138,7 @@ pub async fn assert_reads_as(
 /// Each of [`ASSERTED_TABLES`] with its `pg_class.reltuples`, which is -1
 /// until the table is first analyzed or vacuumed. Statistics on any of them
 /// can change the plan of a read of another.
-async fn reltuples(w: &World) -> Vec<(&'static str, f32)> {
+pub async fn reltuples(w: &World) -> Vec<(&'static str, f32)> {
     let admin = w.db.admin().await;
     let mut out = vec![];
     for table in ASSERTED_TABLES {
