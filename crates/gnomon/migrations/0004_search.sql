@@ -2890,10 +2890,7 @@ create function gnomon.list_gaps(
       raise exception using errcode = 'insufficient_privilege',
         message = 'the gaps are listed only in the caller''s own Tenant';
     end if;
-    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = '9GW01',
-        message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
-    end if;
+    perform gnomon.require_visible_scope(p_scope);
     return query
       with page as materialized (
         select g.*
@@ -3045,10 +3042,7 @@ create function gnomon.list_episode_gaps(
       raise exception using errcode = 'insufficient_privilege',
         message = 'the gaps are listed only in the caller''s own Tenant';
     end if;
-    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = '9GW01',
-        message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
-    end if;
+    perform gnomon.require_visible_scope(p_scope);
     return query
       with cited as materialized (
         select distinct c.version_id
@@ -3254,10 +3248,7 @@ create function gnomon.read_gap_failures(p_tenant_id uuid, p_scope text)
       raise exception using errcode = 'insufficient_privilege',
         message = 'the failure records are read only in the caller''s own Tenant';
     end if;
-    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = '9GW01',
-        message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
-    end if;
+    perform gnomon.require_visible_scope(p_scope);
     return query
       select case when f.version_id is not null then 'sentence'
                   when f.text_hash is not null then 'embedding'

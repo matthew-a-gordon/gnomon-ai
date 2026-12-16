@@ -181,6 +181,100 @@ async fn a_caller_cannot_record_an_episode_into_another_tenant_or_scope_through_
     }
 }
 
+// A Scope that is not known to be among the caller's.
+
+/// A deployment's `gnomon.allowed_scopes()` that answers NULL.
+const NO_SCOPE_LIST: &str = "
+create or replace function gnomon.allowed_scopes() returns text[]
+  language sql stable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$ select null::text[] $$";
+
+/// `= any` is neither true nor false for a key that matches none of a list
+/// holding a `null`, and for any key when there is no list. Both are a no
+/// (ADR-0024): every call that names a Scope, or an item in one, refuses it
+/// as it refuses an absent one.
+#[tokio::test]
+async fn a_scope_not_known_to_be_among_the_callers_is_refused_as_an_absent_one_is() {
+    let w = world().await;
+    w.db.grant_erasure(USER).await;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, USER, &claims(w.t1, &["billing"])).await;
+    let id = |sql: &'static str| {
+        let tx = &tx;
+        let t = w.t1;
+        async move { tx.query_typed(sql, &[(&t, Type::UUID)]).await.unwrap()[0].get::<_, Uuid>(0) }
+    };
+    let node = id("select gnomon.create_node($1, 'billing', 'node')").await;
+    let edge = id("select gnomon.create_edge($1, 'billing', 'edge', n, n)
+                   from gnomon.create_node($1, 'billing', 'node') n")
+    .await;
+    tx.commit().await.unwrap();
+
+    let scope = "Scope billing is not visible to the caller".to_owned();
+    let calls = [
+        (
+            "select * from gnomon.erase_scope($1, 'billing')".to_owned(),
+            scope.clone(),
+        ),
+        (
+            format!("select * from gnomon.erase_episode($1, '{}')", w.t1_billing),
+            format!("Episode {} is not visible to the caller", w.t1_billing),
+        ),
+        (
+            format!("select * from gnomon.erase_node($1, '{node}')"),
+            format!("Node {node} is not visible to the caller"),
+        ),
+        (
+            format!("select * from gnomon.erase_edge($1, '{edge}')"),
+            format!("Edge {edge} is not visible to the caller"),
+        ),
+        (
+            "select * from gnomon.check_write_scope($1, 'billing')".to_owned(),
+            scope.clone(),
+        ),
+        (
+            "select * from gnomon.list_gaps($1, 'billing', null, null, null, 10)".to_owned(),
+            scope.clone(),
+        ),
+        (
+            format!(
+                "select * from gnomon.list_episode_gaps($1, 'billing', '{}', 10)",
+                w.t1_billing
+            ),
+            scope.clone(),
+        ),
+        (
+            "select * from gnomon.read_gap_failures($1, 'billing')".to_owned(),
+            scope,
+        ),
+    ];
+
+    let null_in_the_list = json!({ "role": "authenticated", "app_metadata": { "tenant_id": w.t1.to_string(), "scopes": ["support", null] } })
+        .to_string();
+    for (what, replacement) in [("a null Scope", None), ("no list", Some(NO_SCOPE_LIST))] {
+        if let Some(sql) = replacement {
+            w.db.operator().await.batch_execute(sql).await.unwrap();
+        }
+        for (sql, refusal) in &calls {
+            let tx = as_caller(&mut client, USER, &null_in_the_list).await;
+            let err = tx
+                .query_typed(sql, &[(&w.t1, Type::UUID)])
+                .await
+                .expect_err(&format!("{what}: {sql} is refused"));
+            assert_eq!(
+                err.code().map(|c| c.code()),
+                Some("9GW01"),
+                "{what}: {sql}: {err:?}"
+            );
+            assert_eq!(
+                err.as_db_error().unwrap().message(),
+                refusal,
+                "{what}: {sql}"
+            );
+        }
+    }
+}
+
 /// A caller role may run the write check directly (#49): it passes for a
 /// Scope the caller may write in its own Tenant, and refuses another Tenant
 /// and a Scope the caller cannot see. It is a stable invoker function, so
@@ -615,6 +709,8 @@ const CALLER_READS: &[&str] = &[
     // functions it calls as the caller (#49).
     "gnomon.check_write_scope(uuid,text)",
     "gnomon.refuse_read_only_scope(text)",
+    "gnomon.require_visible_scope(text,text)",
+    "gnomon.require_writable_scope(text,text)",
     "gnomon.writable_scopes()",
     "gnomon.default_tenant()",
     "gnomon.embedding_dimension()",

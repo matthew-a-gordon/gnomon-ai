@@ -22,9 +22,11 @@
 --
 --   * The Scope of the named Episode, Node or Edge, or the named Scope, must
 --     be one the caller may read (`gnomon.allowed_scopes()`) and write
---     (`gnomon.writable_scopes()`, #81). One it cannot read gets the error
---     an absent one gets, so a caller learns nothing of a hidden Scope. One
---     it may only read is refused with `insufficient_privilege`.
+--     (`gnomon.writable_scopes()`, #81), which
+--     `gnomon.require_writable_scope` checks. One it cannot read, or is not
+--     known to read, gets the error an absent one gets, so a caller learns
+--     nothing of a hidden Scope. One it may only read is refused with
+--     `insufficient_privilege`.
 --   * A result names only Nodes and Edges in Scopes the caller can read.
 --   * Every other query names its Scope, or reads by IDs that came from a
 --     row of the named Scope, so the Tenant policy alone never widens what
@@ -616,17 +618,13 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
       raise exception using errcode = 'insufficient_privilege',
         message = 'Erasure may erase only in the caller''s own Tenant';
     end if;
-    -- The eraser's policies show every Scope of the Tenant, so a hidden
-    -- Episode is refused here as an absent one is.
+    -- The eraser's policies show every Scope of the Tenant, so the check
+    -- refuses a hidden Episode as it does an absent one, whose Scope is NULL.
     select e.scope into v_scope
       from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.id = p_episode_id
-        and e.scope = any(gnomon.allowed_scopes());
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Episode %s is not visible to the caller', p_episode_id);
-    end if;
-    perform gnomon.refuse_read_only_scope(v_scope);
+      where e.tenant_id = p_tenant_id and e.id = p_episode_id;
+    perform gnomon.require_writable_scope(
+      v_scope, format('Episode %s is not visible to the caller', p_episode_id));
 
     -- The Scope locks and the Episode's, then the locks of every Node and
     -- Edge the Episode touched and of their Edges' endpoints, in order of ID,
@@ -1165,15 +1163,12 @@ create function gnomon.erase_node(p_tenant_id uuid, p_node_id uuid)
   begin
     perform gnomon.require_read_committed();
     perform gnomon.erasure_check_tenant(p_tenant_id);
+    -- As in Erase Episode, the check refuses a hidden Node as an absent one.
     select n.scope into v_scope
       from gnomon.node n
-      where n.tenant_id = p_tenant_id and n.id = p_node_id
-        and n.scope = any(gnomon.allowed_scopes());
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Node %s is not visible to the caller', p_node_id);
-    end if;
-    perform gnomon.refuse_read_only_scope(v_scope);
+      where n.tenant_id = p_tenant_id and n.id = p_node_id;
+    perform gnomon.require_writable_scope(
+      v_scope, format('Node %s is not visible to the caller', p_node_id));
     return query select * from gnomon.erase_graph(p_tenant_id, null, array[p_node_id], '{}');
   end
   $$;
@@ -1193,17 +1188,12 @@ create function gnomon.erase_edge(p_tenant_id uuid, p_edge_id uuid)
   begin
     perform gnomon.require_read_committed();
     perform gnomon.erasure_check_tenant(p_tenant_id);
-    -- The eraser's policies show every Scope of the Tenant, so a hidden Edge
-    -- is refused here as an absent one is.
+    -- As in Erase Episode, the check refuses a hidden Edge as an absent one.
     select e.scope into v_scope
       from gnomon.edge e
-      where e.tenant_id = p_tenant_id and e.id = p_edge_id
-        and e.scope = any(gnomon.allowed_scopes());
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Edge %s is not visible to the caller', p_edge_id);
-    end if;
-    perform gnomon.refuse_read_only_scope(v_scope);
+      where e.tenant_id = p_tenant_id and e.id = p_edge_id;
+    perform gnomon.require_writable_scope(
+      v_scope, format('Edge %s is not visible to the caller', p_edge_id));
     return query select * from gnomon.erase_graph(p_tenant_id, null, '{}', array[p_edge_id]);
   end
   $$;
@@ -1221,11 +1211,7 @@ create function gnomon.erase_scope(p_tenant_id uuid, p_scope text)
   begin
     perform gnomon.require_read_committed();
     perform gnomon.erasure_check_tenant(p_tenant_id);
-    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = '9GW01',
-        message = format('Scope %s is not visible to the caller', p_scope);
-    end if;
-    perform gnomon.refuse_read_only_scope(p_scope);
+    perform gnomon.require_writable_scope(p_scope);
     return query select * from gnomon.erase_graph(p_tenant_id, p_scope, '{}', '{}');
   end
   $$;

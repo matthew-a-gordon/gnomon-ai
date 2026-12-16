@@ -383,6 +383,38 @@ create function gnomon.refuse_read_only_scope(p_scope text) returns void
   end
   $$;
 
+-- Refuses a Scope the caller may not read. Only a Scope known to be among
+-- the caller's passes: `= any` is NULL for a NULL key, for a NULL list and
+-- for a key that matches none of a list holding a NULL, and NULL is a no
+-- (ADR-0024). `p_refusal` is the message of a call that named something in
+-- the Scope and not the Scope, so a hidden one and an absent one read alike.
+create function gnomon.require_visible_scope(p_scope text, p_refusal text default null)
+  returns void
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if not coalesce(p_scope = any(gnomon.allowed_scopes()), false) then
+      raise exception using errcode = '9GW01',
+        message = coalesce(
+          p_refusal,
+          pg_catalog.format('Scope %s is not visible to the caller', p_scope));
+    end if;
+  end
+  $$;
+
+-- Refuses a Scope the caller may not both read and write. The check of every
+-- call that row-level security does not limit to the caller's Scopes, as an
+-- Erasure's is not, or that must answer before it writes.
+create function gnomon.require_writable_scope(p_scope text, p_refusal text default null)
+  returns void
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    perform gnomon.require_visible_scope(p_scope, p_refusal);
+    perform gnomon.refuse_read_only_scope(p_scope);
+  end
+  $$;
+
 -- Records an Episode and returns its ID. Like every write function it runs
 -- as `gnomon_writer`, with a search path that ends in `pg_temp` (ADR-0009).
 create function gnomon.record_episode(
@@ -3729,11 +3761,7 @@ create function gnomon.check_write_scope(p_tenant_id uuid, p_scope text) returns
       raise exception using errcode = 'insufficient_privilege',
         message = 'a write may write only in the caller''s own Tenant';
     end if;
-    if p_scope is null or not (p_scope = any(gnomon.allowed_scopes())) then
-      raise exception using errcode = '9GW01',
-        message = pg_catalog.format('Scope %s is not visible to the caller', p_scope);
-    end if;
-    perform gnomon.refuse_read_only_scope(p_scope);
+    perform gnomon.require_writable_scope(p_scope);
   end
   $$;
 

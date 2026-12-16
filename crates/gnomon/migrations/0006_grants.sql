@@ -382,12 +382,17 @@ grant execute on function gnomon.allowed_scopes()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 -- Callers run `gnomon.writable_scopes()` and `refuse_read_only_scope` as
 -- the invoker only through `gnomon.check_write_scope`, the write check
--- `maintain` runs before its first model call.
+-- `maintain` runs before its first model call, which the two checks below
+-- serve too. The gap reads run `require_visible_scope`.
 grant execute on function gnomon.writable_scopes()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.user_id()
   to gnomon_writer;
 grant execute on function gnomon.refuse_read_only_scope(text)
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.require_visible_scope(text, text)
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.require_writable_scope(text, text)
   to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.default_tenant()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
