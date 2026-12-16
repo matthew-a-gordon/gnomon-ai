@@ -290,14 +290,18 @@ async fn a_crash_after_the_episode_is_stored_resumes_at_the_graph_stage() {
 #[tokio::test]
 async fn a_crash_inside_the_stage_leaves_nothing_and_the_retry_writes_once() {
     let w = world().await;
+    let asked = Arc::new(tokio::sync::Notify::new());
     let hang = Arc::new(AtomicUsize::new(0));
     let model = {
-        let hang = hang.clone();
+        let (asked, hang) = (asked.clone(), hang.clone());
         Script::new(move |r| {
             let reply = canned(r);
             // The first mention call never returns: its call is dropped.
             let first = r.schema["properties"].get("mentions").is_some()
                 && hang.fetch_add(1, Ordering::SeqCst) == 0;
+            if first {
+                asked.notify_one();
+            }
             Box::pin(async move {
                 if first {
                     std::future::pending::<()>().await;
@@ -306,28 +310,50 @@ async fn a_crash_inside_the_stage_leaves_nothing_and_the_retry_writes_once() {
             })
         })
     };
-    let timing = Timing {
-        stage_deadline: Duration::from_millis(300),
-        lease_margin: Duration::from_millis(300),
-        ..fast()
-    };
-    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(timing);
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
     let mut r = request(&w);
     r.id = Some(EpisodeId(uuid::Uuid::now_v7_for_test()));
 
-    let crashed = tokio::time::timeout(
-        Duration::from_millis(150),
-        pipeline.add_episode(&w.caller(), r.clone()),
-    )
-    .await;
-    assert!(crashed.is_err(), "the call was dropped mid-stage");
+    // Drop the call once it is inside the stage, however long that took.
+    let caller = w.caller();
+    tokio::select! {
+        ended = pipeline.add_episode(&caller, r.clone()) => {
+            panic!("the call ended before the model was asked: {ended:?}")
+        }
+        () = asked.notified() => {}
+    }
     assert_eq!(count(&w, "node").await, 0);
+
+    // Cut the dead call's lease short, so the retry need not wait all of it.
+    // Two seconds keeps it live until the retry starts, on a busy host too.
+    let lease_end: jiff::Timestamp =
+        w.db.admin()
+            .await
+            .query_one(
+                "update gnomon.stage_record set lease_until = now() + interval '2 seconds'
+                 where status = 'running' returning lease_until",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
 
     // The retry waits for the dead call's lease, then runs the stage.
     let done = pipeline.add_episode(&w.caller(), r).await.unwrap();
     assert!(matches!(graph(&done), StageReport::Written(_)), "{done:?}");
     assert_eq!(count(&w, "node").await, 2);
     assert_eq!(count(&w, "edge").await, 1);
+    let waited: bool =
+        w.db.admin()
+            .await
+            .query_one(
+                "select updated_at >= $1 from gnomon.stage_record where stage = 'graph'",
+                &[&lease_end],
+            )
+            .await
+            .unwrap()
+            .get(0);
+    assert!(waited, "the retry ran the stage before the lease ended");
 }
 
 #[tokio::test]
