@@ -1292,12 +1292,16 @@ create function gnomon.list_node_episodes(p_tenant_id uuid, p_node_id uuid)
 -- concurrent Erasures of a Scope do not wait for one another on it. A
 -- transaction asks once for each Tenant and Scope it deletes from. The
 -- request counts, so a run claimed before it finishes leaves the Scope due.
+-- It reads under the claims at commit, so it refuses a commit whose Tenant
+-- claim is not the Tenant of the row that fired it
+-- (`gnomon.refuse_changed_tenant`, 0004).
 create function gnomon.request_maintain_after_erasure() returns trigger
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   declare
     v_key constant text := old.tenant_id::text || '/' || old.scope;
   begin
+    perform gnomon.refuse_changed_tenant('the request for a run of maintain', old.tenant_id);
     if pg_catalog.current_setting('gnomon.maintain_requested', true) is distinct from v_key then
       -- An Erasure of a whole Scope leaves nothing to rebuild and no row of
       -- the Scope.

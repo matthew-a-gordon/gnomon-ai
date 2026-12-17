@@ -572,6 +572,8 @@ grant execute on function gnomon.embedding_lock_key(uuid, text, text)
   to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.embedding_in_use(uuid, text, text)
   to gnomon_definer, gnomon_eraser;
+grant execute on function gnomon.refuse_changed_tenant(text, uuid)
+  to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.delete_unused_embeddings(uuid, gnomon.scoped_hash[])
   to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.delete_search_texts(uuid, uuid[])

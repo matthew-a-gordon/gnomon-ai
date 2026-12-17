@@ -1028,13 +1028,44 @@ create function gnomon.delete_unused_vector() returns trigger
   end
   $$;
 
--- The count apply. A deferred row trigger of `search_count_delta`.
+-- The check of a commit-time cleanup (ADR-0056). The count apply,
+-- `gnomon.forget_gap_failure` and (0005) `gnomon.request_maintain_after_erasure`
+-- run as a definer or as the eraser at commit and read their rows under the
+-- claims set then. A caller can change those claims after its write (#75).
+-- Where the Tenant claim is no longer the Tenant of the row that fired the
+-- trigger, row security hides every row the function needs, and it would
+-- find nothing and let the commit succeed with its work undone. So each
+-- passes the Tenant of its row, and the transaction rolls back when they
+-- differ. A change of the Scope claim alone does not refuse: the policies
+-- these three run under do not test Scope. The vector cleanup keeps its own,
+-- stricter rule, because it must see the Scope of a full vector to check it.
+--
+-- It reads no table, so it is an invoker, and only the two roles that own a
+-- cleanup execute it.
+create function gnomon.refuse_changed_tenant(p_cleanup text, p_tenant_id uuid) returns void
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if p_tenant_id is distinct from gnomon.tenant_id() then
+      raise exception using errcode = 'insufficient_privilege',
+        message = pg_catalog.format(
+          'a transaction that changes its Tenant claim after a write cannot commit, because '
+          '%s, which runs at commit, would see none of its rows',
+          p_cleanup);
+    end if;
+  end
+  $$;
+
+-- The count apply. A deferred row trigger of `search_count_delta`. It refuses
+-- a commit whose Tenant claim is not the Tenant of the row that fired it
+-- (`gnomon.refuse_changed_tenant`).
 create function gnomon.apply_search_count_delta() returns trigger
   language plpgsql security definer set search_path = pg_catalog, pg_temp
   as $$
   declare
     d record;
   begin
+    perform gnomon.refuse_changed_tenant('the count apply', new.tenant_id);
     -- At commit: the transaction's changes to the counts of the Tenant that
     -- fired it, one row at a time, every word's row in key order and then
     -- every Scope's row. Each statement reaches one row by its key. A change
@@ -3337,11 +3368,13 @@ create function gnomon.read_gap_failures(p_tenant_id uuid, p_scope text)
 -- name row of its Scope has the text's hash any more. The trigger runs in the
 -- transaction that deleted the last row, an Erasure's included, so no record
 -- outlives its text. It reads every row of the Tenant, as the Erasure does
--- (0005).
+-- (0005), under the claims at commit, so it refuses a commit whose Tenant
+-- claim is not the row's Tenant (`gnomon.refuse_changed_tenant`).
 create function gnomon.forget_gap_failure() returns trigger
   language plpgsql security definer set search_path = pg_catalog, pg_temp
   as $$
   begin
+    perform gnomon.refuse_changed_tenant('the forgetting of a gap failure', old.tenant_id);
     if exists (select from gnomon.gap_failure f
                where f.tenant_id = old.tenant_id and f.scope = old.scope
                  and f.text_hash = old.text_hash)
