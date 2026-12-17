@@ -2005,6 +2005,7 @@ create function gnomon.resolve_full_text(
           where d.tenant_id = p_tenant_id and d.token = q.token
             and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
         ) x
+        offset 0
       ) f
       where f.versions > 0
     ),

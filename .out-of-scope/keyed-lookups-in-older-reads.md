@@ -17,7 +17,7 @@ The rule still applies to a new read, and to an existing one that a change rewri
 
 ## Prior requests
 
-- #129: "The word count reads of the full-text functions have no offset 0 and no plan test". Done for Resolution's count reads in #561 (a plan test, and `written_in` on the changes). The `offset 0` it asks for on the subquery that sums the counts of a word is not added: the subquery is an aggregate, and both plan tests pass with nested loops off without it.
+- #129: "The word count reads of the full-text functions have no offset 0 and no plan test". Done for Resolution's count reads in #561 (`offset 0`, `written_in` on the changes, and two plan tests).
 - #130: "gnomon.search joins its candidates to edge and community_member by plain joins"
 - #136: "Reads in resolve_full_text and search_texts do not follow the keyed lookup rule". Done for Resolution's count reads in #561, as for #129. The reads of `gnomon.search_texts` stay out of scope.
 - #118: "Store functions call allowed_scopes() and tenant_id() bare in their own queries"
