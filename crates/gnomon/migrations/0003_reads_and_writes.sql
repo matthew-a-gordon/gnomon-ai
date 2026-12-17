@@ -899,14 +899,13 @@ create function gnomon.read_node(
     valid_to_precision gnomon.time_precision,
     recorded_from timestamptz,
     recorded_to timestamptz,
-    merge_rule gnomon.merge_rule,
     uncertain boolean
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
     select v.id, v.node_id, v.scope, n.kind, v.props,
            v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
-           v.recorded_from, v.recorded_to, v.merge_rule,
+           v.recorded_from, v.recorded_to,
            v.valid_from_precision in ('year', 'month', 'day')
              and p_valid_at < gnomon.period_end(v.valid_from, v.valid_from_precision)
     from (
@@ -1760,7 +1759,6 @@ create function gnomon.read_edge(
     valid_to_precision gnomon.time_precision,
     recorded_from timestamptz,
     recorded_to timestamptz,
-    merge_rule gnomon.merge_rule,
     uncertain boolean,
     sentence text
   )
@@ -1768,7 +1766,7 @@ create function gnomon.read_edge(
   as $$
     select v.id, v.edge_id, v.scope, e.kind, e.source_id, e.target_id, v.props,
            v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
-           v.recorded_from, v.recorded_to, v.merge_rule,
+           v.recorded_from, v.recorded_to,
            gnomon.uncertain_at(p_valid_at, v.valid_from, v.valid_from_precision),
            s.sentence
     from (
@@ -1824,7 +1822,6 @@ create function gnomon.read_edge_version(p_tenant_id uuid, p_version_id uuid)
     valid_to_precision gnomon.time_precision,
     recorded_from timestamptz,
     recorded_to timestamptz,
-    merge_rule gnomon.merge_rule,
     uncertain boolean,
     sentence text
   )
@@ -1832,7 +1829,7 @@ create function gnomon.read_edge_version(p_tenant_id uuid, p_version_id uuid)
   as $$
     select v.id, v.edge_id, v.scope, e.kind, e.source_id, e.target_id, v.props,
            v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
-           v.recorded_from, v.recorded_to, v.merge_rule,
+           v.recorded_from, v.recorded_to,
            false,
            s.sentence
     from (
@@ -1884,14 +1881,13 @@ create function gnomon.read_nodes(
     valid_to_precision gnomon.time_precision,
     recorded_from timestamptz,
     recorded_to timestamptz,
-    merge_rule gnomon.merge_rule,
     uncertain boolean
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
     select v.id, v.node_id, v.scope, n.kind, v.props,
            v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
-           v.recorded_from, v.recorded_to, v.merge_rule,
+           v.recorded_from, v.recorded_to,
            gnomon.uncertain_at(p_valid_at, v.valid_from, v.valid_from_precision)
     from (
       select x.node_id, min(x.ord) as ord
@@ -1945,7 +1941,6 @@ create function gnomon.traverse(
     valid_to_precision gnomon.time_precision,
     recorded_from timestamptz,
     recorded_to timestamptz,
-    merge_rule gnomon.merge_rule,
     uncertain boolean,
     sentence text,
     neighbour_id uuid,
@@ -1959,7 +1954,6 @@ create function gnomon.traverse(
     neighbour_valid_to_precision gnomon.time_precision,
     neighbour_recorded_from timestamptz,
     neighbour_recorded_to timestamptz,
-    neighbour_merge_rule gnomon.merge_rule,
     neighbour_uncertain boolean
   )
   language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
@@ -2016,12 +2010,12 @@ create function gnomon.traverse(
       )
       select s.direction, v.id, s.id, s.scope, s.kind, s.source_id, s.target_id, v.props,
              v.valid_from, v.valid_from_precision, v.valid_to, v.valid_to_precision,
-             v.recorded_from, v.recorded_to, v.merge_rule,
+             v.recorded_from, v.recorded_to,
              gnomon.uncertain_at(p_valid_at, v.valid_from, v.valid_from_precision),
              st.sentence,
              nb.id, nb.scope, nb.kind, nv.id, nv.props,
              nv.valid_from, nv.valid_from_precision, nv.valid_to, nv.valid_to_precision,
-             nv.recorded_from, nv.recorded_to, nv.merge_rule,
+             nv.recorded_from, nv.recorded_to,
              case when nv.id is not null
                   then gnomon.uncertain_at(p_valid_at, nv.valid_from, nv.valid_from_precision) end
       from steps s

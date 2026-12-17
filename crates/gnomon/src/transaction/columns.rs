@@ -107,7 +107,7 @@ impl<'r, R: ColumnSource> Columns<'r, R> {
             .map_err(|_| self.unexpected(i, "a negative number, where a count belongs"))
     }
 
-    /// The shape's column `i`, a name parsed by `T`, such as a merge rule.
+    /// The shape's column `i`, a name parsed by `T`, such as a Step direction.
     /// A name `T` does not know fails with [`Error::UnexpectedRow`].
     pub(super) fn parse<T: TryFrom<&'r str, Error = Error>>(&self, i: usize) -> Result<T, Error> {
         T::try_from(self.get::<&str>(i)?).map_err(|e| match e {

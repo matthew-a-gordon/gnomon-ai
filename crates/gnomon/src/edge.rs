@@ -14,9 +14,7 @@ use jiff::Timestamp;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::{
-    EpisodeId, Error, MergeRule, NodeId, NodeVersion, Scope, TenantId, ValidTime, VersionId,
-};
+use crate::{EpisodeId, Error, NodeId, NodeVersion, Scope, TenantId, ValidTime, VersionId};
 
 /// The ID of an Edge, a UUID v7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -92,8 +90,6 @@ pub struct EdgeVersion {
     /// Whether the read's valid-at instant falls inside the period of this
     /// Version's imprecise start bound (ADR-0008).
     pub uncertain: bool,
-    /// The rule that chose this Version's values (ADR-0007).
-    pub merge_rule: MergeRule,
     /// What this Version says in plain language, or `None` until the
     /// Pipeline stores it after the Version commits (ADR-0013).
     pub sentence: Option<String>,

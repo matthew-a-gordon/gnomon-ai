@@ -213,9 +213,9 @@ impl Transaction {
 /// The columns of a Node Version, as `gnomon.read_node` and
 /// `gnomon.read_nodes` return them, in the order [`node_version`] reads them:
 /// ID, Node, Scope, Kind, values, the two Valid-time bounds with their
-/// precisions, the two Recorded-time bounds, the `uncertain` marker and the
-/// merge rule. Open bounds read as nulls.
-const NODE_VERSION: [&str; 13] = [
+/// precisions, the two Recorded-time bounds and the `uncertain` marker. Open
+/// bounds read as nulls.
+const NODE_VERSION: [&str; 12] = [
     "id",
     "node_id",
     "scope",
@@ -228,14 +228,13 @@ const NODE_VERSION: [&str; 13] = [
     "recorded_from",
     "nullif(recorded_to, 'infinity')",
     "uncertain",
-    "merge_rule::text",
 ];
 
 /// The same columns of the neighbour's Node Version in a row of
 /// `gnomon.traverse`, which names them apart from the Edge Version's, in the
 /// same order. The neighbour's ID is the Node's whether or not it has a
 /// Version visible, and the rest are null when it has none.
-pub(super) const NEIGHBOUR_VERSION: [&str; 13] = [
+pub(super) const NEIGHBOUR_VERSION: [&str; 12] = [
     "neighbour_version_id",
     "neighbour_id",
     "neighbour_scope",
@@ -248,7 +247,6 @@ pub(super) const NEIGHBOUR_VERSION: [&str; 13] = [
     "neighbour_recorded_from",
     "nullif(neighbour_recorded_to, 'infinity')",
     "neighbour_uncertain",
-    "neighbour_merge_rule::text",
 ];
 
 /// A Node Version from `columns`, a shape of [`NODE_VERSION`] or
@@ -269,7 +267,6 @@ pub(super) fn node_version<R: ColumnSource>(
         recorded_from: columns.get(9)?,
         recorded_to: columns.get(10)?,
         uncertain: columns.get(11)?,
-        merge_rule: columns.parse(12)?,
     })
 }
 
@@ -292,12 +289,11 @@ mod tests {
     use tokio_postgres::types::Type;
 
     use super::*;
+    use crate::Bound;
     use crate::transaction::columns::{Columns, FakeRow, assert_refuses, at, unexpected};
-    use crate::{Bound, MergeRule};
 
     /// A row of `gnomon.read_node`: a Node Version valid from March 2024 to
-    /// an unknown end, recorded on 2 April 2024 and still current, under the
-    /// ranked merge rule.
+    /// an unknown end, recorded on 2 April 2024 and still current.
     fn row() -> FakeRow {
         FakeRow::default()
             .with(&uuid::Uuid::from_u128(1), Type::UUID)
@@ -312,7 +308,6 @@ mod tests {
             .with(&at("2024-04-02T10:00:00Z"), Type::TIMESTAMPTZ)
             .with(&None::<Timestamp>, Type::TIMESTAMPTZ)
             .with(&true, Type::BOOL)
-            .with(&"ranked", Type::TEXT)
     }
 
     fn decode(row: &FakeRow) -> Result<NodeVersion, Error> {
@@ -341,7 +336,6 @@ mod tests {
                 recorded_from: at("2024-04-02T10:00:00Z"),
                 recorded_to: None,
                 uncertain: true,
-                merge_rule: MergeRule::Ranked,
             }
         );
     }
@@ -402,7 +396,7 @@ mod tests {
 
         assert_eq!(
             message,
-            "gnomon.read_node, column merge_rule::text: the row has no such column"
+            "gnomon.read_node, column uncertain: the row has no such column"
         );
     }
 
@@ -427,16 +421,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_merge_rule_names_the_column_and_the_rule() {
-        let message = unexpected(decode(&row().replaced(12, &"loudest", Type::TEXT)));
-
-        assert_eq!(
-            message,
-            "gnomon.read_node, column merge_rule::text: no merge rule is named \"loudest\""
-        );
-    }
-
-    #[test]
     fn an_unknown_precision_names_the_column_and_the_precision() {
         let message = unexpected(decode(&row().replaced(8, &"decade", Type::TEXT)));
 
@@ -457,17 +441,17 @@ mod tests {
     }
 
     /// A traversal row holds the neighbour's Node Version after the Edge
-    /// Version's 16 columns, under the names of [`NEIGHBOUR_VERSION`].
+    /// Version's 15 columns, under the names of [`NEIGHBOUR_VERSION`].
     #[test]
     fn a_neighbour_version_decodes_from_its_offset_and_names_its_own_columns() {
         let mut traversal = FakeRow::default();
-        for _ in 0..16 {
+        for _ in 0..15 {
             traversal = traversal.with(&"an Edge Version column", Type::TEXT);
         }
         for column in 0..NEIGHBOUR_VERSION.len() {
             traversal = traversal.copied_from(&row(), column);
         }
-        let neighbour = |row| Columns::new(row, 16, &NEIGHBOUR_VERSION, "gnomon.traverse");
+        let neighbour = |row| Columns::new(row, 15, &NEIGHBOUR_VERSION, "gnomon.traverse");
 
         assert_eq!(
             node_version(&neighbour(&traversal)).unwrap(),
@@ -475,7 +459,7 @@ mod tests {
         );
         assert_eq!(
             unexpected(node_version(&neighbour(&traversal.clone().replaced(
-                16 + 11,
+                15 + 11,
                 &None::<bool>,
                 Type::BOOL
             )))),

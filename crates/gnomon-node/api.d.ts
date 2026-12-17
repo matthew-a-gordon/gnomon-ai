@@ -482,10 +482,6 @@ export interface EdgeVersionView {
    */
   kind: string
   /**
-   * The rule that chose the values.
-   */
-  merge_rule: MergeRuleView
-  /**
    * When gnomon began to hold this Version as its belief.
    */
   recorded_from: string
@@ -1062,11 +1058,6 @@ export interface MaintainResponse {
 export type MaintainStepView = "sentences" | "embeddings"
 
 /**
- * The rule that chose a Version's values (ADR-0007).
- */
-export type MergeRuleView = "recency" | "ranked"
-
-/**
  * An Episode behind a Node, and its Scope.
  */
 export interface NodeEpisodeView {
@@ -1136,10 +1127,6 @@ export interface NodeVersionView {
    * The Node's Kind.
    */
   kind: string
-  /**
-   * The rule that chose the values.
-   */
-  merge_rule: MergeRuleView
   /**
    * The Node's ID.
    */
