@@ -3805,8 +3805,10 @@ async fn a_caller_cannot_set_or_change_the_merge_rule_a_contribution_or_bound_st
             "gnomon.{table}"
         );
 
-        // No role can change a row's rule, and no caller role or definer
-        // can insert one.
+        // No role can change a row's rule. Only `gnomon_writer`, which the
+        // write functions run as, and `gnomon_eraser` may hold INSERT, and no
+        // caller can become either
+        // (`a_caller_cannot_forge_the_erasure_bypass_or_delete_what_an_erasure_rewrote`).
         for role in [
             USER,
             WORKER,

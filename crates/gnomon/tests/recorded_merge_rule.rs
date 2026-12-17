@@ -218,8 +218,7 @@ async fn a_contribution_records_the_rule_its_kind_has_when_a_write_stores_it() {
         ["recency", "recency", "ranked"]
     );
 
-    // An End of validity and a Retraction store Contributions too, and a
-    // write that changes nothing stores its Contribution all the same.
+    // An End of validity and a Retraction store Contributions too.
     let version = w.version_of(node, at(2024, 3, 15)).await;
     w.caller()
         .end_node_validity(
@@ -246,10 +245,11 @@ async fn a_contribution_records_the_rule_its_kind_has_when_a_write_stores_it() {
         )
         .await
         .unwrap();
-    let recorded = w.recorded("contribution", node.0).await;
-    assert_eq!(recorded[3], "ranked", "the End of validity: {recorded:?}");
-    assert_eq!(recorded[4], "recency", "the Retraction: {recorded:?}");
-    assert!(recorded[5..].iter().all(|r| r == "recency"), "{recorded:?}");
+    assert_eq!(
+        w.recorded("contribution", node.0).await,
+        ["recency", "recency", "ranked", "ranked", "recency"],
+        "three writes, the End of validity and the Retraction"
+    );
 }
 
 #[tokio::test]
@@ -412,12 +412,14 @@ async fn waiting_on_a_lock(admin: &Client) -> bool {
 /// `set_merge_rule` after the call has read the rule and before it has
 /// stored its other rows. A call that read the rule again for each row would
 /// read the new one for the rows after the first.
-const PAUSE_BEFORE_THE_FIRST_ROW: &str = "
+fn pause_before_the_first_row() -> String {
+    format!(
+        "
     create function public.pause_contribution() returns trigger language plpgsql as $$
     begin
       if new.property = 'plan' then
-        perform pg_advisory_lock(5569001);
-        perform pg_advisory_unlock(5569001);
+        perform pg_advisory_lock({PAUSE_KEY});
+        perform pg_advisory_unlock({PAUSE_KEY});
       end if;
       return new;
     end $$;
@@ -429,13 +431,15 @@ const PAUSE_BEFORE_THE_FIRST_ROW: &str = "
       if new.contribution_id = (
         select min(c.id) from gnomon.contribution c where c.node_id = new.node_id
       ) then
-        perform pg_advisory_lock(5569001);
-        perform pg_advisory_unlock(5569001);
+        perform pg_advisory_lock({PAUSE_KEY});
+        perform pg_advisory_unlock({PAUSE_KEY});
       end if;
       return new;
     end $$;
     create trigger pause_bound_statement before insert on gnomon.bound_statement
-      for each row execute function public.pause_bound_statement();";
+      for each row execute function public.pause_bound_statement();"
+    )
+}
 
 /// Runs `call` while the first row it stores waits, commits `set_merge_rule`
 /// to `rule` meanwhile, then lets the call finish.
@@ -479,7 +483,7 @@ async fn every_contribution_one_write_stores_records_the_same_rule_when_a_rule_c
         .await;
     w.db.admin()
         .await
-        .batch_execute(PAUSE_BEFORE_THE_FIRST_ROW)
+        .batch_execute(&pause_before_the_first_row())
         .await
         .unwrap();
 
@@ -533,7 +537,7 @@ async fn every_bound_statement_one_call_stores_records_the_same_rule_when_a_rule
     let version = w.version_of(node, at(2024, 2, 1)).await;
     w.db.admin()
         .await
-        .batch_execute(PAUSE_BEFORE_THE_FIRST_ROW)
+        .batch_execute(&pause_before_the_first_row())
         .await
         .unwrap();
 
@@ -560,4 +564,111 @@ async fn every_bound_statement_one_call_stores_records_the_same_rule_when_a_rule
         w.recorded("bound_statement", node.0).await,
         ["recency", "recency"]
     );
+}
+
+#[tokio::test]
+async fn every_row_of_a_correction_an_ending_or_a_retraction_records_one_rule_when_a_rule_change_commits_during_it()
+ {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1)).await;
+    let node = w
+        .account(
+            ep,
+            ValidTime::since(at(2024, 1, 1)),
+            json!({ "plan": "a", "region": "eu" }),
+        )
+        .await;
+    w.db.admin()
+        .await
+        .batch_execute(&pause_before_the_first_row())
+        .await
+        .unwrap();
+
+    // Each call stores a row for `plan` and one for `region`. The rule
+    // changes during each, so each starts under the rule the one before it
+    // ended under.
+    with_a_rule_change_before_the_first_row(
+        &w,
+        MergeRule::Ranked,
+        w.caller().correct_node(
+            w.tenant,
+            node,
+            &Patch::new(
+                ep,
+                ValidTime::since(at(2024, 1, 1)),
+                values(json!({ "plan": "b", "region": "us" })),
+            ),
+        ),
+    )
+    .await
+    .unwrap();
+    with_a_rule_change_before_the_first_row(
+        &w,
+        MergeRule::Recency,
+        w.caller().end_node_validity(
+            w.tenant,
+            node,
+            &EndOfValidity {
+                episode: ep,
+                at: Bound::At(at(2024, 6, 1)),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let version = w.version_of(node, at(2024, 2, 1)).await;
+    with_a_rule_change_before_the_first_row(
+        &w,
+        MergeRule::Ranked,
+        w.caller().retract_node_version(
+            w.tenant,
+            node,
+            &Retraction {
+                episode: ep,
+                version,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+
+    let recorded = w.recorded("contribution", node.0).await;
+    assert_eq!(recorded.len(), 8, "two rows a call: {recorded:?}");
+    assert_eq!(recorded[2..4], ["recency"; 2], "the Correction");
+    assert_eq!(recorded[4..6], ["ranked"; 2], "the End of validity");
+    assert_eq!(recorded[6..], ["recency"; 2], "the Retraction");
+}
+
+#[tokio::test]
+async fn the_rows_an_erasure_leaves_keep_the_rule_they_recorded() {
+    let w = World::new().await;
+    w.db.grant_erasure("gnomon_worker").await;
+    let until_april = ValidTime::between(at(2024, 1, 1), at(2024, 4, 1));
+    let erased = w.episode(at(2024, 1, 1)).await;
+    let node = w.account(erased, until_april, json!({ "plan": "a" })).await;
+    let kept = w.episode(at(2024, 1, 2)).await;
+    w.write(node, kept, until_april, json!({ "region": "eu" }))
+        .await;
+    w.set_rule("account", MergeRule::Ranked).await;
+    w.write(
+        node,
+        kept,
+        ValidTime::between(at(2024, 1, 1), at(2024, 2, 1)),
+        json!({ "region": "us" }),
+    )
+    .await;
+    // One statement about the Contribution of each Episode that ends the
+    // Version.
+    let version = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, version, kept, at(2024, 3, 15)).await;
+    assert_eq!(w.recorded("bound_statement", node.0).await, ["ranked"; 2]);
+
+    // The Kind has another rule again by the time the Erasure replays.
+    w.set_rule("account", MergeRule::Recency).await;
+    w.caller().erase_episode(w.tenant, erased).await.unwrap();
+    assert_eq!(
+        w.recorded("contribution", node.0).await,
+        ["recency", "ranked"]
+    );
+    assert_eq!(w.recorded("bound_statement", node.0).await, ["ranked"]);
 }
