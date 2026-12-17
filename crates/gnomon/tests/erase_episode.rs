@@ -2773,6 +2773,64 @@ async fn an_erasure_replays_a_statement_and_a_bound_of_an_episode_as_counting_un
 }
 
 #[tokio::test]
+async fn an_erasure_replays_a_step_without_the_bound_statements_stated_after_it() {
+    // H writes after the erased Episode and before G states a bound of each
+    // account, so the replay of H's step gives the Version no bound, and a
+    // read as of H's step still shows it open.
+    let w = World::new().await;
+    let erased = w.episode(at(2024, 1, 1), None).await;
+    let f = w.episode(at(2024, 1, 2), None).await;
+    let h = w.episode(at(2024, 1, 3), None).await;
+    let g = w.episode(at(2024, 1, 4), None).await;
+    let since = ValidTime::since(at(2024, 1, 1));
+    let ended = w.node("account", f, since, json!({ "plan": "gold" })).await;
+    let started = w.node("account", f, since, json!({ "plan": "gold" })).await;
+    let mut seen = Vec::new();
+    for node in [ended, started] {
+        w.write(node, erased, since, json!({ "plan": "gold" }))
+            .await;
+        w.write(node, h, since, json!({ "plan": "silver" })).await;
+        let version = w.read(node, at(2024, 2, 1)).await.unwrap();
+        seen.push((node, version.id, version.recorded_from));
+    }
+    for (node, side, bound) in [
+        (ended, BoundSide::End, at(2024, 6, 1)),
+        (started, BoundSide::Start, at(2024, 3, 1)),
+    ] {
+        let (_, version, _) = seen.iter().find(|s| s.0 == node).copied().unwrap();
+        w.caller()
+            .state_bound(
+                w.tenant,
+                node,
+                &BoundStatement {
+                    episode: g,
+                    version,
+                    side,
+                    bound: Bound::At(bound),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    w.erase(erased).await;
+
+    let open = Some(json!({ "plan": "silver" }));
+    let (_, _, ended_seen) = seen[0];
+    let (_, _, started_seen) = seen[1];
+    assert_eq!(
+        w.values_as_of(ended, at(2024, 9, 1), ended_seen).await,
+        open
+    );
+    assert_eq!(
+        w.values_as_of(started, at(2024, 2, 1), started_seen).await,
+        open
+    );
+    assert_eq!(w.current_values(ended, at(2024, 9, 1)).await, None);
+    assert_eq!(w.current_values(started, at(2024, 2, 1)).await, None);
+}
+
+#[tokio::test]
 async fn an_erasure_replay_cites_a_later_episode_from_its_own_version_not_the_one_it_closed() {
     // The replay closes A's Version where B's value replaces it over the
     // same Valid time, and B's Citation goes to B's Version alone.

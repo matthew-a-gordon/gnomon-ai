@@ -2254,3 +2254,53 @@ async fn a_bound_statement_that_a_retract_episode_of_a_hidden_one_overtook_is_a_
     assert_eq!(w.plan(node, at(2024, 3, 1)).await.as_deref(), Some("gold"));
     assert_eq!(w.plan(node, at(2024, 4, 15)).await, None);
 }
+
+#[tokio::test]
+async fn a_bound_statement_and_an_episode_retraction_elsewhere_do_not_overtake_a_write() {
+    // The check reads only this Node's bound statements, and a Retraction of
+    // an Episode that stated one of them. A newer bound statement on another
+    // Node, the Retraction of that statement's Episode, and the Retraction of
+    // an Episode that wrote only elsewhere leave this write alone (#551).
+    let w = World::new().await;
+    let half = ValidTime::between(at(2024, 1, 1), at(2024, 6, 1));
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let node = w.account(first, half, "gold").await;
+    let other = w.account(first, half, "silver").await;
+    let stating = w.episode(at(2024, 2, 1), None).await;
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(w.tenant, node, &end_at(stating, version, at(2024, 5, 1)))
+        .await
+        .unwrap();
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+    let elsewhere = w.episode(at(2024, 3, 1), None).await;
+    let writes_elsewhere = w.account(elsewhere, half, "bronze").await;
+    let other_version = w.read(other, at(2024, 3, 1)).await.unwrap().id;
+    let other_stating = w.episode(at(2024, 4, 1), None).await;
+    let ending = w.episode(at(2024, 7, 1), None).await;
+
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    // Another Node's bound statement, recorded after this transaction started.
+    w.caller()
+        .state_bound(
+            w.tenant,
+            other,
+            &end_at(other_stating, other_version, at(2024, 5, 1)),
+        )
+        .await
+        .unwrap();
+    // The Retraction of that statement's Episode, and of an Episode that
+    // wrote only on a third Node.
+    w.retract_episode(other_stating).await;
+    w.retract_episode(elsewhere).await;
+    assert!(w.read(writes_elsewhere, at(2024, 3, 1)).await.is_none());
+
+    let stated = tx
+        .state_bound(node, &end_at(ending, version, at(2024, 4, 1)))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(stated.change, BoundChange::Correction);
+    assert_eq!(w.plan(node, at(2024, 4, 15)).await, None);
+}
