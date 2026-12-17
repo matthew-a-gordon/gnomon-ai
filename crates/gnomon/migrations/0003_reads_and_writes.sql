@@ -1255,6 +1255,44 @@ create function gnomon.refuse_overtaken_write(
   end
   $$;
 
+-- What every write to a Node or an Edge that cites one Episode does before it
+-- reads anything else of either: it takes the locks
+-- (`gnomon.lock_for_write`), refuses a read-only Scope, refuses an overtaken
+-- write before any check of the Versions, so that the caller runs it again
+-- (#266), and reads the Episode, which must be in the Node's or Edge's Scope.
+-- The merge refuses an overtaken write again, for Retract Episode and for a
+-- caller that calls it directly. That the Episode is not retracted is checked
+-- at commit (ADR-0028), not here.
+--
+-- It is internal, as `gnomon.refuse_overtaken_write` is.
+create function gnomon.admit_write(
+  p_tenant_id uuid,
+  p_id uuid,
+  p_is_edge boolean,
+  p_episode_id uuid,
+  out scope text,
+  out kind text,
+  out episode_reference_time timestamptz,
+  out episode_recorded_at timestamptz
+)
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    select l.scope, l.kind into scope, kind
+      from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
+    perform gnomon.refuse_read_only_scope(scope);
+    perform gnomon.refuse_overtaken_write(p_tenant_id, scope, p_id, p_is_edge);
+    select e.reference_time, e.recorded_at into episode_reference_time, episode_recorded_at
+      from gnomon.episode e
+      where e.tenant_id = p_tenant_id and e.scope = admit_write.scope and e.id = p_episode_id;
+    if not found then
+      raise exception using errcode = '9GW01',
+        message = format('Episode %s is not visible in the %s''s Scope', p_episode_id,
+                         case when p_is_edge then 'Edge' else 'Node' end);
+    end if;
+  end
+  $$;
+
 -- The Kind of the Node or Edge a Contribution is of.
 create function gnomon.contribution_kind(p_tenant_id uuid, p_node_id uuid, p_edge_id uuid)
   returns text
@@ -1502,18 +1540,10 @@ create function gnomon.state_bound_of(
     v_precision := p_precision::gnomon.time_precision;
     v_at := gnomon.period_start(p_bound_at, v_precision);
 
-    select l.scope, gnomon.kind_merge_rule(p_tenant_id, l.kind) = 'ranked'
-      into v_scope, v_ranked
-      from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
-    perform gnomon.refuse_read_only_scope(v_scope);
-    perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
-    select e.reference_time, e.recorded_at into v_reference_time, v_recorded_at
-      from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Episode %s is not visible in the %s''s Scope', p_episode_id, v_of);
-    end if;
+    select a.scope, gnomon.kind_merge_rule(p_tenant_id, a.kind) = 'ranked',
+           a.episode_reference_time, a.episode_recorded_at
+      into v_scope, v_ranked, v_reference_time, v_recorded_at
+      from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
     select * into v from gnomon.version x
       where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
         and x.id = p_version_id and x.recorded_to = 'infinity';
@@ -2140,20 +2170,9 @@ create function gnomon.write_patch_as(
         message = 'places are {property: place}, a string for a property the write states';
     end if;
 
-    select l.scope into v_scope from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
-    perform gnomon.refuse_read_only_scope(v_scope);
-    -- A Correction checks the current Versions below, so it is refused as
-    -- overtaken first. Any other patch is refused so by the merge.
-    if p_kind = 'correction' then
-      perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
-    end if;
-    select e.reference_time, e.recorded_at into v_reference_time, v_recorded_at
-      from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Episode %s is not visible in the %s''s Scope', p_episode_id, v_of);
-    end if;
+    select a.scope, a.episode_reference_time, a.episode_recorded_at
+      into v_scope, v_reference_time, v_recorded_at
+      from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
 
     if p_kind = 'correction' then
       if not exists (
@@ -2459,16 +2478,9 @@ create function gnomon.write_ending(
         message = 'a Retraction names the Version it retracts';
     end if;
 
-    select l.scope into v_scope from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
-    perform gnomon.refuse_read_only_scope(v_scope);
-    perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
-    select e.reference_time, e.recorded_at into v_reference_time, v_recorded_at
-      from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Episode %s is not visible in the %s''s Scope', p_episode_id, v_of);
-    end if;
+    select a.scope, a.episode_reference_time, a.episode_recorded_at
+      into v_scope, v_reference_time, v_recorded_at
+      from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
 
     if p_kind = 'retraction' then
       select * into v from gnomon.version x
