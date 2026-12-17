@@ -229,10 +229,10 @@ reason = "Equivalent: the trigger has refused any row of another Tenant just bef
 # policy on search_count_delta shows only rows of the caller's Tenant written
 # in its own transaction, and another transaction's changes are uncommitted
 # and deleted at its commit, so they are never visible. The trigger's own
-# Tenant and transaction terms only repeat the policy. When the claims name
-# another Tenant at commit than when the rows were written, the policy hides
-# the same rows either way, and one firing or another applies them all. The
-# same holds for the delete of those changes once they are applied.
+# Tenant and transaction terms only repeat the policy. A commit whose claims
+# name another Tenant than the row that fired the trigger is refused before
+# the read (ADR-0056), so the first firing applies all the changes. The same
+# holds for the delete of those changes once they are applied.
 [[accepted]]
 function = "gnomon.apply_search_count_delta"
 operator = "drop term"

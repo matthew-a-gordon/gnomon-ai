@@ -1036,8 +1036,11 @@ create function gnomon.delete_unused_vector() returns trigger
 -- trigger, row security hides every row the function needs, and it would
 -- find nothing and let the commit succeed with its work undone. So each
 -- passes the Tenant of its row, and the transaction rolls back when they
--- differ. A change of the Scope claim alone does not refuse: the policies
--- these three run under do not test Scope. The vector cleanup keeps its own,
+-- differ. A claim that binds no Tenant hides the rows too, so it is refused
+-- as well, as the vector cleanup refuses it. That holds for a delete by hand,
+-- as the schema owner, in a multi-tenant deployment. A change of the Scope
+-- claim alone does not refuse: the policies these three run under do not test
+-- Scope. The vector cleanup keeps its own,
 -- stricter rule, because it must see the Scope of a full vector to check it.
 --
 -- It reads no table, so it is an invoker, and only the two roles that own a
@@ -1049,8 +1052,8 @@ create function gnomon.refuse_changed_tenant(p_cleanup text, p_tenant_id uuid) r
     if p_tenant_id is distinct from gnomon.tenant_id() then
       raise exception using errcode = 'insufficient_privilege',
         message = pg_catalog.format(
-          'a transaction that changes its Tenant claim after a write cannot commit, because '
-          '%s, which runs at commit, would see none of its rows',
+          'a transaction whose Tenant claim at commit is not the Tenant of the rows it changed '
+          'cannot commit, because %s, which runs at commit, would see none of those rows',
           p_cleanup);
     end if;
   end
