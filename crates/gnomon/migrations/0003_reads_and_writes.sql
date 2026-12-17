@@ -1169,9 +1169,9 @@ create function gnomon.lock_for_write(
 -- caller runs the transaction again (ADR-0026). A write calls it once it
 -- holds the lock (`gnomon.lock_for_write`) and has refused a read-only
 -- Scope, and before it reads any Version, Contribution or bound statement:
--- the merge, and the writes that check a Version first, a bound statement
--- (`gnomon.state_bound_of`), an End of validity or a Retraction
--- (`gnomon.write_ending`) and a Correction (`gnomon.write_patch_as`).
+-- the merge, and `gnomon.admit_write`, for every write that cites one
+-- Episode, some of which check a Version first: a bound statement, an End
+-- of validity, a Retraction and a Correction.
 -- Those checks judge the write by what this transaction can count: a
 -- Version it read before the other write committed may be current no
 -- longer, and the Contributions and bound statements recorded after its
@@ -1184,12 +1184,13 @@ create function gnomon.lock_for_write(
 -- A transaction that started before another wrote this Node or Edge, but
 -- took the lock after that one committed, would record a Version earlier
 -- than one already recorded. Another transaction's write shows as a
--- Contribution or a bound statement recorded after `t`, or as a Version that
--- another transaction opened or closed at or after `t`. A held or hidden
--- bound statement moves no Version, so only its own row shows it (#551).
--- The Versions cover every write that recomputes without recording either,
--- such as Retract Episode (#258), and a write that started at the same
--- instant as this one. Such a recompute can open a Version and
+-- Contribution or a bound statement recorded after `t`, as an Episode
+-- Retraction recorded after `t` of an Episode with either here, or as a
+-- Version that another transaction opened or closed at or after `t`. A held
+-- or hidden bound statement and a Retract Episode that changes no Version
+-- show only in the rows (#258, #551). A write that started at the same
+-- instant as this one records no row after `t`, so only the Versions it
+-- opened or closed show it. Such a recompute can open a Version and
 -- close none, or close one and open none: withdrawing a bound can give a
 -- Contribution back a Valid time where nothing held, or take one away. So
 -- both tests are needed. An open Version has no `closed_in`, so the second
@@ -1197,10 +1198,7 @@ create function gnomon.lock_for_write(
 -- is this transaction's id and its time is this transaction's start (a
 -- restore with pg_dump keeps old marks, which a later transaction's id can
 -- equal, ADR-0009), so a mark alone clears no Version recorded or closed
--- after `t`. An Episode Retraction recorded after `t`, of an
--- Episode with a Contribution or a bound statement here, refuses the write
--- too, though it may have changed no Version: the write would still count
--- that row (#258, #551). An Erasure's replay writes and closes Versions only at instants
+-- after `t`. An Erasure's replay writes and closes Versions only at instants
 -- already recorded, marked by no transaction ('0'), so it refuses a write
 -- only where a later transaction's write is replayed, which refuses it
 -- anyway. Otherwise the write takes the lock after the Erasure commits and

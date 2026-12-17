@@ -15,7 +15,7 @@ use gnomon::{
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
-use support::TestDb;
+use support::{TestDb, assert_overtaken};
 use tokio_postgres::types::Type;
 
 const SCOPE: &str = "support";
@@ -827,10 +827,7 @@ async fn a_write_that_cites_an_already_retracted_episode_alone_is_refused_at_com
         )
         .await;
 
-    match refused {
-        Err(Error::InvalidWrite(m)) => assert!(m.contains("retracted"), "{m}"),
-        other => panic!("the write committed: {other:?}"),
-    }
+    assert_retracted(refused);
     assert_eq!(
         w.rows_of(e).await,
         (0, 0, 0, 1),
@@ -867,10 +864,7 @@ async fn a_write_that_cites_an_already_retracted_episode_beside_a_standing_one_i
         )
         .await;
 
-    match refused {
-        Err(Error::InvalidWrite(m)) => assert!(m.contains("is retracted"), "{m}"),
-        other => panic!("the write committed: {other:?}"),
-    }
+    assert_retracted(refused);
     assert_eq!(w.rows_of(retracted).await, rows, "the write left no row");
     let current = w.read(node, at(2024, 3, 1)).await.unwrap();
     assert_eq!(current.id, version.id);
@@ -1699,14 +1693,15 @@ async fn a_transaction_that_writes_citing_an_episode_and_then_retracts_it_is_ref
 }
 
 // A write whose transaction started before a Retract Episode that then
-// committed. Retract Episode writes no Contribution, so the merge's check
-// for a later transaction reads its Versions and its Episode Retraction, and
-// the write fails as a conflict, which the caller retries (#258).
+// committed. Retract Episode writes no Contribution, so the check for a
+// later transaction reads its Versions and its Episode Retraction, and the
+// write fails as a conflict, which the caller retries (#258).
 
 #[tokio::test]
 async fn a_write_that_started_before_a_retract_episode_that_closed_a_version_is_a_conflict() {
-    // The retracted Episode has only a bound statement on the Node, so only
-    // the Versions its Retract Episode opened and closed tell the write.
+    // The retracted Episode has only a bound statement on the Node, so the
+    // Versions its Retract Episode opened and closed tell the write, as the
+    // statement's Episode Retraction does.
     let w = World::new().await;
     let standing = w.episode(at(2024, 1, 1), None).await;
     let node = w
@@ -1746,7 +1741,7 @@ async fn a_write_that_started_before_a_retract_episode_that_closed_a_version_is_
             ),
         )
         .await;
-    assert!(matches!(late, Err(Error::Conflict(_))), "{late:?}");
+    assert_overtaken(late);
     drop(tx);
 
     // Run again, the write sees what Retract Episode recorded.
@@ -1788,7 +1783,7 @@ async fn a_write_that_started_before_an_episode_retraction_that_closed_no_versio
             },
         )
         .await;
-    assert!(matches!(late, Err(Error::Conflict(_))), "{late:?}");
+    assert_overtaken(late);
     drop(tx);
 
     w.end(node, ender, at(2024, 7, 1)).await;
@@ -2083,7 +2078,7 @@ async fn a_bound_statement_that_cites_an_already_retracted_episode_is_refused_at
 }
 
 #[tokio::test]
-async fn a_bound_that_changes_nothing_may_cite_a_retracted_episode() {
+async fn a_bound_statement_call_that_changes_nothing_may_cite_a_retracted_episode() {
     // It stores no row, so nothing draws on the Episode.
     let w = World::new().await;
     let first = w.episode(at(2024, 1, 1), None).await;
@@ -2181,9 +2176,10 @@ async fn every_table_that_names_an_episode_says_whether_a_retracted_one_is_refus
     assert_eq!(tables, expected);
 }
 
-// A transaction that a committed bound statement, or the Retraction of one's
-// Episode, overtook. A held or hidden bound statement moves no Version, so
-// only the bound statements themselves tell the older transaction (#551).
+// A transaction that a committed bound statement, or the Episode Retraction
+// of a bound statement's Episode, overtook. A held or hidden bound statement
+// moves no Version, so only the bound statements themselves tell the older
+// transaction (#551).
 
 #[tokio::test]
 async fn retract_episode_that_a_held_bound_statement_overtook_is_a_conflict() {
@@ -2207,7 +2203,7 @@ async fn retract_episode_that_a_held_bound_statement_overtook_is_a_conflict() {
         .unwrap();
     assert!(held.opened.is_empty(), "{held:?}");
     let late = tx.retract_episode(high).await;
-    assert!(matches!(late, Err(Error::Conflict(_))), "{late:?}");
+    assert_overtaken(late);
     drop(tx);
 
     // Run again, the Episode Retraction releases the held statement.
@@ -2246,7 +2242,7 @@ async fn a_bound_statement_that_a_retract_episode_of_a_hidden_one_overtook_is_a_
     let late = tx
         .state_bound(node, &end_at(ending, version, at(2024, 4, 1)))
         .await;
-    assert!(matches!(late, Err(Error::Conflict(_))), "{late:?}");
+    assert_overtaken(late);
     drop(tx);
 
     // Run again, the statement ends both plans, so the hidden one does not

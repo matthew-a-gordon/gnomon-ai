@@ -14,7 +14,7 @@ use gnomon::{
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
-use support::TestDb;
+use support::{TestDb, assert_overtaken};
 
 const SCOPE: &str = "support";
 
@@ -1740,7 +1740,7 @@ async fn a_bound_statement_that_a_held_one_overtook_is_a_conflict_and_runs_again
             Subject::Node(n) => a.state_bound(n, &statement).await,
             Subject::Edge(e) => a.state_edge_bound(e, &statement).await,
         };
-        assert!(matches!(late, Err(Error::Conflict(_))), "{on:?}: {late:?}");
+        assert_overtaken(late);
         drop(a);
 
         // Run again, the statement outranks the held one.
@@ -1805,10 +1805,7 @@ async fn a_patch_that_a_held_bound_statement_overtook_is_a_conflict_and_leaves_t
                 Subject::Node(n) => a.write_node(n, &patch).await,
                 Subject::Edge(e) => a.write_edge(e, &patch).await,
             };
-            assert!(
-                matches!(late, Err(Error::Conflict(_))),
-                "{side:?} {on:?}: {late:?}"
-            );
+            assert_overtaken(late);
             drop(a);
             match s {
                 Subject::Node(n) => w.caller().write_node(w.tenant, n, &patch).await,

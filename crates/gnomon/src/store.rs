@@ -807,7 +807,7 @@ impl Caller<'_> {
     /// Episode twice retracts nothing the second time.
     ///
     /// A later write that names the retracted Episode in a Contribution,
-    /// statement or Citation, of a Version, a Summary or a Community, this
+    /// statement, bound statement or Citation, of a Version, a Summary or a Community, this
     /// caller's or any other's, fails at commit with [`Error::InvalidWrite`],
     /// so an `add_episode` whose graph stage was running ends with that stage
     /// failed (ADR-0028).

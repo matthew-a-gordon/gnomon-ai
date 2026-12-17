@@ -18,7 +18,7 @@ use gnomon::{
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
-use support::TestDb;
+use support::{TestDb, assert_overtaken};
 use tokio_postgres::types::Type;
 
 const SCOPE: &str = "support";
@@ -924,22 +924,6 @@ fn spring_patch(episode: EpisodeId, plan: &str) -> Patch {
     )
 }
 
-/// The write was refused as the merge refuses a transaction that a later
-/// one overtook: a conflict the caller runs again, with SQLSTATE 40001.
-fn assert_overtaken<T: std::fmt::Debug>(written: Result<T, Error>) {
-    let e = written.unwrap_err();
-    let Error::Conflict(pg) = &e else {
-        panic!("not a conflict: {e:?}")
-    };
-    assert!(e.can_run_again(), "{e:?}");
-    assert_eq!(e.sqlstate(), Some("40001"), "{e:?}");
-    let message = pg.message().unwrap_or_default();
-    assert!(
-        message.contains("a later transaction wrote") && message.contains("retry the write"),
-        "{message}"
-    );
-}
-
 #[tokio::test]
 async fn a_write_in_a_transaction_that_started_before_a_bound_statement_committed_is_refused_and_runs_again()
  {
@@ -1040,8 +1024,8 @@ async fn a_write_in_a_transaction_that_started_before_retract_episode_opened_a_v
     // wins wherever basic still holds. Retract Episode of the bound's
     // Episode records no Retraction, since that Episode cites no Version,
     // and gives basic back April to June, where nothing held: it opens a
-    // Version there and closes none. Only that Version shows the later
-    // write.
+    // Version there and closes none. That Version shows the later write,
+    // as the bound statement's Episode Retraction does.
     let w = World::new().await;
     let first = w.episode(at(2024, 1, 1), None).await;
     let node = w
@@ -1114,7 +1098,8 @@ async fn a_write_in_a_transaction_that_started_before_retract_episode_closed_a_v
     // 2026, and pro over March to December from a later Episode. Retract
     // Episode of the bound's Episode records no Retraction, since that
     // Episode cites no Version, and closes basic's Version from December
-    // without opening one. Only that closed Version shows the later write.
+    // without opening one. That closed Version shows the later write, as the
+    // bound statement's Episode Retraction does.
     let w = World::new().await;
     let first = w.episode(at(2024, 1, 1), None).await;
     let node = w

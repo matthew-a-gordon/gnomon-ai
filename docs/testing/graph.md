@@ -115,7 +115,7 @@
   the retracted Episode alone, and one that repeats a value a standing Episode states, are both
   refused at commit and leave no row of it. A transaction that writes a value citing an Episode and
   retracts it is refused, in either order. A bound statement takes the same commit-time check: one
-  that cites a retracted Episode is refused, on a Node and on an Edge, and so is one followed by the
+  that cites a retracted Episode is refused, on a Node and on an Edge, and so is one followed by the Episode
   Retraction in its own transaction, while a call that changes no bound stores nothing and succeeds.
   A catalog test lists every table with an `episode_id` column and whether it takes the check, so a
   new table fails it (#550). Eight cases run the same setup and a later write twice,

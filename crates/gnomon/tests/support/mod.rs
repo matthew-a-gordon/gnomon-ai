@@ -125,6 +125,22 @@ pub fn chain(e: &dyn std::error::Error) -> String {
     out
 }
 
+/// The write was refused as the merge refuses a transaction that a later
+/// one overtook: a conflict the caller runs again, with SQLSTATE 40001.
+pub fn assert_overtaken<T: std::fmt::Debug>(written: Result<T, gnomon::Error>) {
+    let e = written.unwrap_err();
+    let gnomon::Error::Conflict(pg) = &e else {
+        panic!("not a conflict: {e:?}")
+    };
+    assert!(e.can_run_again(), "{e:?}");
+    assert_eq!(e.sqlstate(), Some("40001"), "{e:?}");
+    let message = pg.message().unwrap_or_default();
+    assert!(
+        message.contains("a later transaction wrote") && message.contains("retry the write"),
+        "{message}"
+    );
+}
+
 /// The start of a day in UTC.
 pub fn utc(y: i16, m: i8, d: i8) -> jiff::Timestamp {
     jiff::tz::Offset::UTC

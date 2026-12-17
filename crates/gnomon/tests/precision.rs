@@ -15,7 +15,7 @@ use gnomon::{
 };
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value, json};
-use support::TestDb;
+use support::{TestDb, assert_overtaken};
 
 const SCOPE: &str = "support";
 
@@ -849,22 +849,6 @@ async fn a_bound_statement_in_a_transaction_that_a_later_bound_statement_or_epis
             .await
             .from,
         march
-    );
-}
-
-/// The call was refused as the merge refuses a transaction that a later
-/// one overtook: a conflict the caller runs again, with SQLSTATE 40001.
-fn assert_overtaken<T: std::fmt::Debug>(r: Result<T, gnomon::Error>) {
-    let e = r.unwrap_err();
-    let gnomon::Error::Conflict(pg) = &e else {
-        panic!("not a conflict: {e:?}")
-    };
-    assert!(e.can_run_again(), "{e:?}");
-    assert_eq!(e.sqlstate(), Some("40001"), "{e:?}");
-    let message = pg.message().unwrap_or_default();
-    assert!(
-        message.contains("a later transaction wrote") && message.contains("retry the write"),
-        "{message}"
     );
 }
 
