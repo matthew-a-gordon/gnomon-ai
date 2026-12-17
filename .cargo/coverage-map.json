@@ -7420,6 +7420,7 @@
       "crates/gnomon/tests/conformance.rs",
       "crates/gnomon/tests/embedding_stage.rs",
       "crates/gnomon/tests/erase_episode.rs",
+      "crates/gnomon/tests/full_text_search.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/node_properties.rs",
       "crates/gnomon/tests/query_plans.rs",

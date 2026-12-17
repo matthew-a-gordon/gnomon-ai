@@ -413,8 +413,31 @@ async fn word_frequency_case(
         ));
     }
 
-    // Resolution's full-text half: a mention of one word, with no embedding.
+    // Resolution: a mention of one word, with no embedding (the full-text half
+    // alone), then the same mentions each with a query vector near a subtopic
+    // centre, as the Pipeline sends one (#561), and the vector half alone for
+    // those vectors.
+    //
+    // Measured for #561 on pgvector, with 10 discarded and 200 timed calls of
+    // the vector half alone on one data set, each call run with and without
+    // `search_vector`'s `enable_seqscan`, `enable_bitmapscan` and `jit` off
+    // (set per transaction, in alternating order):
+    //
+    // - 50,000 visible rows: p50 31.8 ms and p95 33.4 ms without, p50 32.0 ms
+    //   and p95 33.4 ms with;
+    // - 200,000 visible rows: p50 98.7 ms and p95 104.2 ms without, p50 99.2 ms
+    //   and p95 103.1 ms with.
+    //
+    // The pins made no difference, so `resolve_vector` keeps none. The plans
+    // this case recorded without them already have no sequential scan, bitmap
+    // scan or JIT.
+    //
+    // This case cannot time the `written_in` key on Resolution's count reads
+    // (#561). `gnomon.search_count_delta` is empty in the data set: the plans
+    // recorded before and after the key both read none of its blocks. The plan
+    // tests in `full_text_search.rs` cover the key.
     let mut resolution = vec![];
+    let mut mentioned_vectors = vec![];
     for (class, pool) in [
         ("common name word", &words.common_names),
         ("rare name word", &words.rare_names),
@@ -422,6 +445,10 @@ async fn word_frequency_case(
         let mut rng = Rng::new(WORD_SEED);
         let mentions: Vec<String> = (0..WORD_WARM_UP + WORD_SAMPLES)
             .map(|_| pool[rng.below(pool.len())].clone())
+            .collect();
+        let mut vector_rng = Rng::new(WORD_SEED + 1);
+        let vectors: Vec<Vec<f32>> = (0..WORD_WARM_UP + WORD_SAMPLES)
+            .map(|_| data.query_for(&mut vector_rng, &centres).1)
             .collect();
         let stats = Stats::of(
             &time_calls(|i| {
@@ -444,9 +471,48 @@ async fn word_frequency_case(
              (recorded only)",
             stats.p50, stats.p95
         );
+        let with_embedding = Stats::of(
+            &time_calls(|i| {
+                let (caller, mention, q) = (&caller, &mentions[i], &vectors[i]);
+                async move {
+                    let found = caller
+                        .resolve(tenant, &Mention::text(mention).with_embedding(q), 10)
+                        .await
+                        .unwrap();
+                    assert!(
+                        !found.is_empty(),
+                        "Resolution found nothing for {mention:?} with an embedding"
+                    );
+                }
+            })
+            .await,
+        );
+        println!(
+            "{case}: Resolution with an embedding, {class}: p50 {:.1} ms, p95 {:.1} ms \
+             (recorded only)",
+            with_embedding.p50, with_embedding.p95
+        );
+        let vector_half = Stats::of(
+            &time_calls(|i| {
+                let (branches, q) = (&branches, &vectors[i]);
+                async move {
+                    let found = branches.resolve_vector(q, 10).await;
+                    assert!(found > 0, "the vector half found nothing");
+                }
+            })
+            .await,
+        );
+        println!(
+            "{case}: Resolution's vector half alone, {class}: p50 {:.1} ms, p95 {:.1} ms \
+             (recorded only)",
+            vector_half.p50, vector_half.p95
+        );
         resolution.push(json!({ "class": class, "example_mention": mentions[0],
-                                "resolve": stats.to_json() }));
+                                "resolve": stats.to_json(),
+                                "resolve_with_embedding": with_embedding.to_json(),
+                                "vector_half_alone": vector_half.to_json() }));
         mentioned.push((class, mentions[0].clone()));
+        mentioned_vectors.push(vectors[0].clone());
     }
 
     let mut written = record.finish(json!({
@@ -510,7 +576,7 @@ async fn word_frequency_case(
         let request = SearchRequest::text(text, current).with_embedding(q);
         take_search_plans(&mut written, &data, class, &request).await;
     }
-    for (class, mention) in &mentioned {
+    for ((class, mention), q) in mentioned.iter().zip(&mentioned_vectors) {
         written
             .take_plans(&format!("Resolution, {class}"), mention, async |store| {
                 data.worker(store)
@@ -518,6 +584,18 @@ async fn word_frequency_case(
                     .await
                     .unwrap();
             })
+            .await;
+        written
+            .take_plans(
+                &format!("Resolution with an embedding, {class}"),
+                mention,
+                async |store| {
+                    data.worker(store)
+                        .resolve(tenant, &Mention::text(mention).with_embedding(q), 10)
+                        .await
+                        .unwrap();
+                },
+            )
             .await;
     }
     let loaded = written.load_flag;

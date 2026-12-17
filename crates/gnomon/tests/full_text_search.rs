@@ -1644,6 +1644,63 @@ async fn the_full_text_branch_reads_only_its_transactions_count_changes_of_the_q
 }
 
 #[tokio::test]
+async fn the_full_text_half_of_resolution_reads_only_its_transactions_count_changes_of_the_mention_words()
+ {
+    // As for Search above: the caller's transaction has changed the counts of
+    // 5,000 words and of its Scope, and a Resolution in it must read the
+    // changes of its two mention words by key, and those of the Scope once,
+    // not every change of the Tenant. The rows are inserted as the superuser
+    // in the caller's transaction, whose mark they carry.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    let mut client = w.db.admin().await;
+    for setting in support::texts::PLAN_SETTINGS {
+        let tx = client.transaction().await.unwrap();
+        tx.batch_execute("set constraints all deferred")
+            .await
+            .unwrap();
+        tx.execute_typed(
+            "insert into gnomon.search_count_delta (tenant_id, scope, token, versions, words)
+             select $1, $2, t, 1, 0
+             from (select 'word' || i as t from generate_series(1, 4998) i
+                   union all values ('alpha3'), ('beta7'), (null)) x",
+            &[(&w.tenant.0, Type::UUID), (&SCOPE, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        tx.batch_execute(&format!(
+            "analyze gnomon.search_count_delta; set local role gnomon_worker; {setting}"
+        ))
+        .await
+        .unwrap();
+        tx.query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&w.claims(), Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        let before = support::texts::reads(&tx, "gnomon.search_count_delta").await;
+        let found: i64 = tx
+            .query_typed(
+                "select count(*) from gnomon.resolve_full_text($1, 'alpha3 beta7', null, 10)",
+                &[(&w.tenant.0, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let r = support::texts::reads(&tx, "gnomon.search_count_delta").await - before;
+        tx.rollback().await.unwrap();
+        assert_eq!(found, 10, "with {setting:?}");
+        assert_eq!(
+            (r.sequential_scans, r.index_scans, r.index_entries),
+            (0, 3, 3),
+            "with {setting:?}, the half read gnomon.search_count_delta by {r:?}, where one \
+             lookup by key of the Scope's change and of each mention word's is the plan"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_full_text_branch_reads_only_the_counts_of_the_query_words() {
     // Each query word has one count in the Scope, among the 8,820 words the
     // texts hold. The counts of no other word may be read. The Summaries'
@@ -1660,6 +1717,32 @@ async fn the_full_text_branch_reads_only_the_counts_of_the_query_words() {
             r.sequential_scans == 0 && r.index_entries == 2 && r.rows_fetched <= 2,
             "with {setting:?}, the branch read gnomon.search_token_frequency by {r:?}, where \
              the counts of the two query words, read by key, are the plan"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_full_text_half_of_resolution_reads_only_the_counts_of_the_mention_words() {
+    // As for Search above: each mention word has one count in the Scope, among
+    // the 8,820 words the texts hold, and the counts of no other word may be
+    // read. The table is vacuumed first, so no index entry of an old row
+    // version is left to read.
+    let w = World::new().await;
+    support::texts::load_plan_texts(&w).await;
+    support::texts::vacuum_until_clean(&w.db, "gnomon.search_token_frequency").await;
+    let reads = support::texts::reads_of_call(
+        &w,
+        "gnomon.search_token_frequency",
+        "select count(*) from gnomon.resolve_full_text($1, 'alpha3 beta7', null, 10)",
+        &[(&w.tenant.0, Type::UUID)],
+    )
+    .await;
+    for (setting, r, found) in reads {
+        assert_eq!(found, 10, "with {setting:?}");
+        assert!(
+            r.sequential_scans == 0 && r.index_entries == 2 && r.rows_fetched <= 2,
+            "with {setting:?}, the half read gnomon.search_token_frequency by {r:?}, where the \
+             counts of the two mention words, read by key, are the plan"
         );
     }
 }
