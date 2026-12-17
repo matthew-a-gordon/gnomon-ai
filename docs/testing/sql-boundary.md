@@ -98,15 +98,15 @@
   Community, stage records, embeddings, gaps and a gap failure. A read the catalog lists that has no
   call in the test fails it (#200).
   `gnomon.delete_unused_vector`, `gnomon.apply_search_count_delta`,
-  `gnomon.record_search_count_delta` and `gnomon.index_changed_search_texts`, the four functions
-  that write the search tables, one for each job, are definers owned by `gnomon_definer` that no
-  role may execute, so no caller attaches one to a table. The same test lists each trigger on the
-  search tables with the function of its job, and the caller roles hold SELECT on the five tables
-  and nothing else. The catalog test names the definer's two policies on the counts: it changes the
-  counts only of a Scope whose changes its own transaction recorded, and records only its own
-  transaction's changes, and every writer policy needs the Scope in both the allowed and the
-  writable Scopes. For the search texts, their token rows and their full
-  vectors (#86), a test reads each table directly as each caller role, under the claims of each
+  `gnomon.record_search_count_delta` and `gnomon.index_changed_search_texts`, the four search index
+  trigger functions, one for each job, are definers owned by `gnomon_definer` that no role may
+  execute, so no caller attaches one to a table. The same test lists each trigger that calls a
+  function of `gnomon_definer`, with its table and the function of its job, and the caller roles
+  hold SELECT on the five tables and nothing else. The catalog test names the definer's two policies
+  on the counts: it changes the counts only of a Scope whose changes its own transaction recorded,
+  and records only its own transaction's changes, and every writer policy needs the Scope in both
+  the allowed and the writable Scopes. For the search texts, their token rows and their full vectors
+  (#86), a test reads each table directly as each caller role, under the claims of each
   Scope of two Tenants and of no Scope. It asks for the rows of one Tenant and Scope at a time, the
   search texts of Versions, of Summaries, of Communities and those with bits each on their own. A
   caller of another Tenant or another Scope sees no row, and one of that Tenant and Scope sees them

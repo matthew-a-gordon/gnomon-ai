@@ -108,10 +108,10 @@
 -- those Scopes whatever its time. The As-of instants decide only which are
 -- returned.
 --
--- Who writes. Four trigger functions write the search text rows, the token
--- rows and the counts, one for each job: `gnomon.index_changed_search_texts`
--- indexes the texts, `gnomon.record_search_count_delta` records the count
--- changes, `gnomon.apply_search_count_delta` applies them at commit, and
+-- Who writes. Four trigger functions keep the search index, one for each job:
+-- `gnomon.index_changed_search_texts` writes the search text and token rows,
+-- `gnomon.record_search_count_delta` records the count changes,
+-- `gnomon.apply_search_count_delta` applies them to the counts at commit, and
 -- `gnomon.delete_unused_vector` deletes the full vectors nothing uses. Each is
 -- a definer owned by the NOLOGIN `gnomon_definer` (ADR-0009), and none is
 -- granted to any role. No caller can execute one or attach it to a table of
@@ -267,8 +267,8 @@
 --   by a key    A transaction that replaces a source it wrote itself deletes
 --               the source, and its rows by the foreign key (ADR-0008). The
 --               full vector cannot go then, because the replacement may have
---               the same text. So the search index trigger looks at it at
---               commit, as it does at each full vector the transaction
+--               the same text. So `gnomon.delete_unused_vector` looks at it
+--               at commit, as it does at each full vector the transaction
 --               stored. It reads under the claims set then, so it refuses a
 --               commit whose claims no longer show the Scope.
 --
@@ -962,8 +962,8 @@ create function gnomon.delete_search_texts(p_tenant_id uuid, p_ids uuid[])
   end
   $$;
 
--- Job 1 of the search index triggers: the vector cleanup. A deferred row
--- trigger of `embedding`, `search_text` and `node_name` (see the header).
+-- The vector cleanup. A deferred row trigger of `embedding`, `search_text` and
+-- `node_name` (see the header).
 create function gnomon.delete_unused_vector() returns trigger
   language plpgsql security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -1006,7 +1006,7 @@ create function gnomon.delete_unused_vector() returns trigger
   end
   $$;
 
--- Job 2: the count apply. A deferred row trigger of `search_count_delta`.
+-- The count apply. A deferred row trigger of `search_count_delta`.
 create function gnomon.apply_search_count_delta() returns trigger
   language plpgsql security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -1077,7 +1077,7 @@ create function gnomon.apply_search_count_delta() returns trigger
   end
   $$;
 
--- Job 3: the record of count changes. A statement trigger of `search_token`.
+-- The record of count changes. A statement trigger of `search_token`.
 create function gnomon.record_search_count_delta() returns trigger
   language plpgsql security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -1101,8 +1101,8 @@ create function gnomon.record_search_count_delta() returns trigger
   end
   $$;
 
--- Job 4: the index of search texts. A statement trigger of `version`,
--- `sentence`, `summary` and `community`.
+-- The index of search texts. A statement trigger of `version`, `sentence`,
+-- `summary` and `community`.
 create function gnomon.index_changed_search_texts() returns trigger
   language plpgsql security definer set search_path = pg_catalog, pg_temp
   as $$
