@@ -2933,3 +2933,39 @@ async fn a_write_to_a_node_judges_only_the_versions_it_opens() {
 async fn a_write_to_an_edge_judges_only_the_versions_it_opens() {
     a_write_judges_only_the_versions_it_opens(true).await;
 }
+
+/// What a Node or Edge held before a write includes a Version that only
+/// touches the written Valid time, because the merge joins it to the new
+/// Version when their values match. The required property is gone over
+/// January to June. One write splits that at March, and a later one writes
+/// back over one half the value the other half holds, so the merge opens one
+/// Version over both halves, neither of which held the property.
+async fn a_version_that_touches_the_write_counts_as_held_before(on_edge: bool) {
+    let march = at(2024, 3, 1);
+    for early in [true, false] {
+        let (w, s, later) = required_property_gone(on_edge, false).await;
+        let latest = w.episode(at(2024, 10, 1), None).await;
+        let half = if early {
+            ValidTime::between(at(2024, 1, 1), march)
+        } else {
+            ValidTime::between(march, at(2024, 6, 1))
+        };
+        w.write_to(s, later, half, World::optional(on_edge, "silver"))
+            .await;
+        w.write_to(s, latest, half, World::optional(on_edge, "vip"))
+            .await;
+        let t = w.timeline(s, &[at(2024, 2, 1), at(2024, 4, 1)]).await;
+        held(&t, 0, &World::optional(on_edge, "vip"), first_half());
+        held(&t, 1, &World::optional(on_edge, "vip"), first_half());
+    }
+}
+
+#[tokio::test]
+async fn a_node_version_that_touches_the_write_counts_as_held_before() {
+    a_version_that_touches_the_write_counts_as_held_before(false).await;
+}
+
+#[tokio::test]
+async fn an_edge_version_that_touches_the_write_counts_as_held_before() {
+    a_version_that_touches_the_write_counts_as_held_before(true).await;
+}
