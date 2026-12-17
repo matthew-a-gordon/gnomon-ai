@@ -11,7 +11,7 @@ A stable identity for a noun the graph knows about. A Node never changes; what i
 _Avoid_: Entity, vertex, thing
 
 **Edge**:
-A stable identity for a verb: a directed relationship between two Nodes. It joins the Nodes themselves, not their Versions.
+A stable identity for a verb: a directed relationship between two Nodes. It joins the Nodes themselves, not their Versions. Reads and **Search** report it only to a caller who can see both Nodes.
 _Avoid_: Fact, relationship, relation, link
 
 **Verb**:
