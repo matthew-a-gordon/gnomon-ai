@@ -680,7 +680,10 @@ begin
   alter function gnomon.erase_node(uuid, uuid) owner to gnomon_eraser;
   alter function gnomon.erase_edge(uuid, uuid) owner to gnomon_eraser;
   alter function gnomon.erase_scope(uuid, text) owner to gnomon_eraser;
-  alter function gnomon.maintain_search_index() owner to gnomon_definer;
+  alter function gnomon.delete_unused_vector() owner to gnomon_definer;
+  alter function gnomon.apply_search_count_delta() owner to gnomon_definer;
+  alter function gnomon.record_search_count_delta() owner to gnomon_definer;
+  alter function gnomon.index_changed_search_texts() owner to gnomon_definer;
   alter function gnomon.forget_gap_failure() owner to gnomon_eraser;
   alter function gnomon.request_maintain_after_erasure() owner to gnomon_eraser;
   for f in

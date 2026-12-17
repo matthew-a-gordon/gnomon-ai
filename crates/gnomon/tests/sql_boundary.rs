@@ -685,10 +685,13 @@ async fn every_policy_calls_the_policy_functions_in_a_sub_select() {
 }
 
 /// The SECURITY DEFINER functions `gnomon_definer` owns (ADR-0009): Kind
-/// registration, the setting of a Kind's merge rule, and the trigger function
-/// that writes full-text Search's token rows and counts.
+/// registration, the setting of a Kind's merge rule, and the four trigger
+/// functions that write the search tables, one for each job.
 const DEFINERS: &[&str] = &[
-    "gnomon.maintain_search_index(",
+    "gnomon.apply_search_count_delta(",
+    "gnomon.delete_unused_vector(",
+    "gnomon.index_changed_search_texts(",
+    "gnomon.record_search_count_delta(",
     "gnomon.register_kind(",
     "gnomon.set_merge_rule(",
 ];
@@ -6324,9 +6327,59 @@ const SEARCH_TABLES: &[&str] = &[
     "search_count_delta",
 ];
 
-/// The one trigger function that writes them, a definer (ADR-0009).
-/// `gnomon.store_embedding` alone updates the bits of a search text.
-const SEARCH_INDEX_FUNCTION: &str = "gnomon.maintain_search_index()";
+/// The four trigger functions that write them, definers (ADR-0009), one for
+/// each job. `gnomon.store_embedding` alone updates the bits of a search text.
+const SEARCH_INDEX_FUNCTIONS: [&str; 4] = [
+    "gnomon.delete_unused_vector()",
+    "gnomon.apply_search_count_delta()",
+    "gnomon.record_search_count_delta()",
+    "gnomon.index_changed_search_texts()",
+];
+
+/// Each trigger on the search tables and the function of its job: the vector
+/// cleanup, the count apply, the record of count changes and the indexing of
+/// texts. No trigger names another job's function.
+const SEARCH_INDEX_TRIGGERS: &[(&str, &str)] = &[
+    ("embedding_unused", "gnomon.delete_unused_vector()"),
+    ("search_text_unused", "gnomon.delete_unused_vector()"),
+    ("node_name_unused", "gnomon.delete_unused_vector()"),
+    (
+        "search_count_delta_apply",
+        "gnomon.apply_search_count_delta()",
+    ),
+    (
+        "search_token_count_inserted",
+        "gnomon.record_search_count_delta()",
+    ),
+    (
+        "search_token_count_deleted",
+        "gnomon.record_search_count_delta()",
+    ),
+    (
+        "version_index_search_text",
+        "gnomon.index_changed_search_texts()",
+    ),
+    (
+        "version_reindex_search_text",
+        "gnomon.index_changed_search_texts()",
+    ),
+    (
+        "sentence_index_search_text_insert",
+        "gnomon.index_changed_search_texts()",
+    ),
+    (
+        "sentence_index_search_text_update",
+        "gnomon.index_changed_search_texts()",
+    ),
+    (
+        "summary_index_search_text",
+        "gnomon.index_changed_search_texts()",
+    ),
+    (
+        "community_index_search_text",
+        "gnomon.index_changed_search_texts()",
+    ),
+];
 
 /// Stores an embedding of each text the gap listing of `scope` names.
 async fn embed_gaps(caller: &gnomon::Caller<'_>, tenant: Option<TenantId>, scope: &str, seed: u64) {
@@ -6535,46 +6588,88 @@ async fn a_caller_cannot_write_the_search_texts_token_rows_or_counts_directly_ev
                 }
             }
         }
-        // No caller can call the trigger function, or attach it to a table
-        // of its own.
-        for sql in [
-            "create temp table pulled (i int);
-             create trigger pull after insert on pulled referencing new table as changed
-               for each statement execute function gnomon.maintain_search_index();",
-            "create trigger pull after insert on gnomon.search_token
-               for each statement execute function gnomon.maintain_search_index();",
-            "create trigger pull after insert on gnomon.search_text
-               for each statement execute function gnomon.maintain_search_index();",
-        ] {
-            let mut client = w.db.login().await;
-            let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
-            assert_refused(tx.batch_execute(sql).await, &format!("{role}: {sql}"));
+        // No caller can call a trigger function, or attach it to a table of
+        // its own.
+        for function in SEARCH_INDEX_FUNCTIONS {
+            for sql in [
+                format!(
+                    "create temp table pulled (i int);
+                     create trigger pull after insert on pulled referencing new table as changed
+                       for each statement execute function {function};"
+                ),
+                format!(
+                    "create trigger pull after insert on gnomon.search_token
+                       for each statement execute function {function};"
+                ),
+                format!(
+                    "create trigger pull after insert on gnomon.search_text
+                       for each statement execute function {function};"
+                ),
+            ] {
+                let mut client = w.db.login().await;
+                let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
+                assert_refused(tx.batch_execute(&sql).await, &format!("{role}: {sql}"));
+            }
         }
     }
     assert_eq!(support::erasure::rows_of(&admin, &tables).await, before);
 }
 
 #[tokio::test]
-async fn the_search_index_function_is_a_definer_no_role_may_execute_and_callers_hold_only_select() {
+async fn the_search_index_functions_are_definers_no_role_may_execute_and_callers_hold_only_select()
+{
     let w = world().await;
     let admin = w.db.admin().await;
-    let row = admin
+    for function in SEARCH_INDEX_FUNCTIONS {
+        let row = admin
+            .query_typed(
+                &format!(
+                    "select p.prosecdef, p.proowner::regrole::text,
+                            array(select coalesce(nullif(a.grantee, 0)::regrole::text, 'public')
+                                  from aclexplode(p.proacl) a where a.grantee <> p.proowner)
+                     from pg_proc p where p.oid = '{function}'::regprocedure"
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+        let (definer, owner, grantees): (bool, String, Vec<String>) =
+            (row[0].get(0), row[0].get(1), row[0].get(2));
+        assert!(definer, "{function} is a definer");
+        assert_eq!(owner, "gnomon_definer", "owner of {function}");
+        assert_eq!(grantees, Vec::<String>::new(), "who may execute {function}");
+    }
+    // The one function that did all four jobs is gone, and each trigger on
+    // the search tables names the function of its job alone.
+    let old: Option<String> = admin
         .query_typed(
-            &format!(
-                "select p.prosecdef, p.proowner::regrole::text,
-                        array(select coalesce(nullif(a.grantee, 0)::regrole::text, 'public')
-                              from aclexplode(p.proacl) a where a.grantee <> p.proowner)
-                 from pg_proc p where p.oid = '{SEARCH_INDEX_FUNCTION}'::regprocedure"
-            ),
+            "select to_regprocedure('gnomon.maintain_search_index()')::text",
             &[],
         )
         .await
-        .unwrap();
-    let (definer, owner, grantees): (bool, String, Vec<String>) =
-        (row[0].get(0), row[0].get(1), row[0].get(2));
-    assert!(definer);
-    assert_eq!(owner, "gnomon_definer");
-    assert_eq!(grantees, Vec::<String>::new(), "who may execute it");
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(old, None, "the function of all four jobs");
+    let triggers: Vec<(String, String)> = admin
+        .query_typed(
+            "select t.tgname::text, p.pronamespace::regnamespace::text || '.' || p.proname || '()'
+             from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+             where not t.tgisinternal and p.oid = any(select to_regprocedure(f)::oid
+                                                      from unnest($1::text[]) f)
+             order by 1",
+            &[(&SEARCH_INDEX_FUNCTIONS.to_vec(), Type::TEXT_ARRAY)],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let mut expected: Vec<(String, String)> = SEARCH_INDEX_TRIGGERS
+        .iter()
+        .map(|(trigger, function)| ((*trigger).to_owned(), (*function).to_owned()))
+        .collect();
+    expected.sort();
+    assert_eq!(triggers, expected);
     for role in [USER, WORKER, support::LOGIN_ROLE] {
         for table in SEARCH_TABLES {
             let privileges: Vec<String> = admin
@@ -6954,7 +7049,10 @@ async fn callers_hold_only_select_on_the_search_text_tables_and_each_gnomon_role
     // functions, or those that write and delete the search rows.
     for function in [
         "gnomon.derive_bits()",
-        "gnomon.maintain_search_index()",
+        "gnomon.delete_unused_vector()",
+        "gnomon.apply_search_count_delta()",
+        "gnomon.record_search_count_delta()",
+        "gnomon.index_changed_search_texts()",
         "gnomon.index_search_text(uuid, text, uuid[], boolean)",
         "gnomon.delete_search_texts(uuid, uuid[])",
         "gnomon.embedding_in_use(uuid, text, text)",
@@ -8673,7 +8771,7 @@ async fn a_caller_cannot_write_the_search_rows_of_a_summary_or_forge_an_embeddin
         format!("select gnomon.delete_search_texts('{t1}', array['{own}'::uuid])"),
         "create temp table mine (id uuid, tenant_id uuid);
          create trigger mine after insert on mine referencing new table as changed
-           for each statement execute function gnomon.maintain_search_index()"
+           for each statement execute function gnomon.index_changed_search_texts()"
             .to_owned(),
     ]);
     for table in SEARCH_TEXT_TABLES {

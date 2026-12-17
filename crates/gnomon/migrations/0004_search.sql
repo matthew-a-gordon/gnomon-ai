@@ -108,14 +108,17 @@
 -- those Scopes whatever its time. The As-of instants decide only which are
 -- returned.
 --
--- Who writes. One trigger function, `gnomon.maintain_search_index`, writes
--- the search text rows, the token rows and the counts. It is a definer owned
--- by the NOLOGIN `gnomon_definer` (ADR-0009), and it is granted to no role.
--- No caller can execute it or attach it to a table of its own, because both
--- need EXECUTE. Callers hold SELECT on the search tables and no write
--- privilege, so no caller's statement, nor a trigger of a caller's own, can
--- write them. The function runs under the caller's claims and the definer's
--- policies, and writes only what its triggering rows give:
+-- Who writes. Four trigger functions write the search text rows, the token
+-- rows and the counts, one for each job: `gnomon.index_changed_search_texts`
+-- indexes the texts, `gnomon.record_search_count_delta` records the count
+-- changes, `gnomon.apply_search_count_delta` applies them at commit, and
+-- `gnomon.delete_unused_vector` deletes the full vectors nothing uses. Each is
+-- a definer owned by the NOLOGIN `gnomon_definer` (ADR-0009), and none is
+-- granted to any role. No caller can execute one or attach it to a table of
+-- its own, because both need EXECUTE. Callers hold SELECT on the search tables
+-- and no write privilege, so no caller's statement, nor a trigger of a
+-- caller's own, can write them. The functions run under the caller's claims
+-- and the definer's policies, and write only what their triggering rows give:
 --
 --   A Version, Summary     its search text, token rows and, for a Version,
 --   or Community inserted  name rows, in its Tenant and Scope. One statement
@@ -383,9 +386,9 @@
 -- then.
 --
 -- Who writes. The name rows are derived from a Version's text, so the search
--- index trigger, `gnomon.maintain_search_index`, writes them with its search
--- text (ADR-0009). Callers hold SELECT on the table and no write privilege,
--- and the writer role updates only the bits, through
+-- index trigger, `gnomon.index_changed_search_texts`, writes them with its
+-- search text (ADR-0009). Callers hold SELECT on the table and no write
+-- privilege, and the writer role updates only the bits, through
 -- `gnomon.store_embedding`. A Version is closed by an update of its
 -- Recorded-time end, which reaches its name rows through the foreign key
 -- `(tenant_id, scope, version_id, recorded_to)` with ON UPDATE CASCADE, as it
@@ -959,14 +962,12 @@ create function gnomon.delete_search_texts(p_tenant_id uuid, p_ids uuid[])
   end
   $$;
 
-create function gnomon.maintain_search_index() returns trigger
+-- Job 1 of the search index triggers: the vector cleanup. A deferred row
+-- trigger of `embedding`, `search_text` and `node_name` (see the header).
+create function gnomon.delete_unused_vector() returns trigger
   language plpgsql security definer set search_path = pg_catalog, pg_temp
   as $$
   declare
-    t uuid;
-    v_sign bigint;
-    v_source text;
-    v_ids uuid[];
     d record;
   begin
     -- At commit: a full vector the transaction stored, or one that a row it
@@ -974,37 +975,44 @@ create function gnomon.maintain_search_index() returns trigger
     -- trigger reads what uses it under the caller's claims, so it refuses a
     -- commit whose claims no longer show the Scope rather than keep the
     -- vector unchecked.
-    if tg_table_name in ('embedding', 'search_text', 'node_name') then
-      if tg_op = 'DELETE' then
-        d := old;
-      else
-        d := new;
-      end if;
-      if d.tenant_id is distinct from gnomon.tenant_id()
-         or not coalesce(d.scope = any(gnomon.allowed_scopes()), false) then
-        raise exception using errcode = 'insufficient_privilege',
-          message = 'a transaction that stored an embedding, or deleted a row that used one, '
-            'commits under the claims of a caller who can see its Scope, and these claims do '
-            'not show it';
-      end if;
-      if not gnomon.embedding_in_use(d.tenant_id, d.scope, d.text_hash) then
-        -- As in `gnomon.delete_unused_embeddings`. No test makes it fail:
-        -- no schedule was found in which another transaction takes the
-        -- vector while this commit finds it unused.
-        begin
-          delete from gnomon.embedding e
-            where e.tenant_id = d.tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
-        exception when foreign_key_violation then
-          raise exception using errcode = 'serialization_failure',
-            message = pg_catalog.format(
-              'another transaction took the full vector of the text %s in Scope %s while this '
-              'one deleted its last use, and committed first; run it again',
-              d.text_hash, d.scope);
-        end;
-      end if;
-      return null;
+    if tg_op = 'DELETE' then
+      d := old;
+    else
+      d := new;
     end if;
+    if d.tenant_id is distinct from gnomon.tenant_id()
+       or not coalesce(d.scope = any(gnomon.allowed_scopes()), false) then
+      raise exception using errcode = 'insufficient_privilege',
+        message = 'a transaction that stored an embedding, or deleted a row that used one, '
+          'commits under the claims of a caller who can see its Scope, and these claims do '
+          'not show it';
+    end if;
+    if not gnomon.embedding_in_use(d.tenant_id, d.scope, d.text_hash) then
+      -- As in `gnomon.delete_unused_embeddings`. No test makes it fail:
+      -- no schedule was found in which another transaction takes the
+      -- vector while this commit finds it unused.
+      begin
+        delete from gnomon.embedding e
+          where e.tenant_id = d.tenant_id and e.scope = d.scope and e.text_hash = d.text_hash;
+      exception when foreign_key_violation then
+        raise exception using errcode = 'serialization_failure',
+          message = pg_catalog.format(
+            'another transaction took the full vector of the text %s in Scope %s while this '
+            'one deleted its last use, and committed first; run it again',
+            d.text_hash, d.scope);
+      end;
+    end if;
+    return null;
+  end
+  $$;
 
+-- Job 2: the count apply. A deferred row trigger of `search_count_delta`.
+create function gnomon.apply_search_count_delta() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    d record;
+  begin
     -- At commit: the transaction's changes to the counts of the Tenant that
     -- fired it, one row at a time, every word's row in key order and then
     -- every Scope's row. Each statement reaches one row by its key. A change
@@ -1014,78 +1022,95 @@ create function gnomon.maintain_search_index() returns trigger
     -- takes every text this transaction can see, the update would skip the
     -- row without waiting for a transaction that is adding one, and the
     -- delete would then take that text's counts.
-    if tg_level = 'ROW' then
-      for d in
-        select x.* from gnomon.search_count_delta x
-        where x.tenant_id = new.tenant_id and x.written_in = new.written_in
-        order by x.token is null, x.scope, x.token
-      loop
-        if d.token is not null and d.versions > 0 then
-          insert into gnomon.search_token_frequency as f (tenant_id, scope, token, versions)
-            values (d.tenant_id, d.scope, d.token, d.versions)
-            on conflict (tenant_id, scope, token)
-              do update set versions = f.versions + excluded.versions;
-        elsif d.token is not null and d.versions < 0 then
-          perform from gnomon.search_token_frequency f
-            where f.tenant_id = d.tenant_id and f.scope = d.scope and f.token = d.token
-            for update;
-          update gnomon.search_token_frequency f set versions = f.versions + d.versions
-            where f.tenant_id = d.tenant_id and f.scope = d.scope and f.token = d.token
-              and f.versions + d.versions > 0;
-          if not found then
-            delete from gnomon.search_token_frequency f
-              where f.tenant_id = d.tenant_id and f.scope = d.scope and f.token = d.token;
-          end if;
-        elsif d.token is null and (d.versions <> 0 or d.words <> 0) then
-          -- A Scope's net change can add texts while it adds no word or
-          -- removes words. The row's check refuses such a change as a
-          -- proposed row, even where the insert would only update. So the
-          -- row is updated first, and inserted only where there is none,
-          -- when the change is all the Scope holds. If another transaction
-          -- inserts it meanwhile, the insert adds to that row.
-          if d.versions < 0 then
-            perform from gnomon.search_scope_length l
-              where l.tenant_id = d.tenant_id and l.scope = d.scope
-              for update;
-          end if;
-          update gnomon.search_scope_length l
-            set versions = l.versions + d.versions, words = l.words + d.words
-            where l.tenant_id = d.tenant_id and l.scope = d.scope
-              and l.versions + d.versions > 0;
-          if not found and d.versions > 0 then
-            insert into gnomon.search_scope_length as l (tenant_id, scope, versions, words)
-              values (d.tenant_id, d.scope, d.versions, d.words)
-              on conflict (tenant_id, scope)
-                do update set versions = l.versions + excluded.versions,
-                              words = l.words + excluded.words;
-          elsif not found then
-            delete from gnomon.search_scope_length l
-              where l.tenant_id = d.tenant_id and l.scope = d.scope;
-          end if;
+    for d in
+      select x.* from gnomon.search_count_delta x
+      where x.tenant_id = new.tenant_id and x.written_in = new.written_in
+      order by x.token is null, x.scope, x.token
+    loop
+      if d.token is not null and d.versions > 0 then
+        insert into gnomon.search_token_frequency as f (tenant_id, scope, token, versions)
+          values (d.tenant_id, d.scope, d.token, d.versions)
+          on conflict (tenant_id, scope, token)
+            do update set versions = f.versions + excluded.versions;
+      elsif d.token is not null and d.versions < 0 then
+        perform from gnomon.search_token_frequency f
+          where f.tenant_id = d.tenant_id and f.scope = d.scope and f.token = d.token
+          for update;
+        update gnomon.search_token_frequency f set versions = f.versions + d.versions
+          where f.tenant_id = d.tenant_id and f.scope = d.scope and f.token = d.token
+            and f.versions + d.versions > 0;
+        if not found then
+          delete from gnomon.search_token_frequency f
+            where f.tenant_id = d.tenant_id and f.scope = d.scope and f.token = d.token;
         end if;
-      end loop;
-      delete from gnomon.search_count_delta x
-        where x.tenant_id = new.tenant_id and x.written_in = new.written_in;
-      return null;
-    end if;
+      elsif d.token is null and (d.versions <> 0 or d.words <> 0) then
+        -- A Scope's net change can add texts while it adds no word or
+        -- removes words. The row's check refuses such a change as a
+        -- proposed row, even where the insert would only update. So the
+        -- row is updated first, and inserted only where there is none,
+        -- when the change is all the Scope holds. If another transaction
+        -- inserts it meanwhile, the insert adds to that row.
+        if d.versions < 0 then
+          perform from gnomon.search_scope_length l
+            where l.tenant_id = d.tenant_id and l.scope = d.scope
+            for update;
+        end if;
+        update gnomon.search_scope_length l
+          set versions = l.versions + d.versions, words = l.words + d.words
+          where l.tenant_id = d.tenant_id and l.scope = d.scope
+            and l.versions + d.versions > 0;
+        if not found and d.versions > 0 then
+          insert into gnomon.search_scope_length as l (tenant_id, scope, versions, words)
+            values (d.tenant_id, d.scope, d.versions, d.words)
+            on conflict (tenant_id, scope)
+              do update set versions = l.versions + excluded.versions,
+                            words = l.words + excluded.words;
+        elsif not found then
+          delete from gnomon.search_scope_length l
+            where l.tenant_id = d.tenant_id and l.scope = d.scope;
+        end if;
+      end if;
+    end loop;
+    delete from gnomon.search_count_delta x
+      where x.tenant_id = new.tenant_id and x.written_in = new.written_in;
+    return null;
+  end
+  $$;
 
+-- Job 3: the record of count changes. A statement trigger of `search_token`.
+create function gnomon.record_search_count_delta() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    v_sign bigint;
+  begin
     -- Token rows written or deleted: the changes to their Scopes' counts.
     -- A text's rows are always written and deleted together.
-    if tg_table_name = 'search_token' then
-      v_sign := case when tg_op = 'INSERT' then 1 else -1 end;
-      insert into gnomon.search_count_delta as x (tenant_id, scope, token, versions, words)
-        select c.tenant_id, c.scope, c.token, v_sign * pg_catalog.count(*), 0
-        from changed c group by c.tenant_id, c.scope, c.token
-        union all
-        select c.tenant_id, c.scope, null, v_sign * pg_catalog.count(distinct c.text_id),
-               v_sign * pg_catalog.sum(c.tf)
-        from changed c group by c.tenant_id, c.scope
-        on conflict (tenant_id, written_in, scope, token)
-          do update set versions = x.versions + excluded.versions,
-                        words = x.words + excluded.words;
-      return null;
-    end if;
+    v_sign := case when tg_op = 'INSERT' then 1 else -1 end;
+    insert into gnomon.search_count_delta as x (tenant_id, scope, token, versions, words)
+      select c.tenant_id, c.scope, c.token, v_sign * pg_catalog.count(*), 0
+      from changed c group by c.tenant_id, c.scope, c.token
+      union all
+      select c.tenant_id, c.scope, null, v_sign * pg_catalog.count(distinct c.text_id),
+             v_sign * pg_catalog.sum(c.tf)
+      from changed c group by c.tenant_id, c.scope
+      on conflict (tenant_id, written_in, scope, token)
+        do update set versions = x.versions + excluded.versions,
+                      words = x.words + excluded.words;
+    return null;
+  end
+  $$;
 
+-- Job 4: the index of search texts. A statement trigger of `version`,
+-- `sentence`, `summary` and `community`.
+create function gnomon.index_changed_search_texts() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    t uuid;
+    v_source text;
+    v_ids uuid[];
+  begin
     -- A Version, Summary or Community inserted, a Sentence stored, or a
     -- Version an Erasure reopened: its search text. The function reads the
     -- source under the caller's claims, so it refuses one they do not let it
@@ -1118,7 +1143,7 @@ create function gnomon.maintain_search_index() returns trigger
 
 create trigger version_index_search_text after insert on gnomon.version
   referencing new table as changed
-  for each statement execute function gnomon.maintain_search_index();
+  for each statement execute function gnomon.index_changed_search_texts();
 
 -- Only an Erasure leaves a Version without its search text:
 -- `gnomon.erase_version_text` deleted that of a Version it then reopens. A
@@ -1126,43 +1151,43 @@ create trigger version_index_search_text after insert on gnomon.version
 create trigger version_reindex_search_text after update on gnomon.version
   referencing new table as changed
   for each statement when (gnomon.running_as_eraser())
-  execute function gnomon.maintain_search_index();
+  execute function gnomon.index_changed_search_texts();
 
 create trigger sentence_index_search_text_insert after insert on gnomon.sentence
   referencing new table as changed
-  for each statement execute function gnomon.maintain_search_index();
+  for each statement execute function gnomon.index_changed_search_texts();
 
 create trigger sentence_index_search_text_update after update on gnomon.sentence
   referencing new table as changed
-  for each statement execute function gnomon.maintain_search_index();
+  for each statement execute function gnomon.index_changed_search_texts();
 
 create trigger summary_index_search_text after insert on gnomon.summary
   referencing new table as changed
-  for each statement execute function gnomon.maintain_search_index();
+  for each statement execute function gnomon.index_changed_search_texts();
 
 create trigger community_index_search_text after insert on gnomon.community
   referencing new table as changed
-  for each statement execute function gnomon.maintain_search_index();
+  for each statement execute function gnomon.index_changed_search_texts();
 
 create trigger search_token_count_inserted after insert on gnomon.search_token
   referencing new table as changed
-  for each statement execute function gnomon.maintain_search_index();
+  for each statement execute function gnomon.record_search_count_delta();
 
 create trigger search_token_count_deleted after delete on gnomon.search_token
   referencing old table as changed
-  for each statement execute function gnomon.maintain_search_index();
+  for each statement execute function gnomon.record_search_count_delta();
 
 -- Once per Scope a transaction changed, at commit. The first firing applies
 -- every change of the transaction in its Tenant, and the rest find none left.
 create constraint trigger search_count_delta_apply after insert on gnomon.search_count_delta
   deferrable initially deferred
   for each row when (new.token is null)
-  execute function gnomon.maintain_search_index();
+  execute function gnomon.apply_search_count_delta();
 
 -- Once per full vector a transaction stored, at commit.
 create constraint trigger embedding_unused after insert on gnomon.embedding
   deferrable initially deferred
-  for each row execute function gnomon.maintain_search_index();
+  for each row execute function gnomon.delete_unused_vector();
 
 -- Once per row with bits that a foreign key deleted, at commit. A write that
 -- replaces a source of its own transaction deletes the source's rows so. The
@@ -1173,13 +1198,13 @@ create constraint trigger search_text_unused after delete on gnomon.search_text
   deferrable initially deferred
   for each row
   when (old.q is not null and current_user not in ('gnomon_definer', 'gnomon_eraser'))
-  execute function gnomon.maintain_search_index();
+  execute function gnomon.delete_unused_vector();
 
 create constraint trigger node_name_unused after delete on gnomon.node_name
   deferrable initially deferred
   for each row
   when (old.q is not null and current_user not in ('gnomon_definer', 'gnomon_eraser'))
-  execute function gnomon.maintain_search_index();
+  execute function gnomon.delete_unused_vector();
 
 -- The full-text branch of Search: the Versions, Summaries and Communities
 -- whose search text holds a word of `p_query`, As-of the valid-at and
