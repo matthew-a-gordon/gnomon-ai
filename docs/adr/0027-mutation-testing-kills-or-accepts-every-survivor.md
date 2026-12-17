@@ -22,7 +22,7 @@ A mutant is accepted only when no test can tell it apart from the original: an e
 
 `cargo-llvm-cov` runs the suite once with instrumentation, and a script turns each test binary's coverage into a map from source file to the test files that execute it. The map is per test file, not per test, and is committed. Each sweep regenerates it before it starts. The generator fails when a test file exists that the map does not name, so a new test file cannot be left out without anyone noticing.
 
-The SQL map is derived from the same coverage. For each SQL function, the generator finds the Rust lines that call it and takes the test files that execute those lines. A function called only by another function or by a trigger, such as `gnomon.maintain_search_index`, gets its callers' test files, found by reading the migration files. The generator fails when a function ends up with no test files.
+The SQL map is derived from the same coverage. For each SQL function, the generator finds the Rust lines that call it and takes the test files that execute those lines. A function called only by another function or by a trigger, such as `gnomon.index_changed_search_texts`, gets its callers' test files, found by reading the migration files. The generator fails when a function ends up with no test files.
 
 A wrong or stale map can only make a mutant survive that a test left out of the map would have killed. It never makes a mutant look killed. So before anyone writes a test for a survivor that looks like a real gap, that one mutant is run against the whole crate.
 
