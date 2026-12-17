@@ -721,6 +721,11 @@ create table gnomon.contribution (
   edge_id uuid,
   versioned_id uuid generated always as (coalesce(node_id, edge_id)) stored,
   statement_id bigint,
+  -- The merge rule the Kind had when the write stored this row. The write
+  -- reads it once and records it on every row of the call (ADR-0055). The
+  -- Store sets it: no caller role may insert a row, and no write function
+  -- takes a rule. It has no default.
+  merge_rule gnomon.merge_rule not null,
   primary key (tenant_id, id),
   foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id),
   foreign key (tenant_id, scope, episode_id, episode_reference_time, episode_recorded_at)
@@ -896,6 +901,9 @@ create table gnomon.bound_statement (
   -- Under ranked merge a group takes effect on all of them or is held whole
   -- (ADR-0007, #182). A row inserted alone is a group of one.
   statement_group uuid not null default gnomon.uuid_v7(),
+  -- The merge rule the Kind had when the call stated this bound, the same
+  -- on every row of one call (ADR-0055). Set as a Contribution's is.
+  merge_rule gnomon.merge_rule not null,
   primary key (tenant_id, id),
   foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id),
   foreign key (tenant_id, scope, contribution_id)

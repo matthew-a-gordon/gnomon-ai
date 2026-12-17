@@ -1262,6 +1262,13 @@ create function gnomon.refuse_overtaken_write(
 -- caller that calls it directly. That the Episode is not retracted is checked
 -- at commit (ADR-0028), not here.
 --
+-- It also reads the Kind's merge rule, once, and returns it as `merge_rule`.
+-- The write records that value on every row the call stores (ADR-0055), so a
+-- `gnomon.set_merge_rule` that commits during the call, which takes no lock
+-- against the write, cannot give two rows of one call two rules. The write
+-- reads the rule nowhere else for its rows: under read committed every
+-- statement takes a new snapshot and would see that commit.
+--
 -- It is internal, as `gnomon.refuse_overtaken_write` is.
 create function gnomon.admit_write(
   p_tenant_id uuid,
@@ -1271,13 +1278,15 @@ create function gnomon.admit_write(
   out scope text,
   out kind text,
   out episode_reference_time timestamptz,
-  out episode_recorded_at timestamptz
+  out episode_recorded_at timestamptz,
+  out merge_rule gnomon.merge_rule
 )
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
   begin
     select l.scope, l.kind into scope, kind
       from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
+    merge_rule := gnomon.kind_merge_rule(p_tenant_id, kind)::gnomon.merge_rule;
     perform gnomon.refuse_read_only_scope(scope);
     perform gnomon.refuse_overtaken_write(p_tenant_id, scope, p_id, p_is_edge);
     select e.reference_time, e.recorded_at into episode_reference_time, episode_recorded_at
@@ -1505,6 +1514,9 @@ create function gnomon.state_bound_of(
     v_of constant text := case when p_is_edge then 'Edge' else 'Node' end;
     v_precision gnomon.time_precision;
     v_scope text;
+    -- The Kind's rule, read once by `gnomon.admit_write` and recorded on every
+    -- bound statement this call stores (ADR-0055).
+    v_rule gnomon.merge_rule;
     v_ranked boolean;
     v_reference_time timestamptz;
     v_recorded_at timestamptz;
@@ -1538,10 +1550,10 @@ create function gnomon.state_bound_of(
     v_precision := p_precision::gnomon.time_precision;
     v_at := gnomon.period_start(p_bound_at, v_precision);
 
-    select a.scope, gnomon.kind_merge_rule(p_tenant_id, a.kind) = 'ranked',
-           a.episode_reference_time, a.episode_recorded_at
-      into v_scope, v_ranked, v_reference_time, v_recorded_at
+    select a.scope, a.merge_rule, a.episode_reference_time, a.episode_recorded_at
+      into v_scope, v_rule, v_reference_time, v_recorded_at
       from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
+    v_ranked := v_rule = 'ranked';
     select * into v from gnomon.version x
       where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
         and x.id = p_version_id and x.recorded_to = 'infinity';
@@ -1650,11 +1662,12 @@ create function gnomon.state_bound_of(
 
     insert into gnomon.bound_statement (
       tenant_id, scope, node_id, edge_id, episode_id, contribution_id, side, bound_at,
-      bound_precision, episode_reference_time, episode_recorded_at, statement_group
+      bound_precision, episode_reference_time, episode_recorded_at, statement_group, merge_rule
     )
     select p_tenant_id, v_scope,
            case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
-           p_episode_id, x.c, x.side, v_at, v_precision, v_reference_time, v_recorded_at, v_group
+           p_episode_id, x.c, x.side, v_at, v_precision, v_reference_time, v_recorded_at, v_group,
+           v_rule
     from unnest(v_contributions, v_stated_sides) x(c, side);
 
     select * into step from gnomon.recompute_versions(
@@ -2098,6 +2111,9 @@ create function gnomon.write_patch_as(
     v_scope text;
     v_reference_time timestamptz;
     v_recorded_at timestamptz;
+    -- The Kind's rule, read once by `gnomon.admit_write` and recorded on every
+    -- Contribution this call stores (ADR-0055).
+    v_rule gnomon.merge_rule;
     v_statement bigint;
     step record;
   begin
@@ -2168,8 +2184,8 @@ create function gnomon.write_patch_as(
         message = 'places are {property: place}, a string for a property the write states';
     end if;
 
-    select a.scope, a.episode_reference_time, a.episode_recorded_at
-      into v_scope, v_reference_time, v_recorded_at
+    select a.scope, a.episode_reference_time, a.episode_recorded_at, a.merge_rule
+      into v_scope, v_reference_time, v_recorded_at, v_rule
       from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
 
     if p_kind = 'correction' then
@@ -2197,12 +2213,12 @@ create function gnomon.write_patch_as(
     insert into gnomon.contribution (
       tenant_id, scope, node_id, edge_id, episode_id, property, value, place,
       valid_from, valid_from_precision, valid_to, valid_to_precision,
-      episode_reference_time, episode_recorded_at, statement_id
+      episode_reference_time, episode_recorded_at, statement_id, merge_rule
     )
     select p_tenant_id, v_scope,
            case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
            p_episode_id, x.key, x.value, p_places ->> x.key,
-           vf, vfp, vt, vtp, v_reference_time, v_recorded_at, v_statement
+           vf, vfp, vt, vtp, v_reference_time, v_recorded_at, v_statement, v_rule
     from (
       select e.key, e.value from jsonb_each(v_values) e
       union all
@@ -2452,6 +2468,9 @@ create function gnomon.write_ending(
     v_scope text;
     v_reference_time timestamptz;
     v_recorded_at timestamptz;
+    -- The Kind's rule, read once by `gnomon.admit_write` and recorded on every
+    -- Contribution this call stores (ADR-0055).
+    v_rule gnomon.merge_rule;
     v gnomon.version;
     sf timestamptz;
     sfp gnomon.time_precision;
@@ -2476,8 +2495,8 @@ create function gnomon.write_ending(
         message = 'a Retraction names the Version it retracts';
     end if;
 
-    select a.scope, a.episode_reference_time, a.episode_recorded_at
-      into v_scope, v_reference_time, v_recorded_at
+    select a.scope, a.episode_reference_time, a.episode_recorded_at, a.merge_rule
+      into v_scope, v_reference_time, v_recorded_at, v_rule
       from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
 
     if p_kind = 'retraction' then
@@ -2531,12 +2550,13 @@ create function gnomon.write_ending(
     insert into gnomon.contribution (
       tenant_id, scope, node_id, edge_id, episode_id, property, value,
       valid_from, valid_from_precision, valid_to, valid_to_precision,
-      episode_reference_time, episode_recorded_at, statement_id
+      episode_reference_time, episode_recorded_at, statement_id, merge_rule
     )
     select p_tenant_id, v_scope,
            case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
            p_episode_id, x.property, 'null'::jsonb,
-           sf, sfp, v.valid_to, v.valid_to_precision, v_reference_time, v_recorded_at, v_statement
+           sf, sfp, v.valid_to, v.valid_to_precision, v_reference_time, v_recorded_at, v_statement,
+           v_rule
     from (
       select k as property from jsonb_object_keys(v.props) k
         where not p_is_edge or p_kind = 'retraction'

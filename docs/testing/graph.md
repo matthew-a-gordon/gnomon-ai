@@ -44,6 +44,12 @@
   the Node or Edge as a conflict, although it opens no Version (#551). The patch run again leaves the
   Version whole (#259). A bound statement is held only by the Contributions it states: a
   higher-Authority Contribution of another Node does not hold it.
+- `crates/gnomon/tests/recorded_merge_rule.rs` is seam 1 for the merge rule each Contribution and
+  bound statement records (ADR-0055): the rule its Kind had when the row was written, its own or an
+  ancestor's, on Nodes and on Edges, kept when the rule changes later and when an Erasure replays the
+  Node. Where one call stores several rows and `set_merge_rule` commits during it, every row holds
+  the rule the Kind had when the call began: a write, a Correction, an End of validity, a Retraction
+  and a bound statement. Nothing reads the recorded rule yet.
 - `crates/gnomon/tests/edges.rs` is seam 1 for Edges: an Edge with no property values holding over
   its Valid time and citing its Episode, its values going through Contributions and Versions as a
   Node's do, endpoint Kinds the Edge Kind refuses, endpoints in any Scope the caller can see and

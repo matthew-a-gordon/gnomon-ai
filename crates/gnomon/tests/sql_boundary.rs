@@ -1812,9 +1812,9 @@ async fn as_the_writer_role_inserting_a_row_no_write_function_makes_is_refused()
                     "insert into gnomon.contribution (tenant_id, scope, node_id, episode_id,
                        property, value, valid_from, valid_from_precision, valid_to,
                        valid_to_precision, episode_reference_time, episode_recorded_at,
-                       statement_id)
+                       statement_id, merge_rule)
                      values ($1, 'support', $3, $2, 'name', '{value}', '2024-01-01', 'day',
-                       '{valid_to}', 'day', {episode}, $4)"
+                       '{valid_to}', 'day', {episode}, $4, 'recency')"
                 ),
                 &[
                     (&t1, Type::UUID),
@@ -1855,8 +1855,8 @@ async fn as_the_writer_role_inserting_a_row_no_write_function_makes_is_refused()
         format!(
             "insert into gnomon.bound_statement (tenant_id, scope, {versioned}, episode_id,
                contribution_id, side, bound_at, bound_precision, episode_reference_time,
-               episode_recorded_at)
-             values ($1, 'support', $3, $2, $4, 'to', '{at}', 'day', {episode})"
+               episode_recorded_at, merge_rule)
+             values ($1, 'support', $3, $2, $4, 'to', '{at}', 'day', {episode}, 'recency')"
         )
     };
     let tx = as_writer(&mut client, &claims).await;
@@ -3775,6 +3775,114 @@ async fn a_caller_cannot_write_the_merge_rule_table_directly() {
             .unwrap()[0]
             .get(0);
     assert_eq!(rows, 1, "only the definer function's row exists");
+}
+
+#[tokio::test]
+async fn a_caller_cannot_set_or_change_the_merge_rule_a_contribution_or_bound_statement_records() {
+    let n = nodes().await;
+    let admin = n.w.db.admin().await;
+    for table in ["contribution", "bound_statement"] {
+        // The column is the Store's to fill: every row has one and none has
+        // a default a caller could rely on to choose it.
+        let column = admin
+            .query_typed(
+                "select is_nullable, column_default, udt_name from information_schema.columns
+                 where table_schema = 'gnomon' and table_name = $1 and column_name = 'merge_rule'",
+                &[(&table, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(column.len(), 1, "gnomon.{table} has the column");
+        assert_eq!(column[0].get::<_, String>(0), "NO", "gnomon.{table}");
+        assert_eq!(
+            column[0].get::<_, Option<String>>(1),
+            None,
+            "gnomon.{table}"
+        );
+        assert_eq!(
+            column[0].get::<_, String>(2),
+            "merge_rule",
+            "gnomon.{table}"
+        );
+
+        // No role can change a row's rule. Only `gnomon_writer`, which the
+        // write functions run as, and `gnomon_eraser` may hold INSERT, and no
+        // caller can become either
+        // (`a_caller_cannot_forge_the_erasure_bypass_or_delete_what_an_erasure_rewrote`).
+        for role in [
+            USER,
+            WORKER,
+            "gnomon_definer",
+            "gnomon_eraser",
+            "gnomon_writer",
+        ] {
+            let held = |privilege: &'static str| {
+                let admin = &admin;
+                async move {
+                    admin
+                        .query_typed(
+                            &format!(
+                                "select has_column_privilege('{role}', 'gnomon.{table}', \
+                                 'merge_rule', '{privilege}')"
+                            ),
+                            &[],
+                        )
+                        .await
+                        .unwrap()[0]
+                        .get::<_, bool>(0)
+                }
+            };
+            assert!(
+                !held("UPDATE").await,
+                "{role} can update gnomon.{table}.merge_rule"
+            );
+            if role != "gnomon_writer" && role != "gnomon_eraser" {
+                assert!(
+                    !held("INSERT").await,
+                    "{role} can insert gnomon.{table}.merge_rule"
+                );
+            }
+        }
+    }
+
+    for role in [USER, WORKER] {
+        for sql in [
+            "insert into gnomon.contribution (tenant_id, scope, node_id, episode_id, property,
+               value, valid_from, valid_from_precision, valid_to, valid_to_precision,
+               episode_reference_time, episode_recorded_at, merge_rule)
+             select e.tenant_id, e.scope, (select id from gnomon.node limit 1), e.id, 'name',
+               '\"x\"', '2024-01-01', 'day', '2024-02-01', 'day', e.reference_time,
+               e.recorded_at, 'ranked' from gnomon.episode e limit 1",
+            "insert into gnomon.bound_statement (tenant_id, scope, node_id, episode_id,
+               contribution_id, side, bound_at, bound_precision, episode_reference_time,
+               episode_recorded_at, merge_rule)
+             select c.tenant_id, c.scope, c.node_id, c.episode_id, c.id, 'to', '2024-01-01',
+               'day', c.episode_reference_time, c.episode_recorded_at, 'ranked'
+             from gnomon.contribution c limit 1",
+            "update gnomon.contribution set merge_rule = 'ranked'",
+            "update gnomon.contribution set merge_rule = 'recency'",
+            "update gnomon.bound_statement set merge_rule = 'ranked'",
+        ] {
+            let mut client = n.w.db.login().await;
+            let tx = as_caller(&mut client, role, &claims(n.w.t1, &["support"])).await;
+            assert_refused(tx.batch_execute(sql).await, &format!("{role}: {sql}"));
+        }
+    }
+
+    // No write function a caller runs takes a rule.
+    let named: Vec<String> = admin
+        .query_typed(
+            "select p.oid::regprocedure::text from pg_proc p
+             where p.oid::regprocedure::text = any($1)
+               and exists (select from unnest(p.proargnames) a where a ilike '%rule%')",
+            &[(&WRITERS, Type::TEXT_ARRAY)],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert!(named.is_empty(), "a write function takes a rule: {named:?}");
 }
 
 /// Every grant on the gnomon schema and on each relation and function in
