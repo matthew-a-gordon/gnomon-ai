@@ -1759,8 +1759,7 @@ async fn a_bound_statement_that_a_held_one_overtook_is_a_conflict_and_runs_again
 }
 
 #[tokio::test]
-async fn a_patch_that_a_held_bound_statement_overtook_is_a_conflict_and_leaves_the_version_whole()
- {
+async fn a_patch_that_a_held_bound_statement_overtook_is_a_conflict_and_leaves_the_version_whole() {
     // Each side: the held bound, the patch that touches the Version on that
     // side, an instant the bound would leave the plan out of, and one the
     // patch covers.

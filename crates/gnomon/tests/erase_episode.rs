@@ -1357,9 +1357,7 @@ async fn a_replayed_step_recomputes_only_the_valid_time_it_wrote_under_the_rule_
     tx.write_node(acct, &Patch::new(f, mar, values(json!({ "plan": "pro" }))))
         .await
         .unwrap();
-    tx.state_bound(third, &end_in(z, 2029))
-        .await
-        .unwrap();
+    tx.state_bound(third, &end_in(z, 2029)).await.unwrap();
     tx.retract_episode(y).await.unwrap();
     tx.commit().await.unwrap();
     let before = [at(2024, 1, 15), at(2024, 5, 15), at(2024, 7, 15)];
