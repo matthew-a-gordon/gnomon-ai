@@ -6327,8 +6327,10 @@ const SEARCH_TABLES: &[&str] = &[
     "search_count_delta",
 ];
 
-/// The four trigger functions that write them, definers (ADR-0009), one for
-/// each job. `gnomon.store_embedding` alone updates the bits of a search text.
+/// The four search index trigger functions, definers (ADR-0009), one for each
+/// job: they write those tables and the name rows, and delete the full vectors
+/// nothing uses. `gnomon.store_embedding` alone updates the bits of a search
+/// text.
 const SEARCH_INDEX_FUNCTIONS: [&str; 4] = [
     "gnomon.delete_unused_vector()",
     "gnomon.apply_search_count_delta()",
@@ -6336,46 +6338,67 @@ const SEARCH_INDEX_FUNCTIONS: [&str; 4] = [
     "gnomon.index_changed_search_texts()",
 ];
 
-/// Each trigger on the search tables and the function of its job: the vector
-/// cleanup, the count apply, the record of count changes and the indexing of
-/// texts. No trigger names another job's function.
-const SEARCH_INDEX_TRIGGERS: &[(&str, &str)] = &[
-    ("embedding_unused", "gnomon.delete_unused_vector()"),
-    ("search_text_unused", "gnomon.delete_unused_vector()"),
-    ("node_name_unused", "gnomon.delete_unused_vector()"),
+/// Every trigger that calls a function of `gnomon_definer`, as its table, its
+/// name and the function of its job: the vector cleanup, the count apply, the
+/// record of count changes and the indexing of texts.
+const SEARCH_INDEX_TRIGGERS: &[(&str, &str, &str)] = &[
     (
+        "embedding",
+        "embedding_unused",
+        "gnomon.delete_unused_vector()",
+    ),
+    (
+        "search_text",
+        "search_text_unused",
+        "gnomon.delete_unused_vector()",
+    ),
+    (
+        "node_name",
+        "node_name_unused",
+        "gnomon.delete_unused_vector()",
+    ),
+    (
+        "search_count_delta",
         "search_count_delta_apply",
         "gnomon.apply_search_count_delta()",
     ),
     (
+        "search_token",
         "search_token_count_inserted",
         "gnomon.record_search_count_delta()",
     ),
     (
+        "search_token",
         "search_token_count_deleted",
         "gnomon.record_search_count_delta()",
     ),
     (
+        "version",
         "version_index_search_text",
         "gnomon.index_changed_search_texts()",
     ),
     (
+        "version",
         "version_reindex_search_text",
         "gnomon.index_changed_search_texts()",
     ),
     (
+        "sentence",
         "sentence_index_search_text_insert",
         "gnomon.index_changed_search_texts()",
     ),
     (
+        "sentence",
         "sentence_index_search_text_update",
         "gnomon.index_changed_search_texts()",
     ),
     (
+        "summary",
         "summary_index_search_text",
         "gnomon.index_changed_search_texts()",
     ),
     (
+        "community",
         "community_index_search_text",
         "gnomon.index_changed_search_texts()",
     ),
@@ -6626,7 +6649,8 @@ async fn the_search_index_functions_are_definers_no_role_may_execute_and_callers
                 &format!(
                     "select p.prosecdef, p.proowner::regrole::text,
                             array(select coalesce(nullif(a.grantee, 0)::regrole::text, 'public')
-                                  from aclexplode(p.proacl) a where a.grantee <> p.proowner)
+                                  from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                                  where a.grantee <> p.proowner)
                      from pg_proc p where p.oid = '{function}'::regprocedure"
                 ),
                 &[],
@@ -6639,8 +6663,8 @@ async fn the_search_index_functions_are_definers_no_role_may_execute_and_callers
         assert_eq!(owner, "gnomon_definer", "owner of {function}");
         assert_eq!(grantees, Vec::<String>::new(), "who may execute {function}");
     }
-    // The one function that did all four jobs is gone, and each trigger on
-    // the search tables names the function of its job alone.
+    // The one function that did all four jobs is gone, and each trigger that
+    // calls a function of the definer calls the one of its job.
     let old: Option<String> = admin
         .query_typed(
             "select to_regprocedure('gnomon.maintain_search_index()')::text",
@@ -6650,23 +6674,30 @@ async fn the_search_index_functions_are_definers_no_role_may_execute_and_callers
         .unwrap()[0]
         .get(0);
     assert_eq!(old, None, "the function of all four jobs");
-    let triggers: Vec<(String, String)> = admin
+    let mut triggers: Vec<(String, String, String)> = admin
         .query_typed(
-            "select t.tgname::text, p.pronamespace::regnamespace::text || '.' || p.proname || '()'
+            "select c.relname::text, t.tgname::text,
+                    p.pronamespace::regnamespace::text || '.' || p.proname || '()'
              from pg_trigger t join pg_proc p on p.oid = t.tgfoid
-             where not t.tgisinternal and p.oid = any(select to_regprocedure(f)::oid
-                                                      from unnest($1::text[]) f)
-             order by 1",
-            &[(&SEARCH_INDEX_FUNCTIONS.to_vec(), Type::TEXT_ARRAY)],
+             join pg_class c on c.oid = t.tgrelid
+             where not t.tgisinternal and p.proowner = 'gnomon_definer'::regrole",
+            &[],
         )
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1)))
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
         .collect();
-    let mut expected: Vec<(String, String)> = SEARCH_INDEX_TRIGGERS
+    triggers.sort();
+    let mut expected: Vec<(String, String, String)> = SEARCH_INDEX_TRIGGERS
         .iter()
-        .map(|(trigger, function)| ((*trigger).to_owned(), (*function).to_owned()))
+        .map(|(table, trigger, function)| {
+            (
+                (*table).to_owned(),
+                (*trigger).to_owned(),
+                (*function).to_owned(),
+            )
+        })
         .collect();
     expected.sort();
     assert_eq!(triggers, expected);
