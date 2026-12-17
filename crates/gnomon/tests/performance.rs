@@ -428,11 +428,14 @@ async fn word_frequency_case(
     // - 200,000 visible rows: p50 98.7 ms and p95 104.2 ms without, p50 99.2 ms
     //   and p95 103.1 ms with.
     //
-    // The pins made no difference, so `resolve_vector` keeps none. The
-    // `written_in` key on Resolution's count reads (#561) showed no change in
-    // Resolution's timings either: two before and after pairs of this case,
-    // on a host with other work running and flagged for load, differed in
-    // opposite directions by more than the change could explain.
+    // The pins made no difference, so `resolve_vector` keeps none. The plans
+    // this case recorded without them already have no sequential scan, bitmap
+    // scan or JIT.
+    //
+    // This case cannot time the `written_in` key on Resolution's count reads
+    // (#561). `gnomon.search_count_delta` is empty in the data set: the plans
+    // recorded before and after the key both read none of its blocks. The plan
+    // tests in `full_text_search.rs` cover the key.
     let mut resolution = vec![];
     let mut mentioned_vectors = vec![];
     for (class, pool) in [

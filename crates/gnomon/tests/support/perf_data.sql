@@ -169,10 +169,9 @@ create table perf.name_word_df as
 -- use them. The triggers and checks of every table still run. The Summaries
 -- get no bits, as before #86, so the data is the same. The names of the
 -- data set with realistic word frequencies get theirs in a section of their
--- own, below. Both
--- statements find a batch's search texts by their IDs, through the primary
--- key. As joins, with no statistics for the table, the plans read and sort
--- every search text for each batch (#86).
+-- own, below. Both statements find a batch's search texts by their IDs,
+-- through the primary key. As joins, with no statistics for the table, the
+-- plans read and sort every search text for each batch (#86).
 -- per batch
 insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
 select distinct on (st.text_hash) st.tenant_id, st.scope, st.text_hash,

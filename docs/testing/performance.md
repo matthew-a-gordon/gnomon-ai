@@ -70,8 +70,9 @@ How a case measures:
   vectors in every run. Resolution is timed the same way, by a mention of one of the three
   commonest name words and by one of a word in a name and in 8 to 40 visible texts: by the mention
   alone (the full-text half), by the mention with a query vector near a subtopic centre, as the
-  Pipeline sends one (#561), and for the same vectors by the vector half alone, `gnomon.resolve_vector`,
-  called as the worker like a Search branch. All three are recorded with no budget.
+  Pipeline sends one (#561), and for the same vectors by the vector half alone,
+  `gnomon.resolve_vector`, called as the worker like a Search branch. All three are recorded with no
+  budget.
 - The long-text writes run on a fresh Store whose Kind marks a `text` property as searchable. They
   first create 200 Nodes, each with a name of two words and a text of 100 distinct words of the same
   vocabulary, so the Scope holds the words. Then they time 50 creates of such a Node, after 5
@@ -109,11 +110,12 @@ How a case measures:
   grant `gnomon_worker` usage on the schema, and compare the rows of each call as text.
 - Both data sets also hold one Edge from each Node to the next. Its one Version is current, valid at
   every instant and recorded on 2024-01-01, and has no search text, so no token rows and no
-  embedding. The Summaries have search texts and token rows and no embedding. The names of the first data
-  set have no embedding. Those of the data set with realistic word frequencies have a full vector
-  and bits (#561): the vector of the text their Version holds, so a name lies near that text's
-  subtopic centre, and a name that several Versions hold has the vector of the first of them. A count of visible Versions that does not leave Edge Versions out includes these, which
-  full-text Search never matches. The sizes the cases name count Node Versions only.
+  embedding. The Summaries have search texts and token rows and no embedding. The names of the first
+  data set have no embedding. Those of the data set with realistic word frequencies have a full
+  vector and bits (#561): the vector of the text their Version holds, so a name lies near that
+  text's subtopic centre, and a name that several Versions hold has the vector of the first of them.
+  A count of visible Versions that does not leave Edge Versions out includes the Edges' Versions,
+  which full-text Search never matches. The sizes the cases name count Node Versions only.
 - The Search cases run with prototype 5's settings. `scripts/perf.sh` sets them through
   `GNOMON_TEST_POSTGRES_ARGS`: `shared_buffers` 8 GB, `work_mem` 64 MB, no parallel workers, `fsync`
   off and autovacuum off, with the tables analyzed before the Edges are written and vacuumed and
@@ -168,10 +170,10 @@ stay as they are.
 The record of a Search case also holds, under `plans`, the query plans of one call of each class
 (#124): the fused Search by a number word and by the word `text`, or each of the four query classes
 and the two Resolution classes of the word-frequency cases, each by its mention alone and with an
-embedding. Each entry names its class and its query
-text or mention, and lists `auto_explain`'s JSON plan of every statement, nested statements
-included, the Store's own statement last. `support::plans` takes them. It records what the Store
-sends for the call: the caller role, the claims, and the statements with their parameters. It sends
+embedding. Each entry names its class and its query text or mention, and lists `auto_explain`'s JSON
+plan of every statement, nested statements included, the Store's own statement last.
+`support::plans` takes them. It records what the Store sends for the call: the caller role, the
+claims, and the statements with their parameters. It sends
 all of that again on a superuser connection that has loaded `auto_explain`, five times unlogged and
 then once logged. So PL/pgSQL has the choice of a generic plan that it has on a connection that has
 served calls. A case writes its record after its last timed call and takes the plans after that. So

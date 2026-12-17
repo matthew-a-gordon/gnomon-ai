@@ -1000,10 +1000,10 @@ async fn index_search_text(db: &TestDb, tenant: gnomon::TenantId) {
 
 /// Stores every Version's embedding on one connection, in batches of
 /// Versions. Each batch is two statements in one transaction: the full
-/// vectors, then the bits of the search texts, or of the names (#561). The vector of a text is
-/// computed from the pools in `perf` inside the statement. The claims are
-/// those of the Scope's worker, because the commit checks that each full
-/// vector is used under them.
+/// vectors, then the bits of the search texts, or of the names (#561). The
+/// vector of a text is computed from the pools in `perf` inside the
+/// statement. The claims are those of the Scope's worker, because the commit
+/// checks that each full vector is used under them.
 async fn embeddings(db: &TestDb, sql: &str, tenant: gnomon::TenantId) {
     let claims = json!({ "role": "gnomon_worker",
         "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [SCOPE] } })
