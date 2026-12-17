@@ -18,7 +18,7 @@ use gnomon::{
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
-use support::TestDb;
+use support::{TestDb, assert_overtaken};
 use tokio_postgres::types::Type;
 
 const SCOPE: &str = "support";
@@ -924,22 +924,6 @@ fn spring_patch(episode: EpisodeId, plan: &str) -> Patch {
     )
 }
 
-/// The write was refused as the merge refuses a transaction that a later
-/// one overtook: a conflict the caller runs again, with SQLSTATE 40001.
-fn assert_overtaken<T: std::fmt::Debug>(written: Result<T, Error>) {
-    let e = written.unwrap_err();
-    let Error::Conflict(pg) = &e else {
-        panic!("not a conflict: {e:?}")
-    };
-    assert!(e.can_run_again(), "{e:?}");
-    assert_eq!(e.sqlstate(), Some("40001"), "{e:?}");
-    let message = pg.message().unwrap_or_default();
-    assert!(
-        message.contains("a later transaction wrote") && message.contains("retry the write"),
-        "{message}"
-    );
-}
-
 #[tokio::test]
 async fn a_write_in_a_transaction_that_started_before_a_bound_statement_committed_is_refused_and_runs_again()
  {
@@ -1040,8 +1024,8 @@ async fn a_write_in_a_transaction_that_started_before_retract_episode_opened_a_v
     // wins wherever basic still holds. Retract Episode of the bound's
     // Episode records no Retraction, since that Episode cites no Version,
     // and gives basic back April to June, where nothing held: it opens a
-    // Version there and closes none. Only that Version shows the later
-    // write.
+    // Version there and closes none. That Version shows the later write,
+    // as the bound statement's Episode Retraction does.
     let w = World::new().await;
     let first = w.episode(at(2024, 1, 1), None).await;
     let node = w
@@ -1114,7 +1098,8 @@ async fn a_write_in_a_transaction_that_started_before_retract_episode_closed_a_v
     // 2026, and pro over March to December from a later Episode. Retract
     // Episode of the bound's Episode records no Retraction, since that
     // Episode cites no Version, and closes basic's Version from December
-    // without opening one. Only that closed Version shows the later write.
+    // without opening one. That closed Version shows the later write, as the
+    // bound statement's Episode Retraction does.
     let w = World::new().await;
     let first = w.episode(at(2024, 1, 1), None).await;
     let node = w
@@ -1654,20 +1639,18 @@ async fn a_correction_in_a_transaction_that_a_later_retraction_overtook_is_refus
 }
 
 #[tokio::test]
-async fn a_bound_statement_does_not_count_a_held_statement_committed_after_its_transaction_started()
-{
+async fn a_bound_statement_that_a_held_one_overtook_is_refused_and_runs_again() {
     // A held bound statement opens no Version and records no Contribution,
-    // so another transaction's held statement does not refuse this one as
-    // overtaken. This one reads the bound statements recorded by its start,
-    // as its merge does, so it leaves the held statement out (#259, #266).
+    // so only its own row tells this transaction that another overtook it
+    // (#551). Run again, it judges the held statement with the rest.
     //
     // Under ranked merge one Version of an account holds the plan from
     // Authority 1 and the name from Authority 3 over the first quarter. Another call states its
     // end in March from Authority 2, which the merge holds whole, while this
     // transaction is open. This one then states the end in May from
     // Authority 4. Both values gave the Version its end, so it states both,
-    // and the Version holds both to May. Had it counted the held statement,
-    // it would have found the plan ending in March and moved the name alone.
+    // and the Version holds both to May. Had it taken the held statement as
+    // the plan's bound, it would have moved the name alone.
     let w = World::new().await;
     w.set_rule("account", MergeRule::Ranked).await;
     let low = w.episode(at(2024, 1, 1), Some(1)).await;
@@ -1686,8 +1669,9 @@ async fn a_bound_statement_does_not_count_a_held_statement_committed_after_its_t
         bound: Bound::At(bound),
     };
 
-    let stated = w
-        .run_after(
+    let may = end_at(stating, at(2024, 5, 1));
+    assert_overtaken(
+        w.run_after(
             async |_| (),
             async {
                 let held = w
@@ -1697,10 +1681,11 @@ async fn a_bound_statement_does_not_count_a_held_statement_committed_after_its_t
                     .unwrap();
                 assert!(held.opened.is_empty(), "{held:?}");
             },
-            async |tx, ()| tx.state_bound(node, &end_at(stating, at(2024, 5, 1))).await,
+            async |tx, ()| tx.state_bound(node, &may).await,
         )
-        .await
-        .unwrap();
+        .await,
+    );
+    let stated = w.caller().state_bound(w.tenant, node, &may).await.unwrap();
     assert_eq!(stated.change, BoundChange::Correction);
 
     let after = w.read(node, at(2024, 4, 15)).await.unwrap();

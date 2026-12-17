@@ -914,7 +914,8 @@ create index bound_statement_episode on gnomon.bound_statement (tenant_id, episo
 
 -- The merge reads a Node's or an Edge's bound statements by `versioned_id`,
 -- to find the groups ranked merge holds (#182) and those of retracted
--- Episodes.
+-- Episodes, and `gnomon.refuse_overtaken_write` reads the later ones by it
+-- (#551).
 create index bound_statement_versioned on gnomon.bound_statement (tenant_id, scope, versioned_id);
 
 -- For an Erasure's checks, as `statement_node` and `statement_edge` are.

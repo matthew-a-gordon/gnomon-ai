@@ -1334,26 +1334,30 @@ async fn a_replayed_step_recomputes_only_the_valid_time_it_wrote_under_the_rule_
         .set_merge_rule(w.tenant, "account", MergeRule::Ranked)
         .await
         .unwrap();
-    // One transaction writes March, has Y state a bound of the third
+    // Y states a bound of the third account, so Retract Episode of Y touches
+    // a bound statement on another Node than the first. Ranked merge holds
+    // it, as it holds Z's below.
+    let end_in = |episode, year| BoundStatement {
+        episode,
+        version: third_version,
+        side: BoundSide::End,
+        bound: Bound::Period {
+            at: at(year, 1, 1),
+            precision: Precision::Year,
+        },
+    };
+    w.caller()
+        .state_bound(w.tenant, third, &end_in(y, 2030))
+        .await
+        .unwrap();
+    let z = w.episode(at(2024, 1, 22), None).await;
+    // One transaction writes March, has Z state a bound of the third
     // account, and retracts Y, which never wrote the first.
     let mut tx = w.caller().transaction(w.tenant).await.unwrap();
     tx.write_node(acct, &Patch::new(f, mar, values(json!({ "plan": "pro" }))))
         .await
         .unwrap();
-    tx.state_bound(
-        third,
-        &BoundStatement {
-            episode: y,
-            version: third_version,
-            side: BoundSide::End,
-            bound: Bound::Period {
-                at: at(2030, 1, 1),
-                precision: Precision::Year,
-            },
-        },
-    )
-    .await
-    .unwrap();
+    tx.state_bound(third, &end_in(z, 2029)).await.unwrap();
     tx.retract_episode(y).await.unwrap();
     tx.commit().await.unwrap();
     let before = [at(2024, 1, 15), at(2024, 5, 15), at(2024, 7, 15)];
@@ -2766,6 +2770,64 @@ async fn an_erasure_replays_a_statement_and_a_bound_of_an_episode_as_counting_un
             "{node:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_erasure_replays_a_step_without_the_bound_statements_stated_after_it() {
+    // H writes after the erased Episode and before G states a bound of each
+    // account, so the replay of H's step gives the Version no bound, and a
+    // read as of H's step still shows it open.
+    let w = World::new().await;
+    let erased = w.episode(at(2024, 1, 1), None).await;
+    let f = w.episode(at(2024, 1, 2), None).await;
+    let h = w.episode(at(2024, 1, 3), None).await;
+    let g = w.episode(at(2024, 1, 4), None).await;
+    let since = ValidTime::since(at(2024, 1, 1));
+    let ended = w.node("account", f, since, json!({ "plan": "gold" })).await;
+    let started = w.node("account", f, since, json!({ "plan": "gold" })).await;
+    let mut seen = Vec::new();
+    for node in [ended, started] {
+        w.write(node, erased, since, json!({ "plan": "gold" }))
+            .await;
+        w.write(node, h, since, json!({ "plan": "silver" })).await;
+        let version = w.read(node, at(2024, 2, 1)).await.unwrap();
+        seen.push((node, version.id, version.recorded_from));
+    }
+    for (node, side, bound) in [
+        (ended, BoundSide::End, at(2024, 6, 1)),
+        (started, BoundSide::Start, at(2024, 3, 1)),
+    ] {
+        let (_, version, _) = seen.iter().find(|s| s.0 == node).copied().unwrap();
+        w.caller()
+            .state_bound(
+                w.tenant,
+                node,
+                &BoundStatement {
+                    episode: g,
+                    version,
+                    side,
+                    bound: Bound::At(bound),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    w.erase(erased).await;
+
+    let open = Some(json!({ "plan": "silver" }));
+    let (_, _, ended_seen) = seen[0];
+    let (_, _, started_seen) = seen[1];
+    assert_eq!(
+        w.values_as_of(ended, at(2024, 9, 1), ended_seen).await,
+        open
+    );
+    assert_eq!(
+        w.values_as_of(started, at(2024, 2, 1), started_seen).await,
+        open
+    );
+    assert_eq!(w.current_values(ended, at(2024, 9, 1)).await, None);
+    assert_eq!(w.current_values(started, at(2024, 2, 1)).await, None);
 }
 
 #[tokio::test]

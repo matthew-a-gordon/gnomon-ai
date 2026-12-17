@@ -469,6 +469,8 @@ grant execute on function gnomon.lock_for_write(uuid, uuid, boolean)
   to gnomon_writer;
 grant execute on function gnomon.refuse_overtaken_write(uuid, text, uuid, boolean)
   to gnomon_writer;
+grant execute on function gnomon.admit_write(uuid, uuid, boolean, uuid)
+  to gnomon_writer;
 grant execute on function gnomon.contribution_kind(uuid, uuid, uuid)
   to gnomon_writer;
 grant execute on function gnomon.held_bound_groups(uuid, text, uuid, timestamptz)

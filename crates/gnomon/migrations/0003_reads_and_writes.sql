@@ -201,7 +201,7 @@
 -- their tables, so history stays readable; only the merge stops reading
 -- them, and `gnomon.state_bound_of`, `gnomon.contribution_bound` and
 -- `gnomon.held_bound_groups` with it. A retracted Episode takes no new
--- Contribution, statement or Citation (ADR-0028).
+-- Contribution, statement, bound statement or Citation (ADR-0028).
 --
 -- Erasure of a retracted Episode deletes its `episode_retraction` row with
 -- the rest: the row cascades from the Episode. `retract_episode` runs as
@@ -1169,9 +1169,9 @@ create function gnomon.lock_for_write(
 -- caller runs the transaction again (ADR-0026). A write calls it once it
 -- holds the lock (`gnomon.lock_for_write`) and has refused a read-only
 -- Scope, and before it reads any Version, Contribution or bound statement:
--- the merge, and the writes that check a Version first, a bound statement
--- (`gnomon.state_bound_of`), an End of validity or a Retraction
--- (`gnomon.write_ending`) and a Correction (`gnomon.write_patch_as`).
+-- the merge, and `gnomon.admit_write`, for every write that cites one
+-- Episode, some of which check a Version first: a bound statement, an End
+-- of validity, a Retraction and a Correction.
 -- Those checks judge the write by what this transaction can count: a
 -- Version it read before the other write committed may be current no
 -- longer, and the Contributions and bound statements recorded after its
@@ -1184,11 +1184,13 @@ create function gnomon.lock_for_write(
 -- A transaction that started before another wrote this Node or Edge, but
 -- took the lock after that one committed, would record a Version earlier
 -- than one already recorded. Another transaction's write shows as a
--- Contribution recorded after `t`, or as a Version that another
--- transaction opened or closed at or after `t`. The Versions cover every
--- write that recomputes without recording a Contribution, such as a bound
--- statement or Retract Episode (#258, #259), and a write that started at
--- the same instant as this one. Such a recompute can open a Version and
+-- Contribution or a bound statement recorded after `t`, as an Episode
+-- Retraction recorded after `t` of an Episode with either here, or as a
+-- Version that another transaction opened or closed at or after `t`. A held
+-- or hidden bound statement and a Retract Episode that changes no Version
+-- show only in the rows (#258, #551). A write that started at the same
+-- instant as this one records no row after `t`, so only the Versions it
+-- opened or closed show it. Such a recompute can open a Version and
 -- close none, or close one and open none: withdrawing a bound can give a
 -- Contribution back a Valid time where nothing held, or take one away. So
 -- both tests are needed. An open Version has no `closed_in`, so the second
@@ -1196,10 +1198,7 @@ create function gnomon.lock_for_write(
 -- is this transaction's id and its time is this transaction's start (a
 -- restore with pg_dump keeps old marks, which a later transaction's id can
 -- equal, ADR-0009), so a mark alone clears no Version recorded or closed
--- after `t`. An Episode Retraction recorded after `t`, of an
--- Episode with a Contribution here, refuses the write too, though it may
--- have changed no Version: the merge would still count that Contribution
--- (#258). An Erasure's replay writes and closes Versions only at instants
+-- after `t`. An Erasure's replay writes and closes Versions only at instants
 -- already recorded, marked by no transaction ('0'), so it refuses a write
 -- only where a later transaction's write is replayed, which refuses it
 -- anyway. Otherwise the write takes the lock after the Erasure commits and
@@ -1225,6 +1224,10 @@ create function gnomon.refuse_overtaken_write(
       where c.tenant_id = p_tenant_id and c.scope = p_scope and c.versioned_id = p_id
         and c.recorded_at > t
     ) or exists (
+      select from gnomon.bound_statement b
+      where b.tenant_id = p_tenant_id and b.scope = p_scope and b.versioned_id = p_id
+        and b.recorded_at > t
+    ) or exists (
       select from gnomon.version x
       where x.tenant_id = p_tenant_id and x.scope = p_scope and x.versioned_id = p_id
         and ((x.recorded_from > t or (x.recorded_from = t and x.written_in <> me))
@@ -1236,10 +1239,54 @@ create function gnomon.refuse_overtaken_write(
         on r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
       where c.tenant_id = p_tenant_id and c.scope = p_scope and c.versioned_id = p_id
         and r.recorded_at > t
+    ) or exists (
+      select from gnomon.bound_statement b
+      join gnomon.episode_retraction r
+        on r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
+      where b.tenant_id = p_tenant_id and b.scope = p_scope and b.versioned_id = p_id
+        and r.recorded_at > t
     ) then
       raise exception using errcode = 'serialization_failure',
         message = format('a later transaction wrote %s %s first; retry the write',
                          case when p_is_edge then 'Edge' else 'Node' end, p_id);
+    end if;
+  end
+  $$;
+
+-- What every write to a Node or an Edge that cites one Episode does before it
+-- reads anything else of either: it takes the locks
+-- (`gnomon.lock_for_write`), refuses a read-only Scope, refuses an overtaken
+-- write before any check of the Versions, so that the caller runs it again
+-- (#266), and reads the Episode, which must be in the Node's or Edge's Scope.
+-- The merge refuses an overtaken write again, for Retract Episode and for a
+-- caller that calls it directly. That the Episode is not retracted is checked
+-- at commit (ADR-0028), not here.
+--
+-- It is internal, as `gnomon.refuse_overtaken_write` is.
+create function gnomon.admit_write(
+  p_tenant_id uuid,
+  p_id uuid,
+  p_is_edge boolean,
+  p_episode_id uuid,
+  out scope text,
+  out kind text,
+  out episode_reference_time timestamptz,
+  out episode_recorded_at timestamptz
+)
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    select l.scope, l.kind into scope, kind
+      from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
+    perform gnomon.refuse_read_only_scope(scope);
+    perform gnomon.refuse_overtaken_write(p_tenant_id, scope, p_id, p_is_edge);
+    select e.reference_time, e.recorded_at into episode_reference_time, episode_recorded_at
+      from gnomon.episode e
+      where e.tenant_id = p_tenant_id and e.scope = admit_write.scope and e.id = p_episode_id;
+    if not found then
+      raise exception using errcode = '9GW01',
+        message = format('Episode %s is not visible in the %s''s Scope', p_episode_id,
+                         case when p_is_edge then 'Edge' else 'Node' end);
     end if;
   end
   $$;
@@ -1491,18 +1538,10 @@ create function gnomon.state_bound_of(
     v_precision := p_precision::gnomon.time_precision;
     v_at := gnomon.period_start(p_bound_at, v_precision);
 
-    select l.scope, gnomon.kind_merge_rule(p_tenant_id, l.kind) = 'ranked'
-      into v_scope, v_ranked
-      from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
-    perform gnomon.refuse_read_only_scope(v_scope);
-    perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
-    select e.reference_time, e.recorded_at into v_reference_time, v_recorded_at
-      from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Episode %s is not visible in the %s''s Scope', p_episode_id, v_of);
-    end if;
+    select a.scope, gnomon.kind_merge_rule(p_tenant_id, a.kind) = 'ranked',
+           a.episode_reference_time, a.episode_recorded_at
+      into v_scope, v_ranked, v_reference_time, v_recorded_at
+      from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
     select * into v from gnomon.version x
       where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
         and x.id = p_version_id and x.recorded_to = 'infinity';
@@ -2129,20 +2168,9 @@ create function gnomon.write_patch_as(
         message = 'places are {property: place}, a string for a property the write states';
     end if;
 
-    select l.scope into v_scope from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
-    perform gnomon.refuse_read_only_scope(v_scope);
-    -- A Correction checks the current Versions below, so it is refused as
-    -- overtaken first. Any other patch is refused so by the merge.
-    if p_kind = 'correction' then
-      perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
-    end if;
-    select e.reference_time, e.recorded_at into v_reference_time, v_recorded_at
-      from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Episode %s is not visible in the %s''s Scope', p_episode_id, v_of);
-    end if;
+    select a.scope, a.episode_reference_time, a.episode_recorded_at
+      into v_scope, v_reference_time, v_recorded_at
+      from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
 
     if p_kind = 'correction' then
       if not exists (
@@ -2342,9 +2370,9 @@ create trigger episode_retraction_check_insert before insert on gnomon.episode_r
   for each row execute function gnomon.episode_retraction_check_insert();
 
 -- A retracted Episode takes no new rows (ADR-0028, #258). At commit, a
--- transaction is refused if it inserted a Contribution, statement or
--- Citation, of a Version, a Summary or a Community, that names an Episode
--- retracted by then: by another transaction that committed while it ran,
+-- transaction is refused if it inserted a Contribution, statement, bound
+-- statement or Citation, of a Version, a Summary or a Community, that names
+-- an Episode retracted by then: by another transaction that committed while it ran,
 -- such as a Retract Episode during the Pipeline's graph stage, or by this
 -- transaction itself, before or after the row. Run at commit and at READ
 -- COMMITTED (ADR-0026), its look-up reads the `episode_retraction` row of
@@ -2362,7 +2390,7 @@ create function gnomon.write_of_retracted_episode_check() returns trigger
     ) then
       raise exception using errcode = '9GW01',
         message = format('Episode %s is retracted, and a retracted Episode takes no new '
-          'Contribution, statement or Citation', new.episode_id);
+          'Contribution, statement, bound statement or Citation', new.episode_id);
     end if;
     return null;
   end
@@ -2376,6 +2404,12 @@ create constraint trigger statement_of_retracted_episode
 
 create constraint trigger contribution_of_retracted_episode
   after insert on gnomon.contribution
+  deferrable initially deferred
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_retracted_episode_check();
+
+create constraint trigger bound_statement_of_retracted_episode
+  after insert on gnomon.bound_statement
   deferrable initially deferred
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.write_of_retracted_episode_check();
@@ -2442,16 +2476,9 @@ create function gnomon.write_ending(
         message = 'a Retraction names the Version it retracts';
     end if;
 
-    select l.scope into v_scope from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
-    perform gnomon.refuse_read_only_scope(v_scope);
-    perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
-    select e.reference_time, e.recorded_at into v_reference_time, v_recorded_at
-      from gnomon.episode e
-      where e.tenant_id = p_tenant_id and e.scope = v_scope and e.id = p_episode_id;
-    if not found then
-      raise exception using errcode = '9GW01',
-        message = format('Episode %s is not visible in the %s''s Scope', p_episode_id, v_of);
-    end if;
+    select a.scope, a.episode_reference_time, a.episode_recorded_at
+      into v_scope, v_reference_time, v_recorded_at
+      from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
 
     if p_kind = 'retraction' then
       select * into v from gnomon.version x

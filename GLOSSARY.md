@@ -98,6 +98,10 @@ _Avoid_: timestamp, created at, event time
 One Episode's statement of a value for one property of a Node or an Edge, over a Valid time. A Version's values are chosen from the Contributions that remain.
 _Avoid_: claim, assertion, observation
 
+**Bound statement**:
+One Episode's statement of where the Valid time of an existing Contribution begins or ends. It gives no value.
+_Avoid_: bound, date fix, date statement
+
 **Authority**:
 The rank a consumer gives an Episode, used to choose between values that different Episodes state for the same property.
 _Avoid_: rank, weight, priority, trust

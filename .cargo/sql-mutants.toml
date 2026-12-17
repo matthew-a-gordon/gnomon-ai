@@ -1434,6 +1434,26 @@ original = "p_new_precision > p_old_precision"
 replacement = "p_new_precision >= p_old_precision"
 reason = "Equivalent: with equal precisions, the only period start in [old, end of old's period) is old itself, which the first branch already classes as unchanged."
 
+# gnomon.contribution_bound runs from the before-insert trigger on
+# bound_statement, and gnomon.state_bound_of is the only function that inserts
+# one. It has run gnomon.admit_write first, which refused the write if another
+# transaction recorded a bound statement, or the Episode Retraction of its
+# Episode, of this Node or Edge after this one started (#551), and the
+# trigger's advisory lock keeps any from being recorded since.
+[[accepted]]
+function = "gnomon.contribution_bound"
+operator = "drop term"
+original = "x.recorded_at <= transaction_timestamp()"
+replacement = "true"
+reason = "Equivalent: the only insert of a bound statement ran refuse_overtaken_write first, which refused it if another transaction recorded a bound statement of this Node or Edge after this one started."
+
+[[accepted]]
+function = "gnomon.contribution_bound"
+operator = "drop term"
+original = "er.recorded_at <= transaction_timestamp()"
+replacement = "true"
+reason = "Equivalent: the only insert of a bound statement ran refuse_overtaken_write first, which refused it if another transaction recorded an Episode Retraction of an Episode with a bound statement here after this one started."
+
 [[accepted]]
 function = "gnomon.contribution_bound"
 operator = "drop term"
@@ -1800,13 +1820,6 @@ reason = "Equivalent: row-level security shows the caller only its own Tenant's 
 [[accepted]]
 function = "gnomon.state_bound_of"
 operator = "drop term"
-original = "e.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
-
-[[accepted]]
-function = "gnomon.state_bound_of"
-operator = "drop term"
 original = "r.tenant_id = b.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
@@ -1845,11 +1858,16 @@ reason = "Equivalent: lock_for_write has refused a Tenant other than the caller'
 # every write to it takes, Retract Episode and Erasure included. So the
 # Recorded-time filters below see no row another transaction recorded after
 # this one started, and the rows this transaction recorded itself are
-# recorded at its start. Dropping `b.recorded_at <= t` is not among them: a
-# held bound statement opens no Version and is not refused, so only that
-# term leaves it out, and
-# a_bound_statement_does_not_count_a_held_statement_committed_after_its_transaction_started
-# (crates/gnomon/tests/statements.rs) kills it.
+# recorded at its start. That holds for `b.recorded_at <= t` too: refuse_overtaken_write
+# also refuses the write if another transaction recorded a bound statement of
+# this Node or Edge after this one started, held or not (#551).
+[[accepted]]
+function = "gnomon.state_bound_of"
+operator = "drop term"
+original = "b.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: refuse_overtaken_write has refused the write if another transaction recorded a bound statement of this Node or Edge after this one started, and the lock keeps any from being recorded since."
+
 [[accepted]]
 function = "gnomon.state_bound_of"
 operator = "drop term"
@@ -1961,13 +1979,6 @@ operator = "drop term"
 original = "x.tenant_id = new.tenant_id"
 replacement = "true"
 reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
-
-[[accepted]]
-function = "gnomon.write_patch_as"
-operator = "drop term"
-original = "e.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
 
 [[accepted]]
 function = "gnomon.write_patch_as"
@@ -2773,13 +2784,6 @@ reason = "Equivalent: the insert policy holds every row the trigger fires for to
 [[accepted]]
 function = "gnomon.write_ending"
 operator = "drop term"
-original = "e.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on episode repeats the predicate."
-
-[[accepted]]
-function = "gnomon.write_ending"
-operator = "drop term"
 original = "x.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on version repeats the predicate."
@@ -3167,6 +3171,36 @@ operator = "drop term"
 original = "x.scope = p_scope"
 replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it picks Versions of its Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.refuse_overtaken_write"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the policies of gnomon_writer, the role that runs it, repeat the Tenant term on bound_statement."
+
+[[accepted]]
+function = "gnomon.refuse_overtaken_write"
+operator = "drop term"
+original = "b.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks bound statements of its Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.refuse_overtaken_write"
+operator = "drop term"
+original = "r.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon.uuid_v7(), and an Episode Retraction's foreign key carries its Episode's Tenant."
+
+# gnomon.admit_write (0003_reads_and_writes.sql) is what state_bound_of,
+# write_patch_as and write_ending run first (#550).
+[[accepted]]
+function = "gnomon.admit_write"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write refuses a Tenant other than the caller's before this lookup, and the policies on episode repeat the Tenant term."
 
 [[accepted]]
 function = "gnomon.refuse_overtaken_write"
