@@ -1348,6 +1348,11 @@ reason = "Equivalent: the writer's delete policy on gap_failure repeats the Tena
 # gnomon.forget_gap_failure runs as gnomon_eraser, whose policies hold every
 # row to the caller's Tenant. Its first test only asks whether a record
 # exists; the delete that follows names the row's Tenant, Scope and hash.
+# The four entries on the Scope and the hash also match the same text in that
+# delete, whose mutants crates/gnomon/tests/gap_failures.rs kills
+# (`a_record_goes_with_the_last_row_of_its_own_scope_that_has_its_text` and
+# `erasing_the_episode_removes_the_records_of_what_it_took`), so a run notes
+# those as accepted but killed. The entries stay for the test for a record.
 
 [[accepted]]
 function = "gnomon.forget_gap_failure"
