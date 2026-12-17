@@ -1334,26 +1334,32 @@ async fn a_replayed_step_recomputes_only_the_valid_time_it_wrote_under_the_rule_
         .set_merge_rule(w.tenant, "account", MergeRule::Ranked)
         .await
         .unwrap();
-    // One transaction writes March, has Y state a bound of the third
+    // Y states a bound of the third account, so Retract Episode of Y touches
+    // a bound statement on another Node than the first. Ranked merge holds
+    // it, as it holds Z's below.
+    let end_in = |episode, year| BoundStatement {
+        episode,
+        version: third_version,
+        side: BoundSide::End,
+        bound: Bound::Period {
+            at: at(year, 1, 1),
+            precision: Precision::Year,
+        },
+    };
+    w.caller()
+        .state_bound(w.tenant, third, &end_in(y, 2030))
+        .await
+        .unwrap();
+    let z = w.episode(at(2024, 1, 22), None).await;
+    // One transaction writes March, has Z state a bound of the third
     // account, and retracts Y, which never wrote the first.
     let mut tx = w.caller().transaction(w.tenant).await.unwrap();
     tx.write_node(acct, &Patch::new(f, mar, values(json!({ "plan": "pro" }))))
         .await
         .unwrap();
-    tx.state_bound(
-        third,
-        &BoundStatement {
-            episode: y,
-            version: third_version,
-            side: BoundSide::End,
-            bound: Bound::Period {
-                at: at(2030, 1, 1),
-                precision: Precision::Year,
-            },
-        },
-    )
-    .await
-    .unwrap();
+    tx.state_bound(third, &end_in(z, 2029))
+        .await
+        .unwrap();
     tx.retract_episode(y).await.unwrap();
     tx.commit().await.unwrap();
     let before = [at(2024, 1, 15), at(2024, 5, 15), at(2024, 7, 15)];

@@ -2180,3 +2180,81 @@ async fn every_table_that_names_an_episode_says_whether_a_retracted_one_is_refus
         .collect();
     assert_eq!(tables, expected);
 }
+
+// A transaction that a committed bound statement, or the Retraction of one's
+// Episode, overtook. A held or hidden bound statement moves no Version, so
+// only the bound statements themselves tell the older transaction (#551).
+
+#[tokio::test]
+async fn retract_episode_that_a_held_bound_statement_overtook_is_a_conflict() {
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await;
+    let quarter = ValidTime::between(at(2024, 1, 1), at(2024, 3, 1));
+    let low = w.episode(at(2024, 1, 1), Some(0)).await;
+    let node = w.account(low, quarter, "gold").await;
+    let high = w.episode(at(2024, 2, 1), Some(5)).await;
+    w.write(node, high, quarter, json!({ "name": "Acme" }))
+        .await;
+    let version = w.read(node, at(2024, 1, 15)).await.unwrap().id;
+    let middle = w.episode(at(2024, 6, 1), Some(1)).await;
+
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let held = w
+        .caller()
+        .state_bound(w.tenant, node, &end_at(middle, version, at(2024, 2, 1)))
+        .await
+        .unwrap();
+    assert!(held.opened.is_empty(), "{held:?}");
+    let late = tx.retract_episode(high).await;
+    assert!(matches!(late, Err(Error::Conflict(_))), "{late:?}");
+    drop(tx);
+
+    // Run again, the Episode Retraction releases the held statement.
+    w.retract_episode(high).await;
+    let after = w.read(node, at(2024, 1, 15)).await.unwrap();
+    assert_eq!(after.valid_time.to, Bound::At(at(2024, 2, 1)), "{after:?}");
+}
+
+#[tokio::test]
+async fn a_bound_statement_that_a_retract_episode_of_a_hidden_one_overtook_is_a_conflict() {
+    // The retracted Episode's statement moved the end of a plan that a later
+    // plan hides, so its Retract Episode changes no Version.
+    let w = World::new().await;
+    let half = ValidTime::between(at(2024, 1, 1), at(2024, 6, 1));
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let node = w.account(first, half, "silver").await;
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+    let moving = w.episode(at(2024, 2, 1), None).await;
+    w.caller()
+        .state_bound(w.tenant, node, &end_at(moving, version, at(2024, 5, 1)))
+        .await
+        .unwrap();
+    let second = w.episode(at(2024, 3, 1), None).await;
+    w.write(node, second, half, json!({ "plan": "gold" })).await;
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+    let ending = w.episode(at(2024, 7, 1), None).await;
+
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    w.retract_episode(moving).await;
+    assert_eq!(
+        w.read(node, at(2024, 3, 1)).await.unwrap().id,
+        version,
+        "the Retract Episode changed no Version"
+    );
+    let late = tx
+        .state_bound(node, &end_at(ending, version, at(2024, 4, 1)))
+        .await;
+    assert!(matches!(late, Err(Error::Conflict(_))), "{late:?}");
+    drop(tx);
+
+    // Run again, the statement ends both plans, so the hidden one does not
+    // come back after April.
+    w.caller()
+        .state_bound(w.tenant, node, &end_at(ending, version, at(2024, 4, 1)))
+        .await
+        .unwrap();
+    assert_eq!(w.plan(node, at(2024, 3, 1)).await.as_deref(), Some("gold"));
+    assert_eq!(w.plan(node, at(2024, 4, 15)).await, None);
+}

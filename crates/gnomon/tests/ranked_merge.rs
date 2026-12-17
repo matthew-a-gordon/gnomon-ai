@@ -1719,7 +1719,7 @@ async fn retracting_the_higher_episode_brings_back_a_lower_value_it_outranked_as
 }
 
 #[tokio::test]
-async fn a_held_statement_committed_after_a_transaction_started_does_not_count_in_it() {
+async fn a_bound_statement_that_a_held_one_overtook_is_a_conflict_and_runs_again() {
     for on in [On::Node, On::Edge] {
         let w = World::meeting().await;
         let (s, first, _) = gold_then_basic(&w, on).await;
@@ -1732,17 +1732,23 @@ async fn a_held_statement_committed_after_a_transaction_started_does_not_count_i
         };
 
         // A starts, then another call states the same end from Authority 2
-        // and commits. Ranked merge holds that group whole, and A's start
-        // and merge never see it, so A's bound check must not count it.
+        // and commits. Ranked merge holds that group whole, so it opens no
+        // Version, and only the bound statement shows that it overtook A.
         let mut a = w.caller().transaction(w.tenant).await.unwrap();
         held_march_end(&w, s, first).await;
-        let outcome = match s {
+        let late = match s {
             Subject::Node(n) => a.state_bound(n, &statement).await,
             Subject::Edge(e) => a.state_edge_bound(e, &statement).await,
+        };
+        assert!(matches!(late, Err(Error::Conflict(_))), "{on:?}: {late:?}");
+        drop(a);
+
+        // Run again, the statement outranks the held one.
+        match s {
+            Subject::Node(n) => w.caller().state_bound(w.tenant, n, &statement).await,
+            Subject::Edge(e) => w.caller().state_edge_bound(w.tenant, e, &statement).await,
         }
-        .unwrap_or_else(|e| panic!("{on:?}: the statement was refused: {e}"));
-        assert!(!outcome.opened.is_empty(), "{on:?}");
-        a.commit().await.unwrap();
+        .unwrap();
 
         let gold = w.read_at(s, at(2024, 2, 15)).await.unwrap();
         assert_eq!(gold.valid_time.to, Bound::At(at(2024, 3, 1)), "{on:?}");
@@ -1753,7 +1759,7 @@ async fn a_held_statement_committed_after_a_transaction_started_does_not_count_i
 }
 
 #[tokio::test]
-async fn a_held_statement_committed_after_a_transaction_started_leaves_whole_the_version_its_patch_recomputes()
+async fn a_patch_that_a_held_bound_statement_overtook_is_a_conflict_and_leaves_the_version_whole()
  {
     // Each side: the held bound, the patch that touches the Version on that
     // side, an instant the bound would leave the plan out of, and one the
@@ -1788,20 +1794,28 @@ async fn a_held_statement_committed_after_a_transaction_started_leaves_whole_the
 
             // A starts, then another call states the bound of both from
             // Authority 2 and commits. Ranked merge holds that group whole,
-            // so it opens no Version and A is not refused. A's patch touches
-            // the Version, so A's merge recomputes it at A's start, before
-            // the statement, which would move the plan's bound alone if it
-            // counted (#259).
+            // so it opens no Version. A's patch touches the Version, and A
+            // is refused: its merge would recompute the Version without the
+            // statement (#551). Run again, the merge holds the group whole,
+            // so the patch does not move the plan's bound alone (#259).
             let mut a = w.caller().transaction(w.tenant).await.unwrap();
             let middle = w.episode(at(2024, 6, 1), Some(2)).await;
             let held = w.state_on(s, version.id, middle, side, bound).await;
             assert!(held.opened.is_empty(), "{side:?} {on:?}");
-            match s {
+            let late = match s {
                 Subject::Node(n) => a.write_node(n, &patch).await,
                 Subject::Edge(e) => a.write_edge(e, &patch).await,
+            };
+            assert!(
+                matches!(late, Err(Error::Conflict(_))),
+                "{side:?} {on:?}: {late:?}"
+            );
+            drop(a);
+            match s {
+                Subject::Node(n) => w.caller().write_node(w.tenant, n, &patch).await,
+                Subject::Edge(e) => w.caller().write_edge(w.tenant, e, &patch).await,
             }
-            .unwrap_or_else(|e| panic!("{side:?} {on:?}: the patch was refused: {e}"));
-            a.commit().await.unwrap();
+            .unwrap();
 
             let after = w.read_at(s, inside).await.unwrap();
             assert_eq!(
