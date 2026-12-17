@@ -566,7 +566,7 @@ async fn surviving_versions_current_and_closed_are_recomputed_from_the_remaining
 }
 
 #[tokio::test]
-async fn each_recomputed_version_keeps_the_rule_in_force_when_it_was_written_after_the_kinds_rule_changed()
+async fn each_recomputed_version_keeps_the_merge_rule_it_recorded_when_the_kinds_rule_changed_since()
  {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), Some(5)).await;

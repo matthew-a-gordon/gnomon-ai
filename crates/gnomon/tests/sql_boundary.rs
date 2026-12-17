@@ -3787,14 +3787,17 @@ async fn no_read_function_returns_a_versions_merge_rule() {
     let n = nodes().await;
     let admin = n.w.db.admin().await;
 
+    // A column is a rule by its type, whatever it is called, or by its name,
+    // should it return the rule as text.
     let returning_a_rule = admin
         .query_typed(
             "select p.proname::text, a.name
              from pg_proc p
              join pg_namespace s on s.oid = p.pronamespace
-             cross join lateral unnest(p.proargnames, p.proargmodes) as a(name, mode)
-             where s.nspname = 'gnomon' and a.mode in ('o', 't')
-               and a.name::text like '%merge_rule'
+             cross join lateral unnest(p.proargnames, p.proargmodes, p.proallargtypes)
+               as a(name, mode, type)
+             where s.nspname = 'gnomon' and a.mode in ('o', 'b', 't')
+               and (a.type = 'gnomon.merge_rule'::regtype or a.name ~ 'merge_rule$')
              order by 1, 2",
             &[],
         )

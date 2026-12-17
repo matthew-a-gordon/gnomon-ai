@@ -30,9 +30,9 @@
   Recorded time, an Episode with no Authority ranking as 0, a child Kind turning ranked merge on and
   being refused when it tries to turn it off, a rule change leaving existing Versions alone, and a
   lower-Authority End of validity or bound statement losing and staying held. These tests predate
-  Erasure: the ones that show a held statement taking effect delete the higher-Authority Episode's rows as the operator and let the
-  Node's next write recompute its current Versions. `erase_episode.rs` shows the same through
-  Erasure itself. A bound stated where Contributions meet ranks as one group (#182), on a Node and
+  Erasure: the ones that show a held statement taking effect delete the higher-Authority Episode's
+  rows as the operator and let the Node's next write recompute its current Versions.
+  `erase_episode.rs` shows the same through Erasure itself. A bound stated where Contributions meet ranks as one group (#182), on a Node and
   on an Edge: an Episode whose Authority falls between those of two Contributions that meet, or of
   two properties that end together, moves nothing, whether it states the bound earlier or later.
   Erasing or retracting the higher Episode lets the held statement take effect, whether it moves the
