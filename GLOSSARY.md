@@ -102,6 +102,10 @@ _Avoid_: claim, assertion, observation
 The rank a consumer gives an Episode, used to choose between values that different Episodes state for the same property.
 _Avoid_: rank, weight, priority, trust
 
+**Merge rule**:
+How a Kind chooses between values that different Episodes state for one property over the same Valid time: ranked, by Authority first, or latest-wins, by Reference time alone. A change of Merge rule reaches a property at an instant only once something new is stated about it there.
+_Avoid_: recency, merge strategy, conflict resolution
+
 **Citation**:
 The link from a Version, Summary or Community to an Episode it was derived from, optionally naming the property and the place in the Episode.
 _Avoid_: support, cites edge, provenance link, reference
