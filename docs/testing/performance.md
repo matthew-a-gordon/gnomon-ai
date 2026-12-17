@@ -38,6 +38,18 @@ It asserts:
   its work on common words (#87), a natural-language question has the same budgets. A query of one
   common word is recorded with no budget: there is no rarer word to prune against, and the cutoff
   keeps that word;
+- the same budgets for fused Search over a data set whose Edge Versions have a Sentence and an
+  embedding (#540, ADR-0056). It holds the data of the first, plus a Sentence and an embedding on
+  every Edge Version, in a database named `gnomon_perf_sentences_<texts>_<hash>`. Search leaves
+  out an Edge Version whose Edge has a Node the caller cannot see, and the first data set has no
+  Edge Version text to leave out. Its Edges all lie in one Scope, so the data does not exercise the
+  check of a Node elsewhere. The plan with a sub-select per candidate to check the Nodes took 287 ms at p95
+  at 50,000 visible rows against 89 ms before. A sub-select in the view's filter made the scan
+  serial and its estimated cost 250 times higher, and at 200,000 rows it dropped the parallel scan
+  of the vector branch. The check is now a function marked `parallel safe` with a cost of 1
+  (`gnomon.sees_node`). Run one after the other on a machine under load, `origin/main` and the
+  change gave p95 141.8 and 132.6 ms, then 74.5 and 71.2 ms, at 50,000 visible rows on the first
+  data set, and p50 296 and 304 ms at 200,000;
 - a recall@10 of at least 0.9 for the full-text branch alone against unpruned BM25 (#87), on
   average over each class's distinct queries, at a limit of 10. It is measured after the timed
   calls, with the reference of `crates/gnomon/tests/support/bm25.sql` (see

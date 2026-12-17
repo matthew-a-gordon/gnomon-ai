@@ -258,6 +258,42 @@ from versions v cross join gnomon.episode ep
 where ep.tenant_id = '{{tenant}}' and ep.scope = '{{scope}}';
 commit;
 -- @@
+-- sentences only
+-- A Sentence for each Edge Version, naming its source Node's text, so a query
+-- for that text's number finds the Edge too. The vectors are made as the
+-- Versions' are, from the centres and pools, picked by the text's hash.
+-- @@sentences@@
+-- sentence rows
+begin;
+set local session_replication_role = replica;
+insert into gnomon.sentence (tenant_id, scope, version_id, sentence)
+select v.tenant_id, v.scope, v.id, n.name || ' link'
+from gnomon.version v
+  join gnomon.edge e on e.tenant_id = v.tenant_id and e.id = v.edge_id
+  cross join lateral (
+    select x.props ->> 'name' as name from gnomon.version x
+    where x.tenant_id = e.tenant_id and x.node_id = e.source_id
+    order by x.recorded_to desc, x.valid_to desc
+    limit 1) n;
+commit;
+analyze gnomon.sentence;
+-- per batch
+insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
+select distinct on (st.text_hash) st.tenant_id, st.scope, st.text_hash,
+       {{ext}}.l2_normalize(c.centre operator({{ext}}.+) pa.v operator({{ext}}.+) pb.v)
+from (
+    select x.tenant_id, x.scope, x.id, x.text_hash from gnomon.search_text x
+    where x.tenant_id = $1 and x.id = any($2)
+    offset 0) st
+  join perf.centre c on c.id = 1 + (hashtext(st.text_hash) & 2147483647) % 200
+  join perf.pool pa on pa.kind = 'a' and pa.i = 1 + (hashtext(st.text_hash || 'a') & 2147483647) % 2048
+  join perf.pool pb on pb.kind = 'b' and pb.i = 1 + (hashtext(st.text_hash || 'b') & 2147483647) % 2048
+order by st.text_hash
+on conflict (tenant_id, scope, text_hash) do nothing
+-- then
+update gnomon.search_text st set q = null
+where st.tenant_id = $1 and st.id = any($2)
+-- @@
 drop table perf.vers, perf.tx, perf.node, perf.pool;
 drop function perf.normal_vec(float8, int);
 -- @@

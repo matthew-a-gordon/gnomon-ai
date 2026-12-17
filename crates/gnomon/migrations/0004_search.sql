@@ -490,7 +490,10 @@
 --   A Summary or    its Recorded time contains `k` and `v >= as_of_valid`
 --   a Community     (ADR-0015), so a Search at a past valid-at finds none.
 --   An Edge         it holds a Version visible at `(v, k)`, and the caller
---                   sees both of its Nodes.
+--                   sees both of its Nodes. The full-text and vector
+--                   branches read `gnomon.answerable_text`, which leaves
+--                   out the text of an Edge Version whose Nodes the caller
+--                   does not both see (ADR-0056).
 --   A mention       an Episode the caller sees, recorded at or before `k`,
 --                   cited by a Citation recorded at or before `k`, of a
 --                   Version whose Valid time contains `v`, or of the
@@ -797,11 +800,30 @@ create function gnomon.index_search_text(
       written as (
         insert into gnomon.search_text (tenant_id, scope, version_id, summary_id, community_id,
                                         words, text_hash,
-                                        valid_from, valid_to, recorded_from, recorded_to)
+                                        valid_from, valid_to, recorded_from, recorded_to,
+                                        source_elsewhere, target_elsewhere)
           select x.tenant_id, x.scope, x.version_id, x.summary_id, x.community_id,
                  x.length, gnomon.text_hash(x.embed_text),
-                 x.valid_from, x.valid_to, x.recorded_from, x.recorded_to
+                 x.valid_from, x.valid_to, x.recorded_from, x.recorded_to,
+                 f.source_elsewhere, f.target_elsewhere
           from texts x
+          -- An Edge Version's Nodes that are not in its Scope. The writer
+          -- reads the Edge's Scope, so a Node it does not find there is
+          -- elsewhere, whether or not it could read it there.
+          left join lateral (
+            select case when not exists (select from gnomon.node n
+                                         where n.tenant_id = e.tenant_id and n.id = e.source_id
+                                           and n.scope = e.scope)
+                        then e.source_id end as source_elsewhere,
+                   case when not exists (select from gnomon.node n
+                                         where n.tenant_id = e.tenant_id and n.id = e.target_id
+                                           and n.scope = e.scope)
+                        then e.target_id end as target_elsewhere
+            from gnomon.version v
+              join gnomon.edge e on e.tenant_id = v.tenant_id and e.id = v.edge_id
+            where v.tenant_id = x.tenant_id and v.id = x.version_id
+            offset 0
+          ) f on true
       )
       insert into gnomon.search_token (tenant_id, scope, token, text_id, tf, dl)
         select x.tenant_id, x.scope, w.lexeme,
@@ -1206,6 +1228,43 @@ create constraint trigger node_name_unused after delete on gnomon.node_name
   when (old.q is not null and current_user not in ('gnomon_definer', 'gnomon_eraser'))
   execute function gnomon.delete_unused_vector();
 
+-- Whether the caller sees a Node: a read of the Node under its policy. The
+-- view calls it only for an Edge Version with a Node elsewhere. It is a
+-- function, not a sub-select in the view, because a sub-select over a table
+-- with a policy carries the policy's own sub-selects, and a scan that holds
+-- one cannot run in parallel workers. Its cost is declared as 1 because most
+-- rows never call it, and a larger cost made the planner avoid the covering
+-- index and the parallel scan.
+create function gnomon.sees_node(p_tenant_id uuid, p_node_id uuid)
+  returns boolean
+  language sql stable parallel safe security invoker cost 1
+  set search_path = pg_catalog, pg_temp
+  as $$
+    select exists (
+      select from gnomon.node n
+      where n.tenant_id = p_tenant_id and n.id = p_node_id
+    )
+  $$;
+
+-- The search texts Search may answer the caller with: every one the caller
+-- sees, except an Edge Version's when the caller cannot see both of its
+-- Edge's Nodes (ADR-0056). Row-level security allows such a text, whose
+-- Edge is in a Scope the caller reads, so the branches read candidates from
+-- this view and apply the rule before their limits. It runs as its caller.
+--
+-- A caller who sees a text sees every Node of its Scope, so only a Node
+-- elsewhere is looked up, and most texts cost nothing here. Looking up the
+-- Version, the Edge and both Nodes of every candidate instead took fused
+-- Search from 89 ms to 287 ms at p95 at 50,000 visible rows.
+create view gnomon.answerable_text with (security_invoker = true) as
+  select t.tenant_id, t.scope, t.id, t.version_id, t.summary_id, t.community_id,
+         t.text_hash, t.q, t.valid_from, t.valid_to, t.recorded_from, t.recorded_to
+  from gnomon.search_text t
+  where (t.source_elsewhere is null
+         or gnomon.sees_node(t.tenant_id, t.source_elsewhere))
+    and (t.target_elsewhere is null
+         or gnomon.sees_node(t.tenant_id, t.target_elsewhere));
+
 -- The full-text branch of Search: the Versions, Summaries and Communities
 -- whose search text holds a word of `p_query`, As-of the valid-at and
 -- known-at instants (a null known-at reads the current belief), best first,
@@ -1449,7 +1508,7 @@ create function gnomon.search_full_text(
                    with ordinality c(text_id, dl, partial, ord)
             cross join lateral (
               select x.scope as vscope, x.version_id, x.summary_id
-              from gnomon.search_text x
+              from gnomon.answerable_text x
               where x.tenant_id = p_tenant_id and x.id = c.text_id
                 and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
                 and case
@@ -1573,51 +1632,35 @@ create function gnomon.search_full_text(
     if f_ids is null and v_n = 1 then
       -- One word: every text that holds it, scored in one statement and
       -- checked best first, as before #87.
-      return query
-        with scored as materialized (
-          select p.text_id,
-                 v_idf[1] * p.tf * 2.2 / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / v_mean)) as score
-          from gnomon.search_token p
-          where p.tenant_id = p_tenant_id and p.token = v_tokens[1]
-        ),
-        visible as materialized (
-          select s.text_id, s.score, v.vscope, v.version_id, v.summary_id
-          from (select o.text_id, o.score from scored o order by o.score desc, o.text_id) s
-          cross join lateral (
-            select x.scope as vscope, x.version_id, x.summary_id
-            from gnomon.search_text x
-            where x.tenant_id = p_tenant_id and x.id = s.text_id
-              and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
-              and case
-                    when p_known_at is null then x.recorded_to = 'infinity'
-                    else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
-                  end
-            offset 0
-          ) v
-          order by s.score desc, s.text_id
-          limit p_limit
-        )
-        select case when r.version_id is not null then 'version'
-                    when r.summary_id is not null then 'summary'
-                    else 'community' end,
-               r.text_id, coalesce(v.node_id, y.node_id), v.edge_id, r.vscope, r.score,
-               pg_catalog.row_number() over (order by r.score desc, r.text_id)
-        from visible r
-        left join lateral (
-          select x.node_id, x.edge_id from gnomon.version x
-          where x.tenant_id = p_tenant_id and x.id = r.version_id
+      with scored as materialized (
+        select p.text_id,
+               v_idf[1] * p.tf * 2.2 / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / v_mean)) as score
+        from gnomon.search_token p
+        where p.tenant_id = p_tenant_id and p.token = v_tokens[1]
+      ),
+      visible as materialized (
+        select s.text_id, s.score, v.vscope, v.version_id, v.summary_id
+        from (select o.text_id, o.score from scored o order by o.score desc, o.text_id) s
+        cross join lateral (
+          select x.scope as vscope, x.version_id, x.summary_id
+          from gnomon.answerable_text x
+          where x.tenant_id = p_tenant_id and x.id = s.text_id
+            and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
+            and case
+                  when p_known_at is null then x.recorded_to = 'infinity'
+                  else x.recorded_from <= p_known_at and x.recorded_to > p_known_at
+                end
           offset 0
-        ) v on true
-        left join lateral (
-          select x.node_id from gnomon.summary x
-          where x.tenant_id = p_tenant_id and x.id = r.summary_id
-          offset 0
-        ) y on true
-        order by r.score desc, r.text_id;
-      return;
-    end if;
-
-    if f_ids is null then
+        ) v
+        order by s.score desc, s.text_id
+        limit p_limit
+      )
+      select pg_catalog.array_agg(r.text_id), pg_catalog.array_agg(r.score),
+             pg_catalog.array_agg(r.vscope), pg_catalog.array_agg(r.version_id),
+             pg_catalog.array_agg(r.summary_id)
+      into f_ids, f_scores, f_scopes, f_versions, f_summaries
+      from visible r;
+    elsif f_ids is null then
       -- Every word, from its token rows read by key, with no threshold.
       select pg_catalog.array_agg(c.text_id), pg_catalog.array_agg(c.score)
       into f_ids, f_scores
@@ -1657,7 +1700,7 @@ create function gnomon.search_full_text(
         ) s
         left join lateral (
           select x.scope as vscope, x.version_id, x.summary_id
-          from gnomon.search_text x
+          from gnomon.answerable_text x
           where s.vscope is null
             and x.tenant_id = p_tenant_id and x.id = s.text_id
             and x.valid_from <= p_valid_at and x.valid_to > p_valid_at
@@ -1863,7 +1906,7 @@ create function gnomon.search_vector(
     return query
       with candidates as materialized (
         select t.id as tid, t.scope as tscope, t.text_hash as thash
-        from gnomon.search_text t
+        from gnomon.answerable_text t
         where t.tenant_id = p_tenant_id and t.q is not null
           and t.valid_from <= p_valid_at and p_valid_at < t.valid_to
           and case

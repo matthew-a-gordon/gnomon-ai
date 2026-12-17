@@ -807,6 +807,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.search_neighbourhood(uuid,uuid[],integer,timestamp with time zone,timestamp with time zone,integer)",
     "gnomon.search_vector(uuid,real[],timestamp with time zone,timestamp with time zone,integer)",
     "gnomon.search_texts(uuid,text,uuid[])",
+    "gnomon.sees_node(uuid,uuid)",
     "gnomon.tenant_id()",
     "gnomon.traverse(uuid,uuid,timestamp with time zone,timestamp with time zone,text,text[])",
     "gnomon.uncertain_at(timestamp with time zone,timestamp with time zone,gnomon.time_precision)",
@@ -9763,6 +9764,10 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
         (
             "read_nodes",
             "select * from gnomon.read_nodes($1, $3, '2024-06-01', null)",
+        ),
+        (
+            "sees_node",
+            "select n.id from pg_catalog.unnest($3) n(id) where gnomon.sees_node($1, n.id)",
         ),
         (
             "read_edge",
