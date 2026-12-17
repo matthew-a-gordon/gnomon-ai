@@ -201,7 +201,7 @@
 -- their tables, so history stays readable; only the merge stops reading
 -- them, and `gnomon.state_bound_of`, `gnomon.contribution_bound` and
 -- `gnomon.held_bound_groups` with it. A retracted Episode takes no new
--- Contribution, statement or Citation (ADR-0028).
+-- Contribution, statement, bound statement or Citation (ADR-0028).
 --
 -- Erasure of a retracted Episode deletes its `episode_retraction` row with
 -- the rest: the row cascades from the Episode. `retract_episode` runs as
@@ -2342,9 +2342,9 @@ create trigger episode_retraction_check_insert before insert on gnomon.episode_r
   for each row execute function gnomon.episode_retraction_check_insert();
 
 -- A retracted Episode takes no new rows (ADR-0028, #258). At commit, a
--- transaction is refused if it inserted a Contribution, statement or
--- Citation, of a Version, a Summary or a Community, that names an Episode
--- retracted by then: by another transaction that committed while it ran,
+-- transaction is refused if it inserted a Contribution, statement, bound
+-- statement or Citation, of a Version, a Summary or a Community, that names
+-- an Episode retracted by then: by another transaction that committed while it ran,
 -- such as a Retract Episode during the Pipeline's graph stage, or by this
 -- transaction itself, before or after the row. Run at commit and at READ
 -- COMMITTED (ADR-0026), its look-up reads the `episode_retraction` row of
@@ -2376,6 +2376,12 @@ create constraint trigger statement_of_retracted_episode
 
 create constraint trigger contribution_of_retracted_episode
   after insert on gnomon.contribution
+  deferrable initially deferred
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_retracted_episode_check();
+
+create constraint trigger bound_statement_of_retracted_episode
+  after insert on gnomon.bound_statement
   deferrable initially deferred
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.write_of_retracted_episode_check();

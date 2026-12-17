@@ -9,9 +9,9 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, EdgeId, EndOfValidity, EpisodeId, Error, KindOf,
+    AsOf, Bound, BoundChange, BoundSide, BoundStatement, EdgeId, EndOfValidity, EpisodeId, Error, KindOf,
     MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, NodeVersion, Patch, Scope, Store,
-    TenantId, ValidTime, WriteOutcome, WriteStatus,
+    TenantId, ValidTime, VersionId, WriteOutcome, WriteStatus,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -2018,32 +2018,165 @@ async fn retract_episode_recomputes_only_what_its_episode_shaped() {
     );
 }
 
+// A bound statement is a new row that names its Episode, as a Contribution
+// is, so a retracted Episode takes none (ADR-0028, #550).
+
+/// The end of `version` at `when`, as `episode` states it.
+fn end_at(episode: EpisodeId, version: VersionId, when: Timestamp) -> BoundStatement {
+    BoundStatement {
+        episode,
+        version,
+        side: BoundSide::End,
+        bound: Bound::At(when),
+    }
+}
+
+/// The write was refused at commit for naming a retracted Episode.
+fn assert_retracted<T: std::fmt::Debug>(written: Result<T, Error>) {
+    match written {
+        Err(Error::InvalidWrite(m)) => assert!(m.contains("is retracted"), "{m}"),
+        other => panic!("the write committed: {other:?}"),
+    }
+}
+
 #[tokio::test]
-async fn a_bound_statement_its_episode_retraction_follows_in_one_transaction_takes_no_effect() {
+async fn a_bound_statement_that_cites_an_already_retracted_episode_is_refused_at_commit() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let since = ValidTime::since(at(2024, 1, 1));
+    let node = w.account(first, since, "gold").await;
+    let edge = w.edge(first, since).await;
+    let node_version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+    let edge_version = w
+        .caller()
+        .read_edge(w.tenant, edge, AsOf::current(at(2024, 3, 1)))
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let retracted = w.episode(at(2024, 2, 1), None).await;
+    w.retract_episode(retracted).await;
+
+    assert_retracted(
+        w.caller()
+            .state_bound(
+                w.tenant,
+                node,
+                &end_at(retracted, node_version, at(2024, 6, 1)),
+            )
+            .await,
+    );
+    assert_retracted(
+        w.caller()
+            .state_edge_bound(
+                w.tenant,
+                edge,
+                &end_at(retracted, edge_version, at(2024, 6, 1)),
+            )
+            .await,
+    );
+    assert_eq!(
+        w.read(node, at(2024, 7, 1)).await.unwrap().id,
+        node_version,
+        "the Node is as it was"
+    );
+}
+
+#[tokio::test]
+async fn a_bound_that_changes_nothing_may_cite_a_retracted_episode() {
+    // It stores no row, so nothing draws on the Episode.
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let vt = ValidTime::between(at(2024, 1, 1), at(2024, 6, 1));
+    let node = w.account(first, vt, "gold").await;
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+    let retracted = w.episode(at(2024, 2, 1), None).await;
+    w.retract_episode(retracted).await;
+
+    let stated = w
+        .caller()
+        .state_bound(w.tenant, node, &end_at(retracted, version, at(2024, 6, 1)))
+        .await
+        .unwrap();
+
+    assert_eq!(stated.change, BoundChange::Unchanged);
+}
+
+#[tokio::test]
+async fn a_transaction_that_states_a_bound_citing_an_episode_and_then_retracts_it_is_refused() {
     let w = World::new().await;
     let first = w.episode(at(2024, 1, 1), None).await;
     let node = w
         .account(first, ValidTime::since(at(2024, 1, 1)), "gold")
         .await;
     let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
-
-    // Both rows are recorded at the start of the transaction, which is the
-    // instant the Episode Retraction's recompute reads as of.
     let bounding = w.episode(at(2024, 2, 1), None).await;
-    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
-    tx.state_bound(
-        node,
-        &BoundStatement {
-            episode: bounding,
-            version,
-            side: BoundSide::End,
-            bound: Bound::At(at(2024, 6, 1)),
-        },
-    )
-    .await
-    .unwrap();
-    tx.retract_episode(bounding).await.unwrap();
-    tx.commit().await.unwrap();
 
-    assert_eq!(w.plan(node, at(2024, 7, 1)).await.as_deref(), Some("gold"));
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.state_bound(node, &end_at(bounding, version, at(2024, 6, 1)))
+        .await
+        .unwrap();
+    tx.retract_episode(bounding).await.unwrap();
+
+    assert_retracted(tx.commit().await);
+    assert_eq!(
+        w.read(node, at(2024, 7, 1)).await.unwrap().id,
+        version,
+        "the Node is as it was"
+    );
+}
+
+/// Every table that names an Episode, and whether a row of it is refused at
+/// commit when that Episode is retracted (ADR-0028). A table this list leaves
+/// out fails the test: decide whether its rows draw on the Episode, and, if
+/// they do, whether `gnomon.refuse_overtaken_write` reads it too.
+const EPISODE_TABLES: &[(&str, bool)] = &[
+    ("bound_statement", true),
+    ("citation", true),
+    ("community_citation", true),
+    ("contribution", true),
+    // The marker itself.
+    ("episode_retraction", false),
+    // Written by a Retraction from the retracted Version's Citations, which
+    // may name a retracted Episode that the Version kept.
+    ("retracted_version_episode", false),
+    // The Pipeline's progress and cost, which a retracted Episode still has.
+    ("stage_record", false),
+    ("stage_usage", false),
+    ("statement", true),
+    ("summary_citation", true),
+];
+
+#[tokio::test]
+async fn every_table_that_names_an_episode_says_whether_a_retracted_one_is_refused() {
+    let w = World::new().await;
+    let admin = w.db.admin().await;
+
+    let tables: Vec<(String, bool)> = admin
+        .query_typed(
+            "select c.relname::text,
+                    exists (select from pg_trigger t
+                            join pg_proc p on p.oid = t.tgfoid
+                            where t.tgrelid = c.oid and t.tginitdeferred
+                              and p.proname = 'write_of_retracted_episode_check')
+             from pg_class c
+             where c.relnamespace = 'gnomon'::regnamespace and c.relkind in ('r', 'p')
+               and exists (select from pg_attribute a
+                           where a.attrelid = c.oid and a.attname = 'episode_id'
+                             and not a.attisdropped)
+             order by c.relname collate \"C\"",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+
+    let expected: Vec<(String, bool)> = EPISODE_TABLES
+        .iter()
+        .map(|&(t, checked)| (t.to_owned(), checked))
+        .collect();
+    assert_eq!(tables, expected);
 }
