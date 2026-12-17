@@ -1405,7 +1405,7 @@ create table gnomon.search_text (
   recorded_to timestamptz not null,
   -- An Edge Version's source or target Node when that Node is not in the
   -- Edge's Scope, and otherwise null. Search looks up only these to tell
-  -- whether the caller sees both Nodes (ADR-0056).
+  -- whether the caller sees both Nodes (ADR-0057).
   source_elsewhere uuid,
   target_elsewhere uuid,
   -- The ID leads, so only a lookup that has it uses this key, and the

@@ -39,11 +39,15 @@ It asserts:
   common word is recorded with no budget: there is no rarer word to prune against, and the cutoff
   keeps that word;
 - the same budgets for fused Search over a data set whose Edge Versions have a Sentence and an
-  embedding (#540, ADR-0056). It holds the data of the first, plus a Sentence and an embedding on
+  embedding (#540, ADR-0057). It holds the data of the first, plus a Sentence and an embedding on
   every Edge Version, in a database named `gnomon_perf_sentences_<texts>_<hash>`. Search leaves
   out an Edge Version whose Edge has a Node the caller cannot see, and the first data set has no
-  Edge Version text to leave out. Its Edges all lie in one Scope, so the data does not exercise the
-  check of a Node elsewhere. The plan with a sub-select per candidate to check the Nodes took 287 ms at p95
+  Edge Version text to leave out. Its Edges all lie in one Scope, so the timed run never calls the check of a Node
+  elsewhere. That check was timed once, by hand, on the 200,000-row first data set with a Node
+  elsewhere given to 30% of the rows: the candidate scan of the vector branch took 1,964 ms
+  against 74 ms on the table, about 31 ms for every 1,000 such rows, or 16 microseconds a call. So
+  Search keeps its budgets while a few Edges in a hundred reach across Scopes, and no test holds
+  that bound. The plan with a sub-select per candidate to check the Nodes took 287 ms at p95
   at 50,000 visible rows against 89 ms before. A sub-select in the view's filter made the scan
   serial and its estimated cost 250 times higher, and at 200,000 rows it dropped the parallel scan
   of the vector branch. The check is now a function marked `parallel safe` with a cost of 1

@@ -493,7 +493,7 @@
 --                   sees both of its Nodes. The full-text and vector
 --                   branches read `gnomon.answerable_text`, which leaves
 --                   out the text of an Edge Version whose Nodes the caller
---                   does not both see (ADR-0056).
+--                   does not both see (ADR-0057).
 --   A mention       an Episode the caller sees, recorded at or before `k`,
 --                   cited by a Citation recorded at or before `k`, of a
 --                   Version whose Valid time contains `v`, or of the
@@ -1248,7 +1248,7 @@ create function gnomon.sees_node(p_tenant_id uuid, p_node_id uuid)
 
 -- The search texts Search may answer the caller with: every one the caller
 -- sees, except an Edge Version's when the caller cannot see both of its
--- Edge's Nodes (ADR-0056). Row-level security allows such a text, whose
+-- Edge's Nodes (ADR-0057). Row-level security allows such a text, whose
 -- Edge is in a Scope the caller reads, so the branches read candidates from
 -- this view and apply the rule before their limits. It runs as its caller.
 --

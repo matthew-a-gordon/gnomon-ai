@@ -621,7 +621,7 @@ pub enum Vocabulary {
     Words,
     /// The texts of [`Vocabulary::Numbers`], and a Sentence with an
     /// embedding on each Edge the data set holds, one from each Node, so
-    /// Search has Edge texts to check (ADR-0056).
+    /// Search has Edge texts to check (ADR-0057).
     Sentences,
 }
 

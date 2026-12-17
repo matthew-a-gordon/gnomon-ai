@@ -1996,7 +1996,7 @@ async fn connectedness_reads_each_edge_s_endpoints_by_key() {
     }
 }
 
-// ---- an Edge with a Node the caller cannot see (#540, ADR-0056) ----
+// ---- an Edge with a Node the caller cannot see (#540, ADR-0057) ----
 
 /// Three Edges of the caller's Scope with a Sentence each. Two of them join
 /// a Node of billing, which the caller cannot see, one as source and one as

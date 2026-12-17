@@ -33,7 +33,7 @@
   each; and the connectedness of 3 Nodes probes both endpoints of each of their 12 Edges, 24
   entries.
 - The same file tests the rule that Search reports an Edge only to a caller who sees both its Nodes
-  (#540, ADR-0056). Three Edges of the caller's Scope have a Sentence each, and two of them join a
+  (#540, ADR-0057). Three Edges of the caller's Scope have a Sentence each, and two of them join a
   Node of billing, which the caller cannot see, one as source and one as target. Their Sentence is
   the shorter, so each ranks above the Edge the caller sees both Nodes of. At a limit of 1, each
   branch must return that one Edge: the full-text branch for a word of one text, for two words that
