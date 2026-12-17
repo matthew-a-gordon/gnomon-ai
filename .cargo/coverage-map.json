@@ -4257,7 +4257,6 @@
     ],
     "gnomon.end_community": [
       "crates/gnomon/tests/communities.rs",
-      "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/scope_locks.rs",
       "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/summaries.rs"
