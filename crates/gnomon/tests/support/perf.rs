@@ -1125,10 +1125,11 @@ insert into gnomon.episode (tenant_id, scope, id, content, reference_time, recor
   from unrelated;
 insert into gnomon.contribution (tenant_id, scope, node_id, episode_id, property, value,
                                  valid_from, valid_from_precision, valid_to, valid_to_precision,
-                                 recorded_at, episode_reference_time, episode_recorded_at)
+                                 recorded_at, episode_reference_time, episode_recorded_at,
+                                 merge_rule)
   select '{{tenant}}', '{{scope}}', u.node, u.episode, 'name',
          to_jsonb('unrelated ' || u.i || ' ' || k), u.valid_from, 'instant', 'infinity', 'unknown',
-         u.recorded_at + k * interval '1 second', u.reference_time, u.recorded_at
+         u.recorded_at + k * interval '1 second', u.reference_time, u.recorded_at, 'recency'
   from unrelated u, generate_series(1, 2) k;
 insert into gnomon.version (tenant_id, scope, id, node_id, props, valid_from,
                             valid_from_precision, valid_to, valid_to_precision,

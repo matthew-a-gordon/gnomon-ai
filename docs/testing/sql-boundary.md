@@ -48,7 +48,9 @@
   history, that a Refinement rewrites no committed Version and adds no right to any caller, and that
   a stated bound is the start of its period in UTC whatever the session's time zone. For ranked
   merge they show that no caller can set a Kind's merge rule until the deployment grants
-  `gnomon.set_merge_rule`, and then only in its own Tenant. For tenancy they show that no caller
+  `gnomon.set_merge_rule`, and then only in its own Tenant. No caller role can insert or update the
+  merge rule a Contribution or bound statement records, and no write function takes one (ADR-0055).
+  For tenancy they show that no caller
   role can switch the mode or write the tenancy row, that in multi-tenant mode claims that bind no
   Tenant reach no row of the former default Tenant, and that after the switch the first Tenant's
   claims see every row of every table with a Tenant, read from the catalog. For Edges they show that

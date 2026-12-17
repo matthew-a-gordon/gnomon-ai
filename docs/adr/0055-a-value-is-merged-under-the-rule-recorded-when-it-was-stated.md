@@ -17,6 +17,7 @@ A Kind's merge rule can change (ADR-0007, ADR-0034). Each Contribution and each 
 - A change of merge rule reaches a property at an instant only once something new is stated about it there. A write to a neighbouring period does not.
 - Recomputing the whole timeline of a Node or an Edge changes nothing.
 - The Store sets the recorded rule and a caller cannot choose it. The merge takes no rule, and an Erasure's replay reads no rule history.
+- Each write call reads the Kind's rule once and records that rule on every row the call stores. It takes no lock against `set_merge_rule`.
 - A Version can hold properties chosen under different rules, so Versions and read responses carry no merge rule. A Kind's setting can still be read. A Version no longer says how its values were chosen.
 - The two rules are called ranked and latest-wins. The code calls the second `recency` until #416 renames it.
 - The reference model (ADR-0031) has to change a Kind's rule partway through a sequence.

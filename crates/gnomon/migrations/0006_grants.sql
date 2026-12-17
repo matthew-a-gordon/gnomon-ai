@@ -252,7 +252,7 @@ grant insert (tenant_id, scope, node_id, edge_id, episode_id, kind, version_id, 
 
 grant select on gnomon.contribution to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.contribution to gnomon_eraser;
-grant insert (tenant_id, scope, node_id, episode_id, property, value, place, valid_from, valid_from_precision, valid_to, valid_to_precision, episode_reference_time, episode_recorded_at, edge_id, statement_id) on gnomon.contribution to gnomon_writer;
+grant insert (tenant_id, scope, node_id, episode_id, property, value, place, valid_from, valid_from_precision, valid_to, valid_to_precision, episode_reference_time, episode_recorded_at, edge_id, statement_id, merge_rule) on gnomon.contribution to gnomon_writer;
 
 grant select on gnomon.version to authenticated, gnomon_worker, gnomon_definer;
 grant select, delete on gnomon.version to gnomon_writer;
@@ -274,7 +274,7 @@ grant insert (tenant_id, scope, statement_id, episode_id, episode_reference_time
 
 grant select on gnomon.bound_statement to authenticated, gnomon_worker, gnomon_writer;
 grant select, delete on gnomon.bound_statement to gnomon_eraser;
-grant insert (tenant_id, scope, node_id, episode_id, contribution_id, side, bound_at, bound_precision, episode_reference_time, episode_recorded_at, edge_id, statement_group) on gnomon.bound_statement to gnomon_writer;
+grant insert (tenant_id, scope, node_id, episode_id, contribution_id, side, bound_at, bound_precision, episode_reference_time, episode_recorded_at, edge_id, statement_group, merge_rule) on gnomon.bound_statement to gnomon_writer;
 
 grant select on gnomon.kind_merge to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
 grant select, insert on gnomon.kind_merge to gnomon_definer;
