@@ -614,11 +614,12 @@ create trigger contribution_check_insert before insert on gnomon.contribution
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.contribution_check_insert();
 
--- A new Version records the rule of its Node's or Edge's Kind, holds only
--- values that Kind's rules accept and holds every property the Kind
--- requires. An Edge Version's values never hold the built-in `holds`. Its
--- Recorded time and transaction mark are the defaults, because the writer
--- role may not insert them.
+-- A new Version records the rule of its Node's or Edge's Kind and holds only
+-- values that Kind's rules accept. An Edge Version's values never hold the
+-- built-in `holds`. Its Recorded time and transaction mark are the defaults,
+-- because the writer role may not insert them. Whether a Version holds the
+-- properties its Kind requires is judged against what the Node or Edge held
+-- before, which only the write path knows (`gnomon.recompute_versions`).
 create function gnomon.version_check_insert() returns trigger
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -626,8 +627,6 @@ create function gnomon.version_check_insert() returns trigger
     v_kind text;
     v_of text;
     v_rule text;
-    v_required jsonb;
-    missing text;
     k text;
     v jsonb;
   begin
@@ -664,18 +663,6 @@ create function gnomon.version_check_insert() returns trigger
         perform gnomon.check_edge_value(new.tenant_id, v_kind, k, v);
       end if;
     end loop;
-    select x.properties -> 'required' into v_required
-      from gnomon.kind x where x.tenant_id = new.tenant_id and x.name = v_kind;
-    select r into missing
-      from jsonb_array_elements_text(coalesce(v_required, '[]')) r
-      where not new.props ? r
-      limit 1;
-    if missing is not null then
-      raise exception using errcode = '9GW01',
-        message = format(
-          'the write leaves required property "%s" of Kind "%s" without a value over [%s, %s)',
-          missing, v_kind, new.valid_from, new.valid_to);
-    end if;
     return new;
   end
   $$;
@@ -1420,6 +1407,19 @@ create function gnomon.contribution_bound(
 -- start of its transaction under the rule the Kind has now, and the merge
 -- locks the Node or Edge and refuses a write that a later transaction
 -- overtook.
+--
+-- It then refuses a Version the merge opened without a property its Kind
+-- requires, unless the Node or Edge held no Version with that property at
+-- any instant of the new Version's Valid time before the write (#549): a
+-- write is refused only when it takes a required property away, or creates a
+-- Version without it where there was no Version before. A Node or Edge that
+-- lost the property already, as after an Erasure, takes later writes that
+-- leave it lost. What it held before is the Versions the transaction closed
+-- (`closed_in`), which includes those an earlier write of the same
+-- transaction closed, because a Version this transaction wrote is replaced
+-- in place and not closed. A Version the merge keeps or reopens is not
+-- new. Retract Episode merges without this step (`gnomon.retract_episode`),
+-- and so does an Erasure's replay.
 create function gnomon.recompute_versions(
   p_tenant_id uuid,
   p_id uuid,
@@ -1432,17 +1432,56 @@ create function gnomon.recompute_versions(
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
   declare
+    t constant timestamptz := transaction_timestamp();
+    me constant xid8 := pg_current_xact_id();
     v_scope text;
     v_kind text;
     step record;
+    v_missing text;
+    v_from timestamptz;
+    v_to timestamptz;
   begin
     select l.scope, l.kind into v_scope, v_kind
       from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
     select * into step from gnomon.merge_versions(
-      p_tenant_id, v_scope, p_id, p_is_edge, p_from, p_to, transaction_timestamp(),
+      p_tenant_id, v_scope, p_id, p_is_edge, p_from, p_to, t,
       gnomon.kind_merge_rule(p_tenant_id, v_kind), false);
     changed := step.changed;
     opened := step.opened;
+    if cardinality(step.opened) > 0 then
+      -- A new Version is one this transaction inserted, not one it reopened.
+      -- The Versions before it that lack the property must cover its whole
+      -- Valid time. They do not overlap each other, so a gap or a Version
+      -- that holds the property leaves it uncovered.
+      select m.property, n.valid_from, n.valid_to into v_missing, v_from, v_to
+        from gnomon.version n
+        cross join lateral (
+          select r.property
+            from gnomon.kind x
+            cross join lateral jsonb_array_elements_text(
+              coalesce(x.properties -> 'required', '[]')) r(property)
+            where x.tenant_id = p_tenant_id and x.name = v_kind and not n.props ? r.property
+        ) m
+        where n.tenant_id = p_tenant_id and n.scope = v_scope and n.versioned_id = p_id
+          and n.id = any(step.opened) and n.recorded_from = t and n.written_in = me
+          and not coalesce((
+                select pg_catalog.range_agg(pg_catalog.tstzrange(b.valid_from, b.valid_to))
+                  from gnomon.version b
+                  where b.tenant_id = p_tenant_id and b.scope = v_scope
+                    and b.versioned_id = p_id and b.recorded_to = t and b.closed_in = me
+                    and b.valid_from < n.valid_to and b.valid_to > n.valid_from
+                    and not b.props ? m.property
+              ), '{}'::pg_catalog.tstzmultirange)
+              @> pg_catalog.tstzrange(n.valid_from, n.valid_to)
+        order by n.valid_from, m.property
+        limit 1;
+      if v_missing is not null then
+        raise exception using errcode = '9GW01',
+          message = format(
+            'the write leaves required property "%s" of Kind "%s" without a value over [%s, %s)',
+            v_missing, v_kind, v_from, v_to);
+      end if;
+    end if;
   end
   $$;
 
@@ -2604,6 +2643,8 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
     v_id uuid;
     t record;
     v_cited uuid[];
+    v_touched_scope text;
+    v_touched_kind text;
   begin
     perform gnomon.require_read_committed();
     if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
@@ -2678,8 +2719,15 @@ create function gnomon.retract_episode(p_tenant_id uuid, p_episode_id uuid)
       group by x.id
       order by x.id
     loop
-      perform gnomon.recompute_versions(
-        p_tenant_id, t.id, t.is_edge, '-infinity', 'infinity');
+      -- The merge `gnomon.recompute_versions` runs, without its refusal of a
+      -- Version that lacks a required property: the Episode Retraction leaves
+      -- the Node or Edge as an Erasure of the Episode would, which is never
+      -- refused for one (#549).
+      select l.scope, l.kind into v_touched_scope, v_touched_kind
+        from gnomon.lock_for_write(p_tenant_id, t.id, t.is_edge) l;
+      perform gnomon.merge_versions(
+        p_tenant_id, v_touched_scope, t.id, t.is_edge, '-infinity', 'infinity',
+        transaction_timestamp(), gnomon.kind_merge_rule(p_tenant_id, v_touched_kind), false);
     end loop;
 
     -- The report: each Version that cited the Episode and that the
