@@ -925,7 +925,8 @@ async fn erasing_a_node_lowers_the_counts_of_a_scope_the_caller_cannot_see_and_a
     let hr_version = w.versions_of(&[hr_edge.0]).await[0];
     w.store_sentence_in("hr", hr_version, "Wonka holds three percent of Slugworth")
         .await;
-    let hr = w.seeing(&["hr"]);
+    // Search reports the Edge only to a caller who also sees the account.
+    let hr = w.seeing(&[SCOPE, "hr"]);
     assert_eq!(
         found(&hr, &w, "percent", now()).await,
         vec![Versioned::Edge(hr_edge)]

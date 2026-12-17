@@ -303,6 +303,10 @@ grant select, insert, delete on gnomon.search_text to gnomon_definer;
 grant select, delete on gnomon.search_text to gnomon_eraser;
 grant update (q) on gnomon.search_text to gnomon_writer;
 
+-- The view runs as its caller, who holds these rights on what it reads.
+grant select on gnomon.answerable_text to authenticated, gnomon_worker;
+grant execute on function gnomon.sees_node(uuid, uuid) to authenticated, gnomon_worker;
+
 grant select on gnomon.search_token to authenticated, gnomon_worker;
 grant select, insert, delete on gnomon.search_token to gnomon_definer;
 grant select, delete on gnomon.search_token to gnomon_eraser;

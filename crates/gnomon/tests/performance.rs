@@ -73,8 +73,33 @@ async fn take_search_plans(
 }
 
 async fn fused_search_case(case: &str, visible_target: usize, budget_ms: f64) {
+    let texts = perf::texts_for_visible(visible_target);
+    fused_search_of(case, texts, Vocabulary::Numbers, visible_target, budget_ms).await;
+}
+
+/// The case of [`fused_search_case`] on the data set whose Edges have
+/// Sentences, so about half of the visible rows are Edge texts.
+async fn fused_search_over_edges_case(case: &str, visible_target: usize, budget_ms: f64) {
+    let texts = perf::texts_for_visible_with_sentences(visible_target);
+    fused_search_of(
+        case,
+        texts,
+        Vocabulary::Sentences,
+        visible_target,
+        budget_ms,
+    )
+    .await;
+}
+
+async fn fused_search_of(
+    case: &str,
+    texts: usize,
+    vocabulary: Vocabulary,
+    visible_target: usize,
+    budget_ms: f64,
+) {
     let _one = ONE_AT_A_TIME.lock().await;
-    let data = Dataset::get(perf::texts_for_visible(visible_target), Vocabulary::Numbers).await;
+    let data = Dataset::get(texts, vocabulary).await;
     println!(
         "{case}: {} texts, {} Versions, {} visible now",
         data.texts, data.versions, data.visible
@@ -197,6 +222,16 @@ async fn fused_search_stays_under_100_ms_at_p95_up_to_50000_visible_rows() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fused_search_stays_under_250_ms_at_p95_up_to_200000_visible_rows() {
     fused_search_case("fused_search_200k", 200_000, SEARCH_BUDGET_200K).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fused_search_over_edges_stays_under_100_ms_at_p95_up_to_50000_visible_rows() {
+    fused_search_over_edges_case("fused_search_edges_50k", 50_000, SEARCH_BUDGET_50K).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fused_search_over_edges_stays_under_250_ms_at_p95_up_to_200000_visible_rows() {
+    fused_search_over_edges_case("fused_search_edges_200k", 200_000, SEARCH_BUDGET_200K).await;
 }
 
 // ---- realistic word frequencies (#85) ----

@@ -1403,6 +1403,11 @@ create table gnomon.search_text (
   valid_to timestamptz not null,
   recorded_from timestamptz not null,
   recorded_to timestamptz not null,
+  -- An Edge Version's source or target Node when that Node is not in the
+  -- Edge's Scope, and otherwise null. Search looks up only these to tell
+  -- whether the caller sees both Nodes (ADR-0057).
+  source_elsewhere uuid,
+  target_elsewhere uuid,
   -- The ID leads, so only a lookup that has it uses this key, and the
   -- policy's Tenant and Scopes are still index conditions (ADR-0005). A key
   -- that led with the Tenant could serve a lookup that has no ID, such as
@@ -1452,7 +1457,8 @@ create index search_text_embedded on gnomon.search_text (tenant_id, scope, embed
 -- The bit scan reads only this index: the policy's conditions are its index
 -- conditions and the As-of conditions are checked on its tuples.
 create index search_text_scan on gnomon.search_text (tenant_id, scope)
-  include (id, text_hash, q, valid_from, valid_to, recorded_from, recorded_to)
+  include (id, text_hash, q, valid_from, valid_to, recorded_from, recorded_to,
+           source_elsewhere, target_elsewhere)
   where q is not null;
 
 alter table gnomon.search_text enable row level security;
