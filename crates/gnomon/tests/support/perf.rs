@@ -517,6 +517,27 @@ impl Branches {
         .await
     }
 
+    /// How many Nodes the vector half of Resolution finds, at every Valid
+    /// time.
+    pub async fn resolve_vector(&self, embedding: &[f32], limit: i32) -> i64 {
+        self.begin().await;
+        let found = self
+            .client
+            .query_typed(
+                "select count(*) from gnomon.resolve_vector($1, $2, null, $3)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&embedding, Type::FLOAT4_ARRAY),
+                    (&limit, Type::INT4),
+                ],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        self.client.batch_execute("commit").await.unwrap();
+        found
+    }
+
     /// The IDs `function`, the full-text branch or the unpruned BM25 of
     /// `super::bm25`, returns for `text`, best first.
     pub async fn full_text_ids(&self, function: &str, text: &str, limit: i32) -> Vec<uuid::Uuid> {
@@ -934,7 +955,7 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
             .replace("{{dim}}", &DEFAULT_DIMENSION.to_string());
         step += 1;
         let t = std::time::Instant::now();
-        if sql.contains("@@embeddings@@") {
+        if sql.contains("@@embeddings@@") || sql.contains("@@name-embeddings@@") {
             embeddings(&db, &sql, tenant).await;
         } else if sql.contains("@@index-search-text@@") {
             index_search_text(&db, tenant).await;
@@ -979,10 +1000,10 @@ async fn index_search_text(db: &TestDb, tenant: gnomon::TenantId) {
 
 /// Stores every Version's embedding on one connection, in batches of
 /// Versions. Each batch is two statements in one transaction: the full
-/// vectors, then the bits of the search texts. The vector of a text is
-/// computed from the pools in `perf` inside the statement. The claims are
-/// those of the Scope's worker, because the commit checks that each full
-/// vector is used under them.
+/// vectors, then the bits of the search texts, or of the names (#561). The
+/// vector of a text is computed from the pools in `perf` inside the
+/// statement. The claims are those of the Scope's worker, because the commit
+/// checks that each full vector is used under them.
 async fn embeddings(db: &TestDb, sql: &str, tenant: gnomon::TenantId) {
     let claims = json!({ "role": "gnomon_worker",
         "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [SCOPE] } })

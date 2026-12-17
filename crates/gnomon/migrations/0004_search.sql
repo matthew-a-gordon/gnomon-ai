@@ -2012,6 +2012,7 @@ create function gnomon.resolve_full_text(
         union all
         select d.versions, d.words from gnomon.search_count_delta d
         where d.tenant_id = p_tenant_id and d.token is null
+          and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
       ) x
     ),
     idf as materialized (
@@ -2027,7 +2028,9 @@ create function gnomon.resolve_full_text(
           union all
           select d.versions from gnomon.search_count_delta d
           where d.tenant_id = p_tenant_id and d.token = q.token
+            and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
         ) x
+        offset 0
       ) f
       where f.versions > 0
     ),

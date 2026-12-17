@@ -167,10 +167,11 @@ create table perf.name_word_df as
 -- hash. Parallel callers of `gnomon.store_embedding` blocked each other on
 -- the shared full-vector rows and on their commits, so the loader does not
 -- use them. The triggers and checks of every table still run. The Summaries
--- and the names get no bits, as before #86, so the data is the same. Both
--- statements find a batch's search texts by their IDs, through the primary
--- key. As joins, with no statistics for the table, the plans read and sort
--- every search text for each batch (#86).
+-- get no bits, as before #86, so the data is the same. The names of the
+-- data set with realistic word frequencies get theirs in a section of their
+-- own, below. Both statements find a batch's search texts by their IDs,
+-- through the primary key. As joins, with no statistics for the table, the
+-- plans read and sort every search text for each batch (#86).
 -- per batch
 insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
 select distinct on (st.text_hash) st.tenant_id, st.scope, st.text_hash,
@@ -192,6 +193,37 @@ on conflict (tenant_id, scope, text_hash) do nothing
 update gnomon.search_text st set q = null
 where st.tenant_id = $1
   and st.id = any(array(select b.id from perf.vers b where b.batch = $2))
+-- @@
+-- words only
+-- @@name-embeddings@@
+-- The bits of the names (#561), so the vector half of Resolution has rows to
+-- read. A name's full vector is the vector of the text its Version holds, so
+-- it lies near that text's subtopic centre, where the query vectors are
+-- drawn. A name that several Versions hold has the full vector of the first
+-- of them, in batch and ID order, as one stored embedding of a name serves
+-- every row with its hash. The statements are those of the section above,
+-- run on the name rows of each batch of Versions.
+-- per batch
+insert into gnomon.embedding (tenant_id, scope, text_hash, embedding)
+select distinct on (nm.text_hash) nm.tenant_id, nm.scope, nm.text_hash,
+       {{ext}}.l2_normalize(c.centre operator({{ext}}.+) pa.v operator({{ext}}.+) pb.v)
+from perf.vers v
+  join perf.tx t on t.id = v.text_id
+  join perf.centre c on c.id = t.c
+  join perf.pool pa on pa.kind = 'a' and pa.i = t.a
+  join perf.pool pb on pb.kind = 'b' and pb.i = t.b
+  join (
+    select x.tenant_id, x.scope, x.version_id, x.text_hash from gnomon.node_name x
+    where x.tenant_id = $1
+      and x.version_id = any(array(select b.id from perf.vers b where b.batch = $2))
+    offset 0) nm on nm.version_id = v.id
+where v.batch = $2
+order by nm.text_hash, v.id
+on conflict (tenant_id, scope, text_hash) do nothing
+-- then
+update gnomon.node_name nm set q = null
+where nm.tenant_id = $1
+  and nm.version_id = any(array(select b.id from perf.vers b where b.batch = $2))
 -- @@
 -- One Edge from each Node to the next, current and valid always, each cited
 -- by the data set's Episode. The tables are analyzed first, so the joins
