@@ -1414,12 +1414,16 @@ create function gnomon.contribution_bound(
 -- write is refused only when it takes a required property away, or creates a
 -- Version without it where there was no Version before. A Node or Edge that
 -- lost the property already, as after an Erasure, takes later writes that
--- leave it lost. What it held before is the Versions the transaction closed
--- (`closed_in`), which includes those an earlier write of the same
--- transaction closed, because a Version this transaction wrote is replaced
--- in place and not closed. A Version the merge keeps or reopens is not
--- new. Retract Episode merges without this step (`gnomon.retract_episode`),
--- and so does an Erasure's replay.
+-- leave it lost. What it held before is its open Versions just before this
+-- merge, read under its lock, which is what an earlier call of the same
+-- transaction left: a Retract Episode earlier in the transaction excuses a
+-- later write, and a write earlier in the transaction that put a required
+-- property back does not let a later one take it away. The merge's window
+-- holds every open Version that touches the written Valid time, so those are
+-- the Versions read. A Version the merge keeps or reopens is not new: a
+-- reopened one is what the Node or Edge held when the transaction began.
+-- Retract Episode merges without this step (`gnomon.retract_episode`), and
+-- so does an Erasure's replay.
 create function gnomon.recompute_versions(
   p_tenant_id uuid,
   p_id uuid,
@@ -1436,6 +1440,8 @@ create function gnomon.recompute_versions(
     me constant xid8 := pg_current_xact_id();
     v_scope text;
     v_kind text;
+    v_required text[];
+    v_before gnomon.version[];
     step record;
     v_missing text;
     v_from timestamptz;
@@ -1443,33 +1449,36 @@ create function gnomon.recompute_versions(
   begin
     select l.scope, l.kind into v_scope, v_kind
       from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l;
+    select array(select jsonb_array_elements_text(coalesce(x.properties -> 'required', '[]')))
+      into v_required
+      from gnomon.kind x where x.tenant_id = p_tenant_id and x.name = v_kind;
+    if cardinality(v_required) > 0 then
+      select coalesce(array_agg(v), '{}') into v_before
+        from gnomon.version v
+        where v.tenant_id = p_tenant_id and v.scope = v_scope and v.versioned_id = p_id
+          and v.recorded_to = 'infinity'
+          and v.valid_from <= p_to and v.valid_to >= p_from;
+    end if;
     select * into step from gnomon.merge_versions(
       p_tenant_id, v_scope, p_id, p_is_edge, p_from, p_to, t,
       gnomon.kind_merge_rule(p_tenant_id, v_kind), false);
     changed := step.changed;
     opened := step.opened;
-    if cardinality(step.opened) > 0 then
-      -- A new Version is one this transaction inserted, not one it reopened.
-      -- The Versions before it that lack the property must cover its whole
+    if cardinality(v_required) > 0 and cardinality(step.opened) > 0 then
+      -- A new Version is one this step inserted, not one it reopened. The
+      -- Versions before it that lack the property must cover its whole
       -- Valid time. They do not overlap each other, so a gap or a Version
       -- that holds the property leaves it uncovered.
       select m.property, n.valid_from, n.valid_to into v_missing, v_from, v_to
         from gnomon.version n
-        cross join lateral (
-          select r.property
-            from gnomon.kind x
-            cross join lateral jsonb_array_elements_text(
-              coalesce(x.properties -> 'required', '[]')) r(property)
-            where x.tenant_id = p_tenant_id and x.name = v_kind and not n.props ? r.property
-        ) m
+        cross join lateral unnest(v_required) m(property)
         where n.tenant_id = p_tenant_id and n.scope = v_scope and n.versioned_id = p_id
           and n.id = any(step.opened) and n.recorded_from = t and n.written_in = me
+          and not n.props ? m.property
           and not coalesce((
                 select pg_catalog.range_agg(pg_catalog.tstzrange(b.valid_from, b.valid_to))
-                  from gnomon.version b
-                  where b.tenant_id = p_tenant_id and b.scope = v_scope
-                    and b.versioned_id = p_id and b.recorded_to = t and b.closed_in = me
-                    and b.valid_from < n.valid_to and b.valid_to > n.valid_from
+                  from unnest(v_before) b
+                  where b.valid_from < n.valid_to and b.valid_to > n.valid_from
                     and not b.props ? m.property
               ), '{}'::pg_catalog.tstzmultirange)
               @> pg_catalog.tstzrange(n.valid_from, n.valid_to)

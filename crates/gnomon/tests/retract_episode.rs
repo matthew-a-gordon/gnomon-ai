@@ -2522,12 +2522,7 @@ async fn a_version_created_without_the_required_property_where_none_was_is_refus
             w.try_write_to(s, later, vt, World::optional(on_edge, "silver"))
                 .await,
         );
-        assert!(
-            m.starts_with(&format!(
-                "the write leaves required property \"{missing}\" of Kind"
-            )),
-            "{vt:?}: {m}"
-        );
+        refuses_the_required(&m, missing);
     }
     let t = w.timeline(s, &[at(2024, 3, 1), at(2024, 7, 15)]).await;
     held(&t, 0, &World::optional(on_edge, "vip"), first_half());
@@ -2558,12 +2553,7 @@ async fn taking_a_required_property_away_is_refused(on_edge: bool) {
         ("plan", json!({ "plan": null }))
     };
     let m = invalid(w.try_write_to(s, later, first_half(), ended).await);
-    assert!(
-        m.starts_with(&format!(
-            "the write leaves required property \"{required}\" of Kind"
-        )),
-        "{m}"
-    );
+    refuses_the_required(&m, required);
 }
 
 #[tokio::test]
@@ -2808,4 +2798,138 @@ async fn closed_history_does_not_excuse_a_node_version() {
 #[tokio::test]
 async fn closed_history_does_not_excuse_an_edge_version() {
     closed_history_does_not_excuse_a_version(true).await;
+}
+
+/// What a Node or Edge held before a write is what it held just before that
+/// write, also when an earlier call of the same transaction changed it.
+/// Episode I is retracted in the transaction, which leaves the Node or Edge
+/// without the required property, and a write after it in the same
+/// transaction takes nothing away.
+async fn a_write_after_retract_episode_in_one_transaction_is_accepted(on_edge: bool) {
+    let w = World::requiring().await;
+    let i = w.episode(at(2024, 1, 1), None).await;
+    let j = w.episode(at(2024, 3, 1), None).await;
+    let s = w.required_subject(on_edge, i, first_half()).await;
+    w.write_to(s, j, first_half(), World::optional(on_edge, "vip"))
+        .await;
+    let later = w.episode(at(2024, 9, 1), None).await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.retract_episode(i).await.unwrap();
+    let patch = Patch::new(
+        later,
+        first_half(),
+        values(World::optional(on_edge, "silver")),
+    );
+    match s {
+        Subject::Node(n) => tx.write_node(n, &patch).await,
+        Subject::Edge(e) => tx.write_edge(e, &patch).await,
+    }
+    .unwrap();
+    tx.commit().await.unwrap();
+    let t = w.timeline(s, &[at(2024, 3, 1)]).await;
+    held(&t, 0, &World::optional(on_edge, "silver"), first_half());
+}
+
+#[tokio::test]
+async fn a_write_to_a_node_after_retract_episode_in_one_transaction_is_accepted() {
+    a_write_after_retract_episode_in_one_transaction_is_accepted(false).await;
+}
+
+#[tokio::test]
+async fn a_write_to_an_edge_after_retract_episode_in_one_transaction_is_accepted() {
+    a_write_after_retract_episode_in_one_transaction_is_accepted(true).await;
+}
+
+/// A write that takes away a required property an earlier write of the same
+/// transaction put back is refused, as it is in a transaction of its own. The
+/// second write also changes the optional property, so it opens a new
+/// Version and does not reopen the one the first write closed.
+async fn taking_away_what_the_transaction_put_back_is_refused(on_edge: bool) {
+    let (w, s, later) = required_property_gone(on_edge, false).await;
+    let latest = w.episode(at(2024, 10, 1), None).await;
+    let (required, put, ended) = if on_edge {
+        (
+            "share",
+            json!({ "share": 50 }),
+            json!({ "share": null, "role": "bronze" }),
+        )
+    } else {
+        (
+            "plan",
+            json!({ "plan": "silver" }),
+            json!({ "plan": null, "tier": "bronze" }),
+        )
+    };
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let mut written = Vec::new();
+    for (episode, value) in [(later, put), (latest, ended)] {
+        let patch = Patch::new(episode, first_half(), values(value));
+        written.push(match s {
+            Subject::Node(n) => tx.write_node(n, &patch).await,
+            Subject::Edge(e) => tx.write_edge(e, &patch).await,
+        });
+    }
+    let refused = written.pop().unwrap();
+    written.pop().unwrap().unwrap();
+    refuses_the_required(&invalid(refused), required);
+}
+
+#[tokio::test]
+async fn taking_away_a_required_property_of_a_node_the_transaction_put_back_is_refused() {
+    taking_away_what_the_transaction_put_back_is_refused(false).await;
+}
+
+#[tokio::test]
+async fn taking_away_a_required_property_of_an_edge_the_transaction_put_back_is_refused() {
+    taking_away_what_the_transaction_put_back_is_refused(true).await;
+}
+
+/// A write judges only the Versions it opens. The first write of the
+/// transaction leaves the required property missing where it was missing,
+/// and the second states it over a later Valid time, which the first write's
+/// Version does not touch.
+async fn a_write_judges_only_the_versions_it_opens(on_edge: bool) {
+    let (w, s, later) = required_property_gone(on_edge, false).await;
+    let put = if on_edge {
+        json!({ "share": 50 })
+    } else {
+        json!({ "plan": "silver" })
+    };
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    for (vt, value) in [
+        (first_half(), World::optional(on_edge, "silver")),
+        (
+            ValidTime::between(at(2024, 7, 1), at(2024, 9, 1)),
+            put.clone(),
+        ),
+    ] {
+        let patch = Patch::new(later, vt, values(value));
+        match s {
+            Subject::Node(n) => tx.write_node(n, &patch).await,
+            Subject::Edge(e) => tx.write_edge(e, &patch).await,
+        }
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let t = w.timeline(s, &[at(2024, 3, 1), at(2024, 8, 1)]).await;
+    held(&t, 0, &World::optional(on_edge, "silver"), first_half());
+    held(
+        &t,
+        1,
+        &put,
+        ValidTime::between(at(2024, 7, 1), at(2024, 9, 1)),
+    );
+}
+
+#[tokio::test]
+async fn a_write_to_a_node_judges_only_the_versions_it_opens() {
+    a_write_judges_only_the_versions_it_opens(false).await;
+}
+
+#[tokio::test]
+async fn a_write_to_an_edge_judges_only_the_versions_it_opens() {
+    a_write_judges_only_the_versions_it_opens(true).await;
 }
