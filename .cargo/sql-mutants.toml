@@ -1974,13 +1974,6 @@ replacement = "true"
 reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
 
 [[accepted]]
-function = "gnomon.version_check_insert"
-operator = "drop term"
-original = "x.tenant_id = new.tenant_id"
-replacement = "true"
-reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
-
-[[accepted]]
 function = "gnomon.write_patch_as"
 operator = "drop term"
 original = "x.scope = v_scope"

@@ -2690,3 +2690,122 @@ async fn two_writes_in_one_transaction_to_a_node_that_lacks_a_required_property_
 async fn two_writes_in_one_transaction_to_an_edge_that_lacks_a_required_property_are_accepted() {
     two_writes_in_one_transaction_to_a_node_that_lacks_a_required_property(true).await;
 }
+
+/// A write that puts back the Version an earlier write of the transaction
+/// closed reopens it, which is no new Version, and replaces the first write's
+/// Version in place, so nothing is left closed to compare it with.
+async fn a_version_the_transaction_reopens_is_not_a_new_one(on_edge: bool) {
+    let (w, s, later) = required_property_gone(on_edge, true).await;
+    let latest = w.episode(at(2024, 10, 1), None).await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    for (episode, value) in [(later, "silver"), (latest, "vip")] {
+        let patch = Patch::new(
+            episode,
+            first_half(),
+            values(World::optional(on_edge, value)),
+        );
+        match s {
+            Subject::Node(n) => tx.write_node(n, &patch).await,
+            Subject::Edge(e) => tx.write_edge(e, &patch).await,
+        }
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let t = w.timeline(s, &[at(2024, 3, 1)]).await;
+    held(&t, 0, &World::optional(on_edge, "vip"), first_half());
+}
+
+#[tokio::test]
+async fn a_node_version_the_transaction_reopens_is_not_refused_for_a_required_property() {
+    a_version_the_transaction_reopens_is_not_a_new_one(false).await;
+}
+
+#[tokio::test]
+async fn an_edge_version_the_transaction_reopens_is_not_refused_for_a_required_property() {
+    a_version_the_transaction_reopens_is_not_a_new_one(true).await;
+}
+
+/// What another Node or Edge held before the write does not excuse a Version
+/// of this one: the first write closes a Version of one over the range the
+/// second creates, without the required property, on another that held
+/// nothing there.
+async fn what_another_node_held_does_not_excuse_a_version(on_edge: bool) {
+    let (w, s, later) = required_property_gone(on_edge, false).await;
+    let other_episode = w.episode(at(2024, 1, 1), None).await;
+    let other = w
+        .required_subject(
+            on_edge,
+            other_episode,
+            ValidTime::between(at(2024, 7, 1), at(2024, 9, 1)),
+        )
+        .await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let patch = Patch::new(
+        later,
+        first_half(),
+        values(World::optional(on_edge, "silver")),
+    );
+    for (subject, accepted) in [(s, true), (other, false)] {
+        let written = match subject {
+            Subject::Node(n) => tx.write_node(n, &patch).await,
+            Subject::Edge(e) => tx.write_edge(e, &patch).await,
+        };
+        if accepted {
+            written.unwrap();
+        } else {
+            refuses_the_required(&invalid(written), if on_edge { "share" } else { "plan" });
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_another_node_held_does_not_excuse_a_node_version() {
+    what_another_node_held_does_not_excuse_a_version(false).await;
+}
+
+#[tokio::test]
+async fn what_another_edge_held_does_not_excuse_an_edge_version() {
+    what_another_node_held_does_not_excuse_a_version(true).await;
+}
+
+/// Closed history does not count as what the Node or Edge held before: a
+/// Version an earlier write closed lacked the property, but nothing holds
+/// there now, so a Version created there is a new one.
+async fn closed_history_does_not_excuse_a_version(on_edge: bool) {
+    let (w, s, _) = required_property_gone(on_edge, false).await;
+    let ending = w.episode(at(2024, 9, 15), None).await;
+    let writer = w.episode(at(2024, 12, 1), None).await;
+    let ended = at(2024, 3, 1);
+    let end = EndOfValidity {
+        episode: ending,
+        at: Bound::At(ended),
+    };
+    match s {
+        Subject::Node(n) => w.caller().end_node_validity(w.tenant, n, &end).await,
+        Subject::Edge(e) => w.caller().end_edge_validity(w.tenant, e, &end).await,
+    }
+    .unwrap();
+    let t = w.timeline(s, &[at(2024, 4, 1)]).await;
+    assert_eq!(t[0], None, "the Version after the end is closed history");
+    let refused = w
+        .try_write_to(
+            s,
+            writer,
+            ValidTime::between(ended, at(2024, 6, 1)),
+            World::optional(on_edge, "silver"),
+        )
+        .await;
+    refuses_the_required(&invalid(refused), if on_edge { "share" } else { "plan" });
+}
+
+#[tokio::test]
+async fn closed_history_does_not_excuse_a_node_version() {
+    closed_history_does_not_excuse_a_version(false).await;
+}
+
+#[tokio::test]
+async fn closed_history_does_not_excuse_an_edge_version() {
+    closed_history_does_not_excuse_a_version(true).await;
+}
