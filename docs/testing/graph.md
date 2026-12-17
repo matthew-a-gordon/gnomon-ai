@@ -40,9 +40,9 @@
   bound earlier or later (#222), and an Episode with Authority at least each Contribution's moves
   both bounds. Retracting a higher-Authority Episode brings back, on a Node, a lower-Authority value
   it outranked, as erasing it does (#222). A held bound statement that another transaction commits
-  after a transaction started, on either side, does not count in that transaction's patch of the
-  Node or Edge: the held statement opens no Version, so the patch is not refused, and its merge
-  leaves the Version whole (#259). A bound statement is held only by the Contributions it states: a
+  after a transaction started, on either side, refuses that transaction's bound statement or patch of
+  the Node or Edge as a conflict, although it opens no Version (#551). The patch run again leaves the
+  Version whole (#259). A bound statement is held only by the Contributions it states: a
   higher-Authority Contribution of another Node does not hold it.
 - `crates/gnomon/tests/edges.rs` is seam 1 for Edges: an Edge with no property values holding over
   its Valid time and citing its Episode, its values going through Contributions and Versions as a
@@ -92,7 +92,8 @@
   or an Edge, Retract Episode of the Episode that made one or of a Node's only Episode, an End of
   validity or a Retraction (#259). Retract Episode of an Episode whose only statement on the Node is
   a bound statement records no Contribution, and is refused both where it opens a Version and
-  closes none and where it closes one and opens none. The transaction run again succeeds with the
+  closes none and where it closes one and opens none. A held bound statement, which changes no
+  Version, refuses the older transaction too (#551). The transaction run again succeeds with the
   merged result. A transaction that started after the other committed, or that wrote the Node
   itself several times, is not refused, and one open while an Erasure commits merges what the
   Erasure left.
@@ -113,7 +114,11 @@
   operator. Two cases write after the Episode Retraction (#196, ADR-0028, #258): a write that cites
   the retracted Episode alone, and one that repeats a value a standing Episode states, are both
   refused at commit and leave no row of it. A transaction that writes a value citing an Episode and
-  retracts it is refused, in either order. Eight cases run the same setup and a later write twice,
+  retracts it is refused, in either order. A bound statement takes the same commit-time check: one
+  that cites a retracted Episode is refused, on a Node and on an Edge, and so is one followed by the
+  Retraction in its own transaction, while a call that changes no bound stores nothing and succeeds.
+  A catalog test lists every table with an `episode_id` column and whether it takes the check, so a
+  new table fails it (#550). Eight cases run the same setup and a later write twice,
   once with Retract Episode and once with Erase Episode, and compare the Versions on a ranked Node
   and a ranked Edge (#256): a bound statement stated before the Episode Retraction and one stated
   after it, both from a lower Authority, one stated after it at the retracted Episode's Authority,
@@ -126,7 +131,8 @@
   whose transaction started before a Retract Episode that then committed fails as a conflict, which
   the caller retries: where the Retract Episode closed a Version through an Episode that had only a
   bound statement there, and where it closed none but the write would have let the retracted value
-  back.
+  back. A held bound statement refuses an older Retract Episode, and the Retract Episode of a hidden
+  bound statement, which changes no Version, refuses an older `state_bound` (#551).
 - The Erasure oracle test checks how the merge rules combine Node writes, before its first Erasure
   and after each. On a case of writes alone it also checks the precision and `uncertain` marker of
   each Version's bounds at every step ([Erasure](erasure.md)).
