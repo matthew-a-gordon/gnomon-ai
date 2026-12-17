@@ -11,8 +11,8 @@
   `gnomon.require_writable_scope`, as the four Erasures do, and the gap reads ask
   `gnomon.require_visible_scope`. Both refuse a Scope that is not known to be among the caller's,
   as with a JSON `null` in the claim, as they refuse an absent one (ADR-0024). The write functions
-  are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the search
-  index trigger are owned by `gnomon_definer`. The four Erasures are definers owned by
+  are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the four
+  search index trigger functions are owned by `gnomon_definer`. The four Erasures are definers owned by
   `gnomon_eraser` (#83). The three roles are NOLOGIN and NOINHERIT, cannot bypass RLS, own no table
   and are members of no role, and no caller role belongs to any of them. `gnomon_definer` holds no
   write privilege on the Episodes, Versions, Citations, Contributions, statements, bound statements
@@ -97,13 +97,16 @@
   caller's. The data gives each read rows of its own: Nodes, Edges, a Correction, a Summary, a
   Community, stage records, embeddings, gaps and a gap failure. A read the catalog lists that has no
   call in the test fails it (#200).
-  `gnomon.maintain_search_index`, the one function that writes the search tables, is a definer owned
-  by `gnomon_definer` that no role may execute, so no caller attaches it to a table, and the caller
-  roles hold SELECT on the five tables and nothing else. The catalog test names the definer's two
-  policies on the counts: it changes the counts only of a Scope whose changes its own transaction
-  recorded, and records only its own transaction's changes, and every writer policy needs the Scope
-  in both the allowed and the writable Scopes. For the search texts, their token rows and their full
-  vectors (#86), a test reads each table directly as each caller role, under the claims of each
+  `gnomon.delete_unused_vector`, `gnomon.apply_search_count_delta`,
+  `gnomon.record_search_count_delta` and `gnomon.index_changed_search_texts`, the four search index
+  trigger functions, one for each job, are definers owned by `gnomon_definer` that no role may
+  execute, so no caller attaches one to a table. The same test lists each trigger that calls a
+  function of `gnomon_definer`, with its table and the function of its job, and the caller roles
+  hold SELECT on the five tables and nothing else. The catalog test names the definer's two policies
+  on the counts: it changes the counts only of a Scope whose changes its own transaction recorded,
+  and records only its own transaction's changes, and every writer policy needs the Scope in both
+  the allowed and the writable Scopes. For the search texts, their token rows and their full vectors
+  (#86), a test reads each table directly as each caller role, under the claims of each
   Scope of two Tenants and of no Scope. It asks for the rows of one Tenant and Scope at a time, the
   search texts of Versions, of Summaries, of Communities and those with bits each on their own. A
   caller of another Tenant or another Scope sees no row, and one of that Tenant and Scope sees them

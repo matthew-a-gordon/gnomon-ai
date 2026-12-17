@@ -16,7 +16,7 @@ Each statement that can fail on the foreign key from a search text or a name row
 
 - the insert of search texts in `gnomon.index_search_text` and of name rows in `gnomon.index_node_names`, which became PL/pgSQL to hold the block;
 - the updates in `gnomon.store_embedding` that give rows their bits: the `derive_bits` trigger fills `q`, the generated `embedded_hash` becomes non-null, and the key is checked;
-- the deletes of a full vector in `gnomon.delete_unused_embeddings` and in the commit check of `gnomon.maintain_search_index`.
+- the deletes of a full vector in `gnomon.delete_unused_embeddings` and in the commit check of `gnomon.delete_unused_vector`.
 
 The deletes and the updates know the vector they touch, and their messages name its hash and Scope. An insert writes many rows in one statement, and the key's failure does not say which, because PostgreSQL leaves the key's values out of the detail for a role that cannot read every column. So the message names each text of the call that has no full vector stored now, and the deleted one is among them. The inserts' other foreign keys, to their sources, do not fail there: a source is the transaction's own row, or a Version whose Sentence row the transaction holds. The commit check's delete has no test that makes it fail: no schedule was found in which another transaction takes the vector while that commit finds it unused, since the rows the check looks after are the transaction's own. It is wrapped all the same, because the rule is every statement that can fail on the keys.
 

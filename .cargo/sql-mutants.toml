@@ -213,17 +213,18 @@ original = "x.embedded_hash is not null"
 replacement = "true"
 reason = "Equivalent: a null hash passed on matches no full vector, so gnomon.delete_unused_embeddings deletes nothing more and refuses nothing."
 
-# gnomon.maintain_search_index (0004_search.sql) runs as `gnomon_definer`.
+# gnomon.delete_unused_vector (0004_search.sql) runs as `gnomon_definer`.
 # At commit it refuses a row whose Tenant is not the caller's before it
 # deletes an unused full vector, and the definer's policy on embedding holds
 # the delete to that Tenant again.
 [[accepted]]
-function = "gnomon.maintain_search_index"
+function = "gnomon.delete_unused_vector"
 operator = "drop term"
 original = "e.tenant_id = d.tenant_id"
 replacement = "true"
 reason = "Equivalent: the trigger has refused any row of another Tenant just before, and the definer's policy on embedding repeats the Tenant term."
 
+# gnomon.apply_search_count_delta (0004_search.sql) runs as `gnomon_definer`.
 # At commit the trigger reads the transaction's count changes. The definer's
 # policy on search_count_delta shows only rows of the caller's Tenant written
 # in its own transaction, and another transaction's changes are uncommitted
@@ -233,21 +234,21 @@ reason = "Equivalent: the trigger has refused any row of another Tenant just bef
 # the same rows either way, and one firing or another applies them all. The
 # same holds for the delete of those changes once they are applied.
 [[accepted]]
-function = "gnomon.maintain_search_index"
+function = "gnomon.apply_search_count_delta"
 operator = "drop term"
 original = "x.tenant_id = new.tenant_id"
 replacement = "true"
 reason = "Equivalent: the definer's policy on search_count_delta shows only the caller's Tenant's rows of its own transaction, so the Tenant term is repeated."
 
 [[accepted]]
-function = "gnomon.maintain_search_index"
+function = "gnomon.apply_search_count_delta"
 operator = "drop term"
 original = "x.written_in = new.written_in"
 replacement = "true"
 reason = "Equivalent: the definer's policy on search_count_delta shows only rows written in its own transaction, and another transaction's are uncommitted, so the term is repeated."
 
 [[accepted]]
-function = "gnomon.maintain_search_index"
+function = "gnomon.apply_search_count_delta"
 operator = "and"
 original = "x.tenant_id = new.tenant_id and x.written_in = new.written_in"
 replacement = "x.tenant_id = new.tenant_id or x.written_in = new.written_in"
@@ -257,14 +258,14 @@ reason = "Equivalent: the definer's policy on search_count_delta already require
 # change or delete to the caller's Tenant, so the Tenant term of the lock,
 # the update and the delete of a word's count is repeated.
 [[accepted]]
-function = "gnomon.maintain_search_index"
+function = "gnomon.apply_search_count_delta"
 operator = "drop term"
 original = "f.tenant_id = d.tenant_id"
 replacement = "true"
 reason = "Equivalent: the definer's policy on search_token_frequency holds every row to the caller's Tenant, so the Tenant term is repeated."
 
 [[accepted]]
-function = "gnomon.maintain_search_index"
+function = "gnomon.apply_search_count_delta"
 operator = "drop term"
 original = "l.tenant_id = d.tenant_id"
 replacement = "true"
@@ -280,7 +281,7 @@ reason = "Equivalent: the definer's policy on search_scope_length holds every ro
 # (crates/gnomon/tests/full_text_search.rs) kills, so a run notes that one as
 # accepted but killed. The entry stays for the totals row.
 [[accepted]]
-function = "gnomon.maintain_search_index"
+function = "gnomon.apply_search_count_delta"
 operator = "<"
 original = "d.versions < 0"
 replacement = "d.versions <= 0"
@@ -294,7 +295,7 @@ reason = "Equivalent at the totals row: with no text removed the row exists and 
 # check of a word's count, `d.token is not null and d.versions > 0`, is killed
 # and noted as accepted but killed.)
 [[accepted]]
-function = "gnomon.maintain_search_index"
+function = "gnomon.apply_search_count_delta"
 operator = ">"
 original = "d.versions > 0"
 replacement = "d.versions >= 0"
@@ -655,20 +656,20 @@ original = "t.kind = 'community'"
 replacement = "true"
 reason = "Equivalent: a Node, Edge or Summary ID is never a Community's, since every ID comes from gnomon.uuid_v7()."
 
-# gnomon.maintain_search_index groups the changed rows of one statement by
+# gnomon.index_changed_search_texts groups the changed rows of one statement by
 # Tenant. Every row a statement writes has the caller's Tenant (each write
 # checks it, and each role's policy holds rows to it), so the loop runs once
 # and `changed` holds that Tenant's rows alone. The caller's policy on
 # search_text repeats the term in the check that follows.
 [[accepted]]
-function = "gnomon.maintain_search_index"
+function = "gnomon.index_changed_search_texts"
 operator = "drop term"
 original = "c.tenant_id = t"
 replacement = "true"
 reason = "Equivalent: every row one statement writes has the caller's Tenant, so the changed rows are all of the one Tenant the loop visits."
 
 [[accepted]]
-function = "gnomon.maintain_search_index"
+function = "gnomon.index_changed_search_texts"
 operator = "drop term"
 original = "y.tenant_id = t"
 replacement = "true"
