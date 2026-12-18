@@ -1387,6 +1387,7 @@ create function gnomon.contribution_bound(
           and (x.merge_rule <> 'ranked'
                or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
                    and x.statement_group <> all (h.groups)))
+        offset 0
       ) x
       order by case when x.ranked then x.auth else 0 end desc,
                case when x.ranked then x.episode_reference_time end desc nulls last,
@@ -1659,6 +1660,7 @@ create function gnomon.state_bound_of(
             and (b.merge_rule <> 'ranked'
                  or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
                      and b.statement_group <> all (v_held)))
+          offset 0
         ) b
         order by case when b.ranked then b.auth else 0 end desc,
                  case when b.ranked then b.episode_reference_time end desc nulls last,
@@ -2950,6 +2952,7 @@ create function gnomon.merge_versions(
               and (s.merge_rule <> 'ranked'
                    or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
                        and s.statement_group <> all (held_groups)))
+            offset 0
           ) s
           order by case when s.ranked then s.auth else 0 end desc,
                    case when s.ranked then s.episode_reference_time end desc nulls last,
@@ -2972,6 +2975,7 @@ create function gnomon.merge_versions(
               and (s.merge_rule <> 'ranked'
                    or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
                        and s.statement_group <> all (held_groups)))
+            offset 0
           ) s
           order by case when s.ranked then s.auth else 0 end desc,
                    case when s.ranked then s.episode_reference_time end desc nulls last,
