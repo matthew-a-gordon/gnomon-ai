@@ -48,7 +48,11 @@
   ancestor's, on Nodes and on Edges, kept when the rule changes later and when an Erasure replays the
   Node. Where one call stores several rows and `set_merge_rule` commits during it, every row holds
   the rule the Kind had when the call began: a write, a Correction, an End of validity, a Retraction
-  and a bound statement. Nothing reads the recorded rule yet.
+  and a bound statement. A `set_merge_rule` that commits before a write inserts its Version does
+  not fail the write (#548). Each bound statement is judged under its own rule: a held one does not
+  choose the rule that orders the others on its bound, one recorded under ranked merge can bring
+  back an older end of higher Authority past every bound it names, and a statement group is held or
+  applied whole under the rule it recorded, whatever the Kind's rule is later.
 - `crates/gnomon/tests/edges.rs` is seam 1 for Edges: an Edge with no property values holding over
   its Valid time and citing its Episode, its values going through Contributions and Versions as a
   Node's do, endpoint Kinds the Edge Kind refuses, endpoints in any Scope the caller can see and

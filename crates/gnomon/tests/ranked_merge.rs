@@ -1502,10 +1502,12 @@ async fn an_erasure_replays_a_write_that_opened_no_version_under_the_rule_its_ki
 }
 
 #[tokio::test]
-async fn an_erasure_replays_a_write_that_opened_no_version_under_a_rule_set_in_its_transaction() {
+async fn an_erasure_replays_a_write_that_opened_no_version_under_the_rule_it_recorded_though_its_transaction_changed_the_rule()
+ {
     // The March write opens no Version under recency, and the same
-    // transaction then turns ranked merge on, so the rule `account` had at
-    // that Recorded time is ranked.
+    // transaction then turns ranked merge on. The write's Contribution
+    // records recency, the rule it read, and the replay merges under that
+    // (ADR-0055).
     let w = World::meeting().await;
     let (node, erased, silver, march) = gold_then_erased_silver(&w).await;
     let mut tx = w.caller().transaction(w.tenant).await.unwrap();
@@ -1532,8 +1534,12 @@ async fn an_erasure_replays_a_write_that_opened_no_version_under_a_rule_set_in_i
 
     w.caller().erase_episode(w.tenant, erased).await.unwrap();
 
-    // By Authority January's gold beats March's silver.
-    assert_eq!(w.plan(node, at(2024, 6, 1)).await.as_deref(), Some("gold"));
+    // By recency March's silver beats January's gold. By Authority gold
+    // would win.
+    assert_eq!(
+        w.plan(node, at(2024, 6, 1)).await.as_deref(),
+        Some("silver")
+    );
 }
 
 #[tokio::test]

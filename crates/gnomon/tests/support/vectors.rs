@@ -375,13 +375,13 @@ pub async fn load(
     tx.execute_typed(
         "insert into gnomon.version (tenant_id, scope, id, node_id, props,
                                      valid_from, valid_from_precision, valid_to, valid_to_precision,
-                                     recorded_from, recorded_to, merge_rule, closed_in)
+                                     recorded_from, recorded_to, closed_in)
          select $1, $2, x.id, x.node, x.props::jsonb,
                 coalesce(x.vf, '-infinity'),
                 case when x.vf is null then 'unknown' else 'instant' end::gnomon.time_precision,
                 coalesce(x.vt, 'infinity'),
                 case when x.vt is null then 'unknown' else 'instant' end::gnomon.time_precision,
-                x.rf, coalesce(x.rt, 'infinity'), 'recency',
+                x.rf, coalesce(x.rt, 'infinity'),
                 case when x.rt is null then null else '0'::xid8 end
          from unnest($3::uuid[], $4::uuid[], $5::text[], $6::timestamptz[], $7::timestamptz[],
                      $8::timestamptz[], $9::timestamptz[]) x(id, node, props, vf, vt, rf, rt)",
@@ -824,13 +824,13 @@ pub async fn load_names(
     tx.execute_typed(
         "insert into gnomon.version (tenant_id, scope, id, node_id, props,
                                      valid_from, valid_from_precision, valid_to, valid_to_precision,
-                                     recorded_from, recorded_to, merge_rule, closed_in)
+                                     recorded_from, recorded_to, closed_in)
          select $1, $2, x.id, x.node, x.props::jsonb,
                 coalesce(x.vf, '-infinity'),
                 case when x.vf is null then 'unknown' else 'instant' end::gnomon.time_precision,
                 coalesce(x.vt, 'infinity'),
                 case when x.vt is null then 'unknown' else 'instant' end::gnomon.time_precision,
-                x.rf, coalesce(x.rt, 'infinity'), 'recency',
+                x.rf, coalesce(x.rt, 'infinity'),
                 case when x.rt is null then null else '0'::xid8 end
          from unnest($3::uuid[], $4::uuid[], $5::text[], $6::timestamptz[], $7::timestamptz[],
                      $8::timestamptz[], $9::timestamptz[]) x(id, node, props, vf, vt, rf, rt)",

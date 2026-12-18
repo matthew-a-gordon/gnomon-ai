@@ -14,7 +14,7 @@ use std::time::Duration;
 use gnomon::{
     AsOf, Bound, BoundSide, BoundStatement, DerivedCitation, EndOfValidity, EpisodeId, MergeRule,
     NewCommunity, NewEdge, NewEpisode, NewNode, NewSummary, Patch, Precision, Retraction, Scope,
-    StatementKind, ValidTime,
+    StatementKind, ValidTime, WriteStatus,
 };
 use serde_json::{Value, json};
 use support::erasure::{
@@ -566,7 +566,7 @@ async fn surviving_versions_current_and_closed_are_recomputed_from_the_remaining
 }
 
 #[tokio::test]
-async fn each_recomputed_version_keeps_the_merge_rule_it_recorded_when_the_kinds_rule_changed_since()
+async fn each_recomputed_version_keeps_the_rule_its_contributions_recorded_when_the_kinds_rule_changed_since()
  {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), Some(5)).await;
@@ -586,7 +586,8 @@ async fn each_recomputed_version_keeps_the_merge_rule_it_recorded_when_the_kinds
         .set_merge_rule(w.tenant, "account", MergeRule::Ranked)
         .await
         .unwrap();
-    // Under ranked merge F's Authority wins.
+    // J states no plan, so the plan is still chosen under the rule of H's
+    // Contribution, the latest recorded one (ADR-0055).
     let t5 = w
         .write(acct, j, ValidTime::UNKNOWN, json!({ "name": "J" }))
         .await;
@@ -595,19 +596,19 @@ async fn each_recomputed_version_keeps_the_merge_rule_it_recorded_when_the_kinds
 
     w.erase(e).await;
 
-    // The step H wrote recorded recency and keeps it; the Kind's rule now is
-    // ranked, which would choose F's plan.
+    // H's Contribution recorded recency and keeps it; the Kind's rule now
+    // is ranked, which would choose F's plan.
     let replayed = w.read_as_of(acct, at(2024, 5, 1), t3).await.unwrap();
     assert_eq!(Value::Object(replayed.values), json!({ "plan": "basic" }));
-    // The step J wrote recorded ranked and keeps it.
+    // J's write about another property leaves the plan as it was.
     let now = w.read_as_of(acct, at(2024, 5, 1), t5).await.unwrap();
     assert_eq!(
         Value::Object(now.values),
-        json!({ "plan": "gold", "name": "J" })
+        json!({ "plan": "basic", "name": "J" })
     );
     assert_eq!(
         w.current_values(acct, at(2024, 5, 1)).await,
-        Some(json!({ "plan": "gold", "name": "J" }))
+        Some(json!({ "plan": "basic", "name": "J" }))
     );
 }
 
@@ -2481,6 +2482,120 @@ async fn an_erasure_is_not_refused_for_what_its_own_or_a_later_transaction_wrote
         .unwrap();
     assert_eq!(erasure.recomputed_nodes, vec![t.acct]);
     tx.rollback().await.unwrap();
+}
+
+/// #548, the first case. January's values were chosen under latest-wins, and
+/// nothing new is stated about January after the Kind turns ranked. A bound
+/// statement about July, and an Erasure of an Episode about March, leave
+/// January as it was (ADR-0055).
+#[tokio::test]
+async fn an_erasure_of_an_unrelated_episode_after_a_bound_statement_keeps_a_value_the_old_rule_chose()
+ {
+    let w = World::new().await;
+    let a = w.episode(at(2024, 1, 1), Some(10)).await;
+    let b = w.episode(at(2024, 2, 1), Some(0)).await;
+    let c = w.episode(at(2024, 3, 1), Some(0)).await;
+    let d = w.episode(at(2024, 4, 1), Some(0)).await;
+    let january = ValidTime::between(at(2024, 1, 1), at(2024, 2, 1));
+    let acct = w
+        .node("account", a, january, json!({ "plan": "gold" }))
+        .await;
+    w.write(acct, b, january, json!({ "plan": "silver" })).await;
+    w.write(
+        acct,
+        c,
+        ValidTime::between(at(2024, 7, 1), at(2024, 8, 1)),
+        json!({ "plan": "pro" }),
+    )
+    .await;
+    w.write(
+        acct,
+        d,
+        ValidTime::between(at(2024, 3, 1), at(2024, 4, 1)),
+        json!({ "plan": "basic" }),
+    )
+    .await;
+    w.caller()
+        .set_merge_rule(w.tenant, "account", MergeRule::Ranked)
+        .await
+        .unwrap();
+
+    let july = w.read(acct, at(2024, 7, 15)).await.unwrap().id;
+    w.caller()
+        .state_bound(
+            w.tenant,
+            acct,
+            &BoundStatement {
+                episode: c,
+                version: july,
+                side: BoundSide::End,
+                bound: Bound::At(at(2024, 8, 15)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        w.current_values(acct, at(2024, 1, 15)).await,
+        Some(json!({ "plan": "silver" }))
+    );
+
+    w.erase(d).await;
+
+    assert_eq!(
+        w.current_values(acct, at(2024, 1, 15)).await,
+        Some(json!({ "plan": "silver" }))
+    );
+}
+
+/// #548, the second case. A write whose transaction began before the Kind
+/// turned ranked, and that read the rule after, merged under ranked. An
+/// Erasure of an unrelated Episode replays that step and must choose the
+/// same value (ADR-0055).
+#[tokio::test]
+async fn an_erasure_of_an_unrelated_episode_keeps_the_value_a_write_chose_under_the_rule_it_read() {
+    let w = World::new().await;
+    let a = w.episode(at(2024, 1, 1), Some(10)).await;
+    let b = w.episode(at(2024, 2, 1), Some(0)).await;
+    let c = w.episode(at(2024, 1, 1), Some(0)).await;
+    let january = ValidTime::between(at(2024, 1, 1), at(2024, 2, 1));
+    let acct = w
+        .node("account", a, january, json!({ "plan": "gold" }))
+        .await;
+    w.write(
+        acct,
+        c,
+        ValidTime::between(at(2024, 7, 1), at(2024, 8, 1)),
+        json!({ "plan": "pro" }),
+    )
+    .await;
+
+    // B's transaction starts before the rule change commits and writes after.
+    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+    w.caller()
+        .set_merge_rule(w.tenant, "account", MergeRule::Ranked)
+        .await
+        .unwrap();
+    let held = tx
+        .write_node(
+            acct,
+            &Patch::new(b, january, values(json!({ "plan": "silver" }))),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    // Under ranked merge A's Authority wins, so B's value is held.
+    assert_eq!(held.status, WriteStatus::Unchanged);
+    assert_eq!(
+        w.current_values(acct, at(2024, 1, 15)).await,
+        Some(json!({ "plan": "gold" }))
+    );
+
+    w.erase(c).await;
+
+    assert_eq!(
+        w.current_values(acct, at(2024, 1, 15)).await,
+        Some(json!({ "plan": "gold" }))
+    );
 }
 
 #[tokio::test]

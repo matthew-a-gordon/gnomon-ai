@@ -20,8 +20,10 @@
   search text and no name row of its Scope uses (`support::erasure::assert_no_unused_full_vector`),
   and the before-and-after comparisons of `erase_graph.rs` leave the full vectors out and run that
   check instead. The other tests show surviving Versions, current and closed, recomputed from the
-  remaining Contributions at every known-at instant; each replayed step keeping the merge rule it
-  recorded after the Kind's rule changed; a lower-Authority End of validity that lost to the erased
+  remaining Contributions at every known-at instant; each replayed step choosing under the rules
+  its rows recorded after the Kind's rule changed, so an Erasure of an unrelated Episode leaves a
+  value as the write chose it, after a bound statement or a write that read the rule after its
+  transaction began (#548); a lower-Authority End of validity that lost to the erased
   Episode's Correction taking effect; erasing the Episode behind a Retraction making the retracted
   Version current again; a Node left with no Versions erased with its last Edge, while a bare Node
   no Edge joins stays, and one joined by an Edge in a Scope the caller cannot see stays bare without
@@ -116,8 +118,9 @@
   every table for the Episodes, Nodes, Edges and Versions the Erasure removed and the token and
   name rows of the Versions it recomputed, and the stored BM25 counts must equal the counts the
   token rows give. A failing sequence shrinks to a short one; `PROPTEST_RNG_SEED` fixes the
-  sequences. A second test runs the extended cases, which add Ends of validity and Episode
-  Retractions to the sequence, 32 by default or `GNOMON_ORACLE_CASES`, against the model with the
+  sequences. A second test runs the extended cases, which add Ends of validity, Episode
+  Retractions, merge rule changes and bound statements to the sequence, and recomputes the whole
+  timeline of each Node and Edge to show it changes nothing, 32 by default or `GNOMON_ORACLE_CASES`, against the model with the
   same no-residue checks after each Erasure. Its generator runs the model on the sequence before
   each End of validity and aims four in five at a Node and day where a Version holds across the
   day before. The rest go where none does, so the Store refuses them, and where there is no such

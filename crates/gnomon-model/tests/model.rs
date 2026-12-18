@@ -29,7 +29,7 @@ fn write(node: usize, episode: usize, from: Option<Day>, to: Option<Day>, values
 /// A case of one Scope and two Nodes, without ranked merge.
 fn case(episodes: Vec<Episode>, sequence: Vec<Tx>) -> Case {
     Case {
-        ranked: false,
+        rule: Rule::LatestWins,
         episodes,
         node_scopes: vec![0, 0],
         edges: vec![],
@@ -146,7 +146,10 @@ fn authority_ranks_first_under_ranked_merge_and_not_at_all_without_it() {
         states(&[(0, "authoritative"), (1, "recent")]),
     );
     assert_eq!(read(&c, 2, 0), [(Name, "recent")]);
-    let ranked = Case { ranked: true, ..c };
+    let ranked = Case {
+        rule: Rule::Ranked,
+        ..c
+    };
     assert_eq!(read(&ranked, 2, 0), [(Name, "authoritative")]);
 }
 
@@ -302,7 +305,7 @@ fn an_end_of_validity_needs_a_version_that_holds_across_its_day_and_a_live_episo
 #[test]
 fn a_lower_authority_end_of_validity_is_held_and_does_not_end_the_value() {
     let c = Case {
-        ranked: true,
+        rule: Rule::Ranked,
         ..case(
             vec![episode(0, 1, 2), episode(0, 2, 1)],
             vec![
@@ -329,7 +332,7 @@ fn two_scopes() -> Case {
         target,
     };
     Case {
-        ranked: false,
+        rule: Rule::LatestWins,
         episodes: vec![episode(0, 1, 0), episode(0, 2, 0), episode(1, 1, 0)],
         node_scopes: vec![0, 0, 1],
         edges: vec![edge(0, 0, 2), edge(1, 2, 1), edge(0, 0, 1)],
@@ -573,4 +576,196 @@ fn another_episodes_end_of_validity_keeps_the_end_it_was_stored_with() {
     let without = c.without_episode(0);
     assert_eq!(elaborate(&without).0, [true, true, true, true]);
     assert_eq!(read(&without, 4, 4), []);
+}
+
+// ---------------------------------------------------------------------------
+// Rule changes and bound statements (ADR-0055).
+
+fn state_end(episode: usize, day: Day, at: Day) -> Tx {
+    Tx::StateBound {
+        node: 0,
+        episode,
+        day,
+        side: Side::To,
+        at,
+    }
+}
+
+/// ADR-0055: for each property at each day the rule of the latest recorded
+/// Contribution in effect there chooses. A rule change reaches a day only once
+/// something new is stated there.
+#[test]
+fn a_rule_change_reaches_a_day_only_once_something_new_is_stated_there() {
+    // Episode 0 has the higher Authority and Episode 1 the later Reference
+    // time. Both state the name over days 0 to 10 under latest-wins, so
+    // Episode 1's value holds.
+    let c = case(
+        vec![episode(0, 1, 5), episode(0, 2, 0)],
+        vec![
+            Tx::Writes(vec![write(
+                0,
+                0,
+                Some(0),
+                Some(10),
+                &[(Name, Some("high"))],
+            )]),
+            Tx::Writes(vec![write(
+                0,
+                1,
+                Some(0),
+                Some(10),
+                &[(Name, Some("late"))],
+            )]),
+            Tx::SetRule(Rule::Ranked),
+            // Under ranked merge, Episode 1 again over days 5 to 10.
+            Tx::Writes(vec![write(
+                0,
+                1,
+                Some(5),
+                Some(10),
+                &[(Name, Some("late"))],
+            )]),
+            // And Aliases over days 0 to 5, another property.
+            Tx::Writes(vec![write(0, 1, Some(0), Some(5), &[(Aliases, Some("x"))])]),
+        ],
+    );
+    assert_eq!(read(&c, 3, 2), [(Name, "late")]);
+    // Where something new was stated about the name, ranked merge chooses.
+    assert_eq!(read(&c, 5, 7), [(Name, "high")]);
+    // Elsewhere the name keeps the value latest-wins chose.
+    assert_eq!(read(&c, 5, 2), [(Name, "late"), (Aliases, "x")]);
+}
+
+/// Three statements of one Version's end. The first two record latest-wins,
+/// so the later, of lower Authority, is taken. The third records ranked merge
+/// and is held, since its Episode's Authority is below the Contribution's. A
+/// held statement does not choose the rule that orders the others: the
+/// second statement's latest-wins still does, and its end stays.
+#[test]
+fn a_held_statement_does_not_choose_the_rule_that_orders_the_others() {
+    let c = case(
+        vec![
+            episode(0, 1, 5),
+            episode(0, 2, 3),
+            episode(0, 3, 1),
+            episode(0, 4, 0),
+        ],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), Some(20), &[(Name, Some("a"))])]),
+            state_end(1, 5, 10),
+            state_end(2, 5, 12),
+            Tx::SetRule(Rule::Ranked),
+            state_end(3, 5, 15),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 5]);
+    let s = stored(&c);
+    assert_eq!(s.bounds.len(), 3);
+    assert_eq!(s.bounds[2].rule, Rule::Ranked);
+    assert_eq!(read(&c, 5, 11), [(Name, "a")]);
+    assert_eq!(read(&c, 5, 12), []);
+    // Had the held statement chosen ranked merge, Episode 1's end at 10, of
+    // the higher Authority, would be taken and day 11 would read nothing.
+}
+
+/// Accepted on purpose (ADR-0055): a statement under ranked merge can make an
+/// older statement of higher Authority win over a later one that latest-wins
+/// took.
+#[test]
+fn a_ranked_statement_brings_back_an_older_statement_of_higher_authority() {
+    let c = case(
+        vec![
+            episode(0, 1, 2),
+            episode(0, 2, 6),
+            episode(0, 3, 2),
+            episode(0, 4, 3),
+        ],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), Some(20), &[(Name, Some("a"))])]),
+            state_end(1, 5, 10),
+            state_end(2, 5, 12),
+            Tx::SetRule(Rule::Ranked),
+        ],
+    );
+    assert_eq!(read(&c, 4, 11), [(Name, "a")]);
+    let mut later = c.clone();
+    later.sequence.push(state_end(3, 5, 14));
+    assert_eq!(elaborate(&later).0, [true; 5]);
+    // Episode 3's statement is not held (3 against 2), and ranks Episode 1's
+    // end at 10 first.
+    assert_eq!(read(&later, 5, 9), [(Name, "a")]);
+    assert_eq!(read(&later, 5, 10), []);
+}
+
+/// The statements one call stores form a group, which records one rule and
+/// moves the Contributions it names together or not at all (ADR-0008,
+/// #182). Two Contributions meet at day 10. A group recorded under ranked
+/// merge is held whole by the first Contribution's higher Authority, though
+/// the second's alone would not hold it. It stays held once the Kind turns
+/// latest-wins again, and a later group recorded under latest-wins moves
+/// both.
+#[test]
+fn a_statement_group_moves_together_under_the_rule_it_recorded() {
+    let c = case(
+        vec![episode(0, 1, 2), episode(0, 2, 0), episode(0, 3, 1)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), Some(10), &[(Name, Some("a"))])]),
+            Tx::Writes(vec![write(0, 1, Some(10), Some(20), &[(Name, Some("b"))])]),
+            Tx::SetRule(Rule::Ranked),
+            state_end(2, 5, 8),
+            Tx::SetRule(Rule::LatestWins),
+            state_end(2, 5, 8),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 6]);
+    let s = stored(&c);
+    let sides: Vec<(usize, Side, usize)> = s
+        .bounds
+        .iter()
+        .map(|b| (b.contribution, b.side, b.tx))
+        .collect();
+    assert_eq!(
+        sides,
+        [
+            (0, Side::To, 3),
+            (1, Side::From, 3),
+            (0, Side::To, 5),
+            (1, Side::From, 5)
+        ]
+    );
+    // The ranked group is held: neither bound moves.
+    assert_eq!(read(&c, 4, 9), [(Name, "a")]);
+    assert_eq!(read(&c, 5, 9), [(Name, "a")]);
+    // The latest-wins group moves both.
+    assert_eq!(read(&c, 6, 7), [(Name, "a")]);
+    assert_eq!(read(&c, 6, 8), [(Name, "b")]);
+    assert_eq!(read(&c, 6, 9), [(Name, "b")]);
+}
+
+/// What a statement of a bound stores, and what the Store refuses.
+#[test]
+fn a_statement_of_a_bound_is_refused_where_it_would_leave_a_valid_time_empty() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), Some(10), &[(Name, Some("a"))])]),
+            // The start the Version has: unchanged, nothing stored.
+            Tx::StateBound {
+                node: 0,
+                episode: 1,
+                day: 5,
+                side: Side::From,
+                at: 1,
+            },
+            // An end before the start.
+            state_end(1, 5, 1),
+            // No Version holds at day 15.
+            state_end(1, 15, 18),
+            Tx::RetractEpisode(1),
+            // A retracted Episode.
+            state_end(1, 5, 8),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true, false, false, true, false]);
+    assert!(stored(&c).bounds.is_empty());
 }

@@ -51,7 +51,8 @@
   `gnomon.set_merge_rule`, and then only in its own Tenant. No caller role can insert or update the
   merge rule a Contribution or bound statement records, and no write function takes one (ADR-0055).
   No read function returns a Version's merge rule, and none returns whole Version rows, read from
-  the catalog (ADR-0055).
+  the catalog (ADR-0055). The merge, the write path's recompute and an Erasure's replay take no
+  rule, and no function reads a Kind's rule at a past Recorded time.
   For tenancy they show that no caller role can switch the mode or write the tenancy row, that in
   multi-tenant mode claims that bind no Tenant reach no row of the former default Tenant, and that
   after the switch the first Tenant's claims see every row of every table with a Tenant, read from

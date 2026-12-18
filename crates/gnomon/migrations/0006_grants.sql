@@ -257,7 +257,7 @@ grant insert (tenant_id, scope, node_id, episode_id, property, value, place, val
 grant select on gnomon.version to authenticated, gnomon_worker, gnomon_definer;
 grant select, delete on gnomon.version to gnomon_writer;
 grant select, insert, delete on gnomon.version to gnomon_eraser;
-grant insert (tenant_id, scope, id, node_id, props, valid_from, valid_from_precision, valid_to, valid_to_precision, merge_rule, edge_id) on gnomon.version to gnomon_writer;
+grant insert (tenant_id, scope, id, node_id, props, valid_from, valid_from_precision, valid_to, valid_to_precision, edge_id) on gnomon.version to gnomon_writer;
 grant update (recorded_to) on gnomon.version to gnomon_writer, gnomon_eraser;
 
 grant select on gnomon.citation to authenticated, gnomon_worker;
@@ -421,8 +421,6 @@ grant execute on function gnomon.kind_merge_rule(uuid, text)
   to authenticated, gnomon_worker, gnomon_writer;
 grant execute on function gnomon.edge_builtin_rules()
   to gnomon_writer, gnomon_eraser;
-grant execute on function gnomon.kind_merge_rule_at(uuid, text, timestamptz)
-  to gnomon_eraser;
 grant execute on function gnomon.reserved_kinds()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer;
 grant execute on function gnomon.kind_lineage(uuid, text)
@@ -475,8 +473,6 @@ grant execute on function gnomon.refuse_overtaken_write(uuid, text, uuid, boolea
   to gnomon_writer;
 grant execute on function gnomon.admit_write(uuid, uuid, boolean, uuid)
   to gnomon_writer;
-grant execute on function gnomon.contribution_kind(uuid, uuid, uuid)
-  to gnomon_writer;
 grant execute on function gnomon.held_bound_groups(uuid, text, uuid, timestamptz)
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.contribution_bound(uuid, bigint, text)
@@ -523,7 +519,7 @@ grant execute on function gnomon.end_validity(uuid, uuid, boolean, uuid, timesta
   to authenticated, gnomon_worker;
 grant execute on function gnomon.retract_episode(uuid, uuid)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.merge_versions(uuid, text, uuid, boolean, timestamptz, timestamptz, timestamptz, text, boolean)
+grant execute on function gnomon.merge_versions(uuid, text, uuid, boolean, timestamptz, timestamptz, timestamptz, boolean)
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.stage_pending(uuid, uuid, text)
   to authenticated, gnomon_worker;
@@ -631,7 +627,7 @@ grant execute on function gnomon.erase_version_text(uuid, uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.erase_episode_rows(uuid, uuid)
   to gnomon_eraser;
-grant execute on function gnomon.replay_versions(uuid, text, uuid, boolean, text, timestamptz, jsonb)
+grant execute on function gnomon.replay_versions(uuid, text, uuid, boolean, timestamptz)
   to gnomon_eraser;
 grant execute on function gnomon.erase_empty_nodes(uuid, uuid[])
   to gnomon_eraser;
