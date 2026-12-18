@@ -11,8 +11,8 @@
   `gnomon.require_writable_scope`, as the four Erasures do, and the gap reads ask
   `gnomon.require_visible_scope`. Both refuse a Scope that is not known to be among the caller's,
   as with a JSON `null` in the claim, as they refuse an absent one (ADR-0024). The write functions
-  are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the search
-  index trigger are owned by `gnomon_definer`. The four Erasures are definers owned by
+  are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the four
+  search index trigger functions are owned by `gnomon_definer`. The four Erasures are definers owned by
   `gnomon_eraser` (#83). The three roles are NOLOGIN and NOINHERIT, cannot bypass RLS, own no table
   and are members of no role, and no caller role belongs to any of them. `gnomon_definer` holds no
   write privilege on the Episodes, Versions, Citations, Contributions, statements, bound statements
@@ -48,10 +48,14 @@
   history, that a Refinement rewrites no committed Version and adds no right to any caller, and that
   a stated bound is the start of its period in UTC whatever the session's time zone. For ranked
   merge they show that no caller can set a Kind's merge rule until the deployment grants
-  `gnomon.set_merge_rule`, and then only in its own Tenant. For tenancy they show that no caller
-  role can switch the mode or write the tenancy row, that in multi-tenant mode claims that bind no
-  Tenant reach no row of the former default Tenant, and that after the switch the first Tenant's
-  claims see every row of every table with a Tenant, read from the catalog. For Edges they show that
+  `gnomon.set_merge_rule`, and then only in its own Tenant. No caller role can insert or update the
+  merge rule a Contribution or bound statement records, and no write function takes one (ADR-0055).
+  No read function returns a Version's merge rule, and none returns whole Version rows, read from
+  the catalog (ADR-0055).
+  For tenancy they show that no caller role can switch the mode or write the tenancy row, that in
+  multi-tenant mode claims that bind no Tenant reach no row of the former default Tenant, and that
+  after the switch the first Tenant's claims see every row of every table with a Tenant, read from
+  the catalog. For Edges they show that
   a caller cannot join a Node in another Tenant or in a Scope it cannot see, and that the foreign
   keys refuse a cross-Tenant endpoint even with the insert trigger off; that no caller reads or
   traverses another Tenant's or Scope's Edges, or reads an Edge that names a Node outside its
@@ -97,13 +101,27 @@
   caller's. The data gives each read rows of its own: Nodes, Edges, a Correction, a Summary, a
   Community, stage records, embeddings, gaps and a gap failure. A read the catalog lists that has no
   call in the test fails it (#200).
-  `gnomon.maintain_search_index`, the one function that writes the search tables, is a definer owned
-  by `gnomon_definer` that no role may execute, so no caller attaches it to a table, and the caller
-  roles hold SELECT on the five tables and nothing else. The catalog test names the definer's two
-  policies on the counts: it changes the counts only of a Scope whose changes its own transaction
-  recorded, and records only its own transaction's changes, and every writer policy needs the Scope
-  in both the allowed and the writable Scopes. For the search texts, their token rows and their full
-  vectors (#86), a test reads each table directly as each caller role, under the claims of each
+  `gnomon.delete_unused_vector`, `gnomon.apply_search_count_delta`,
+  `gnomon.record_search_count_delta` and `gnomon.index_changed_search_texts`, the four search index
+  trigger functions, one for each job, are definers owned by `gnomon_definer` that no role may
+  execute, so no caller attaches one to a table. The same test lists each trigger that calls a
+  function of `gnomon_definer`, with its table and the function of its job, and the caller roles
+  hold SELECT on the five tables and nothing else. The catalog test names the definer's two policies
+  on the counts: it changes the counts only of a Scope whose changes its own transaction recorded,
+  and records only its own transaction's changes, and every writer policy needs the Scope in both
+  the allowed and the writable Scopes. The three commit-time cleanups that read their rows under the
+  claims at commit, the count apply, `gnomon.forget_gap_failure` and
+  `gnomon.request_maintain_after_erasure`, each call `gnomon.refuse_changed_tenant`, an invoker that
+  reads no table and that only `gnomon_definer` and `gnomon_eraser` execute (ADR-0056). A test lists
+  the deferrable triggers from the catalog and fails for one that is neither of these nor named as
+  following another rule (the vector cleanup, which refuses a change of either claim, and the two
+  invoker checks of a concurrent write). Another fires each trigger alone, with the other cleanup
+  triggers turned off in its own transaction. After the write it changes the claims to another
+  Tenant's, with the Scope and with none, and to claims that bind no Tenant, and expects `42501` and
+  the rows as they were. A superuser's delete by hand with no claims is refused the same way. A
+  change of the Scope claim alone commits and the work is done (#75). For the search texts, their
+  token rows and their full vectors
+  (#86), a test reads each table directly as each caller role, under the claims of each
   Scope of two Tenants and of no Scope. It asks for the rows of one Tenant and Scope at a time, the
   search texts of Versions, of Summaries, of Communities and those with bits each on their own. A
   caller of another Tenant or another Scope sees no row, and one of that Tenant and Scope sees them

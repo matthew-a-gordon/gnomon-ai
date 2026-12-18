@@ -46,7 +46,7 @@
           "edge": {
             "edge": "${edge}", "source": "${ada}", "target": "${babbage}",
             "valid_time": { "from": { "at": null, "precision": "unknown" } },
-            "recorded_to": null, "merge_rule": "recency"
+            "recorded_to": null
           },
           "node": null,
           "episode": null

@@ -19,6 +19,7 @@ use jiff::Timestamp;
 use serde_json::json;
 use support::erasure::{ALL_SCOPES, SCOPE, World, at};
 use support::vectors::{Rng, embed_text};
+use tokio_postgres::types::{ToSql, Type};
 
 /// A valid-at instant after every `as_of_valid` the tests write.
 fn now() -> Timestamp {
@@ -1993,4 +1994,182 @@ async fn connectedness_reads_each_edge_s_endpoints_by_key() {
         )
         .await;
     }
+}
+
+// ---- an Edge with a Node the caller cannot see (#540, ADR-0057) ----
+
+/// Three Edges of the caller's Scope with a Sentence each. Two of them join
+/// a Node of billing, which the caller cannot see, one as source and one as
+/// target. Their Sentence is the shorter one, so each of the two ranks above
+/// the Edge the caller sees both Nodes of. Returns that Edge's Version.
+async fn edges_with_a_hidden_node(w: &World) -> VersionId {
+    let (bolt, _) = named(w, "Bolt").await;
+    let acme = company(w, "Acme").await;
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    let hidden_account = w
+        .node_in("billing", "account", billing, json!({ "name": "Hidden" }))
+        .await;
+    let hidden_company = w
+        .node_in("billing", "company", billing, json!({ "name": "Unseen" }))
+        .await;
+    let short = "kiwi mango papaya quince common";
+    sentence_edge(w, bolt, hidden_company, short).await;
+    sentence_edge(w, hidden_account, acme, short).await;
+    sentence_edge(w, bolt, acme, &format!("{short} and several more words")).await
+}
+
+/// An Edge of the caller's Scope with this Sentence, and its Version.
+async fn sentence_edge(w: &World, source: NodeId, target: NodeId, sentence: &str) -> VersionId {
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let edge = w.edge_in(SCOPE, source, target, e, json!({})).await;
+    let version = w
+        .seeing(support::erasure::ALL_SCOPES)
+        .read_edge(w.tenant, edge, current())
+        .await
+        .unwrap()
+        .expect("the Edge holds")
+        .id;
+    w.store_sentence(version, sentence).await;
+    version
+}
+
+/// The Versions one branch function returns to the worker, best first.
+async fn branch(w: &World, call: &str, params: &[(&(dyn ToSql + Sync), Type)]) -> Vec<VersionId> {
+    let mut client = w.db.login().await;
+    let tx = w.raw(&mut client).await;
+    let found = tx
+        .query_typed(&format!("select id from gnomon.{call}"), params)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| VersionId(r.get(0)))
+        .collect();
+    tx.rollback().await.unwrap();
+    found
+}
+
+/// The best Version the full-text branch finds, at a limit of 1.
+async fn best_by_words(w: &World, query: &str) -> Vec<VersionId> {
+    branch(
+        w,
+        "search_full_text($1, $2, $3, null, 1)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&query, Type::TEXT),
+            (&now(), Type::TIMESTAMPTZ),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_one_word_search_passes_over_the_edges_with_a_node_the_caller_cannot_see() {
+    let w = World::new().await;
+    let seen = edges_with_a_hidden_node(&w).await;
+    assert_eq!(best_by_words(&w, "kiwi").await, vec![seen]);
+}
+
+#[tokio::test]
+async fn a_search_that_scores_every_word_passes_over_the_edges_with_a_node_the_caller_cannot_see() {
+    // Both words are in the same texts, so no text can be ruled out by one of
+    // them, and every text is scored by both.
+    let w = World::new().await;
+    let seen = edges_with_a_hidden_node(&w).await;
+    assert_eq!(best_by_words(&w, "mango papaya").await, vec![seen]);
+}
+
+#[tokio::test]
+async fn a_search_that_prunes_by_a_rare_word_passes_over_the_edges_with_a_node_the_caller_cannot_see()
+ {
+    // `quince` is in the three Sentences only and `common` in many more texts,
+    // so the best texts by `quince` set a threshold that `common` alone cannot
+    // reach.
+    let w = World::new().await;
+    let seen = edges_with_a_hidden_node(&w).await;
+    for i in 0..30 {
+        company(&w, &format!("common {i}")).await;
+    }
+    assert_eq!(best_by_words(&w, "quince common").await, vec![seen]);
+}
+
+/// The embedding of the two hidden-Node Edges' Sentence, and of the query.
+/// The other Sentence's is a little farther from it.
+async fn embed_the_sentences(w: &World) -> Vec<f32> {
+    let mut rng = Rng::new(540);
+    let query = rng.unit();
+    let short = "kiwi mango papaya quince common";
+    let farther = rng.near(&query, 0.05);
+    embed_text(w, SCOPE, short, &query).await.unwrap();
+    embed_text(
+        w,
+        SCOPE,
+        &format!("{short} and several more words"),
+        &farther,
+    )
+    .await
+    .unwrap();
+    query
+}
+
+#[tokio::test]
+async fn a_vector_search_passes_over_the_edges_with_a_node_the_caller_cannot_see() {
+    let w = World::new().await;
+    let seen = edges_with_a_hidden_node(&w).await;
+    let query = embed_the_sentences(&w).await;
+    let found = branch(
+        &w,
+        "search_vector($1, $2, $3, null, 1)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&query, Type::FLOAT4_ARRAY),
+            (&now(), Type::TIMESTAMPTZ),
+        ],
+    )
+    .await;
+    assert_eq!(found, vec![seen]);
+}
+
+#[tokio::test]
+async fn a_fused_search_passes_over_the_edges_with_a_node_the_caller_cannot_see() {
+    let w = World::new().await;
+    let seen = edges_with_a_hidden_node(&w).await;
+    let embedding = embed_the_sentences(&w).await;
+    let query = SearchRequest::text("kiwi", current()).with_embedding(&embedding);
+    let edges: Vec<VersionId> = search(&w, &query, 10)
+        .await
+        .into_iter()
+        .filter_map(|r| match r.hit {
+            SearchHit::Version {
+                version,
+                of: Versioned::Edge(_),
+            } => Some(version),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edges, vec![seen]);
+}
+
+#[tokio::test]
+async fn a_caller_who_sees_every_node_of_an_edge_finds_it_in_every_branch() {
+    // The same three Edges, two of which join a Node of billing, are all
+    // found by a caller of both Scopes.
+    let w = World::new().await;
+    edges_with_a_hidden_node(&w).await;
+    let embedding = embed_the_sentences(&w).await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let query = SearchRequest::text("kiwi", current()).with_embedding(&embedding);
+    let found = both.search(w.tenant, &query, 10).await.unwrap();
+    let edges = found
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.hit,
+                SearchHit::Version {
+                    of: Versioned::Edge(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(edges, 3);
 }

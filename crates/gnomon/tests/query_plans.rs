@@ -278,18 +278,18 @@ async fn load_other_rows(w: &World, n: i32) {
            x(node_id, edge_id)",
         "insert into gnomon.bound_statement (
            tenant_id, scope, node_id, edge_id, episode_id, contribution_id, side, kind,
-           bound_at, bound_precision, episode_reference_time, episode_recorded_at)
+           bound_at, bound_precision, episode_reference_time, episode_recorded_at, merge_rule)
          select $1, $2, x.node_id, x.edge_id, gen_random_uuid(), l.i, 'from', 'refinement',
-                now(), 'instant', now(), now()
+                now(), 'instant', now(), now(), 'recency'
          from loaded l
          cross join lateral (values (l.node_id, null::uuid), (null, l.edge_id))
            x(node_id, edge_id)",
         "insert into gnomon.contribution (
            tenant_id, scope, node_id, edge_id, episode_id, property, value,
            valid_from, valid_from_precision, valid_to, valid_to_precision,
-           episode_reference_time, episode_recorded_at)
+           episode_reference_time, episode_recorded_at, merge_rule)
          select $1, $2, x.node_id, x.edge_id, gen_random_uuid(), 'plan', '1'::jsonb,
-                '-infinity', 'unknown', 'infinity', 'unknown', now(), now()
+                '-infinity', 'unknown', 'infinity', 'unknown', now(), now(), 'recency'
          from loaded l
          cross join lateral (values (l.node_id, null::uuid), (null, l.edge_id))
            x(node_id, edge_id)",

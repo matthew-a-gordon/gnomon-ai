@@ -591,7 +591,6 @@ async fn each_recomputed_version_keeps_the_merge_rule_it_recorded_when_the_kinds
         .write(acct, j, ValidTime::UNKNOWN, json!({ "name": "J" }))
         .await;
     let before = w.read_as_of(acct, at(2024, 5, 1), t3).await.unwrap();
-    assert_eq!(before.merge_rule, MergeRule::Recency);
     assert_eq!(before.values["plan"], json!("basic"));
 
     w.erase(e).await;
@@ -599,11 +598,9 @@ async fn each_recomputed_version_keeps_the_merge_rule_it_recorded_when_the_kinds
     // The step H wrote recorded recency and keeps it; the Kind's rule now is
     // ranked, which would choose F's plan.
     let replayed = w.read_as_of(acct, at(2024, 5, 1), t3).await.unwrap();
-    assert_eq!(replayed.merge_rule, MergeRule::Recency);
     assert_eq!(Value::Object(replayed.values), json!({ "plan": "basic" }));
     // The step J wrote recorded ranked and keeps it.
     let now = w.read_as_of(acct, at(2024, 5, 1), t5).await.unwrap();
-    assert_eq!(now.merge_rule, MergeRule::Ranked);
     assert_eq!(
         Value::Object(now.values),
         json!({ "plan": "gold", "name": "J" })
@@ -2526,14 +2523,13 @@ async fn a_replayed_step_keeps_the_rule_it_recorded_though_the_kinds_rule_change
     .unwrap();
     tx.commit().await.unwrap();
     let before = w.read(acct, at(2024, 6, 1)).await.unwrap();
-    assert_eq!(before.merge_rule, MergeRule::Recency);
+    assert_eq!(before.values["plan"], json!("basic"));
 
     w.erase(e).await;
 
     // The step recorded recency, under which H's later Reference time wins;
     // the Kind's rule at that instant is ranked, which would choose F's.
     let after = w.read(acct, at(2024, 6, 1)).await.unwrap();
-    assert_eq!(after.merge_rule, MergeRule::Recency);
     assert_eq!(Value::Object(after.values), json!({ "plan": "basic" }));
 }
 

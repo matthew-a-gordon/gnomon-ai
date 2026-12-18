@@ -273,7 +273,7 @@ impl Transaction {
 /// [`edge_version`] reads them: ID, Edge, Scope, Kind, source, target, then
 /// the columns of a Node Version from the values on, and last the Sentence.
 /// Open bounds read as nulls.
-const EDGE_VERSION: [&str; 16] = [
+const EDGE_VERSION: [&str; 15] = [
     "id",
     "edge_id",
     "scope",
@@ -288,7 +288,6 @@ const EDGE_VERSION: [&str; 16] = [
     "recorded_from",
     "nullif(recorded_to, 'infinity')",
     "uncertain",
-    "merge_rule::text",
     "sentence",
 ];
 
@@ -310,8 +309,7 @@ fn edge_version<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<EdgeVersion
         recorded_from: columns.get(11)?,
         recorded_to: columns.get(12)?,
         uncertain: columns.get(13)?,
-        merge_rule: columns.parse(14)?,
-        sentence: columns.get(15)?,
+        sentence: columns.get(14)?,
     })
 }
 
@@ -380,11 +378,11 @@ mod tests {
 
     use super::*;
     use crate::transaction::columns::{FakeRow, assert_refuses, at, id, unexpected};
-    use crate::{Bound, Direction, MergeRule, Precision};
+    use crate::{Bound, Direction, Precision};
 
     /// A row of `gnomon.read_edge`: an Edge Version valid from an instant
-    /// to the year 2030, recorded on 2 April 2024 and ended on 3 April,
-    /// under the recency merge rule, with its Sentence.
+    /// to the year 2030, recorded on 2 April 2024 and ended on 3 April, with
+    /// its Sentence.
     fn row() -> FakeRow {
         FakeRow::default()
             .with(&id(1), Type::UUID)
@@ -401,7 +399,6 @@ mod tests {
             .with(&at("2024-04-02T10:00:00Z"), Type::TIMESTAMPTZ)
             .with(&Some(at("2024-04-03T10:00:00Z")), Type::TIMESTAMPTZ)
             .with(&false, Type::BOOL)
-            .with(&"recency", Type::TEXT)
             .with(&Some("Ada works at Acme as an engineer."), Type::TEXT)
     }
 
@@ -410,7 +407,7 @@ mod tests {
     }
 
     /// A row of `gnomon.traverse`: [`row`], then the neighbour's Node
-    /// Version under the recency merge rule, then the direction.
+    /// Version, then the direction.
     fn step_row() -> FakeRow {
         row()
             .with(&id(5), Type::UUID)
@@ -425,7 +422,6 @@ mod tests {
             .with(&at("2024-04-02T10:00:00Z"), Type::TIMESTAMPTZ)
             .with(&None::<Timestamp>, Type::TIMESTAMPTZ)
             .with(&false, Type::BOOL)
-            .with(&"recency", Type::TEXT)
             .with(&"out", Type::TEXT)
     }
 
@@ -443,7 +439,7 @@ mod tests {
 
         // A neighbour with no Version visible has its ID and nulls.
         let mut unseen = step_row();
-        for column in (16..29).filter(|c| *c != 17) {
+        for column in (15..27).filter(|c| *c != 16) {
             unseen = unseen.nulled(column);
         }
         let read = step(&unseen).unwrap();
@@ -464,7 +460,7 @@ mod tests {
             &step_row(),
             "gnomon.traverse",
             &names,
-            &[7, 9, 12, 15, 16, 21, 23, 26],
+            &[7, 9, 12, 14, 15, 20, 22, 25],
             &[],
             step,
         );
@@ -473,7 +469,7 @@ mod tests {
     #[test]
     fn an_unknown_direction_names_the_column_and_the_direction() {
         assert_eq!(
-            unexpected(step(&step_row().replaced(29, &"both", Type::TEXT))),
+            unexpected(step(&step_row().replaced(27, &"both", Type::TEXT))),
             "gnomon.traverse, column direction: no Step direction is named \"both\""
         );
     }
@@ -543,7 +539,6 @@ mod tests {
                 recorded_from: at("2024-04-02T10:00:00Z"),
                 recorded_to: Some(at("2024-04-03T10:00:00Z")),
                 uncertain: false,
-                merge_rule: MergeRule::Recency,
                 sentence: Some("Ada works at Acme as an engineer.".into()),
             }
         );
@@ -555,7 +550,7 @@ mod tests {
             .replaced(7, &None::<Timestamp>, Type::TIMESTAMPTZ)
             .replaced(9, &None::<Timestamp>, Type::TIMESTAMPTZ)
             .replaced(12, &None::<Timestamp>, Type::TIMESTAMPTZ)
-            .replaced(15, &None::<String>, Type::TEXT);
+            .replaced(14, &None::<String>, Type::TEXT);
 
         let version = decode(&row).unwrap();
 
@@ -601,16 +596,6 @@ mod tests {
         assert_eq!(
             message,
             "gnomon.read_edge, column recorded_from: null, which the column cannot hold"
-        );
-    }
-
-    #[test]
-    fn an_unknown_merge_rule_names_the_column_and_the_rule() {
-        let message = unexpected(decode(&row().replaced(14, &"loudest", Type::TEXT)));
-
-        assert_eq!(
-            message,
-            "gnomon.read_edge, column merge_rule::text: no merge rule is named \"loudest\""
         );
     }
 }

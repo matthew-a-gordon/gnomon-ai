@@ -243,7 +243,6 @@ async fn an_edges_property_values_go_through_contributions_and_versions_as_a_nod
         .await;
     let first = w.read_edge(edge, AsOf::current(day(15))).await.unwrap();
     assert_eq!(first.values, values(json!({ "role": "engineer" })));
-    assert_eq!(first.merge_rule, MergeRule::Recency);
 
     // A later Episode states a new role from day 20 on.
     let later = w.episode(day(2)).await;
@@ -1397,7 +1396,6 @@ async fn ranked_merge_and_bound_statements_apply_to_edges_as_to_nodes() {
         .unwrap();
     let v = w.read_edge(edge, AsOf::current(day(12))).await.unwrap();
     assert_eq!(v.values["role"], "cto");
-    assert_eq!(v.merge_rule, MergeRule::Ranked);
 
     // A Refinement states the start the Edge left unknown, and the Edge holds
     // from then.

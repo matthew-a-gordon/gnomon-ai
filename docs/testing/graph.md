@@ -28,12 +28,11 @@
   higher-Authority Contribution beating a later lower one where Valid times overlap and each period
   keeping its own winner where they do not, equal Authority falling back to Reference time then
   Recorded time, an Episode with no Authority ranking as 0, a child Kind turning ranked merge on and
-  being refused when it tries to turn it off, each Version recording the rule that chose it with a
-  rule change leaving existing Versions alone, and a lower-Authority End of validity or bound
-  statement losing and staying held. These tests predate Erasure: the ones that show a held
-  statement taking effect delete the higher-Authority Episode's rows as the operator and let the
-  Node's next write recompute its current Versions. `erase_episode.rs` shows the same through
-  Erasure itself. A bound stated where Contributions meet ranks as one group (#182), on a Node and
+  being refused when it tries to turn it off, a rule change leaving existing Versions alone, and a
+  lower-Authority End of validity or bound statement losing and staying held. These tests predate
+  Erasure: the ones that show a held statement taking effect delete the higher-Authority Episode's
+  rows as the operator and let the Node's next write recompute its current Versions.
+  `erase_episode.rs` shows the same through Erasure itself. A bound stated where Contributions meet ranks as one group (#182), on a Node and
   on an Edge: an Episode whose Authority falls between those of two Contributions that meet, or of
   two properties that end together, moves nothing, whether it states the bound earlier or later.
   Erasing or retracting the higher Episode lets the held statement take effect, whether it moves the
@@ -44,6 +43,12 @@
   the Node or Edge as a conflict, although it opens no Version (#551). The patch run again leaves the
   Version whole (#259). A bound statement is held only by the Contributions it states: a
   higher-Authority Contribution of another Node does not hold it.
+- `crates/gnomon/tests/recorded_merge_rule.rs` is seam 1 for the merge rule each Contribution and
+  bound statement records (ADR-0055): the rule its Kind had when the row was written, its own or an
+  ancestor's, on Nodes and on Edges, kept when the rule changes later and when an Erasure replays the
+  Node. Where one call stores several rows and `set_merge_rule` commits during it, every row holds
+  the rule the Kind had when the call began: a write, a Correction, an End of validity, a Retraction
+  and a bound statement. Nothing reads the recorded rule yet.
 - `crates/gnomon/tests/edges.rs` is seam 1 for Edges: an Edge with no property values holding over
   its Valid time and citing its Episode, its values going through Contributions and Versions as a
   Node's do, endpoint Kinds the Edge Kind refuses, endpoints in any Scope the caller can see and

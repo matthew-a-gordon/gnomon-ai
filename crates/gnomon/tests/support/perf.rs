@@ -517,6 +517,27 @@ impl Branches {
         .await
     }
 
+    /// How many Nodes the vector half of Resolution finds, at every Valid
+    /// time.
+    pub async fn resolve_vector(&self, embedding: &[f32], limit: i32) -> i64 {
+        self.begin().await;
+        let found = self
+            .client
+            .query_typed(
+                "select count(*) from gnomon.resolve_vector($1, $2, null, $3)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&embedding, Type::FLOAT4_ARRAY),
+                    (&limit, Type::INT4),
+                ],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        self.client.batch_execute("commit").await.unwrap();
+        found
+    }
+
     /// The IDs `function`, the full-text branch or the unpruned BM25 of
     /// `super::bm25`, returns for `text`, best first.
     pub async fn full_text_ids(&self, function: &str, text: &str, limit: i32) -> Vec<uuid::Uuid> {
@@ -598,6 +619,10 @@ pub enum Vocabulary {
     /// tenth Node. Its Nodes, Versions, times, vectors and IDs are the same
     /// as [`Vocabulary::Numbers`] gives.
     Words,
+    /// The texts of [`Vocabulary::Numbers`], and a Sentence with an
+    /// embedding on each Edge the data set holds, one from each Node, so
+    /// Search has Edge texts to check (ADR-0057).
+    Sentences,
 }
 
 /// A loaded data set, ready to search.
@@ -620,6 +645,13 @@ pub fn valid_at() -> jiff::Timestamp {
 /// (about 54%, as prototype 5's: 92,000 texts leave about 50,000 visible).
 pub fn texts_for_visible(visible: usize) -> usize {
     (visible as f64 / 0.54).round() as usize
+}
+
+/// [`texts_for_visible`] for [`Vocabulary::Sentences`], whose Edge texts,
+/// one for each of its Nodes, two Nodes for every three texts, are visible
+/// too.
+pub fn texts_for_visible_with_sentences(visible: usize) -> usize {
+    (visible as f64 / 1.207).round() as usize
 }
 
 /// A word of the Zipf vocabulary of [`Vocabulary::Words`], drawn as
@@ -658,6 +690,7 @@ fn dataset_name(texts: usize, vocabulary: Vocabulary) -> String {
     let words = match vocabulary {
         Vocabulary::Numbers => "",
         Vocabulary::Words => "words_",
+        Vocabulary::Sentences => "sentences_",
     };
     format!("gnomon_perf_{words}{texts}_{:016x}", h.finish())
 }
@@ -682,12 +715,19 @@ impl Dataset {
             build(texts, vocabulary, &name).await;
         }
         let db = server.admin(&name).await;
+        let sources = match vocabulary {
+            Vocabulary::Numbers | Vocabulary::Words => "where node_id is not null",
+            // Every Edge Version has a Sentence, so it is a text to find.
+            Vocabulary::Sentences => "",
+        };
         let row = db
             .query_typed(
-                "select count(*) filter (where valid_from <= $1 and $1 < valid_to
-                                         and recorded_to = 'infinity'),
-                        count(*)
-                 from gnomon.version where node_id is not null",
+                &format!(
+                    "select count(*) filter (where valid_from <= $1 and $1 < valid_to
+                                             and recorded_to = 'infinity'),
+                            count(*)
+                     from gnomon.version {sources}"
+                ),
                 &[(&valid_at(), Type::TIMESTAMPTZ)],
             )
             .await
@@ -873,12 +913,14 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
                 of: gnomon::KindOf::Node,
                 parent: None,
                 properties: match vocabulary {
-                    Vocabulary::Numbers => json!({ "type": "object", "properties": {} }),
+                    Vocabulary::Numbers | Vocabulary::Sentences => {
+                        json!({ "type": "object", "properties": {} })
+                    }
                     Vocabulary::Words => json!({ "type": "object",
                         "properties": { "text": { "type": "string" } } }),
                 },
                 search: match vocabulary {
-                    Vocabulary::Numbers => vec![],
+                    Vocabulary::Numbers | Vocabulary::Sentences => vec![],
                     Vocabulary::Words => vec!["text".into()],
                 },
             })
@@ -908,7 +950,7 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
         .unwrap()[0]
         .get(0);
     let (props, words_join) = match vocabulary {
-        Vocabulary::Numbers => (
+        Vocabulary::Numbers | Vocabulary::Sentences => (
             "jsonb_build_object('name', '{{scope}} text ' || v.text_id)",
             "",
         ),
@@ -920,6 +962,7 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
     let sections: Vec<&str> = BUILDER_SQL
         .split("-- @@\n")
         .filter(|s| vocabulary == Vocabulary::Words || !s.starts_with("-- words only\n"))
+        .filter(|s| vocabulary == Vocabulary::Sentences || !s.starts_with("-- sentences only\n"))
         .collect();
     let mut step = 0;
     for section in &sections {
@@ -934,8 +977,10 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
             .replace("{{dim}}", &DEFAULT_DIMENSION.to_string());
         step += 1;
         let t = std::time::Instant::now();
-        if sql.contains("@@embeddings@@") {
+        if sql.contains("@@embeddings@@") || sql.contains("@@name-embeddings@@") {
             embeddings(&db, &sql, tenant).await;
+        } else if sql.contains("@@sentences@@") {
+            sentences(&db, &sql, tenant).await;
         } else if sql.contains("@@index-search-text@@") {
             index_search_text(&db, tenant).await;
         } else {
@@ -956,6 +1001,49 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
         "data set of {texts} texts ({vocabulary:?}) built in {:.0}s",
         started.elapsed().as_secs_f64()
     );
+}
+
+/// Gives each Edge Version its Sentence, its search text and its embedding.
+/// The section holds three statements, each after a marker line: the
+/// Sentences, then per batch of Versions the full vectors and the bits.
+async fn sentences(db: &TestDb, sql: &str, tenant: gnomon::TenantId) {
+    let (_, statements) = sql.split_once("-- sentence rows\n").unwrap();
+    let (rows, per_batch) = statements.split_once("-- per batch\n").unwrap();
+    let (vectors, bits) = per_batch.split_once("-- then\n").unwrap();
+    let mut admin = db.admin().await;
+    admin.batch_execute(rows).await.unwrap();
+    let ids: Vec<uuid::Uuid> = admin
+        .query_typed(
+            "select version_id from gnomon.sentence order by version_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let claims = json!({ "role": "gnomon_worker",
+        "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [SCOPE] } })
+    .to_string();
+    for chunk in ids.chunks(500) {
+        super::vectors::index(&mut admin, tenant, SCOPE, "version", chunk).await;
+        let tx = admin.transaction().await.unwrap();
+        tx.query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&claims, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        for statement in [vectors, bits] {
+            tx.execute_typed(
+                statement,
+                &[(&tenant.0, Type::UUID), (&chunk, Type::UUID_ARRAY)],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("store the embeddings of the Sentences: {e:?}"));
+        }
+        tx.commit().await.unwrap();
+    }
 }
 
 /// The search texts and token rows, which the inserts with triggers off did
@@ -979,10 +1067,10 @@ async fn index_search_text(db: &TestDb, tenant: gnomon::TenantId) {
 
 /// Stores every Version's embedding on one connection, in batches of
 /// Versions. Each batch is two statements in one transaction: the full
-/// vectors, then the bits of the search texts. The vector of a text is
-/// computed from the pools in `perf` inside the statement. The claims are
-/// those of the Scope's worker, because the commit checks that each full
-/// vector is used under them.
+/// vectors, then the bits of the search texts, or of the names (#561). The
+/// vector of a text is computed from the pools in `perf` inside the
+/// statement. The claims are those of the Scope's worker, because the commit
+/// checks that each full vector is used under them.
 async fn embeddings(db: &TestDb, sql: &str, tenant: gnomon::TenantId) {
     let claims = json!({ "role": "gnomon_worker",
         "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [SCOPE] } })
@@ -1037,10 +1125,11 @@ insert into gnomon.episode (tenant_id, scope, id, content, reference_time, recor
   from unrelated;
 insert into gnomon.contribution (tenant_id, scope, node_id, episode_id, property, value,
                                  valid_from, valid_from_precision, valid_to, valid_to_precision,
-                                 recorded_at, episode_reference_time, episode_recorded_at)
+                                 recorded_at, episode_reference_time, episode_recorded_at,
+                                 merge_rule)
   select '{{tenant}}', '{{scope}}', u.node, u.episode, 'name',
          to_jsonb('unrelated ' || u.i || ' ' || k), u.valid_from, 'instant', 'infinity', 'unknown',
-         u.recorded_at + k * interval '1 second', u.reference_time, u.recorded_at
+         u.recorded_at + k * interval '1 second', u.reference_time, u.recorded_at, 'recency'
   from unrelated u, generate_series(1, 2) k;
 insert into gnomon.version (tenant_id, scope, id, node_id, props, valid_from,
                             valid_from_precision, valid_to, valid_to_precision,

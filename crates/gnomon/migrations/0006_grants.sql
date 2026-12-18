@@ -252,7 +252,7 @@ grant insert (tenant_id, scope, node_id, edge_id, episode_id, kind, version_id, 
 
 grant select on gnomon.contribution to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.contribution to gnomon_eraser;
-grant insert (tenant_id, scope, node_id, episode_id, property, value, place, valid_from, valid_from_precision, valid_to, valid_to_precision, episode_reference_time, episode_recorded_at, edge_id, statement_id) on gnomon.contribution to gnomon_writer;
+grant insert (tenant_id, scope, node_id, episode_id, property, value, place, valid_from, valid_from_precision, valid_to, valid_to_precision, episode_reference_time, episode_recorded_at, edge_id, statement_id, merge_rule) on gnomon.contribution to gnomon_writer;
 
 grant select on gnomon.version to authenticated, gnomon_worker, gnomon_definer;
 grant select, delete on gnomon.version to gnomon_writer;
@@ -274,7 +274,7 @@ grant insert (tenant_id, scope, statement_id, episode_id, episode_reference_time
 
 grant select on gnomon.bound_statement to authenticated, gnomon_worker, gnomon_writer;
 grant select, delete on gnomon.bound_statement to gnomon_eraser;
-grant insert (tenant_id, scope, node_id, episode_id, contribution_id, side, bound_at, bound_precision, episode_reference_time, episode_recorded_at, edge_id, statement_group) on gnomon.bound_statement to gnomon_writer;
+grant insert (tenant_id, scope, node_id, episode_id, contribution_id, side, bound_at, bound_precision, episode_reference_time, episode_recorded_at, edge_id, statement_group, merge_rule) on gnomon.bound_statement to gnomon_writer;
 
 grant select on gnomon.kind_merge to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
 grant select, insert on gnomon.kind_merge to gnomon_definer;
@@ -302,6 +302,10 @@ grant select on gnomon.search_text to authenticated, gnomon_worker, gnomon_write
 grant select, insert, delete on gnomon.search_text to gnomon_definer;
 grant select, delete on gnomon.search_text to gnomon_eraser;
 grant update (q) on gnomon.search_text to gnomon_writer;
+
+-- The view runs as its caller, who holds these rights on what it reads.
+grant select on gnomon.answerable_text to authenticated, gnomon_worker;
+grant execute on function gnomon.sees_node(uuid, uuid) to authenticated, gnomon_worker;
 
 grant select on gnomon.search_token to authenticated, gnomon_worker;
 grant select, insert, delete on gnomon.search_token to gnomon_definer;
@@ -568,6 +572,8 @@ grant execute on function gnomon.embedding_lock_key(uuid, text, text)
   to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.embedding_in_use(uuid, text, text)
   to gnomon_definer, gnomon_eraser;
+grant execute on function gnomon.refuse_changed_tenant(text, uuid)
+  to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.delete_unused_embeddings(uuid, gnomon.scoped_hash[])
   to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.delete_search_texts(uuid, uuid[])
@@ -680,7 +686,10 @@ begin
   alter function gnomon.erase_node(uuid, uuid) owner to gnomon_eraser;
   alter function gnomon.erase_edge(uuid, uuid) owner to gnomon_eraser;
   alter function gnomon.erase_scope(uuid, text) owner to gnomon_eraser;
-  alter function gnomon.maintain_search_index() owner to gnomon_definer;
+  alter function gnomon.delete_unused_vector() owner to gnomon_definer;
+  alter function gnomon.apply_search_count_delta() owner to gnomon_definer;
+  alter function gnomon.record_search_count_delta() owner to gnomon_definer;
+  alter function gnomon.index_changed_search_texts() owner to gnomon_definer;
   alter function gnomon.forget_gap_failure() owner to gnomon_eraser;
   alter function gnomon.request_maintain_after_erasure() owner to gnomon_eraser;
   for f in

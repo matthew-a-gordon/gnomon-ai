@@ -685,10 +685,13 @@ async fn every_policy_calls_the_policy_functions_in_a_sub_select() {
 }
 
 /// The SECURITY DEFINER functions `gnomon_definer` owns (ADR-0009): Kind
-/// registration, the setting of a Kind's merge rule, and the trigger function
-/// that writes full-text Search's token rows and counts.
+/// registration, the setting of a Kind's merge rule, and the four trigger
+/// functions that write the search tables, one for each job.
 const DEFINERS: &[&str] = &[
-    "gnomon.maintain_search_index(",
+    "gnomon.apply_search_count_delta(",
+    "gnomon.delete_unused_vector(",
+    "gnomon.index_changed_search_texts(",
+    "gnomon.record_search_count_delta(",
     "gnomon.register_kind(",
     "gnomon.set_merge_rule(",
 ];
@@ -804,6 +807,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.search_neighbourhood(uuid,uuid[],integer,timestamp with time zone,timestamp with time zone,integer)",
     "gnomon.search_vector(uuid,real[],timestamp with time zone,timestamp with time zone,integer)",
     "gnomon.search_texts(uuid,text,uuid[])",
+    "gnomon.sees_node(uuid,uuid)",
     "gnomon.tenant_id()",
     "gnomon.traverse(uuid,uuid,timestamp with time zone,timestamp with time zone,text,text[])",
     "gnomon.uncertain_at(timestamp with time zone,timestamp with time zone,gnomon.time_precision)",
@@ -1808,9 +1812,9 @@ async fn as_the_writer_role_inserting_a_row_no_write_function_makes_is_refused()
                     "insert into gnomon.contribution (tenant_id, scope, node_id, episode_id,
                        property, value, valid_from, valid_from_precision, valid_to,
                        valid_to_precision, episode_reference_time, episode_recorded_at,
-                       statement_id)
+                       statement_id, merge_rule)
                      values ($1, 'support', $3, $2, 'name', '{value}', '2024-01-01', 'day',
-                       '{valid_to}', 'day', {episode}, $4)"
+                       '{valid_to}', 'day', {episode}, $4, 'recency')"
                 ),
                 &[
                     (&t1, Type::UUID),
@@ -1851,8 +1855,8 @@ async fn as_the_writer_role_inserting_a_row_no_write_function_makes_is_refused()
         format!(
             "insert into gnomon.bound_statement (tenant_id, scope, {versioned}, episode_id,
                contribution_id, side, bound_at, bound_precision, episode_reference_time,
-               episode_recorded_at)
-             values ($1, 'support', $3, $2, $4, 'to', '{at}', 'day', {episode})"
+               episode_recorded_at, merge_rule)
+             values ($1, 'support', $3, $2, $4, 'to', '{at}', 'day', {episode}, 'recency')"
         )
     };
     let tx = as_writer(&mut client, &claims).await;
@@ -3771,6 +3775,166 @@ async fn a_caller_cannot_write_the_merge_rule_table_directly() {
             .unwrap()[0]
             .get(0);
     assert_eq!(rows, 1, "only the definer function's row exists");
+}
+
+/// A Version no longer says how its values were chosen (ADR-0055): a Version
+/// can hold properties chosen under different rules. No function of the schema
+/// returns a Version's rule, from a read function to a traversal's neighbour.
+/// The one function that returns a merge rule is the write's own, which reads
+/// the Kind's rule once and records it on the rows the call stores.
+#[tokio::test]
+async fn no_read_function_returns_a_versions_merge_rule() {
+    let n = nodes().await;
+    let admin = n.w.db.admin().await;
+
+    // A column is a rule by its type, whatever it is called, or by its name,
+    // should it return the rule as text.
+    let returning_a_rule = admin
+        .query_typed(
+            "select p.proname::text, a.name
+             from pg_proc p
+             join pg_namespace s on s.oid = p.pronamespace
+             cross join lateral unnest(p.proargnames, p.proargmodes, p.proallargtypes)
+               as a(name, mode, type)
+             where s.nspname = 'gnomon' and a.mode in ('o', 'b', 't')
+               and (a.type = 'gnomon.merge_rule'::regtype or a.name ~ 'merge_rule$')
+             order by 1, 2",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        returning_a_rule,
+        [("admit_write".to_owned(), "merge_rule".to_owned())]
+    );
+
+    // A function that returns whole Version rows would carry the column too.
+    let returning_version_rows = admin
+        .query_typed(
+            "select p.proname::text
+             from pg_proc p
+             join pg_namespace s on s.oid = p.pronamespace
+             where s.nspname = 'gnomon' and p.prorettype = 'gnomon.version'::regtype
+             order by 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .collect::<Vec<_>>();
+    assert_eq!(returning_version_rows, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_caller_cannot_set_or_change_the_merge_rule_a_contribution_or_bound_statement_records() {
+    let n = nodes().await;
+    let admin = n.w.db.admin().await;
+    for table in ["contribution", "bound_statement"] {
+        // The column is the Store's to fill: every row has one and none has
+        // a default a caller could rely on to choose it.
+        let column = admin
+            .query_typed(
+                "select is_nullable, column_default, udt_name from information_schema.columns
+                 where table_schema = 'gnomon' and table_name = $1 and column_name = 'merge_rule'",
+                &[(&table, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(column.len(), 1, "gnomon.{table} has the column");
+        assert_eq!(column[0].get::<_, String>(0), "NO", "gnomon.{table}");
+        assert_eq!(
+            column[0].get::<_, Option<String>>(1),
+            None,
+            "gnomon.{table}"
+        );
+        assert_eq!(
+            column[0].get::<_, String>(2),
+            "merge_rule",
+            "gnomon.{table}"
+        );
+
+        // No role can change a row's rule. Only `gnomon_writer`, which the
+        // write functions run as, and `gnomon_eraser` may hold INSERT, and no
+        // caller can become either
+        // (`a_caller_cannot_forge_the_erasure_bypass_or_delete_what_an_erasure_rewrote`).
+        for role in [
+            USER,
+            WORKER,
+            "gnomon_definer",
+            "gnomon_eraser",
+            "gnomon_writer",
+        ] {
+            let held = |privilege: &'static str| {
+                let admin = &admin;
+                async move {
+                    admin
+                        .query_typed(
+                            &format!(
+                                "select has_column_privilege('{role}', 'gnomon.{table}', \
+                                 'merge_rule', '{privilege}')"
+                            ),
+                            &[],
+                        )
+                        .await
+                        .unwrap()[0]
+                        .get::<_, bool>(0)
+                }
+            };
+            assert!(
+                !held("UPDATE").await,
+                "{role} can update gnomon.{table}.merge_rule"
+            );
+            if role != "gnomon_writer" && role != "gnomon_eraser" {
+                assert!(
+                    !held("INSERT").await,
+                    "{role} can insert gnomon.{table}.merge_rule"
+                );
+            }
+        }
+    }
+
+    for role in [USER, WORKER] {
+        for sql in [
+            "insert into gnomon.contribution (tenant_id, scope, node_id, episode_id, property,
+               value, valid_from, valid_from_precision, valid_to, valid_to_precision,
+               episode_reference_time, episode_recorded_at, merge_rule)
+             select e.tenant_id, e.scope, (select id from gnomon.node limit 1), e.id, 'name',
+               '\"x\"', '2024-01-01', 'day', '2024-02-01', 'day', e.reference_time,
+               e.recorded_at, 'ranked' from gnomon.episode e limit 1",
+            "insert into gnomon.bound_statement (tenant_id, scope, node_id, episode_id,
+               contribution_id, side, bound_at, bound_precision, episode_reference_time,
+               episode_recorded_at, merge_rule)
+             select c.tenant_id, c.scope, c.node_id, c.episode_id, c.id, 'to', '2024-01-01',
+               'day', c.episode_reference_time, c.episode_recorded_at, 'ranked'
+             from gnomon.contribution c limit 1",
+            "update gnomon.contribution set merge_rule = 'ranked'",
+            "update gnomon.contribution set merge_rule = 'recency'",
+            "update gnomon.bound_statement set merge_rule = 'ranked'",
+        ] {
+            let mut client = n.w.db.login().await;
+            let tx = as_caller(&mut client, role, &claims(n.w.t1, &["support"])).await;
+            assert_refused(tx.batch_execute(sql).await, &format!("{role}: {sql}"));
+        }
+    }
+
+    // No write function a caller runs takes a rule.
+    let named: Vec<String> = admin
+        .query_typed(
+            "select p.oid::regprocedure::text from pg_proc p
+             where p.oid::regprocedure::text = any($1)
+               and exists (select from unnest(p.proargnames) a where a ilike '%rule%')",
+            &[(&WRITERS, Type::TEXT_ARRAY)],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert!(named.is_empty(), "a write function takes a rule: {named:?}");
 }
 
 /// Every grant on the gnomon schema and on each relation and function in
@@ -6324,9 +6488,82 @@ const SEARCH_TABLES: &[&str] = &[
     "search_count_delta",
 ];
 
-/// The one trigger function that writes them, a definer (ADR-0009).
-/// `gnomon.store_embedding` alone updates the bits of a search text.
-const SEARCH_INDEX_FUNCTION: &str = "gnomon.maintain_search_index()";
+/// The four search index trigger functions, definers (ADR-0009), one for each
+/// job: they write those tables and the name rows, and delete the full vectors
+/// nothing uses. `gnomon.store_embedding` alone updates the bits of a search
+/// text.
+const SEARCH_INDEX_FUNCTIONS: [&str; 4] = [
+    "gnomon.delete_unused_vector()",
+    "gnomon.apply_search_count_delta()",
+    "gnomon.record_search_count_delta()",
+    "gnomon.index_changed_search_texts()",
+];
+
+/// Every trigger that calls a function of `gnomon_definer`, as its table, its
+/// name and the function of its job: the vector cleanup, the count apply, the
+/// record of count changes and the indexing of texts.
+const SEARCH_INDEX_TRIGGERS: &[(&str, &str, &str)] = &[
+    (
+        "embedding",
+        "embedding_unused",
+        "gnomon.delete_unused_vector()",
+    ),
+    (
+        "search_text",
+        "search_text_unused",
+        "gnomon.delete_unused_vector()",
+    ),
+    (
+        "node_name",
+        "node_name_unused",
+        "gnomon.delete_unused_vector()",
+    ),
+    (
+        "search_count_delta",
+        "search_count_delta_apply",
+        "gnomon.apply_search_count_delta()",
+    ),
+    (
+        "search_token",
+        "search_token_count_inserted",
+        "gnomon.record_search_count_delta()",
+    ),
+    (
+        "search_token",
+        "search_token_count_deleted",
+        "gnomon.record_search_count_delta()",
+    ),
+    (
+        "version",
+        "version_index_search_text",
+        "gnomon.index_changed_search_texts()",
+    ),
+    (
+        "version",
+        "version_reindex_search_text",
+        "gnomon.index_changed_search_texts()",
+    ),
+    (
+        "sentence",
+        "sentence_index_search_text_insert",
+        "gnomon.index_changed_search_texts()",
+    ),
+    (
+        "sentence",
+        "sentence_index_search_text_update",
+        "gnomon.index_changed_search_texts()",
+    ),
+    (
+        "summary",
+        "summary_index_search_text",
+        "gnomon.index_changed_search_texts()",
+    ),
+    (
+        "community",
+        "community_index_search_text",
+        "gnomon.index_changed_search_texts()",
+    ),
+];
 
 /// Stores an embedding of each text the gap listing of `scope` names.
 async fn embed_gaps(caller: &gnomon::Caller<'_>, tenant: Option<TenantId>, scope: &str, seed: u64) {
@@ -6535,46 +6772,96 @@ async fn a_caller_cannot_write_the_search_texts_token_rows_or_counts_directly_ev
                 }
             }
         }
-        // No caller can call the trigger function, or attach it to a table
-        // of its own.
-        for sql in [
-            "create temp table pulled (i int);
-             create trigger pull after insert on pulled referencing new table as changed
-               for each statement execute function gnomon.maintain_search_index();",
-            "create trigger pull after insert on gnomon.search_token
-               for each statement execute function gnomon.maintain_search_index();",
-            "create trigger pull after insert on gnomon.search_text
-               for each statement execute function gnomon.maintain_search_index();",
-        ] {
-            let mut client = w.db.login().await;
-            let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
-            assert_refused(tx.batch_execute(sql).await, &format!("{role}: {sql}"));
+        // No caller can call a trigger function, or attach it to a table of
+        // its own.
+        for function in SEARCH_INDEX_FUNCTIONS {
+            for sql in [
+                format!(
+                    "create temp table pulled (i int);
+                     create trigger pull after insert on pulled referencing new table as changed
+                       for each statement execute function {function};"
+                ),
+                format!(
+                    "create trigger pull after insert on gnomon.search_token
+                       for each statement execute function {function};"
+                ),
+                format!(
+                    "create trigger pull after insert on gnomon.search_text
+                       for each statement execute function {function};"
+                ),
+            ] {
+                let mut client = w.db.login().await;
+                let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
+                assert_refused(tx.batch_execute(&sql).await, &format!("{role}: {sql}"));
+            }
         }
     }
     assert_eq!(support::erasure::rows_of(&admin, &tables).await, before);
 }
 
 #[tokio::test]
-async fn the_search_index_function_is_a_definer_no_role_may_execute_and_callers_hold_only_select() {
+async fn the_search_index_functions_are_definers_no_role_may_execute_and_callers_hold_only_select()
+{
     let w = world().await;
     let admin = w.db.admin().await;
-    let row = admin
+    for function in SEARCH_INDEX_FUNCTIONS {
+        let row = admin
+            .query_typed(
+                &format!(
+                    "select p.prosecdef, p.proowner::regrole::text,
+                            array(select coalesce(nullif(a.grantee, 0)::regrole::text, 'public')
+                                  from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                                  where a.grantee <> p.proowner)
+                     from pg_proc p where p.oid = '{function}'::regprocedure"
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+        let (definer, owner, grantees): (bool, String, Vec<String>) =
+            (row[0].get(0), row[0].get(1), row[0].get(2));
+        assert!(definer, "{function} is a definer");
+        assert_eq!(owner, "gnomon_definer", "owner of {function}");
+        assert_eq!(grantees, Vec::<String>::new(), "who may execute {function}");
+    }
+    // The one function that did all four jobs is gone, and each trigger that
+    // calls a function of the definer calls the one of its job.
+    let old: Option<String> = admin
         .query_typed(
-            &format!(
-                "select p.prosecdef, p.proowner::regrole::text,
-                        array(select coalesce(nullif(a.grantee, 0)::regrole::text, 'public')
-                              from aclexplode(p.proacl) a where a.grantee <> p.proowner)
-                 from pg_proc p where p.oid = '{SEARCH_INDEX_FUNCTION}'::regprocedure"
-            ),
+            "select to_regprocedure('gnomon.maintain_search_index()')::text",
             &[],
         )
         .await
-        .unwrap();
-    let (definer, owner, grantees): (bool, String, Vec<String>) =
-        (row[0].get(0), row[0].get(1), row[0].get(2));
-    assert!(definer);
-    assert_eq!(owner, "gnomon_definer");
-    assert_eq!(grantees, Vec::<String>::new(), "who may execute it");
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(old, None, "the function of all four jobs");
+    let mut triggers: Vec<(String, String, String)> = admin
+        .query_typed(
+            "select c.relname::text, t.tgname::text,
+                    p.pronamespace::regnamespace::text || '.' || p.proname || '()'
+             from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+             join pg_class c on c.oid = t.tgrelid
+             where not t.tgisinternal and p.proowner = 'gnomon_definer'::regrole",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    triggers.sort();
+    let mut expected: Vec<(String, String, String)> = SEARCH_INDEX_TRIGGERS
+        .iter()
+        .map(|(table, trigger, function)| {
+            (
+                (*table).to_owned(),
+                (*trigger).to_owned(),
+                (*function).to_owned(),
+            )
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(triggers, expected);
     for role in [USER, WORKER, support::LOGIN_ROLE] {
         for table in SEARCH_TABLES {
             let privileges: Vec<String> = admin
@@ -6904,6 +7191,520 @@ async fn a_transaction_that_changes_its_claims_commits_no_vector_its_commit_cann
     assert_eq!(embedding_rows(&w.db).await, before);
 }
 
+/// One trigger of the three commit-time cleanups that refuse a changed Tenant
+/// claim (ADR-0056), with the role that may fire it by a delete or a write, and
+/// the SQL that fires it from a row the test made.
+/// Each trigger is fired alone: the test turns off the other triggers of the
+/// three in its own transaction, so a missing check cannot hide behind
+/// another cleanup's refusal.
+struct CleanupDriver {
+    function: &'static str,
+    /// What the refusal's message calls the cleanup.
+    cleanup: &'static str,
+    table: &'static str,
+    trigger: &'static str,
+    role: &'static str,
+    /// Run as `role` under the Tenant's claims before the claims change.
+    fire: String,
+}
+
+/// The functions of deferred triggers that follow another rule than the check
+/// of a changed Tenant claim (ADR-0056), by function. The vector cleanup keeps
+/// its own, stricter rule: it must see the Scope of a full vector to check it,
+/// so it refuses a change of either claim
+/// (`a_transaction_that_changes_its_claims_commits_no_vector_its_commit_cannot_check`).
+/// The other two are invoker checks that guard against a concurrent write and
+/// not against a caller. A commit check read under the caller's claims can be
+/// passed by changing them, and ADR-0024 says so.
+const COMMIT_TRIGGERS_WITH_OTHER_RULES: &[&str] = &[
+    "gnomon.delete_unused_vector()",
+    "gnomon.write_of_retracted_episode_check()",
+    "gnomon.community_member_exclusive()",
+];
+
+/// The tables whose rows the three cleanups and the rows that fire them touch.
+const CLEANUP_TABLES: &[&str] = &[
+    "episode",
+    "node",
+    "edge",
+    "version",
+    "search_text",
+    "search_token",
+    "search_token_frequency",
+    "search_scope_length",
+    "search_count_delta",
+    "node_name",
+    "gap_failure",
+    "maintain_request",
+];
+
+/// What the refusal of a changed Tenant claim says, before it names the
+/// cleanup.
+const TENANT_CLAIM_REFUSAL: &str = "a transaction whose Tenant claim at commit is not the Tenant \
+                                    of the rows it changed cannot commit, because ";
+
+struct CleanupWorld {
+    w: World,
+    drivers: Vec<CleanupDriver>,
+}
+
+/// A searchable world and, in Tenant one's `support`, the rows that fire each
+/// cleanup: an Episode, a Node and an Edge that nothing cites, a search text
+/// that has a text hash, and the name row of the Node `searchable_world` made.
+/// The search text's hash and the name's each have a recorded gap failure.
+async fn cleanup_world() -> CleanupWorld {
+    let w = searchable_world().await;
+    let store = Store::connect(&w.db.login_url(), &support::connect_options())
+        .await
+        .unwrap();
+    let EpisodeId(episode) = store
+        .as_worker(TenantId(w.t1), Scope::new("support"), None)
+        .record_episode(&NewEpisode {
+            tenant: Some(TenantId(w.t1)),
+            scope: Scope::new("support"),
+            content: "an Episode that nothing cites".to_owned(),
+            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
+            authority: None,
+        })
+        .await
+        .unwrap();
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+    let t1 = w.t1;
+    let mut made = Vec::new();
+    for _ in 0..3 {
+        made.push(
+            tx.query_typed(
+                "select gnomon.create_node($1, 'support', 'node')",
+                &[(&t1, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+                .get::<_, Uuid>(0),
+        );
+    }
+    let edge: Uuid = tx
+        .query_typed(
+            "select gnomon.create_edge($1, 'support', 'edge', $2, $3)",
+            &[
+                (&t1, Type::UUID),
+                (&made[1], Type::UUID),
+                (&made[2], Type::UUID),
+            ],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    tx.commit().await.unwrap();
+    // A search text that has a hash, as a Sentence's has, so that the trigger
+    // that forgets a failure fires on its delete.
+    w.db.admin()
+        .await
+        .batch_execute(&format!(
+            "update gnomon.search_text set text_hash = repeat('ab', 32)
+             where tenant_id = '{t1}' and scope = 'support';
+             insert into gnomon.gap_failure (tenant_id, scope, text_hash, error_code)
+             select distinct tenant_id, scope, text_hash, 'refused'
+             from (select tenant_id, scope, text_hash from gnomon.search_text
+                   union all
+                   select tenant_id, scope, text_hash from gnomon.node_name) x
+             where tenant_id = '{t1}' and scope = 'support'"
+        ))
+        .await
+        .unwrap();
+    let drivers = vec![
+        CleanupDriver {
+            function: "gnomon.apply_search_count_delta()",
+            cleanup: "the count apply",
+            table: "search_count_delta",
+            trigger: "search_count_delta_apply",
+            role: USER,
+            fire: format!(
+                "do $$ declare n uuid := gnomon.create_node('{t1}', 'support', '{kind}'); begin
+                   perform gnomon.write_node('{t1}', n, '{ep}', null, 'unknown', null, 'unknown',
+                                             '{{\"name\": \"zebra cleanup\"}}', null);
+                 end $$",
+                kind = gnomon::ROOT_NODE_KIND,
+                ep = w.t1_support,
+            ),
+        },
+        CleanupDriver {
+            function: "gnomon.forget_gap_failure()",
+            cleanup: "the forgetting of a gap failure",
+            table: "search_text",
+            trigger: "search_text_forget_failure",
+            role: "gnomon_definer",
+            fire: format!(
+                "delete from gnomon.search_text where tenant_id = '{t1}' and scope = 'support'"
+            ),
+        },
+        CleanupDriver {
+            function: "gnomon.forget_gap_failure()",
+            cleanup: "the forgetting of a gap failure",
+            table: "node_name",
+            trigger: "node_name_forget_failure",
+            role: "gnomon_definer",
+            fire: format!(
+                "delete from gnomon.node_name where tenant_id = '{t1}' and scope = 'support'"
+            ),
+        },
+        CleanupDriver {
+            function: "gnomon.request_maintain_after_erasure()",
+            cleanup: "the request for a run of maintain",
+            table: "episode",
+            trigger: "episode_request_maintain",
+            role: "gnomon_eraser",
+            fire: format!(
+                "delete from gnomon.episode where tenant_id = '{t1}' and id = '{episode}'"
+            ),
+        },
+        CleanupDriver {
+            function: "gnomon.request_maintain_after_erasure()",
+            cleanup: "the request for a run of maintain",
+            table: "node",
+            trigger: "node_request_maintain",
+            role: "gnomon_eraser",
+            fire: format!(
+                "delete from gnomon.node where tenant_id = '{t1}' and id = '{}'",
+                made[0]
+            ),
+        },
+        CleanupDriver {
+            function: "gnomon.request_maintain_after_erasure()",
+            cleanup: "the request for a run of maintain",
+            table: "edge",
+            trigger: "edge_request_maintain",
+            role: "gnomon_eraser",
+            fire: format!("delete from gnomon.edge where tenant_id = '{t1}' and id = '{edge}'"),
+        },
+    ];
+    CleanupWorld { w, drivers }
+}
+
+/// One transaction as the superuser that turns off every cleanup trigger but
+/// the driver's, becomes the driver's role under `before`, fires the trigger,
+/// sets `after` and commits. The batch's own `begin` and `commit` keep the
+/// refusal at the commit.
+async fn fire_cleanup(
+    admin: &Client,
+    driver: &CleanupDriver,
+    all: &[CleanupDriver],
+    before: &str,
+    after: &str,
+) -> Result<(), tokio_postgres::Error> {
+    // A commit keeps what it turned off, so the driver's own is turned on.
+    let others: String = all
+        .iter()
+        .map(|d| {
+            let state = if d.trigger == driver.trigger {
+                "enable"
+            } else {
+                "disable"
+            };
+            format!(
+                "alter table gnomon.{} {state} trigger {};",
+                d.table, d.trigger
+            )
+        })
+        .collect();
+    admin
+        .batch_execute(&format!(
+            "begin;
+             {others}
+             set local role {role};
+             select set_config('request.jwt.claims', '{before}', true);
+             {fire};
+             select set_config('request.jwt.claims', '{after}', true);
+             commit;",
+            role = driver.role,
+            fire = driver.fire,
+        ))
+        .await
+}
+
+/// Every constraint trigger in the catalog that can run at commit, as its
+/// table, its name, the function it calls and that function's definition. A
+/// caller can defer one that is initially immediate, with `set constraints`.
+async fn deferred_triggers(admin: &Client) -> Vec<(String, String, String, String)> {
+    admin
+        .query_typed(
+            "select c.relname::text, t.tgname::text,
+                    p.pronamespace::regnamespace::text || '.' || p.proname || '()',
+                    pg_get_functiondef(p.oid)
+             from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+             join pg_class c on c.oid = t.tgrelid
+             where not t.tgisinternal and t.tgdeferrable
+             order by 1, 2",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect()
+}
+
+#[tokio::test]
+async fn each_deferred_cleanup_trigger_calls_the_tenant_check_or_is_named_as_following_another_rule()
+ {
+    // ADR-0056. A commit-time cleanup that lacks the check fails here: the
+    // test lists the deferred triggers from the catalog, and each function
+    // they call either calls the check, or is named with the reason it
+    // follows another rule, or fails the test.
+    let c = cleanup_world().await;
+    let admin = c.w.db.admin().await;
+    let listed = deferred_triggers(&admin).await;
+    let mut cleanups = Vec::new();
+    for (table, trigger, function, definition) in &listed {
+        if COMMIT_TRIGGERS_WITH_OTHER_RULES.contains(&function.as_str()) {
+            continue;
+        }
+        // As a statement, so that a comment that names the check is not one.
+        assert!(
+            definition.lines().any(|l| l
+                .trim_start()
+                .starts_with("perform gnomon.refuse_changed_tenant(")),
+            "{function}, the function of {trigger}, is a commit-time cleanup that does not call \
+             the check of a changed Tenant claim. Add the check, or name the function in \
+             COMMIT_TRIGGERS_WITH_OTHER_RULES with the reason it follows another rule."
+        );
+        cleanups.push((table.clone(), trigger.clone()));
+    }
+    // Every cleanup trigger has a driver in this suite, and every driver is a
+    // listed trigger, so a new or a renamed one fails here.
+    let mut drivers: Vec<(String, String)> = c
+        .drivers
+        .iter()
+        .map(|d| (d.table.to_owned(), d.trigger.to_owned()))
+        .collect();
+    drivers.sort();
+    cleanups.sort();
+    assert_eq!(
+        cleanups, drivers,
+        "the cleanup triggers, and the triggers this suite fires"
+    );
+    // The vector cleanup and the two invoker checks are the only others.
+    let mut others: Vec<&str> = listed
+        .iter()
+        .map(|(_, _, f, _)| f.as_str())
+        .filter(|f| COMMIT_TRIGGERS_WITH_OTHER_RULES.contains(f))
+        .collect();
+    others.sort();
+    others.dedup();
+    let mut expected = COMMIT_TRIGGERS_WITH_OTHER_RULES.to_vec();
+    expected.sort();
+    assert_eq!(
+        others, expected,
+        "a function of COMMIT_TRIGGERS_WITH_OTHER_RULES has no deferred trigger"
+    );
+}
+
+#[tokio::test]
+async fn each_deferred_cleanup_trigger_refuses_a_changed_tenant_claim_and_leaves_no_work_half_done()
+{
+    // ADR-0056. The three cleanups read their rows under the claims at commit.
+    // A caller that changes the Tenant claim after its write would make row
+    // security hide every row they need, and the commit would succeed with the
+    // work undone. Each refuses, and the transaction rolls back. The test
+    // fires each trigger the catalog lists, but those of the functions that
+    // follow another rule.
+    let c = cleanup_world().await;
+    let w = &c.w;
+    let admin = w.db.admin().await;
+    let tables: Vec<String> = CLEANUP_TABLES.iter().map(|t| t.to_string()).collect();
+    let before = support::erasure::rows_of(&admin, &tables).await;
+    let mut fired = 0;
+    for (table, trigger, function, _) in deferred_triggers(&admin).await {
+        if COMMIT_TRIGGERS_WITH_OTHER_RULES.contains(&function.as_str()) {
+            continue;
+        }
+        let driver = c
+            .drivers
+            .iter()
+            .find(|d| d.table == table && d.trigger == trigger)
+            .unwrap_or_else(|| {
+                panic!("{trigger} on {table} calls {function}, and no driver of this test fires it")
+            });
+        assert_eq!(driver.function, function, "the function of {trigger}");
+        for later in [
+            // Another Tenant, with this Scope and with none.
+            claims(w.t2, &["support"]),
+            claims(w.t2, &[]),
+            // A claim that binds no Tenant hides every row of a multi-tenant
+            // deployment, as another Tenant's claim does.
+            json!({ "role": "authenticated", "app_metadata": { "scopes": ["support"] } })
+                .to_string(),
+        ] {
+            let r = fire_cleanup(
+                &admin,
+                driver,
+                &c.drivers,
+                &claims(w.t1, &["support"]),
+                &later,
+            )
+            .await;
+            // The refusal is the cleanup's own, and names it.
+            let e = r.expect_err(&format!("{trigger} on {table} committed with {later}"));
+            assert_eq!(
+                e.code(),
+                Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+                "{trigger} on {table} with {later}: {e:?}"
+            );
+            let message = e.as_db_error().map(|d| d.message()).unwrap_or_default();
+            assert!(
+                message.starts_with(&format!("{TENANT_CLAIM_REFUSAL}{},", driver.cleanup)),
+                "{trigger} on {table} with {later}: {message}"
+            );
+            assert_eq!(
+                support::erasure::rows_of(&admin, &tables).await,
+                before,
+                "{trigger} on {table} left changed rows after its refusal"
+            );
+        }
+        fired += 1;
+    }
+    assert_eq!(fired, c.drivers.len(), "triggers fired");
+}
+
+#[tokio::test]
+async fn a_delete_by_hand_with_no_tenant_claim_is_refused_at_commit() {
+    // ADR-0056. In a multi-tenant deployment a superuser that sets no claims
+    // deletes past row security, but the cleanups run as `gnomon_eraser` and
+    // would see no row, as with another Tenant's claim.
+    let c = cleanup_world().await;
+    let admin = c.w.db.admin().await;
+    let tables: Vec<String> = CLEANUP_TABLES.iter().map(|t| t.to_string()).collect();
+    let before = support::erasure::rows_of(&admin, &tables).await;
+    for table in ["node_name", "episode", "node", "edge"] {
+        let driver = c.drivers.iter().find(|d| d.table == table).unwrap();
+        let by_hand = CleanupDriver {
+            role: "none",
+            fire: driver.fire.clone(),
+            ..*driver
+        };
+        let e = fire_cleanup(&admin, &by_hand, &c.drivers, "", "")
+            .await
+            .expect_err(&format!("a delete from {table} with no claims committed"));
+        assert_eq!(
+            e.code(),
+            Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+            "{table}: {e:?}"
+        );
+        let message = e.as_db_error().map(|d| d.message()).unwrap_or_default();
+        assert!(
+            message.starts_with(&format!("{TENANT_CLAIM_REFUSAL}{},", driver.cleanup)),
+            "{table}: {message}"
+        );
+        assert_eq!(
+            support::erasure::rows_of(&admin, &tables).await,
+            before,
+            "the refused delete from {table} left changed rows"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_commit_time_cleanup_still_commits_and_does_its_work_after_a_change_of_the_scope_claim_alone()
+ {
+    // #75 and ADR-0056: the policies these three run under do not test
+    // Scope, so a transaction that changes its Scopes before commit commits
+    // on purpose, and the cleanup finishes its work.
+    let c = cleanup_world().await;
+    let w = &c.w;
+    let admin = w.db.admin().await;
+    let tables: Vec<String> = CLEANUP_TABLES.iter().map(|t| t.to_string()).collect();
+    let scope_only = [claims(w.t1, &["billing"]), claims(w.t1, &[])];
+    // The failures recorded for the hash of a text of this kind, and the runs
+    // of `maintain` asked for, in the Scope.
+    let failures = async |table: &str| -> i64 {
+        // The name rows go with their hashes, so the search texts' one hash
+        // tells the two apart.
+        let of = if table == "search_text" { "=" } else { "<>" };
+        admin
+            .query_typed(
+                &format!(
+                    "select count(*) from gnomon.gap_failure
+                     where tenant_id = $1 and scope = 'support'
+                       and text_hash {of} repeat('ab', 32)"
+                ),
+                &[(&w.t1, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0)
+    };
+    let requests = async || -> i64 {
+        admin
+            .query_typed(
+                "select coalesce(max(request_seq), 0) from gnomon.maintain_request
+                 where tenant_id = $1 and scope = 'support'",
+                &[(&w.t1, Type::UUID)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0)
+    };
+    for (i, driver) in c.drivers.iter().enumerate() {
+        let before = support::erasure::rows_of(&admin, &tables).await;
+        let asked = requests().await;
+        let forgets = driver.function == "gnomon.forget_gap_failure()";
+        if forgets {
+            assert_eq!(failures(driver.table).await, 1, "{}", driver.trigger);
+        }
+        let later = &scope_only[i % scope_only.len()];
+        fire_cleanup(
+            &admin,
+            driver,
+            &c.drivers,
+            &claims(w.t1, &["support"]),
+            later,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{} with {later}: {e:?}", driver.trigger));
+        assert_ne!(
+            support::erasure::rows_of(&admin, &tables).await,
+            before,
+            "{} changed nothing with {later}",
+            driver.trigger
+        );
+        if driver.trigger == "search_count_delta_apply" {
+            let counted: (i64, i64) = {
+                let r = admin
+                    .query_typed(
+                        "select (select count(*) from gnomon.search_count_delta),
+                                (select coalesce(sum(versions), 0)::bigint
+                                 from gnomon.search_scope_length
+                                 where tenant_id = $1 and scope = 'support')",
+                        &[(&w.t1, Type::UUID)],
+                    )
+                    .await
+                    .unwrap();
+                (r[0].get(0), r[0].get(1))
+            };
+            // The change went into the Scope's counts: the Node of
+            // `searchable_world` and the one this driver wrote.
+            assert_eq!(counted, (0, 2), "the count apply after {later}");
+        }
+        if driver.function == "gnomon.request_maintain_after_erasure()" {
+            // The Scope still holds Nodes, so each commit asked for a run.
+            assert_eq!(
+                requests().await,
+                asked + 1,
+                "{} after {later}",
+                driver.trigger
+            );
+        }
+        if forgets {
+            assert_eq!(
+                failures(driver.table).await,
+                0,
+                "{} after {later}",
+                driver.trigger
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn callers_hold_only_select_on_the_search_text_tables_and_each_gnomon_role_only_what_it_needs()
  {
@@ -6954,11 +7755,15 @@ async fn callers_hold_only_select_on_the_search_text_tables_and_each_gnomon_role
     // functions, or those that write and delete the search rows.
     for function in [
         "gnomon.derive_bits()",
-        "gnomon.maintain_search_index()",
+        "gnomon.delete_unused_vector()",
+        "gnomon.apply_search_count_delta()",
+        "gnomon.record_search_count_delta()",
+        "gnomon.index_changed_search_texts()",
         "gnomon.index_search_text(uuid, text, uuid[], boolean)",
         "gnomon.delete_search_texts(uuid, uuid[])",
         "gnomon.embedding_in_use(uuid, text, text)",
         "gnomon.delete_unused_embeddings(uuid, gnomon.scoped_hash[])",
+        "gnomon.refuse_changed_tenant(text, uuid)",
     ] {
         for role in [USER, WORKER] {
             let may: bool = admin
@@ -8673,7 +9478,7 @@ async fn a_caller_cannot_write_the_search_rows_of_a_summary_or_forge_an_embeddin
         format!("select gnomon.delete_search_texts('{t1}', array['{own}'::uuid])"),
         "create temp table mine (id uuid, tenant_id uuid);
          create trigger mine after insert on mine referencing new table as changed
-           for each statement execute function gnomon.maintain_search_index()"
+           for each statement execute function gnomon.index_changed_search_texts()"
             .to_owned(),
     ]);
     for table in SEARCH_TEXT_TABLES {
@@ -9634,6 +10439,10 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
         (
             "read_nodes",
             "select * from gnomon.read_nodes($1, $3, '2024-06-01', null)",
+        ),
+        (
+            "sees_node",
+            "select n.id from pg_catalog.unnest($3) n(id) where gnomon.sees_node($1, n.id)",
         ),
         (
             "read_edge",
