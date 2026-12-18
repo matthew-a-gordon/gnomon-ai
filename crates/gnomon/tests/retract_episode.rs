@@ -2556,6 +2556,45 @@ async fn taking_a_required_property_away_is_refused(on_edge: bool) {
     refuses_the_required(&m, required);
 }
 
+/// The refusal judges the Versions the merge opens, and the merge chooses
+/// under the rule each Contribution recorded (ADR-0055). Under ranked merge
+/// a lower-Authority null loses to the required value, so the write takes
+/// nothing away. After the Kind turns back to latest-wins, the same null
+/// from a later write wins and is refused.
+async fn the_required_property_refusal_follows_the_rule_the_write_records(on_edge: bool) {
+    let w = World::requiring().await;
+    let kind = if on_edge { "leads" } else { "member" };
+    let required = if on_edge { "share" } else { "plan" };
+    let high = w.episode(at(2024, 1, 1), Some(10)).await;
+    let s = w.required_subject(on_edge, high, first_half()).await;
+    // An optional value keeps a Version there once the required one ends.
+    let other = w.episode(at(2024, 3, 1), Some(10)).await;
+    w.write_to(s, other, first_half(), World::optional(on_edge, "vip"))
+        .await;
+    let ended = json!({ required: null });
+
+    w.set_rule(kind, MergeRule::Ranked).await;
+    let low = w.episode(at(2024, 9, 1), Some(0)).await;
+    w.try_write_to(s, low, first_half(), ended.clone())
+        .await
+        .unwrap();
+
+    w.set_rule(kind, MergeRule::Recency).await;
+    let later = w.episode(at(2024, 10, 1), Some(0)).await;
+    let m = invalid(w.try_write_to(s, later, first_half(), ended).await);
+    refuses_the_required(&m, required);
+}
+
+#[tokio::test]
+async fn the_required_property_refusal_of_a_node_follows_the_rule_the_write_records() {
+    the_required_property_refusal_follows_the_rule_the_write_records(false).await;
+}
+
+#[tokio::test]
+async fn the_required_property_refusal_of_an_edge_follows_the_rule_the_write_records() {
+    the_required_property_refusal_follows_the_rule_the_write_records(true).await;
+}
+
 #[tokio::test]
 async fn ending_a_required_property_of_a_node_stays_refused() {
     taking_a_required_property_away_is_refused(false).await;

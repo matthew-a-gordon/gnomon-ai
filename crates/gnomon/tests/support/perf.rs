@@ -1133,13 +1133,13 @@ insert into gnomon.contribution (tenant_id, scope, node_id, episode_id, property
   from unrelated u, generate_series(1, 2) k;
 insert into gnomon.version (tenant_id, scope, id, node_id, props, valid_from,
                             valid_from_precision, valid_to, valid_to_precision,
-                            recorded_from, recorded_to, merge_rule, closed_in)
+                            recorded_from, recorded_to, closed_in)
   select '{{tenant}}', '{{scope}}', md5('unrelated version ' || u.i || ' ' || k)::uuid, u.node,
          jsonb_build_object('name', 'unrelated ' || u.i || ' ' || k),
          u.valid_from, 'instant', 'infinity', 'unknown',
          u.recorded_at + k * interval '1 second',
          case k when 1 then u.recorded_at + 2 * interval '1 second' else 'infinity' end,
-         'recency', case k when 1 then '0'::xid8 end
+         case k when 1 then '0'::xid8 end
   from unrelated u, generate_series(1, 2) k;
 insert into gnomon.citation (tenant_id, scope, version_id, episode_id, property, recorded_at,
                              episode_reference_time, episode_recorded_at)

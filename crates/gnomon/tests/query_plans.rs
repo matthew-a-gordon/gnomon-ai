@@ -295,9 +295,9 @@ async fn load_other_rows(w: &World, n: i32) {
            x(node_id, edge_id)",
         "insert into gnomon.version (
            tenant_id, scope, node_id, edge_id, props,
-           valid_from, valid_from_precision, valid_to, valid_to_precision, merge_rule)
+           valid_from, valid_from_precision, valid_to, valid_to_precision)
          select $1, $2, x.node_id, x.edge_id, '{\"plan\": 1}'::jsonb,
-                '-infinity', 'unknown', 'infinity', 'unknown', 'recency'
+                '-infinity', 'unknown', 'infinity', 'unknown'
          from loaded l
          cross join lateral (values (l.node_id, null::uuid), (null, l.edge_id))
            x(node_id, edge_id)",

@@ -52,12 +52,10 @@
 --   4. Every Recorded time from T0 on at which something that remains was
 --      written to the Node or Edge is a step. Each step runs the write
 --      path's merge, `gnomon.merge_versions`, at that Recorded time. It
---      merges over the Valid time that step's write named, reads only the
---      rows recorded by then, and uses the merge rule that step's Versions
---      recorded (ADR-0007). A rule change applies to later writes only, so a
---      history can mix rules, and each step keeps the rule it had. A step
---      that opened no Version takes the rule the Kind had at that Recorded
---      time.
+--      merges over the Valid time that step's write named and reads only the
+--      rows recorded by then. The merge takes no rule: each value and each
+--      bound statement is merged under the rule its row recorded (ADR-0055),
+--      so the replay reads no rule history and chooses what the write chose.
 --
 -- An Erasure deletes the Episode's rows and merges again from what remains,
 -- and another Episode's End of validity keeps the end it was stored with. So
@@ -367,11 +365,11 @@ create function gnomon.version_erasure_update() returns trigger
   begin
     if (new.tenant_id, new.scope, new.id, new.node_id, new.edge_id, new.props, new.valid_from,
         new.valid_from_precision, new.valid_to, new.valid_to_precision, new.recorded_from,
-        new.merge_rule, new.written_in)
+        new.written_in)
       is distinct from
        (old.tenant_id, old.scope, old.id, old.node_id, old.edge_id, old.props, old.valid_from,
         old.valid_from_precision, old.valid_to, old.valid_to_precision, old.recorded_from,
-        old.merge_rule, old.written_in)
+        old.written_in)
     then
       raise exception using errcode = 'insufficient_privilege',
         message = 'a Version is immutable apart from the end of its Recorded time';
@@ -458,24 +456,19 @@ create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
   end
   $$;
 
--- Replays one Node's or Edge's history from T0 (see the header). `p_rules`
--- maps each Recorded time at which the Node or Edge's Versions were opened
--- to the rule they recorded, read before the Erasure deleted them.
+-- Replays one Node's or Edge's history from T0 (see the header).
 create function gnomon.replay_versions(
   p_tenant_id uuid,
   p_scope text,
   p_id uuid,
   p_is_edge boolean,
-  p_kind text,
-  p_t0 timestamptz,
-  p_rules jsonb
+  p_t0 timestamptz
 ) returns void
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
   declare
     s record;
     w record;
-    v_rule text;
     v_whole boolean;
   begin
     if not gnomon.running_as_eraser() then
@@ -503,8 +496,6 @@ create function gnomon.replay_versions(
       ) x
       order by x.at
     loop
-      v_rule := coalesce(p_rules ->> s.at::text, gnomon.kind_merge_rule_at(p_tenant_id, p_kind, s.at));
-
       -- A bound statement can move a bound of the Contribution it names
       -- anywhere, and an Episode Retraction stops the Episode's
       -- Contributions counting wherever they are, so such a step recomputes
@@ -537,7 +528,7 @@ create function gnomon.replay_versions(
         order by 3
       loop
         perform gnomon.merge_versions(
-          p_tenant_id, p_scope, p_id, p_is_edge, w.vf, w.vt, s.at, v_rule, true);
+          p_tenant_id, p_scope, p_id, p_is_edge, w.vf, w.vt, s.at, true);
       end loop;
     end loop;
   end
@@ -738,22 +729,14 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
           'what the Episode touched';
     end if;
 
-    -- The plan: each Node and Edge, its Kind, its T0 and the rule each of
-    -- its steps recorded, read before anything is deleted.
+    -- The plan: each Node and Edge and its T0, read before anything is
+    -- deleted.
     select coalesce(jsonb_agg(jsonb_build_object(
-             'id', p.id, 'is_edge', p.is_edge, 'kind', p.kind, 't0', p.t0,
-             'rules', coalesce((
-               select jsonb_object_agg(r.at::text, r.rule)
-               from (
-                 select distinct on (v.recorded_from) v.recorded_from as at, v.merge_rule::text as rule
-                 from gnomon.version v
-                 where v.tenant_id = p_tenant_id and v.versioned_id = p.id and v.recorded_from >= p.t0
-                 order by v.recorded_from, v.id desc
-               ) r), '{}'::jsonb))
+             'id', p.id, 'is_edge', p.is_edge, 't0', p.t0)
            order by p.id), '[]')
       into v_plan
       from (
-        select x.id, e.id is not null as is_edge, coalesce(n.kind, e.kind) as kind,
+        select x.id, e.id is not null as is_edge,
                (select min(a.at) from (
                   select c.recorded_at as at from gnomon.contribution c
                     where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id
@@ -773,7 +756,6 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
                       and v.versioned_id = x.id
                 ) a) as t0
         from unnest(v_touched) x(id)
-        left join gnomon.node n on n.tenant_id = p_tenant_id and n.id = x.id
         left join gnomon.edge e on e.tenant_id = p_tenant_id and e.id = x.id
       ) p;
 
@@ -832,12 +814,11 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     end loop;
 
     for it in
-      select (p ->> 'id')::uuid as id, (p ->> 'is_edge')::boolean as is_edge, p ->> 'kind' as kind,
-             (p ->> 't0')::timestamptz as t0, p -> 'rules' as rules
+      select (p ->> 'id')::uuid as id, (p ->> 'is_edge')::boolean as is_edge,
+             (p ->> 't0')::timestamptz as t0
       from jsonb_array_elements(v_plan) p
     loop
-      perform gnomon.replay_versions(
-        p_tenant_id, v_scope, it.id, it.is_edge, it.kind, it.t0, it.rules);
+      perform gnomon.replay_versions(p_tenant_id, v_scope, it.id, it.is_edge, it.t0);
     end loop;
 
     -- A Version current at T0 that was never closed lost its text-derived

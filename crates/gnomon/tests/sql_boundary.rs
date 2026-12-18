@@ -1672,26 +1672,55 @@ async fn history_rows(db: &TestDb) -> Vec<String> {
     rows
 }
 
+/// The merge and an Erasure's replay take no rule, no function reads a
+/// Kind's rule at a past Recorded time, and a Version records no rule: each
+/// row records its own rule, and the merge reads only the rows (ADR-0055).
 #[tokio::test]
-async fn as_the_writer_role_the_merge_takes_only_recency_or_ranked() {
+async fn the_merge_and_the_replay_take_no_rule_read_no_rule_history_and_record_none_on_a_version() {
     let n = nodes().await;
-    let mut client = n.w.db.admin().await;
-    for rule in [None, Some("latest")] {
-        let tx = as_writer(&mut client, &claims(n.w.t1, &["support"])).await;
-        assert_invalid_write(
-            tx.query_typed(
-                "select gnomon.merge_versions($1, 'support', $2, false, '-infinity', 'infinity', \
-                 transaction_timestamp(), $3, false)",
-                &[
-                    (&n.w.t1, Type::UUID),
-                    (&n.n1, Type::UUID),
-                    (&rule, Type::TEXT),
-                ],
-            )
-            .await,
-            "a merge rule is recency or ranked",
-        );
-    }
+    let admin = n.w.db.admin().await;
+    let names = |sql: &'static str| {
+        let admin = &admin;
+        async move {
+            admin
+                .query_typed(sql, &[])
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get::<_, String>(0))
+                .collect::<Vec<_>>()
+        }
+    };
+    // No argument of the merge, the write path's recompute or the replay is
+    // named like a rule or has the rule's type.
+    let takes_a_rule = names(
+        "select p.proname || ' ' || coalesce(a.name, '') from pg_proc p
+         cross join lateral unnest(p.proargtypes::oid[], p.proargnames) a(type, name)
+         where p.pronamespace = 'gnomon'::regnamespace
+           and p.proname in ('merge_versions', 'recompute_versions', 'replay_versions')
+           and (a.name ~ 'rule' or a.type = 'gnomon.merge_rule'::regtype)",
+    )
+    .await;
+    assert_eq!(takes_a_rule, Vec::<String>::new());
+    let history = names(
+        "select p.proname::text from pg_proc p
+         where p.pronamespace = 'gnomon'::regnamespace and p.proname ~ 'merge_rule_at'",
+    )
+    .await;
+    assert_eq!(history, Vec::<String>::new());
+    // Only the rows a call stores, and the Kind's setting, hold a rule: no
+    // Version, and no copy of one, records it.
+    let holds_a_rule = names(
+        "select c.table_name::text from information_schema.columns c
+         where c.table_schema = 'gnomon'
+           and (c.column_name ~ 'merge_rule' or c.udt_name = 'merge_rule')
+         order by 1",
+    )
+    .await;
+    assert_eq!(
+        holds_a_rule,
+        ["bound_statement", "contribution", "kind_merge"]
+    );
 }
 
 #[tokio::test]
@@ -1960,18 +1989,6 @@ async fn as_the_writer_role_inserting_a_row_no_write_function_makes_is_refused()
             .await
             .unwrap();
     }
-    let kinds: (Option<String>, Option<String>) = {
-        let row = &tx
-            .query_typed(
-                "select gnomon.contribution_kind($1, $2, null),
-                        gnomon.contribution_kind($1, null, $3)",
-                &[(&t2, Type::UUID), (&n1, Type::UUID), (&e1, Type::UUID)],
-            )
-            .await
-            .unwrap()[0];
-        (row.get(0), row.get(1))
-    };
-    assert_eq!(kinds, (None, None));
     let bounds = tx
         .query_typed(
             "select bound_at from gnomon.contribution_bound($1, $2, 'to') where bound_at is not null",
@@ -3651,10 +3668,10 @@ async fn a_write_whose_bounds_or_places_do_not_fit_is_refused() {
 }
 
 // Ranked merge and Authority (ADR-0007). A Kind's merge rule is written only
-// by the definer function that sets it, each Version records the rule of its
-// Node's Kind even when a caller inserts it directly, and a caller gets no
-// right to change an Episode's Authority or a Version beyond what Nodes and
-// Versions already granted.
+// by the definer function that sets it, each Contribution and bound statement
+// records the rule its Kind had and no caller can set or change it
+// (ADR-0055), and a caller gets no right to change an Episode's Authority or
+// a Version beyond what Nodes and Versions already granted.
 
 #[tokio::test]
 async fn no_caller_may_set_a_merge_rule_until_the_deployment_grants_it_and_then_only_in_its_own_tenant()
@@ -5393,7 +5410,7 @@ async fn a_caller_cannot_forge_the_erasure_bypass_or_delete_what_an_erasure_rewr
     // Erasure's parts are not callable on their own.
     for (sql, what) in [
         (
-            "select gnomon.replay_versions($1, 'support', $2, false, 'node', '-infinity', '{}')",
+            "select gnomon.replay_versions($1, 'support', $2, false, '-infinity')",
             "the replay",
         ),
         (
@@ -5428,7 +5445,7 @@ async fn a_caller_cannot_forge_the_erasure_bypass_or_delete_what_an_erasure_rewr
             .query_typed(
                 &format!(
                     "select gnomon.merge_versions($1, 'support', $2, false, '-infinity', \
-                     'infinity', {at}, 'recency', $3)"
+                     'infinity', {at}, $3)"
                 ),
                 &[
                     (&t1, Type::UUID),
@@ -5446,7 +5463,7 @@ async fn a_caller_cannot_forge_the_erasure_bypass_or_delete_what_an_erasure_rewr
     let r = tx
         .query_typed(
             "select gnomon.merge_versions($1, 'support', $2, false, '-infinity', 'infinity', \
-             transaction_timestamp(), 'recency', false)",
+             transaction_timestamp(), false)",
             &[(&n.w.t2, Type::UUID), (&n.n2, Type::UUID)],
         )
         .await;

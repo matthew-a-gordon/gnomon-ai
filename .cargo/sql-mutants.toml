@@ -1755,48 +1755,6 @@ reason = "Equivalent: the insert policy holds a Sentence to the caller's Tenant,
 
 [[accepted]]
 function = "gnomon.state_bound_of"
-operator = "="
-original = "b.side = 'from'"
-replacement = "b.side <> 'from'"
-reason = "Equivalent: it takes the stated Contributions' earliest end for their earliest start. A statement that moves a start states Contributions that start at the Version's start, so both give the same window. One that moves an end changes nothing before the Version's start, which the window still covers, and merge_versions widens the window to the Version that touches it."
-
-[[accepted]]
-function = "gnomon.state_bound_of"
-operator = "and"
-original = "b.side = 'from' and b.id in (select id from stated)"
-replacement = "b.side = 'from' or b.id in (select id from stated)"
-reason = "Equivalent: it only widens the recompute window, and merge_versions keeps every open Version a candidate already holds, so the wider window opens and closes the same Versions."
-
-[[accepted]]
-function = "gnomon.state_bound_of"
-operator = "and"
-original = "b.side = 'to' and b.id in (select id from stated)"
-replacement = "b.side = 'to' or b.id in (select id from stated)"
-reason = "Equivalent: it only widens the recompute window, and merge_versions keeps every open Version a candidate already holds, so the wider window opens and closes the same Versions."
-
-[[accepted]]
-function = "gnomon.state_bound_of"
-operator = "drop term"
-original = "b.id in (select id from stated)"
-replacement = "true"
-reason = "Equivalent: it only widens the recompute window, and merge_versions keeps every open Version a candidate already holds, so the wider window opens and closes the same Versions."
-
-[[accepted]]
-function = "gnomon.state_bound_of"
-operator = "drop term"
-original = "b.side = 'from'"
-replacement = "true"
-reason = "Equivalent: each Contribution's start is at or before its end, so the least of both bounds of the stated Contributions is the least of their starts."
-
-[[accepted]]
-function = "gnomon.state_bound_of"
-operator = "drop term"
-original = "b.side = 'to'"
-replacement = "true"
-reason = "Equivalent: each Contribution's end is at or after its start, so the greatest of both bounds of the stated Contributions is the greatest of their ends."
-
-[[accepted]]
-function = "gnomon.state_bound_of"
 operator = "drop term"
 original = "b.tenant_id = c.tenant_id"
 replacement = "true"
@@ -2580,13 +2538,6 @@ reason = "Equivalent: row-level security shows only the caller's Tenant, so this
 [[accepted]]
 function = "gnomon.erase_episode"
 operator = "drop term"
-original = "n.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
-
-[[accepted]]
-function = "gnomon.erase_episode"
-operator = "drop term"
 original = "r.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
@@ -2597,13 +2548,6 @@ operator = "drop term"
 original = "e.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: Erase Episode refuses a Tenant other than the caller's before it reads a row, and row-level security on the table repeats the predicate."
-
-[[accepted]]
-function = "gnomon.erase_episode"
-operator = "drop term"
-original = "v.recorded_from >= p.t0"
-replacement = "true"
-reason = "Equivalent: the replay reads the rule of each step at or after T0 only, so the rules of earlier steps this adds are never read."
 
 [[accepted]]
 function = "gnomon.erase_episode"
@@ -3732,20 +3676,6 @@ operator = "drop term"
 original = "m.tenant_id = k.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's Kinds and rule changes, so the Kind and the rule change this predicate joins are always of the same Tenant."
-
-[[accepted]]
-function = "gnomon.kind_merge_rule_at"
-operator = "drop term"
-original = "k.tenant_id = p_tenant_id"
-replacement = "true"
-reason = "Equivalent: only Erasure calls kind_merge_rule_at, as gnomon_eraser for the claims' own Tenant, and row-level security on gnomon.kind repeats the predicate."
-
-[[accepted]]
-function = "gnomon.kind_merge_rule_at"
-operator = "drop term"
-original = "m.tenant_id = k.tenant_id"
-replacement = "true"
-reason = "Equivalent: row-level security shows the eraser only its own Tenant's Kinds and rule changes, so the Kind and the rule change this predicate joins are always of the same Tenant."
 
 [[accepted]]
 function = "gnomon.read_kind"

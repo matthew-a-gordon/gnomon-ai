@@ -1,10 +1,11 @@
 //! Seam 1, the merge rule a Contribution and a bound statement record
 //! (ADR-0055). Each row holds the rule its Kind had when the row was written,
 //! and every row one write call stores holds the same one, whether or not a
-//! rule change commits during the call. Nothing reads the column yet: the
-//! merge still takes the rule the Kind has, so no Version changes.
-//! The adversarial cases, a caller choosing the rule, live in
-//! sql_boundary.rs.
+//! rule change commits during the call, which does not fail the write. Each
+//! bound statement is judged under its own rule, the latest recorded one that
+//! counts orders those on one bound, and a statement recomputes the whole
+//! timeline. The adversarial cases, a caller choosing the rule, live in
+//! sql_boundary.rs, and #548's Erasure cases in erase_episode.rs.
 
 #![allow(clippy::unwrap_used)]
 
@@ -101,16 +102,39 @@ impl World {
     }
 
     async fn episode(&self, reference_time: Timestamp) -> EpisodeId {
+        self.episode_of(reference_time, None).await
+    }
+
+    async fn episode_of(&self, reference_time: Timestamp, authority: Option<i32>) -> EpisodeId {
         self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
                 scope: Scope::new(SCOPE),
                 content: format!("an Episode from {reference_time}"),
                 reference_time,
-                authority: None,
+                authority,
             })
             .await
             .unwrap()
+    }
+
+    /// The Valid time of the current Version of `node` that holds at
+    /// `valid_at`, if one does.
+    async fn valid_time_at(&self, node: NodeId, valid_at: Timestamp) -> Option<ValidTime> {
+        self.caller()
+            .read_node(self.tenant, node, AsOf::current(valid_at))
+            .await
+            .unwrap()
+            .map(|v| v.valid_time)
+    }
+
+    /// The `plan` of `node` at `valid_at`, if a Version holds one there.
+    async fn plan_at(&self, node: NodeId, valid_at: Timestamp) -> Option<Value> {
+        self.caller()
+            .read_node(self.tenant, node, AsOf::current(valid_at))
+            .await
+            .unwrap()
+            .and_then(|v| v.values.get("plan").cloned())
     }
 
     async fn account(&self, episode: EpisodeId, vt: ValidTime, v: Value) -> NodeId {
@@ -671,4 +695,258 @@ async fn the_rows_an_erasure_leaves_keep_the_rule_they_recorded() {
         ["recency", "ranked"]
     );
     assert_eq!(w.recorded("bound_statement", node.0).await, ["ranked"]);
+}
+
+/// Makes the first Version insert wait on the advisory lock the test holds.
+/// The trigger's name sorts before every trigger of the Store on the table,
+/// so the insert waits after the write has read the rule it merges under
+/// and before any check of the new Version reads the Kind's rule again.
+fn pause_before_the_first_version() -> String {
+    format!(
+        "
+    create function public.pause_version() returns trigger language plpgsql as $$
+    begin
+      perform pg_advisory_lock({PAUSE_KEY});
+      perform pg_advisory_unlock({PAUSE_KEY});
+      return new;
+    end $$;
+    create trigger pause_version before insert on gnomon.version
+      for each row execute function public.pause_version();"
+    )
+}
+
+/// #548, the third case. A `set_merge_rule` that commits while a write is
+/// between reading the rule and inserting its Version does not fail the
+/// write (ADR-0055).
+#[tokio::test]
+async fn a_rule_change_that_commits_before_a_write_inserts_its_version_does_not_fail_it() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1)).await;
+    let node = w
+        .account(first, ValidTime::UNKNOWN, json!({ "plan": "a" }))
+        .await;
+    w.db.admin()
+        .await
+        .batch_execute(&pause_before_the_first_version())
+        .await
+        .unwrap();
+
+    let second = w.episode(at(2024, 2, 1)).await;
+    with_a_rule_change_before_the_first_row(
+        &w,
+        MergeRule::Ranked,
+        w.caller().write_node(
+            w.tenant,
+            node,
+            &Patch::new(second, ValidTime::UNKNOWN, values(json!({ "plan": "b" }))),
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        w.recorded("contribution", node.0).await,
+        ["recency", "recency"]
+    );
+    let now = w
+        .caller()
+        .read_node(w.tenant, node, AsOf::current(at(2024, 3, 1)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(Value::Object(now.values), json!({ "plan": "b" }));
+}
+
+/// The rule of the latest recorded bound statement that counts orders the
+/// statements on one bound (ADR-0055). A held statement does not choose it:
+/// here the held one, recorded under ranked merge, would make the older
+/// higher-Authority statement win over the later latest-wins one.
+#[tokio::test]
+async fn a_held_bound_statement_does_not_choose_the_rule_that_orders_the_others() {
+    let w = World::new().await;
+    w.set_rule("account", MergeRule::Ranked).await;
+    let a = w.episode_of(at(2024, 1, 1), Some(10)).await;
+    let node = w
+        .account(
+            a,
+            ValidTime::since(at(2024, 1, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    // Under ranked merge, an end of equal Authority counts.
+    let b = w.episode_of(at(2024, 2, 1), Some(10)).await;
+    let open = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, open, b, at(2024, 6, 1)).await;
+    // Under latest-wins, a later end of no Authority wins over it.
+    w.set_rule("account", MergeRule::Recency).await;
+    let c = w.episode_of(at(2024, 3, 1), Some(0)).await;
+    let to_june = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, to_june, c, at(2024, 9, 1)).await;
+    assert_eq!(
+        w.valid_time_at(node, at(2024, 3, 1)).await,
+        Some(ValidTime::between(at(2024, 1, 1), at(2024, 9, 1)))
+    );
+
+    // Under ranked merge again, an end of too little Authority is held.
+    w.set_rule("account", MergeRule::Ranked).await;
+    let d = w.episode_of(at(2024, 4, 1), Some(0)).await;
+    let to_september = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, to_september, d, at(2024, 3, 1)).await;
+
+    // The latest-wins statement still orders the two that count.
+    assert_eq!(
+        w.valid_time_at(node, at(2024, 3, 1)).await,
+        Some(ValidTime::between(at(2024, 1, 1), at(2024, 9, 1)))
+    );
+}
+
+/// A statement of a retracted Episode counts for nothing, so it does not
+/// choose the rule that orders the others on its bound either (ADR-0055).
+#[tokio::test]
+async fn a_retracted_bound_statement_does_not_choose_the_rule_that_orders_the_others() {
+    let w = World::new().await;
+    let a = w.episode_of(at(2024, 1, 1), Some(0)).await;
+    let node = w
+        .account(
+            a,
+            ValidTime::since(at(2024, 1, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    w.set_rule("account", MergeRule::Ranked).await;
+    let b = w.episode_of(at(2024, 2, 1), Some(10)).await;
+    let open = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, open, b, at(2024, 6, 1)).await;
+    // Under latest-wins, a later end of no Authority wins over B's.
+    w.set_rule("account", MergeRule::Recency).await;
+    let c = w.episode_of(at(2024, 3, 1), Some(0)).await;
+    let to_june = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, to_june, c, at(2024, 9, 1)).await;
+
+    // A ranked end that counts orders the three by Authority, so B's wins.
+    w.set_rule("account", MergeRule::Ranked).await;
+    let d = w.episode_of(at(2024, 4, 1), Some(0)).await;
+    let to_september = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, to_september, d, at(2024, 11, 1)).await;
+    assert_eq!(
+        w.valid_time_at(node, at(2024, 3, 1)).await,
+        Some(ValidTime::between(at(2024, 1, 1), at(2024, 6, 1)))
+    );
+
+    // Retracted, D's end no longer counts, and C's latest-wins end orders
+    // the two left.
+    w.caller().retract_episode(w.tenant, d).await.unwrap();
+    assert_eq!(
+        w.valid_time_at(node, at(2024, 3, 1)).await,
+        Some(ValidTime::between(at(2024, 1, 1), at(2024, 9, 1)))
+    );
+}
+
+/// A bound statement recomputes the whole timeline of its Node (ADR-0055).
+/// One recorded under ranked merge makes an older statement of higher
+/// Authority win over a later latest-wins one, and that statement's end lies
+/// past every bound the new statement names.
+#[tokio::test]
+async fn a_ranked_bound_statement_that_brings_back_an_older_end_recomputes_the_whole_timeline() {
+    let w = World::new().await;
+    let a = w.episode_of(at(2024, 1, 1), Some(0)).await;
+    let node = w
+        .account(
+            a,
+            ValidTime::between(at(2024, 1, 1), at(2024, 6, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    let b = w.episode_of(at(2024, 2, 1), Some(10)).await;
+    let v = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, v, b, at(2025, 12, 1)).await;
+    let c = w.episode_of(at(2024, 3, 1), Some(0)).await;
+    let v = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, v, c, at(2024, 10, 1)).await;
+    assert_eq!(w.plan_at(node, at(2025, 6, 1)).await, None);
+
+    w.set_rule("account", MergeRule::Ranked).await;
+    let d = w.episode_of(at(2024, 4, 1), Some(5)).await;
+    let v = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, v, d, at(2024, 11, 1)).await;
+
+    // The ranked statement is the latest that counts, so Authority orders
+    // the three and B's end wins.
+    assert_eq!(
+        w.valid_time_at(node, at(2024, 3, 1)).await,
+        Some(ValidTime::between(at(2024, 1, 1), at(2025, 12, 1)))
+    );
+    assert_eq!(w.plan_at(node, at(2025, 6, 1)).await, Some(json!("gold")));
+}
+
+/// The statements one call writes record one rule, so a group moves both
+/// sides of a shared bound or neither, under the rule it recorded, whatever
+/// the Kind's rule is later (ADR-0008, ADR-0055).
+#[tokio::test]
+async fn a_statement_group_is_held_or_applied_whole_under_the_rule_it_recorded() {
+    let w = World::new().await;
+    w.db.grant_erasure("gnomon_worker").await;
+    w.set_rule("account", MergeRule::Ranked).await;
+    let a = w.episode_of(at(2024, 1, 1), Some(10)).await;
+    let b = w.episode_of(at(2024, 1, 2), Some(0)).await;
+    let node = w
+        .account(
+            a,
+            ValidTime::between(at(2024, 1, 1), at(2024, 7, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    w.write(
+        node,
+        b,
+        ValidTime::since(at(2024, 7, 1)),
+        json!({ "plan": "silver" }),
+    )
+    .await;
+    let unrelated = w.episode_of(at(2024, 1, 3), Some(0)).await;
+    w.write(
+        node,
+        unrelated,
+        ValidTime::between(at(2030, 1, 1), at(2030, 2, 1)),
+        json!({ "region": "eu" }),
+    )
+    .await;
+    let gold_to = |end| Some(ValidTime::between(at(2024, 1, 1), end));
+
+    // Under ranked merge A's Contribution outranks C, so C's group is held
+    // whole: neither the end of gold nor the start of silver moves.
+    let c = w.episode_of(at(2024, 2, 1), Some(0)).await;
+    let gold = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, gold, c, at(2024, 5, 1)).await;
+    assert_eq!(
+        w.recorded("bound_statement", node.0).await,
+        ["ranked", "ranked"]
+    );
+    assert_eq!(
+        w.valid_time_at(node, at(2024, 3, 1)).await,
+        gold_to(at(2024, 7, 1))
+    );
+    assert_eq!(w.plan_at(node, at(2024, 8, 1)).await, Some(json!("silver")));
+
+    // Under latest-wins, D's group of no Authority moves both sides.
+    w.set_rule("account", MergeRule::Recency).await;
+    let d = w.episode_of(at(2024, 3, 1), Some(0)).await;
+    let gold = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, gold, d, at(2024, 4, 1)).await;
+    group_applied(&w, node).await;
+
+    // The Kind turns ranked again, and an Erasure of an unrelated Episode
+    // replays the Node: C's group stays held and D's stays applied.
+    w.set_rule("account", MergeRule::Ranked).await;
+    w.caller().erase_episode(w.tenant, unrelated).await.unwrap();
+    group_applied(&w, node).await;
+}
+
+/// Gold ends and silver starts on 1 April, with no gap or overlap.
+async fn group_applied(w: &World, node: NodeId) {
+    assert_eq!(
+        w.valid_time_at(node, at(2024, 3, 1)).await,
+        Some(ValidTime::between(at(2024, 1, 1), at(2024, 4, 1)))
+    );
+    assert_eq!(w.plan_at(node, at(2024, 4, 1)).await, Some(json!("silver")));
 }

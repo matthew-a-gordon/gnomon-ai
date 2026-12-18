@@ -76,9 +76,9 @@ pub async fn load(
     tx.execute_typed(
         "insert into gnomon.version (tenant_id, scope, id, node_id, props,
                                      valid_from, valid_from_precision, valid_to, valid_to_precision,
-                                     recorded_from, merge_rule)
+                                     recorded_from)
          select $1, $2, x.id, x.node, x.props::jsonb, '-infinity', 'unknown', 'infinity',
-                'unknown', '2024-01-01', 'recency'
+                'unknown', '2024-01-01'
          from unnest($3::uuid[], $4::uuid[], $5::text[]) x(id, node, props)",
         &[
             (&tenant.0, Type::UUID),
@@ -252,9 +252,9 @@ pub async fn load_edges_with_sentences(
     tx.execute_typed(
         "insert into gnomon.version (tenant_id, scope, id, edge_id, props,
                                      valid_from, valid_from_precision, valid_to, valid_to_precision,
-                                     recorded_from, merge_rule)
+                                     recorded_from)
          select $1, $2, x.id, x.edge, '{}', '-infinity', 'unknown', 'infinity', 'unknown',
-                '2024-01-01', 'recency'
+                '2024-01-01'
          from unnest($3::uuid[], $4::uuid[]) x(id, edge)",
         &[
             (&tenant.0, Type::UUID),

@@ -10,8 +10,13 @@
 //! Before the first Erasure and after each, the model is compared with As-of
 //! reads of every Node at every known-at instant the sequence produced and at
 //! points across the Valid-time axis, with which Edges exist, and with which
-//! transactions the Store accepted. The extended cases add Ends of validity
-//! and Episode Retractions to the sequence.
+//! transactions the Store accepted. The extended cases add Ends of validity,
+//! Episode Retractions, changes of the Nodes' merge rule and statements of a
+//! bound to the sequence. Each Contribution and bound statement is merged
+//! under the rule recorded on it (ADR-0055), so an Erasure's replay must give
+//! the Versions the writes gave, whatever rule the Kind has when it runs.
+//! Before the first Erasure and after each, recomputing the whole timeline of
+//! every Node and Edge that remains must change nothing.
 //!
 //! Each write states each bound as an instant or as its day. Precision is
 //! outside the model, so on a case of writes alone `support/bounds.rs` gives
@@ -29,9 +34,10 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, EdgeId, EndOfValidity, EpisodeId, KindOf, MergeRule, NewEdge, NewEpisode, NewKind,
-    NodeId, Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, Store, TenantId, ValidTime,
+    AsOf, Bound, BoundSide, BoundStatement, EdgeId, EndOfValidity, EpisodeId, KindOf, MergeRule,
+    NewEdge, NewEpisode, NewKind, NodeId, Patch, ROOT_EDGE_KIND, Scope, Store, TenantId, ValidTime,
 };
+use gnomon_model::{Rule, Side};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use serde_json::{Map, Value, json};
@@ -42,7 +48,9 @@ use tokio_postgres::types::Type;
 use uuid::Uuid;
 
 const SCOPES: [&str; 2] = ["support", "billing"];
-const RANKED_KIND: &str = "ranked_person";
+/// The Kind of the Nodes. Each case sets its rule before it writes, and its
+/// rule changes change it.
+const KIND: &str = "person";
 
 /// The Scope of each Node, by index.
 const NODE_SCOPES: [usize; 3] = [0, 0, 1];
@@ -132,8 +140,9 @@ impl Write {
 }
 
 /// One transaction of the sequence: a batch of writes, or, from the extended
-/// generator alone, an End of validity of a Node at a whole day or an Episode
-/// Retraction.
+/// generator alone, an End of validity of a Node at a whole day, an Episode
+/// Retraction, a change of the Nodes' merge rule, or a statement that the
+/// start or end of the Version of a Node that holds at `day` is `at`.
 #[derive(Debug, Clone)]
 enum Tx {
     Writes(Vec<Write>),
@@ -143,13 +152,24 @@ enum Tx {
         at: u32,
     },
     EpisodeRetraction(usize),
+    SetRule(Rule),
+    StateBound {
+        node: usize,
+        episode: usize,
+        day: u32,
+        side: Side,
+        at: u32,
+    },
 }
 
 impl Tx {
     fn writes(&self) -> &[Write] {
         match self {
             Tx::Writes(ws) => ws,
-            Tx::EndOfValidity { .. } | Tx::EpisodeRetraction(_) => &[],
+            Tx::EndOfValidity { .. }
+            | Tx::EpisodeRetraction(_)
+            | Tx::SetRule(_)
+            | Tx::StateBound { .. } => &[],
         }
     }
 }
@@ -165,7 +185,8 @@ enum Erasure {
 
 #[derive(Debug, Clone)]
 struct Case {
-    ranked: bool,
+    /// The Nodes' merge rule before the first transaction.
+    rule: Rule,
     /// The first Episode of each Scope writes that Scope's Edges.
     episodes: Vec<EpisodeTraits>,
     /// Transactions of one to three writes each, and from the extended
@@ -280,7 +301,11 @@ fn case() -> impl Strategy<Value = Case> {
             )
         })
         .prop_map(|(ranked, episodes, sequence, erasures)| Case {
-            ranked,
+            rule: if ranked {
+                Rule::Ranked
+            } else {
+                Rule::LatestWins
+            },
             episodes,
             sequence: sequence.into_iter().map(Tx::Writes).collect(),
             erasures,
@@ -299,8 +324,8 @@ fn remaining(case: &Case, node: usize, txs: usize, erased: &Erased) -> Vec<DayBo
         .collect()
 }
 
-/// A database with the ranked Kind registered, and a Store whose worker may
-/// register Kinds and erase.
+/// A database with the Nodes' Kind registered, and a Store whose worker may
+/// register Kinds, set their rules and erase.
 async fn setup() -> (TestDb, Store, TenantId) {
     let db = TestDb::migrated().await;
     db.grant_kind_registration("gnomon_worker").await;
@@ -313,16 +338,12 @@ async fn setup() -> (TestDb, Store, TenantId) {
     caller
         .register_kind(&NewKind {
             tenant: Some(tenant),
-            name: RANKED_KIND.into(),
+            name: KIND.into(),
             of: KindOf::Node,
             parent: None,
             properties: json!({ "type": "object", "properties": {} }),
             search: vec![],
         })
-        .await
-        .unwrap();
-    caller
-        .set_merge_rule(tenant, RANKED_KIND, MergeRule::Ranked)
         .await
         .unwrap();
     (db, store, tenant)
@@ -365,14 +386,17 @@ fn as_of_reads_before_and_after_every_erasure_agree_with_the_model() {
     oracle::report(start.elapsed());
 }
 
-/// The cases of `case()` with one to three Ends of validity and Episode
-/// Retractions put among the transactions. A write that cites an Episode
-/// already retracted is refused: the model predicts which transactions the
-/// Store accepts. An End of validity comes after at least one transaction and
-/// cites an Episode of its Node's Scope. [`AIMED`] of them are aimed at a
-/// Version that exists (`aim`) and cite an Episode not yet retracted, where
-/// there is one. The rest are aimed where no Version is, so the Store refuses
-/// them (#340).
+/// The cases of `case()` with one to four Ends of validity, Episode
+/// Retractions, rule changes and statements of a bound put among the
+/// transactions. A write that cites an Episode already retracted is refused:
+/// the model predicts which transactions the Store accepts. An End of
+/// validity comes after at least one transaction and cites an Episode of its
+/// Node's Scope. [`AIMED`] of them are aimed at a Version that exists (`aim`)
+/// and cite an Episode not yet retracted, where there is one. The rest are
+/// aimed where no Version is, so the Store refuses them (#340). A statement
+/// of a bound is aimed at a Version that exists where there is one
+/// (`aim_bound`) and cites an Episode of its Node's Scope not yet retracted,
+/// where there is one. A rule change is either way round.
 fn extended_case() -> impl Strategy<Value = Case> {
     case()
         .prop_flat_map(|case| {
@@ -384,15 +408,45 @@ fn extended_case() -> impl Strategy<Value = Case> {
                         (i, Statement::EndOfValidity { aimed, pick, episode })
                     }),
                 1 => (0..=len, 0..n).prop_map(|(i, e)| (i, Statement::EpisodeRetraction(e))),
+                2 => (0..=len, any::<bool>()).prop_map(|(i, ranked)| {
+                    let rule = if ranked { Rule::Ranked } else { Rule::LatestWins };
+                    (i, Statement::SetRule(rule))
+                }),
+                3 => (1..=len, any::<(usize, usize, bool)>(), 1..LAST_DAY)
+                    .prop_map(|(i, (pick, episode, from), at)| {
+                        let side = if from { Side::From } else { Side::To };
+                        (i, Statement::StateBound { pick, episode, side, at })
+                    }),
             ];
-            (Just(case), proptest::collection::vec(statement, 1..4))
+            (Just(case), proptest::collection::vec(statement, 1..5))
         })
         .prop_map(|(mut case, mut statements)| {
-            // In the order of their places, so that each End of validity is
-            // aimed at the sequence before it, statements included.
+            // In the order of their places, so that each End of validity and
+            // statement of a bound is aimed at the sequence before it,
+            // statements included.
             statements.sort_by_key(|(i, _)| *i);
             for (k, (i, statement)) in statements.into_iter().enumerate() {
                 let place = i + k;
+                // An Episode of the Node's Scope, one not yet retracted where
+                // `live` and there is one.
+                let cite = |case: &Case, node: usize, live: bool, pick: usize| {
+                    let retracted = |e: &usize| {
+                        case.sequence[..place]
+                            .iter()
+                            .any(|tx| matches!(tx, Tx::EpisodeRetraction(r) if r == e))
+                    };
+                    let mine: Vec<usize> = (0..case.episodes.len())
+                        .filter(|&e| case.episodes[e].scope == NODE_SCOPES[node])
+                        .collect();
+                    let unretracted: Vec<usize> =
+                        mine.iter().copied().filter(|e| !retracted(e)).collect();
+                    let from = if live && !unretracted.is_empty() {
+                        unretracted
+                    } else {
+                        mine
+                    };
+                    from[pick % from.len()]
+                };
                 let tx = match statement {
                     Statement::EndOfValidity {
                         aimed,
@@ -400,28 +454,29 @@ fn extended_case() -> impl Strategy<Value = Case> {
                         episode,
                     } => {
                         let (node, at) = aim(&case, place, aimed, pick);
-                        let retracted = |e: &usize| {
-                            case.sequence[..place]
-                                .iter()
-                                .any(|tx| matches!(tx, Tx::EpisodeRetraction(r) if r == e))
-                        };
-                        let mine: Vec<usize> = (0..case.episodes.len())
-                            .filter(|&e| case.episodes[e].scope == NODE_SCOPES[node])
-                            .collect();
-                        let live: Vec<usize> =
-                            mine.iter().copied().filter(|e| !retracted(e)).collect();
-                        let cite = if aimed && !live.is_empty() {
-                            live
-                        } else {
-                            mine
-                        };
                         Tx::EndOfValidity {
                             node,
-                            episode: cite[episode % cite.len()],
+                            episode: cite(&case, node, aimed, episode),
                             at,
                         }
                     }
                     Statement::EpisodeRetraction(e) => Tx::EpisodeRetraction(e),
+                    Statement::SetRule(rule) => Tx::SetRule(rule),
+                    Statement::StateBound {
+                        pick,
+                        episode,
+                        side,
+                        at,
+                    } => {
+                        let (node, day, at) = aim_bound(&case, place, pick, side, at);
+                        Tx::StateBound {
+                            node,
+                            episode: cite(&case, node, true, episode),
+                            day,
+                            side,
+                            at,
+                        }
+                    }
                 };
                 case.sequence.insert(place, tx);
             }
@@ -431,7 +486,9 @@ fn extended_case() -> impl Strategy<Value = Case> {
 
 /// A statement the extended generator puts among the transactions: an End of
 /// validity, aimed or not, with the picks that choose its Node and day and
-/// Episode, or an Episode Retraction.
+/// Episode, an Episode Retraction, a rule change, or a statement of a bound,
+/// with the picks that choose its Version and Episode, its side and the day
+/// it states.
 #[derive(Debug, Clone)]
 enum Statement {
     EndOfValidity {
@@ -440,6 +497,13 @@ enum Statement {
         episode: usize,
     },
     EpisodeRetraction(usize),
+    SetRule(Rule),
+    StateBound {
+        pick: usize,
+        episode: usize,
+        side: Side,
+        at: u32,
+    },
 }
 
 /// The share of generated Ends of validity aimed at a Version. The other
@@ -456,13 +520,7 @@ type NodeDay = (usize, u32);
 /// it picks such a Node and day, and otherwise one where none does, both by
 /// `pick`. Where there is none of the kind wanted, it takes one of the other.
 fn aim(case: &Case, place: usize, aimed: bool, pick: usize) -> NodeDay {
-    let so_far = Case {
-        ranked: case.ranked,
-        episodes: case.episodes.clone(),
-        sequence: case.sequence[..place].to_vec(),
-        erasures: vec![],
-    };
-    let reads = oracle::reads(&so_far).swap_remove(place - 1);
+    let reads = reads_after(case, place);
     let (hit, miss): (Vec<NodeDay>, Vec<NodeDay>) = (0..NODE_SCOPES.len())
         .flat_map(|n| (1..=LAST_DAY).map(move |d| (n, d)))
         .partition(|&(n, d)| {
@@ -474,6 +532,43 @@ fn aim(case: &Case, place: usize, aimed: bool, pick: usize) -> NodeDay {
         _ => miss,
     };
     candidates[pick % candidates.len()]
+}
+
+/// The model's reads of every Node at every day after the first `place`
+/// transactions of the case, `reads[node][day]`.
+fn reads_after(case: &Case, place: usize) -> Vec<Vec<oracle::Read>> {
+    let so_far = Case {
+        rule: case.rule,
+        episodes: case.episodes.clone(),
+        sequence: case.sequence[..place].to_vec(),
+        erasures: vec![],
+    };
+    oracle::reads(&so_far).swap_remove(place - 1)
+}
+
+/// The Node, day and stated day of a statement of a bound placed after the
+/// first `place` transactions: a day where a Version of the Node holds,
+/// picked by `pick`, or day 1 of Node 0 where none does, which the Store
+/// refuses. Where `at` is the bound the Version has, it states the next day
+/// instead, so that the statement changes the bound: the model does not see
+/// precision, and the Store takes a statement of the same instant at another
+/// precision as a refinement.
+fn aim_bound(case: &Case, place: usize, pick: usize, side: Side, at: u32) -> (usize, u32, u32) {
+    let reads = reads_after(case, place);
+    let held: Vec<NodeDay> = (0..NODE_SCOPES.len())
+        .flat_map(|n| (0..=LAST_DAY).map(move |d| (n, d)))
+        .filter(|&(n, d)| reads[n][d as usize].is_some())
+        .collect();
+    let Some(&(node, day)) = held.get(pick % held.len().max(1)) else {
+        return (0, 1, at);
+    };
+    let read = |d: u32| &reads[node][d as usize];
+    let here = read(day);
+    let old = match side {
+        Side::From => (1..=day).rev().find(|&d| read(d - 1) != here),
+        Side::To => (day + 1..=LAST_DAY).find(|&d| read(d) != here),
+    };
+    (node, day, if old == Some(at) { at + 1 } else { at })
 }
 
 /// The extended cases, checked against the model before every Erasure and
@@ -539,7 +634,7 @@ async fn an_end_of_validity_names_no_version_an_erasure_deleted() {
         aliases,
     };
     let case = Case {
-        ranked: false,
+        rule: Rule::LatestWins,
         episodes: vec![traits(0, 1, 0), traits(0, 1, 0), traits(1, 1, 0)],
         sequence: vec![
             Tx::Writes(vec![write(0, Some(Some("a")), None)]),
@@ -566,7 +661,7 @@ async fn an_end_of_validity_names_no_version_an_erasure_deleted() {
 async fn erasing_an_episode_keeps_the_search_text_of_a_current_version_it_never_closed() {
     let (db, store, tenant) = setup().await;
     let case = Case {
-        ranked: false,
+        rule: Rule::LatestWins,
         episodes: vec![
             traits(0, 1, 2),
             traits(0, 1, 2),
@@ -625,7 +720,7 @@ async fn an_erasure_that_adds_texts_and_removes_words_commits() {
         aliases: Some(Some(aliases)),
     };
     let case = Case {
-        ranked: false,
+        rule: Rule::LatestWins,
         episodes: vec![
             traits(0, 3, 1),
             traits(0, 3, 0),
@@ -770,11 +865,15 @@ async fn check(
                 .unwrap(),
         );
     }
-    let kind = if case.ranked {
-        RANKED_KIND
-    } else {
-        ROOT_NODE_KIND
+    let worker = store.as_worker(tenant, Scope::new(SCOPES[0]), None);
+    let set_rule = |rule: Rule| {
+        let rule = match rule {
+            Rule::Ranked => MergeRule::Ranked,
+            Rule::LatestWins => MergeRule::Recency,
+        };
+        worker.set_merge_rule(tenant, KIND, rule)
     };
+    set_rule(case.rule).await.unwrap();
     // The Nodes start bare, so every value they hold is one a write states.
     let mut client = db.login().await;
     let tx = client.transaction().await.unwrap();
@@ -802,7 +901,7 @@ async fn check(
                 &[
                     (&tenant.0, Type::UUID),
                     (&SCOPES[scope], Type::TEXT),
-                    (&kind, Type::TEXT),
+                    (&KIND, Type::TEXT),
                 ],
             )
             .await
@@ -840,11 +939,53 @@ async fn check(
         );
     }
 
-    // The Recorded time of each transaction, or `None` where the Store
-    // refused it with `InvalidWrite`.
+    // Whether the Store accepted each transaction, and the Recorded time of
+    // each it accepted that has one. A refusal is `InvalidWrite`.
+    let mut accepted: Vec<bool> = Vec::new();
     let mut instants = Vec::new();
     for tx in &case.sequence {
         let outcome = match tx {
+            Tx::SetRule(rule) => {
+                set_rule(*rule).await.unwrap();
+                oracle::tally(tx, true);
+                accepted.push(true);
+                // A rule change changes no Version, and the reads after the
+                // transaction before it cover it.
+                instants.push(None);
+                continue;
+            }
+            &Tx::StateBound {
+                node,
+                episode,
+                day,
+                side,
+                at: d,
+            } => {
+                let version = writer
+                    .read_node(tenant, nodes[node], AsOf::current(at(f64::from(day))))
+                    .await
+                    .unwrap();
+                match version {
+                    Some(v) => writer
+                        .state_bound(
+                            tenant,
+                            nodes[node],
+                            &BoundStatement {
+                                episode: episodes[episode],
+                                version: v.id,
+                                side: match side {
+                                    Side::From => BoundSide::Start,
+                                    Side::To => BoundSide::End,
+                                },
+                                bound: Bound::At(at(f64::from(d))),
+                            },
+                        )
+                        .await
+                        .map(|o| o.recorded_at),
+                    // No Version to name: the caller cannot state the bound.
+                    None => Err(gnomon::Error::InvalidWrite("no Version holds".into())),
+                }
+            }
             Tx::Writes(ws) => {
                 let batch: Vec<_> = ws
                     .iter()
@@ -886,13 +1027,13 @@ async fn check(
             Err(gnomon::Error::InvalidWrite(_)) => instants.push(None),
             Err(e) => panic!("{tx:?}: {e:?}"),
         }
+        accepted.push(outcome.is_ok());
     }
 
     let mut wrong = Vec::new();
     // Precision is outside the model, and the precision check knows writes
     // alone.
     let writes_alone = case.sequence.iter().all(|tx| matches!(tx, Tx::Writes(_)));
-    let accepted: Vec<bool> = instants.iter().map(Option::is_some).collect();
     if accepted != expected.accepted {
         wrong.push(format!(
             "the Store accepted {accepted:?}, the model {:?}",
@@ -968,6 +1109,7 @@ async fn check(
             assert_erasure_left_no_residue(db, tenant, &before, &recomputed_of).await;
             assert_search_counts_match_the_token_rows(&db.admin().await).await;
         }
+        wrong.extend(whole_timeline_changes(db, tenant, &nodes, &edges, &erased).await);
         for (k, edge) in edges.iter().enumerate() {
             let got = exists(db, "edge", edge.0).await;
             if got != expected.steps[step].edges[k] {
@@ -1035,6 +1177,71 @@ async fn check(
     (wrong, reads, ran)
 }
 
+/// What recomputing the whole timeline of each Node and Edge that remains
+/// would change (ADR-0055: it changes nothing). The merge runs as the role
+/// the write functions run as, with a caller's claims, in a transaction that
+/// is rolled back.
+async fn whole_timeline_changes(
+    db: &TestDb,
+    tenant: TenantId,
+    nodes: &[NodeId],
+    edges: &[EdgeId],
+    erased: &Erased,
+) -> Vec<String> {
+    let mut targets = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        if exists(db, "node", n.0).await {
+            targets.push((format!("Node {i}"), n.0, false));
+        }
+    }
+    for (i, e) in edges.iter().enumerate() {
+        if exists(db, "edge", e.0).await {
+            targets.push((format!("Edge {i}"), e.0, true));
+        }
+    }
+    let claims = json!({
+        "role": "authenticated",
+        "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": SCOPES }
+    })
+    .to_string();
+    let admin = db.admin().await;
+    admin
+        .batch_execute("begin; set local role gnomon_writer")
+        .await
+        .unwrap();
+    admin
+        .query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&claims, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+    let mut wrong = Vec::new();
+    for (name, id, is_edge) in targets {
+        let row = admin
+            .query_typed(
+                "select changed, opened from gnomon.recompute_versions($1, $2, $3, '-infinity', \
+                 'infinity')",
+                &[
+                    (&tenant.0, Type::UUID),
+                    (&id, Type::UUID),
+                    (&is_edge, Type::BOOL),
+                ],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{erased:?}: recomputing {name}: {e:?}"));
+        let (changed, opened): (bool, Vec<Uuid>) = (row[0].get(0), row[0].get(1));
+        if changed {
+            wrong.push(format!(
+                "{erased:?}: recomputing the whole timeline of {name} changed its Versions, \
+                 opening {opened:?}"
+            ));
+        }
+    }
+    admin.batch_execute("rollback").await.unwrap();
+    wrong
+}
+
 /// The number of cases of each property test, and the default of
 /// `GNOMON_ORACLE_CASES`. It keeps each property test well inside the eight
 /// minutes `.config/nextest.toml` gives each test of this binary.
@@ -1091,7 +1298,7 @@ mod oracle {
     /// The case as the model takes it, without its Erasures.
     fn input(case: &Case) -> model::Case {
         model::Case {
-            ranked: case.ranked,
+            rule: case.rule,
             episodes: case
                 .episodes
                 .iter()
@@ -1121,6 +1328,20 @@ mod oracle {
                         at: Day::from(at),
                     },
                     &Tx::EpisodeRetraction(e) => model::Tx::RetractEpisode(e),
+                    &Tx::SetRule(rule) => model::Tx::SetRule(rule),
+                    &Tx::StateBound {
+                        node,
+                        episode,
+                        day,
+                        side,
+                        at,
+                    } => model::Tx::StateBound {
+                        node,
+                        episode,
+                        day: Day::from(day),
+                        side,
+                        at: Day::from(at),
+                    },
                 })
                 .collect(),
         }
@@ -1195,20 +1416,26 @@ mod oracle {
     }
 
     /// Counts of transactions by kind and outcome: accepted and refused
-    /// batches of writes, Ends of validity and Episode Retractions.
-    pub static TALLY: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+    /// batches of writes, Ends of validity, Episode Retractions, rule changes
+    /// and statements of a bound.
+    pub static TALLY: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
     /// The places in [`TALLY`] of the accepted batches of writes, Ends of
-    /// validity and Episode Retractions. The refused ones of each kind follow.
+    /// validity, Episode Retractions, rule changes and statements of a bound.
+    /// The refused ones of each kind follow.
     const WRITES: usize = 0;
     const END_OF_VALIDITY: usize = 2;
     const EPISODE_RETRACTION: usize = 4;
+    const RULE_CHANGE: usize = 6;
+    const BOUND: usize = 8;
 
     pub fn tally(tx: &Tx, ok: bool) {
         let kind = match tx {
             Tx::Writes(_) => WRITES,
             Tx::EndOfValidity { .. } => END_OF_VALIDITY,
             Tx::EpisodeRetraction(_) => EPISODE_RETRACTION,
+            Tx::SetRule(_) => RULE_CHANGE,
+            Tx::StateBound { .. } => BOUND,
         };
         TALLY[kind + usize::from(!ok)].fetch_add(1, Ordering::Relaxed);
     }
@@ -1232,10 +1459,13 @@ mod oracle {
             format!("{accepted}/{refused}")
         };
         println!(
-            "Transactions accepted/refused: writes {}, Ends of validity {}, Episode Retractions {}",
+            "Transactions accepted/refused: writes {}, Ends of validity {}, Episode Retractions \
+             {}, rule changes {}, statements of a bound {}",
             t(WRITES),
             t(END_OF_VALIDITY),
-            t(EPISODE_RETRACTION)
+            t(EPISODE_RETRACTION),
+            t(RULE_CHANGE),
+            t(BOUND)
         );
         let runs = RUNS.load(Ordering::Relaxed).max(1);
         let model = NANOS.load(Ordering::Relaxed);

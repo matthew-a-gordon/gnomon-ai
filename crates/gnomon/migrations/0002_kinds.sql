@@ -56,14 +56,14 @@
 -- SECURITY DEFINER function like Kind registration (ADR-0009), granted to no
 -- caller role.
 --
--- Each Version records the rule that chose its values in `merge_rule`, and a
--- change to a Kind's rule applies to later writes only: it changes no
--- existing Version. A write recomputes its Valid time widened to the whole of
--- every open Version it overlaps or touches, so a Version outside that window
--- keeps the rule it was written under, and one inside it is chosen again
--- under the Kind's rule at the time of the write. A Version that choice
--- leaves unchanged keeps its recorded rule. Erasure recomputes each Version
--- under its recorded rule.
+-- Each Contribution and each bound statement records the rule its Kind had
+-- when it was written, and the merge reads those rows, not the Kind
+-- (ADR-0055). For each property at each instant, the rule of the latest
+-- recorded Contribution that counts there chooses the value, and each bound
+-- statement is judged under its own rule. So a change to a Kind's rule
+-- reaches a property at an instant only once something new is stated about
+-- it there, and an Erasure's replay chooses what the write chose. A Version
+-- records no rule: it can hold properties chosen under different rules.
 --
 -- Bound statements are read as stored. A statement from an Episode that
 -- loses on Authority is recorded as a Refinement or a Correction as the
@@ -856,22 +856,6 @@ create function gnomon.edge_builtin_rules()
   language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
   as $$
     values ('holds', 'strict $.type() == "boolean" && $ == true'::jsonpath)
-  $$;
-
--- The merge rule a Kind had at a Recorded time: as `gnomon.kind_merge_rule`,
--- reading only the rule changes made by then.
-create function gnomon.kind_merge_rule_at(p_tenant_id uuid, p_kind text, p_at timestamptz)
-  returns text
-  language sql stable security invoker set search_path = pg_catalog, pg_temp
-  as $$
-    select case when exists (
-      select from gnomon.kind k
-      cross join lateral unnest(k.ancestors || k.name) a(name)
-      where k.tenant_id = p_tenant_id and k.name = p_kind
-        and (select m.merge_rule from gnomon.kind_merge m
-              where m.tenant_id = k.tenant_id and m.kind = a.name and m.set_at <= p_at
-              order by m.id desc limit 1) = 'ranked'
-    ) then 'ranked' else 'recency' end
   $$;
 
 -- The reserved Edge Kinds every Ontology has. Each searches the Sentence, as

@@ -112,14 +112,14 @@ insert into gnomon.node (tenant_id, scope, id, kind)
   select '{{tenant}}', '{{scope}}', uuid, 'company' from perf.node;
 insert into gnomon.version (tenant_id, scope, id, node_id, props, valid_from,
                             valid_from_precision, valid_to, valid_to_precision,
-                            recorded_from, recorded_to, merge_rule, closed_in)
+                            recorded_from, recorded_to, closed_in)
   select '{{tenant}}', '{{scope}}', v.id, n.uuid,
          {{props}},
          coalesce(n.vf, '-infinity'),
          case when n.vf is null then 'unknown' else 'instant' end::gnomon.time_precision,
          coalesce(n.vt, 'infinity'),
          case when n.vt is null then 'unknown' else 'instant' end::gnomon.time_precision,
-         v.rf, coalesce(v.rt, 'infinity'), 'recency',
+         v.rf, coalesce(v.rt, 'infinity'),
          case when v.rt is null then null else '0'::xid8 end
   from perf.vers v join perf.node n on n.i = v.node_i{{words_join}};
 commit;
@@ -246,9 +246,9 @@ edges as (
 versions as (
   insert into gnomon.version (tenant_id, scope, id, edge_id, props, valid_from,
                               valid_from_precision, valid_to, valid_to_precision,
-                              recorded_from, merge_rule)
+                              recorded_from)
   select '{{tenant}}', '{{scope}}', md5('edge version ' || x.id)::uuid, x.id, '{}', '-infinity', 'unknown',
-         'infinity', 'unknown', '2024-01-01', 'recency'
+         'infinity', 'unknown', '2024-01-01'
   from edges x returning id)
 insert into gnomon.citation (tenant_id, scope, version_id, episode_id, property,
                              recorded_at, episode_reference_time, episode_recorded_at)

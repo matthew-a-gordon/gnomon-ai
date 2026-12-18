@@ -722,9 +722,11 @@ create table gnomon.contribution (
   versioned_id uuid generated always as (coalesce(node_id, edge_id)) stored,
   statement_id bigint,
   -- The merge rule the Kind had when the write stored this row. The write
-  -- reads it once and records it on every row of the call (ADR-0055). The
-  -- Store sets it: no caller role may insert a row, and no write function
-  -- takes a rule. It has no default.
+  -- reads it once and records it on every row of the call (ADR-0055). For
+  -- each property at each instant, the merge chooses under the rule of the
+  -- latest recorded Contribution that counts there. The Store sets it: no
+  -- caller role may insert a row, and no write function takes a rule. It
+  -- has no default.
   merge_rule gnomon.merge_rule not null,
   primary key (tenant_id, id),
   foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id),
@@ -766,7 +768,6 @@ create table gnomon.version (
   -- transaction of the write that closed it started.
   recorded_from timestamptz not null default transaction_timestamp(),
   recorded_to timestamptz not null default 'infinity',
-  merge_rule gnomon.merge_rule not null,
   -- The transaction that wrote the row, and the one that closed it. Only
   -- that transaction may delete the row, or reopen it.
   written_in xid8 not null default pg_current_xact_id(),
@@ -898,11 +899,12 @@ create table gnomon.bound_statement (
   versioned_id uuid generated always as (coalesce(node_id, edge_id)) stored,
   -- The group of statements one statement of a Version's bound wrote: one
   -- row for each Contribution that gives the Version that bound (#164).
-  -- Under ranked merge a group takes effect on all of them or is held whole
-  -- (ADR-0007, #182). A row inserted alone is a group of one.
+  -- A group recorded under ranked merge takes effect on all of them or is
+  -- held whole (ADR-0007, #182). A row inserted alone is a group of one.
   statement_group uuid not null default gnomon.uuid_v7(),
   -- The merge rule the Kind had when the call stated this bound, the same
-  -- on every row of one call (ADR-0055). Set as a Contribution's is.
+  -- on every row of one call (ADR-0055). The merge judges the statement
+  -- under it. Set as a Contribution's is.
   merge_rule gnomon.merge_rule not null,
   primary key (tenant_id, id),
   foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id),
