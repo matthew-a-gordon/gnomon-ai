@@ -800,6 +800,48 @@ async fn a_held_bound_statement_does_not_choose_the_rule_that_orders_the_others(
     );
 }
 
+/// A statement of a retracted Episode counts for nothing, so it does not
+/// choose the rule that orders the others on its bound either (ADR-0055).
+#[tokio::test]
+async fn a_retracted_bound_statement_does_not_choose_the_rule_that_orders_the_others() {
+    let w = World::new().await;
+    let a = w.episode_of(at(2024, 1, 1), Some(0)).await;
+    let node = w
+        .account(
+            a,
+            ValidTime::since(at(2024, 1, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    w.set_rule("account", MergeRule::Ranked).await;
+    let b = w.episode_of(at(2024, 2, 1), Some(10)).await;
+    let open = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, open, b, at(2024, 6, 1)).await;
+    // Under latest-wins, a later end of no Authority wins over B's.
+    w.set_rule("account", MergeRule::Recency).await;
+    let c = w.episode_of(at(2024, 3, 1), Some(0)).await;
+    let to_june = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, to_june, c, at(2024, 9, 1)).await;
+
+    // A ranked end that counts orders the three by Authority, so B's wins.
+    w.set_rule("account", MergeRule::Ranked).await;
+    let d = w.episode_of(at(2024, 4, 1), Some(0)).await;
+    let to_september = w.version_of(node, at(2024, 3, 1)).await;
+    w.state_end(node, to_september, d, at(2024, 11, 1)).await;
+    assert_eq!(
+        w.valid_time_at(node, at(2024, 3, 1)).await,
+        Some(ValidTime::between(at(2024, 1, 1), at(2024, 6, 1)))
+    );
+
+    // Retracted, D's end no longer counts, and C's latest-wins end orders
+    // the two left.
+    w.caller().retract_episode(w.tenant, d).await.unwrap();
+    assert_eq!(
+        w.valid_time_at(node, at(2024, 3, 1)).await,
+        Some(ValidTime::between(at(2024, 1, 1), at(2024, 9, 1)))
+    );
+}
+
 /// A bound statement recomputes the whole timeline of its Node (ADR-0055).
 /// One recorded under ranked merge makes an older statement of higher
 /// Authority win over a later latest-wins one, and that statement's end lies

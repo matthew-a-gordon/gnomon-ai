@@ -1672,11 +1672,11 @@ async fn history_rows(db: &TestDb) -> Vec<String> {
     rows
 }
 
-/// The merge and an Erasure's replay take no rule, and no function reads a
-/// Kind's rule at a past Recorded time: each row records its own rule, and
-/// the merge reads only the rows (ADR-0055).
+/// The merge and an Erasure's replay take no rule, no function reads a
+/// Kind's rule at a past Recorded time, and a Version records no rule: each
+/// row records its own rule, and the merge reads only the rows (ADR-0055).
 #[tokio::test]
-async fn the_merge_and_the_replay_take_no_rule_and_read_no_rule_history() {
+async fn the_merge_and_the_replay_take_no_rule_read_no_rule_history_and_record_none_on_a_version() {
     let n = nodes().await;
     let admin = n.w.db.admin().await;
     let names = |sql: &'static str| {
@@ -1708,6 +1708,19 @@ async fn the_merge_and_the_replay_take_no_rule_and_read_no_rule_history() {
     )
     .await;
     assert_eq!(history, Vec::<String>::new());
+    // Only the rows a call stores, and the Kind's setting, hold a rule: no
+    // Version, and no copy of one, records it.
+    let holds_a_rule = names(
+        "select c.table_name::text from information_schema.columns c
+         where c.table_schema = 'gnomon'
+           and (c.column_name ~ 'merge_rule' or c.udt_name = 'merge_rule')
+         order by 1",
+    )
+    .await;
+    assert_eq!(
+        holds_a_rule,
+        ["bound_statement", "contribution", "kind_merge"]
+    );
 }
 
 #[tokio::test]
@@ -3655,10 +3668,10 @@ async fn a_write_whose_bounds_or_places_do_not_fit_is_refused() {
 }
 
 // Ranked merge and Authority (ADR-0007). A Kind's merge rule is written only
-// by the definer function that sets it, each Version records the rule of its
-// Node's Kind even when a caller inserts it directly, and a caller gets no
-// right to change an Episode's Authority or a Version beyond what Nodes and
-// Versions already granted.
+// by the definer function that sets it, each Contribution and bound statement
+// records the rule its Kind had and no caller can set or change it
+// (ADR-0055), and a caller gets no right to change an Episode's Authority or
+// a Version beyond what Nodes and Versions already granted.
 
 #[tokio::test]
 async fn no_caller_may_set_a_merge_rule_until_the_deployment_grants_it_and_then_only_in_its_own_tenant()
