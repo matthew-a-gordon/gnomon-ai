@@ -137,7 +137,17 @@
   the caller retries: where the Retract Episode closed a Version through an Episode that had only a
   bound statement there, and where it closed none but the write would have let the retracted value
   back. A held bound statement refuses an older Retract Episode, and the Retract Episode of a hidden
-  bound statement, which changes no Version, refuses an older `state_bound` (#551).
+  bound statement, which changes no Version, refuses an older `state_bound` (#551). A Kind that
+  requires a property does not stop Retract Episode, which leaves the Node or Edge without it as
+  Erase Episode does (#549). A later write is then refused only when it takes a required property
+  away or creates a Version without it where there was none: one that leaves it missing is accepted
+  after a retract and after an erase, on a Node and on an Edge, and `{required: null}`, an End of
+  validity and a Retract Version that remove it stay refused. A write is judged against what the
+  Node or Edge held just before it, so a write after a Retract Episode in the same transaction is
+  accepted, a write that takes away what an earlier write of the transaction put back is refused,
+  and neither another Node's Versions nor closed history excuses a new Version. A write judges only
+  the Versions it opens, and an open Version that only touches the written Valid time counts as held
+  before, because the merge joins it to the new Version.
 - The Erasure oracle test checks how the merge rules combine Node writes, before its first Erasure
   and after each. On a case of writes alone it also checks the precision and `uncertain` marker of
   each Version's bounds at every step ([Erasure](erasure.md)).
