@@ -2304,3 +2304,707 @@ async fn a_bound_statement_and_an_episode_retraction_elsewhere_do_not_overtake_a
     assert_eq!(stated.change, BoundChange::Correction);
     assert_eq!(w.plan(node, at(2024, 4, 15)).await, None);
 }
+
+// A required property that is gone (#549). Retract Episode leaves a Node or
+// Edge without a property its Kind requires, as Erase Episode does, and is
+// never refused for it. Any other write is refused only when it takes a
+// required property away, or creates a Version without it where there was no
+// Version before.
+
+fn invalid<T: std::fmt::Debug>(written: Result<T, Error>) -> String {
+    match written {
+        Err(Error::InvalidWrite(m)) => m,
+        other => panic!("expected an invalid write, got {other:?}"),
+    }
+}
+
+impl World {
+    /// A World with the Node Kind `member`, which requires `plan` and may
+    /// hold `tier`, and the Edge Kind `leads`, which requires `share` and may
+    /// hold `role`.
+    async fn requiring() -> World {
+        let w = World::erasing().await;
+        for (name, of, properties, required) in [
+            (
+                "member",
+                KindOf::Node,
+                json!({ "plan": { "type": "string" }, "tier": { "type": "string" } }),
+                "plan",
+            ),
+            (
+                "leads",
+                KindOf::Edge {
+                    source: vec!["member".into()],
+                    target: vec!["company".into()],
+                },
+                json!({ "share": { "type": "integer" }, "role": { "type": "string" } }),
+                "share",
+            ),
+        ] {
+            w.caller()
+                .register_kind(&NewKind {
+                    tenant: Some(w.tenant),
+                    name: name.into(),
+                    of,
+                    parent: None,
+                    properties: json!({
+                        "type": "object", "properties": properties, "required": [required]
+                    }),
+                    search: vec![],
+                })
+                .await
+                .unwrap();
+        }
+        w
+    }
+
+    /// A `member` Node or a `leads` Edge that `episode` creates over `vt`
+    /// with the required property: a plan of gold or a share of 40.
+    async fn required_subject(&self, on_edge: bool, episode: EpisodeId, vt: ValidTime) -> Subject {
+        let node = |kind: &str| NewNode {
+            tenant: Some(self.tenant),
+            scope: Scope::new(SCOPE),
+            kind: kind.into(),
+        };
+        if on_edge {
+            let setup = self.episode(at(2023, 1, 1), None).await;
+            let source = self
+                .caller()
+                .create_node(
+                    &node("member"),
+                    &Patch::new(
+                        setup,
+                        ValidTime::UNKNOWN,
+                        values(json!({ "plan": "basic" })),
+                    ),
+                )
+                .await
+                .unwrap()
+                .0;
+            let target = self.company().await;
+            Subject::Edge(
+                self.caller()
+                    .create_edge(
+                        &NewEdge {
+                            tenant: Some(self.tenant),
+                            scope: Scope::new(SCOPE),
+                            kind: "leads".into(),
+                            source,
+                            target,
+                        },
+                        &Patch::new(episode, vt, values(json!({ "share": 40 }))),
+                    )
+                    .await
+                    .unwrap()
+                    .0,
+            )
+        } else {
+            Subject::Node(
+                self.caller()
+                    .create_node(
+                        &node("member"),
+                        &Patch::new(episode, vt, values(json!({ "plan": "gold" }))),
+                    )
+                    .await
+                    .unwrap()
+                    .0,
+            )
+        }
+    }
+
+    /// A write of the optional property: a tier or a role.
+    fn optional(on_edge: bool, value: &str) -> Value {
+        if on_edge {
+            json!({ "role": value })
+        } else {
+            json!({ "tier": value })
+        }
+    }
+
+    async fn try_write_to(
+        &self,
+        s: Subject,
+        episode: EpisodeId,
+        vt: ValidTime,
+        v: Value,
+    ) -> Result<WriteOutcome, Error> {
+        let patch = Patch::new(episode, vt, values(v));
+        match s {
+            Subject::Node(n) => self.caller().write_node(self.tenant, n, &patch).await,
+            Subject::Edge(e) => self.caller().write_edge(self.tenant, e, &patch).await,
+        }
+    }
+}
+
+/// Asserts the Version a current read gave at index `i` of a timeline: its
+/// values and Valid time.
+fn held(t: &Timeline, i: usize, values: &Value, vt: ValidTime) {
+    let (v, got) = t[i].as_ref().expect("a Version holds");
+    assert_eq!(&Value::Object(v.clone()), values);
+    assert_eq!(*got, vt);
+}
+
+/// The Valid time every comparison of #549 writes over.
+fn first_half() -> ValidTime {
+    ValidTime::between(at(2024, 1, 1), at(2024, 6, 1))
+}
+
+/// Episode I states the required property, and Episode J the optional one,
+/// over the same Valid time. I is then retracted or erased. It returns the
+/// World, the Node or Edge, and an Episode that is later than J.
+async fn required_property_gone(on_edge: bool, retract: bool) -> (World, Subject, EpisodeId) {
+    let w = World::requiring().await;
+    let i = w.episode(at(2024, 1, 1), None).await;
+    let j = w.episode(at(2024, 3, 1), None).await;
+    let s = w.required_subject(on_edge, i, first_half()).await;
+    w.write_to(s, j, first_half(), World::optional(on_edge, "vip"))
+        .await;
+    w.retract_or_erase(i, retract).await;
+    let later = w.episode(at(2024, 9, 1), None).await;
+    (w, s, later)
+}
+
+async fn retract_episode_leaves_a_required_property_gone_as_erasure_does(on_edge: bool) {
+    let mut timelines = Vec::new();
+    for retract in [false, true] {
+        let (w, s, _) = required_property_gone(on_edge, retract).await;
+        timelines.push(w.timeline(s, &[at(2024, 3, 1)]).await);
+    }
+    held(
+        &timelines[1],
+        0,
+        &World::optional(on_edge, "vip"),
+        first_half(),
+    );
+    assert_eq!(timelines[0], timelines[1]);
+}
+
+#[tokio::test]
+async fn retract_episode_is_not_refused_for_a_required_property_of_a_node() {
+    retract_episode_leaves_a_required_property_gone_as_erasure_does(false).await;
+}
+
+#[tokio::test]
+async fn retract_episode_is_not_refused_for_a_required_property_of_an_edge() {
+    retract_episode_leaves_a_required_property_gone_as_erasure_does(true).await;
+}
+
+async fn a_write_that_takes_no_required_property_away_is_accepted(on_edge: bool) {
+    for retract in [false, true] {
+        let (w, s, later) = required_property_gone(on_edge, retract).await;
+        w.write_to(s, later, first_half(), World::optional(on_edge, "silver"))
+            .await;
+        let t = w.timeline(s, &[at(2024, 3, 1)]).await;
+        held(&t, 0, &World::optional(on_edge, "silver"), first_half());
+    }
+}
+
+#[tokio::test]
+async fn a_write_to_a_node_that_lacks_a_required_property_is_accepted_when_it_takes_none_away() {
+    a_write_that_takes_no_required_property_away_is_accepted(false).await;
+}
+
+#[tokio::test]
+async fn a_write_to_an_edge_that_lacks_a_required_property_is_accepted_when_it_takes_none_away() {
+    a_write_that_takes_no_required_property_away_is_accepted(true).await;
+}
+
+async fn a_version_created_without_the_required_property_where_none_was_is_refused(on_edge: bool) {
+    let (w, s, later) = required_property_gone(on_edge, false).await;
+    let missing = if on_edge { "share" } else { "plan" };
+    // Over [Jul, Sep), where the Node or Edge held nothing, and over a range
+    // that is partly there and partly not.
+    for vt in [
+        ValidTime::between(at(2024, 7, 1), at(2024, 9, 1)),
+        ValidTime::between(at(2024, 3, 1), at(2024, 9, 1)),
+    ] {
+        let m = invalid(
+            w.try_write_to(s, later, vt, World::optional(on_edge, "silver"))
+                .await,
+        );
+        refuses_the_required(&m, missing);
+    }
+    let t = w.timeline(s, &[at(2024, 3, 1), at(2024, 7, 15)]).await;
+    held(&t, 0, &World::optional(on_edge, "vip"), first_half());
+    assert_eq!(t[1], None);
+}
+
+#[tokio::test]
+async fn a_node_version_created_without_a_required_property_where_there_was_none_is_refused() {
+    a_version_created_without_the_required_property_where_none_was_is_refused(false).await;
+}
+
+#[tokio::test]
+async fn an_edge_version_created_without_a_required_property_where_there_was_none_is_refused() {
+    a_version_created_without_the_required_property_where_none_was_is_refused(true).await;
+}
+
+async fn taking_a_required_property_away_is_refused(on_edge: bool) {
+    let w = World::requiring().await;
+    let i = w.episode(at(2024, 1, 1), None).await;
+    let j = w.episode(at(2024, 3, 1), None).await;
+    let s = w.required_subject(on_edge, i, first_half()).await;
+    w.write_to(s, j, first_half(), World::optional(on_edge, "vip"))
+        .await;
+    let later = w.episode(at(2024, 9, 1), None).await;
+    let (required, ended) = if on_edge {
+        ("share", json!({ "share": null }))
+    } else {
+        ("plan", json!({ "plan": null }))
+    };
+    let m = invalid(w.try_write_to(s, later, first_half(), ended).await);
+    refuses_the_required(&m, required);
+}
+
+/// The refusal judges the Versions the merge opens, and the merge chooses
+/// under the rule each Contribution recorded (ADR-0055). Under ranked merge
+/// a lower-Authority null loses to the required value, so the write takes
+/// nothing away. After the Kind turns back to latest-wins, the same null
+/// from a later write wins and is refused.
+async fn the_required_property_refusal_follows_the_rule_the_write_records(on_edge: bool) {
+    let w = World::requiring().await;
+    let kind = if on_edge { "leads" } else { "member" };
+    let required = if on_edge { "share" } else { "plan" };
+    let high = w.episode(at(2024, 1, 1), Some(10)).await;
+    let s = w.required_subject(on_edge, high, first_half()).await;
+    // An optional value keeps a Version there once the required one ends.
+    let other = w.episode(at(2024, 3, 1), Some(10)).await;
+    w.write_to(s, other, first_half(), World::optional(on_edge, "vip"))
+        .await;
+    let ended = json!({ required: null });
+
+    w.set_rule(kind, MergeRule::Ranked).await;
+    let low = w.episode(at(2024, 9, 1), Some(0)).await;
+    w.try_write_to(s, low, first_half(), ended.clone())
+        .await
+        .unwrap();
+
+    w.set_rule(kind, MergeRule::Recency).await;
+    let later = w.episode(at(2024, 10, 1), Some(0)).await;
+    let m = invalid(w.try_write_to(s, later, first_half(), ended).await);
+    refuses_the_required(&m, required);
+}
+
+#[tokio::test]
+async fn the_required_property_refusal_of_a_node_follows_the_rule_the_write_records() {
+    the_required_property_refusal_follows_the_rule_the_write_records(false).await;
+}
+
+#[tokio::test]
+async fn the_required_property_refusal_of_an_edge_follows_the_rule_the_write_records() {
+    the_required_property_refusal_follows_the_rule_the_write_records(true).await;
+}
+
+#[tokio::test]
+async fn ending_a_required_property_of_a_node_stays_refused() {
+    taking_a_required_property_away_is_refused(false).await;
+}
+
+#[tokio::test]
+async fn ending_a_required_property_of_an_edge_stays_refused() {
+    taking_a_required_property_away_is_refused(true).await;
+}
+
+/// A Node or Edge whose required property Episode I states, and whose
+/// optional one Episode J states, since January. Episode R, between them,
+/// ends the Node's validity in June or retracts the Version. Its nulls beat
+/// I's required property and lose to J's optional one, so the end would leave
+/// a Version without the required property that the Version before it held.
+async fn ending_between(on_edge: bool) -> (World, Subject, EpisodeId) {
+    let w = World::requiring().await;
+    let i = w.episode(at(2024, 1, 1), None).await;
+    let r = w.episode(at(2024, 2, 1), None).await;
+    let j = w.episode(at(2024, 3, 1), None).await;
+    let s = w
+        .required_subject(on_edge, i, ValidTime::since(at(2024, 1, 1)))
+        .await;
+    w.write_to(
+        s,
+        j,
+        ValidTime::since(at(2024, 1, 1)),
+        World::optional(on_edge, "vip"),
+    )
+    .await;
+    (w, s, r)
+}
+
+fn refuses_the_required(m: &str, required: &str) {
+    assert!(
+        m.starts_with(&format!(
+            "the write leaves required property \"{required}\" of Kind"
+        )),
+        "{m}"
+    );
+}
+
+#[tokio::test]
+async fn an_end_of_validity_that_removes_a_required_property_of_a_node_stays_refused() {
+    let (w, s, r) = ending_between(false).await;
+    let Subject::Node(node) = s else {
+        unreachable!()
+    };
+    let m = invalid(
+        w.caller()
+            .end_node_validity(
+                w.tenant,
+                node,
+                &EndOfValidity {
+                    episode: r,
+                    at: Bound::At(at(2024, 6, 1)),
+                },
+            )
+            .await,
+    );
+    refuses_the_required(&m, "plan");
+    let t = w.timeline(s, &[at(2024, 7, 1)]).await;
+    held(
+        &t,
+        0,
+        &json!({ "plan": "gold", "tier": "vip" }),
+        ValidTime::since(at(2024, 1, 1)),
+    );
+}
+
+#[tokio::test]
+async fn a_retract_version_that_removes_a_required_property_stays_refused() {
+    for on_edge in [false, true] {
+        let (w, s, r) = ending_between(on_edge).await;
+        let version = w.version_at(s, at(2024, 7, 1)).await;
+        let retraction = gnomon::Retraction {
+            episode: r,
+            version,
+        };
+        let written = match s {
+            Subject::Node(n) => {
+                w.caller()
+                    .retract_node_version(w.tenant, n, &retraction)
+                    .await
+            }
+            Subject::Edge(e) => {
+                w.caller()
+                    .retract_edge_version(w.tenant, e, &retraction)
+                    .await
+            }
+        };
+        refuses_the_required(&invalid(written), if on_edge { "share" } else { "plan" });
+        assert_eq!(w.version_at(s, at(2024, 7, 1)).await, version);
+    }
+}
+
+async fn two_writes_in_one_transaction_to_a_node_that_lacks_a_required_property(on_edge: bool) {
+    let (w, s, later) = required_property_gone(on_edge, true).await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    // The second write replaces the first's Version in place, so what the
+    // Node or Edge held before is the Version the first write closed.
+    for value in ["silver", "bronze"] {
+        let patch = Patch::new(later, first_half(), values(World::optional(on_edge, value)));
+        match s {
+            Subject::Node(n) => tx.write_node(n, &patch).await,
+            Subject::Edge(e) => tx.write_edge(e, &patch).await,
+        }
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let t = w.timeline(s, &[at(2024, 3, 1)]).await;
+    held(&t, 0, &World::optional(on_edge, "bronze"), first_half());
+}
+
+#[tokio::test]
+async fn two_writes_in_one_transaction_to_a_node_that_lacks_a_required_property_are_accepted() {
+    two_writes_in_one_transaction_to_a_node_that_lacks_a_required_property(false).await;
+}
+
+#[tokio::test]
+async fn two_writes_in_one_transaction_to_an_edge_that_lacks_a_required_property_are_accepted() {
+    two_writes_in_one_transaction_to_a_node_that_lacks_a_required_property(true).await;
+}
+
+/// A write that puts back the Version an earlier write of the transaction
+/// closed reopens it, which is no new Version, and replaces the first write's
+/// Version in place, so nothing is left closed to compare it with.
+async fn a_version_the_transaction_reopens_is_not_a_new_one(on_edge: bool) {
+    let (w, s, later) = required_property_gone(on_edge, true).await;
+    let latest = w.episode(at(2024, 10, 1), None).await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    for (episode, value) in [(later, "silver"), (latest, "vip")] {
+        let patch = Patch::new(
+            episode,
+            first_half(),
+            values(World::optional(on_edge, value)),
+        );
+        match s {
+            Subject::Node(n) => tx.write_node(n, &patch).await,
+            Subject::Edge(e) => tx.write_edge(e, &patch).await,
+        }
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let t = w.timeline(s, &[at(2024, 3, 1)]).await;
+    held(&t, 0, &World::optional(on_edge, "vip"), first_half());
+}
+
+#[tokio::test]
+async fn a_node_version_the_transaction_reopens_is_not_refused_for_a_required_property() {
+    a_version_the_transaction_reopens_is_not_a_new_one(false).await;
+}
+
+#[tokio::test]
+async fn an_edge_version_the_transaction_reopens_is_not_refused_for_a_required_property() {
+    a_version_the_transaction_reopens_is_not_a_new_one(true).await;
+}
+
+/// What another Node or Edge held before the write does not excuse a Version
+/// of this one: the first write closes a Version of one over the range the
+/// second creates, without the required property, on another that held
+/// nothing there.
+async fn what_another_node_held_does_not_excuse_a_version(on_edge: bool) {
+    let (w, s, later) = required_property_gone(on_edge, false).await;
+    let other_episode = w.episode(at(2024, 1, 1), None).await;
+    let other = w
+        .required_subject(
+            on_edge,
+            other_episode,
+            ValidTime::between(at(2024, 7, 1), at(2024, 9, 1)),
+        )
+        .await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let patch = Patch::new(
+        later,
+        first_half(),
+        values(World::optional(on_edge, "silver")),
+    );
+    for (subject, accepted) in [(s, true), (other, false)] {
+        let written = match subject {
+            Subject::Node(n) => tx.write_node(n, &patch).await,
+            Subject::Edge(e) => tx.write_edge(e, &patch).await,
+        };
+        if accepted {
+            written.unwrap();
+        } else {
+            refuses_the_required(&invalid(written), if on_edge { "share" } else { "plan" });
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_another_node_held_does_not_excuse_a_node_version() {
+    what_another_node_held_does_not_excuse_a_version(false).await;
+}
+
+#[tokio::test]
+async fn what_another_edge_held_does_not_excuse_an_edge_version() {
+    what_another_node_held_does_not_excuse_a_version(true).await;
+}
+
+/// Closed history does not count as what the Node or Edge held before: a
+/// Version an earlier write closed lacked the property, but nothing holds
+/// there now, so a Version created there is a new one.
+async fn closed_history_does_not_excuse_a_version(on_edge: bool) {
+    let (w, s, _) = required_property_gone(on_edge, false).await;
+    let ending = w.episode(at(2024, 9, 15), None).await;
+    let writer = w.episode(at(2024, 12, 1), None).await;
+    let ended = at(2024, 3, 1);
+    let end = EndOfValidity {
+        episode: ending,
+        at: Bound::At(ended),
+    };
+    match s {
+        Subject::Node(n) => w.caller().end_node_validity(w.tenant, n, &end).await,
+        Subject::Edge(e) => w.caller().end_edge_validity(w.tenant, e, &end).await,
+    }
+    .unwrap();
+    let t = w.timeline(s, &[at(2024, 4, 1)]).await;
+    assert_eq!(t[0], None, "the Version after the end is closed history");
+    let refused = w
+        .try_write_to(
+            s,
+            writer,
+            ValidTime::between(ended, at(2024, 6, 1)),
+            World::optional(on_edge, "silver"),
+        )
+        .await;
+    refuses_the_required(&invalid(refused), if on_edge { "share" } else { "plan" });
+}
+
+#[tokio::test]
+async fn closed_history_does_not_excuse_a_node_version() {
+    closed_history_does_not_excuse_a_version(false).await;
+}
+
+#[tokio::test]
+async fn closed_history_does_not_excuse_an_edge_version() {
+    closed_history_does_not_excuse_a_version(true).await;
+}
+
+/// What a Node or Edge held before a write is what it held just before that
+/// write, also when an earlier call of the same transaction changed it.
+/// Episode I is retracted in the transaction, which leaves the Node or Edge
+/// without the required property, and a write after it in the same
+/// transaction takes nothing away.
+async fn a_write_after_retract_episode_in_one_transaction_is_accepted(on_edge: bool) {
+    let w = World::requiring().await;
+    let i = w.episode(at(2024, 1, 1), None).await;
+    let j = w.episode(at(2024, 3, 1), None).await;
+    let s = w.required_subject(on_edge, i, first_half()).await;
+    w.write_to(s, j, first_half(), World::optional(on_edge, "vip"))
+        .await;
+    let later = w.episode(at(2024, 9, 1), None).await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.retract_episode(i).await.unwrap();
+    let patch = Patch::new(
+        later,
+        first_half(),
+        values(World::optional(on_edge, "silver")),
+    );
+    match s {
+        Subject::Node(n) => tx.write_node(n, &patch).await,
+        Subject::Edge(e) => tx.write_edge(e, &patch).await,
+    }
+    .unwrap();
+    tx.commit().await.unwrap();
+    let t = w.timeline(s, &[at(2024, 3, 1)]).await;
+    held(&t, 0, &World::optional(on_edge, "silver"), first_half());
+}
+
+#[tokio::test]
+async fn a_write_to_a_node_after_retract_episode_in_one_transaction_is_accepted() {
+    a_write_after_retract_episode_in_one_transaction_is_accepted(false).await;
+}
+
+#[tokio::test]
+async fn a_write_to_an_edge_after_retract_episode_in_one_transaction_is_accepted() {
+    a_write_after_retract_episode_in_one_transaction_is_accepted(true).await;
+}
+
+/// A write that takes away a required property an earlier write of the same
+/// transaction put back is refused, as it is in a transaction of its own. The
+/// second write also changes the optional property, so it opens a new
+/// Version and does not reopen the one the first write closed.
+async fn taking_away_what_the_transaction_put_back_is_refused(on_edge: bool) {
+    let (w, s, later) = required_property_gone(on_edge, false).await;
+    let latest = w.episode(at(2024, 10, 1), None).await;
+    let (required, put, ended) = if on_edge {
+        (
+            "share",
+            json!({ "share": 50 }),
+            json!({ "share": null, "role": "bronze" }),
+        )
+    } else {
+        (
+            "plan",
+            json!({ "plan": "silver" }),
+            json!({ "plan": null, "tier": "bronze" }),
+        )
+    };
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let mut written = Vec::new();
+    for (episode, value) in [(later, put), (latest, ended)] {
+        let patch = Patch::new(episode, first_half(), values(value));
+        written.push(match s {
+            Subject::Node(n) => tx.write_node(n, &patch).await,
+            Subject::Edge(e) => tx.write_edge(e, &patch).await,
+        });
+    }
+    let refused = written.pop().unwrap();
+    written.pop().unwrap().unwrap();
+    refuses_the_required(&invalid(refused), required);
+}
+
+#[tokio::test]
+async fn taking_away_a_required_property_of_a_node_the_transaction_put_back_is_refused() {
+    taking_away_what_the_transaction_put_back_is_refused(false).await;
+}
+
+#[tokio::test]
+async fn taking_away_a_required_property_of_an_edge_the_transaction_put_back_is_refused() {
+    taking_away_what_the_transaction_put_back_is_refused(true).await;
+}
+
+/// A write judges only the Versions it opens. The first write of the
+/// transaction leaves the required property missing where it was missing,
+/// and the second states it over a later Valid time, which the first write's
+/// Version does not touch.
+async fn a_write_judges_only_the_versions_it_opens(on_edge: bool) {
+    let (w, s, later) = required_property_gone(on_edge, false).await;
+    let put = if on_edge {
+        json!({ "share": 50 })
+    } else {
+        json!({ "plan": "silver" })
+    };
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    for (vt, value) in [
+        (first_half(), World::optional(on_edge, "silver")),
+        (
+            ValidTime::between(at(2024, 7, 1), at(2024, 9, 1)),
+            put.clone(),
+        ),
+    ] {
+        let patch = Patch::new(later, vt, values(value));
+        match s {
+            Subject::Node(n) => tx.write_node(n, &patch).await,
+            Subject::Edge(e) => tx.write_edge(e, &patch).await,
+        }
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let t = w.timeline(s, &[at(2024, 3, 1), at(2024, 8, 1)]).await;
+    held(&t, 0, &World::optional(on_edge, "silver"), first_half());
+    held(
+        &t,
+        1,
+        &put,
+        ValidTime::between(at(2024, 7, 1), at(2024, 9, 1)),
+    );
+}
+
+#[tokio::test]
+async fn a_write_to_a_node_judges_only_the_versions_it_opens() {
+    a_write_judges_only_the_versions_it_opens(false).await;
+}
+
+#[tokio::test]
+async fn a_write_to_an_edge_judges_only_the_versions_it_opens() {
+    a_write_judges_only_the_versions_it_opens(true).await;
+}
+
+/// What a Node or Edge held before a write includes a Version that only
+/// touches the written Valid time, because the merge joins it to the new
+/// Version when their values match. The required property is gone over
+/// January to June. One write splits that at March, and a later one writes
+/// back over one half the value the other half holds, so the merge opens one
+/// Version over both halves, neither of which held the property.
+async fn a_version_that_touches_the_write_counts_as_held_before(on_edge: bool) {
+    let march = at(2024, 3, 1);
+    for early in [true, false] {
+        let (w, s, later) = required_property_gone(on_edge, false).await;
+        let latest = w.episode(at(2024, 10, 1), None).await;
+        let half = if early {
+            ValidTime::between(at(2024, 1, 1), march)
+        } else {
+            ValidTime::between(march, at(2024, 6, 1))
+        };
+        w.write_to(s, later, half, World::optional(on_edge, "silver"))
+            .await;
+        w.write_to(s, latest, half, World::optional(on_edge, "vip"))
+            .await;
+        let t = w.timeline(s, &[at(2024, 2, 1), at(2024, 4, 1)]).await;
+        held(&t, 0, &World::optional(on_edge, "vip"), first_half());
+        held(&t, 1, &World::optional(on_edge, "vip"), first_half());
+    }
+}
+
+#[tokio::test]
+async fn a_node_version_that_touches_the_write_counts_as_held_before() {
+    a_version_that_touches_the_write_counts_as_held_before(false).await;
+}
+
+#[tokio::test]
+async fn an_edge_version_that_touches_the_write_counts_as_held_before() {
+    a_version_that_touches_the_write_counts_as_held_before(true).await;
+}

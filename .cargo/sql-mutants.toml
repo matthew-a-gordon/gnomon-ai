@@ -1938,13 +1938,6 @@ replacement = "true"
 reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
 
 [[accepted]]
-function = "gnomon.version_check_insert"
-operator = "drop term"
-original = "x.tenant_id = new.tenant_id"
-replacement = "true"
-reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
-
-[[accepted]]
 function = "gnomon.write_patch_as"
 operator = "drop term"
 original = "x.scope = v_scope"
@@ -3760,3 +3753,122 @@ operator = "drop term"
 original = "s.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's Kinds, and the write function has checked that `p_tenant_id` is the caller's Tenant."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the Version is picked by its ID, which is unique, and row-level security repeats the Tenant."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "n.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the ID of the Version picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "n.versioned_id = p_id"
+replacement = "true"
+reason = "Equivalent: the Versions the merge opened, which `n.id = any(step.opened)` names, are all of this Node or Edge."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "n.recorded_from = t"
+replacement = "true"
+reason = "Equivalent: `n.written_in = me` leaves out a Version reopened by this transaction, which an earlier transaction wrote. This term repeats it for a cluster restored with pg_dump, where a later transaction's ID can equal an old row's mark (ADR-0009), which no test can set up."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "n.written_in = me"
+replacement = "true"
+reason = "Equivalent: `n.recorded_from = t` leaves out a Version reopened by this transaction, which was recorded before it. This term repeats it for the transaction that wrote the row, as the merge does (ADR-0009)."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "b.valid_from < n.valid_to"
+replacement = "true"
+reason = "Equivalent: the test that the ranges cover the new Version's Valid time holds with or without the ranges that do not overlap it, which only narrow what the aggregate reads."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "<"
+original = "b.valid_from < n.valid_to"
+replacement = "b.valid_from <= n.valid_to"
+reason = "Equivalent: a range that only touches the new Version's Valid time adds nothing to the cover."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "b.valid_to > n.valid_from"
+replacement = "true"
+reason = "Equivalent: the test that the ranges cover the new Version's Valid time holds with or without the ranges that do not overlap it, which only narrow what the aggregate reads."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = ">"
+original = "b.valid_to > n.valid_from"
+replacement = "b.valid_to >= n.valid_from"
+reason = "Equivalent: a range that only touches the new Version's Valid time adds nothing to the cover."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = ">"
+original = "cardinality(step.opened) > 0"
+replacement = "cardinality(step.opened) >= 0"
+reason = "Equivalent: when the step opened no Version, `n.id = any(step.opened)` picks no row, so the check finds nothing either way."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = ">"
+original = "cardinality(v_required) > 0"
+replacement = "cardinality(v_required) >= 0"
+reason = "Equivalent: when the Kind requires no property, the Versions read before the merge are never compared with anything, and the check unnests no property, so it finds nothing either way. The entry covers both places that test the count."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "and"
+original = "cardinality(v_required) > 0 and cardinality(step.opened) > 0"
+replacement = "cardinality(v_required) > 0 or cardinality(step.opened) > 0"
+reason = "Equivalent: with no required property the check unnests no property, and with no opened Version `n.id = any(step.opened)` picks no row, so it finds nothing either way."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the Versions are picked by the Node's or Edge's ID, which is unique, and row-level security repeats the Tenant."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "v.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the ID of the Node or Edge picks rows of this Scope only, because the foreign key that joins them includes the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "v.valid_from <= p_to"
+replacement = "true"
+reason = "Equivalent: the term only narrows which open Versions are read. The check compares a new Version only with those that overlap it, and every new Version lies in the merge's window, which these terms bound, so the extra Versions are never compared."
+
+[[accepted]]
+function = "gnomon.recompute_versions"
+operator = "drop term"
+original = "v.valid_to >= p_from"
+replacement = "true"
+reason = "Equivalent: the term only narrows which open Versions are read. The check compares a new Version only with those that overlap it, and every new Version lies in the merge's window, which these terms bound, so the extra Versions are never compared."
