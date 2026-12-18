@@ -503,3 +503,49 @@ async fn the_candidates_read_no_version() {
     }
     client.batch_execute("rollback").await.unwrap();
 }
+
+#[tokio::test]
+async fn a_merge_runs_the_compute_step_once() {
+    let w = World::new().await;
+    let (node, _) = w.node().await;
+    // A new session, so the merge's statements get custom plans, in which
+    // the planner knows the arguments of the compute step. It may evaluate
+    // a stable function then, to estimate the rows it gives (#583).
+    let client = w.writer().await;
+    client
+        .batch_execute("reset role; set local track_functions = 'pl'; set local role gnomon_writer")
+        .await
+        .unwrap();
+    client
+        .query_typed(
+            "select gnomon.merge_versions($1, $2, $3, false, '-infinity', 'infinity',
+                                          transaction_timestamp(), false)",
+            &[
+                (&w.tenant.0, Type::UUID),
+                (&SCOPE, Type::TEXT),
+                (&node.0, Type::UUID),
+            ],
+        )
+        .await
+        .unwrap();
+    let calls: Vec<(String, i64)> = client
+        .query_typed(
+            "select funcname::text, calls from pg_stat_xact_user_functions
+             where schemaname = 'gnomon' and funcname in ('merge_versions', 'merge_candidates')
+             order by funcname",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("merge_candidates".to_owned(), 1),
+            ("merge_versions".to_owned(), 1)
+        ]
+    );
+    client.batch_execute("rollback").await.unwrap();
+}

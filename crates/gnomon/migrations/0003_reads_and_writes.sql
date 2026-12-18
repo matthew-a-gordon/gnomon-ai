@@ -3108,6 +3108,9 @@ create function gnomon.merge_versions(
     v_scope constant text := p_scope;
     w0 timestamptz;
     w1 timestamptz;
+    -- What `gnomon.merge_candidates` returns, before step 3 fills the
+    -- precisions it leaves unstated.
+    computed gnomon.merge_candidate[];
     candidates gnomon.merge_candidate[];
     -- What step 4 finds: the candidates to insert, those that open a Version
     -- (inserted or reopened), those an open Version already holds, and the
@@ -3152,6 +3155,14 @@ create function gnomon.merge_versions(
     -- infinite bound. Open Versions do not overlap in Valid time, so at most
     -- one starts and one ends at an instant, and each lookup runs only for
     -- a bound left without a precision.
+    --
+    -- The compute step runs in an assignment of its own, never as the
+    -- argument of `unnest` in the query below. To estimate how many rows
+    -- `unnest` returns, the planner evaluates a stable function whose
+    -- arguments are known, and in a custom plan the arguments here are, so
+    -- that query would run the compute step once to plan and again to
+    -- execute (#583).
+    computed := gnomon.merge_candidates(p_tenant_id, v_scope, p_id, p_is_edge, w0, w1, t);
     select coalesce(
              array_agg(row(c.valid_from,
                            coalesce(c.valid_from_precision, f.bound_precision,
@@ -3165,7 +3176,7 @@ create function gnomon.merge_versions(
                        order by c.ord),
              '{}')
       into candidates
-      from unnest(gnomon.merge_candidates(p_tenant_id, v_scope, p_id, p_is_edge, w0, w1, t))
+      from unnest(computed)
              with ordinality c(valid_from, valid_from_precision, valid_to, valid_to_precision,
                                props, citations, ord)
       left join lateral (
