@@ -148,17 +148,17 @@ exclude_re = [
     # same name and is killed, so this entry gives the column.
     'src/pipeline/communities\.rs:\d+:18: replace != with == in link',
 
-    # crates/gnomon-model/src/lib.rs: version_end takes the first bound after
-    # `d` where the Node's values change, from the bounds of its Contributions
-    # that count, `x.node == node && counts(..)`. Equivalent with `||`: it then
-    # reads a superset of the bounds. Values change only at a bound of a
-    # counting Contribution of the Node, so the first day after `d` where they
-    # differ is still among them, and the minimum is the same. The other `&&`
-    # of the function has the same name and is killed, so this entry gives the
-    # column.
-    'gnomon-model/src/lib\.rs:\d+:36: replace && with \|\| in version_end',
+    # crates/gnomon-model/src/lib.rs: bounds_of gives version_end and
+    # version_start their candidate days, the bounds of the Node's
+    # Contributions that count, `x.node == node && counts(..)`. Equivalent
+    # with `||`: it then gives a superset. Both keep a candidate only where
+    # the Node's values change, and values change only at a bound of a
+    # counting Contribution of the Node, so the first change after `d` and
+    # the last at or before it are still among the candidates, and no extra
+    # one is kept.
+    'replace && with \|\| in bounds_of',
 
-    # crates/gnomon-model/src/lib.rs: the same scan keeps a bound `b` only
+    # crates/gnomon-model/src/lib.rs: version_end keeps a candidate `b` only
     # `if d < b && <the values at b differ from those at d>`. Equivalent with
     # `<=`: it adds `b == d` alone, where the values are those at `d`, so the
     # second term drops it.
