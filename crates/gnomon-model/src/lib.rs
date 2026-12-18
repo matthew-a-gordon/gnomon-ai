@@ -379,19 +379,6 @@ pub fn candidates(
         .collect()
 }
 
-/// The rule that chooses the value of a property of a Node at a day.
-pub fn rule_at(
-    c: &Case,
-    s: &Stored,
-    er: &Erased,
-    k: usize,
-    node: usize,
-    p: Property,
-    d: Day,
-) -> Rule {
-    rule_of(&candidates(c, s, er, k, node, p, d))
-}
-
 /// The winning Contribution of a property, if any, under the rule of the
 /// latest recorded Contribution in effect there.
 pub fn winner(

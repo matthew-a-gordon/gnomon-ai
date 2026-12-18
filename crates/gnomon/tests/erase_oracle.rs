@@ -865,7 +865,6 @@ async fn check(
                 .unwrap(),
         );
     }
-    let kind = KIND;
     let worker = store.as_worker(tenant, Scope::new(SCOPES[0]), None);
     let set_rule = |rule: Rule| {
         let rule = match rule {
@@ -902,7 +901,7 @@ async fn check(
                 &[
                     (&tenant.0, Type::UUID),
                     (&SCOPES[scope], Type::TEXT),
-                    (&kind, Type::TEXT),
+                    (&KIND, Type::TEXT),
                 ],
             )
             .await

@@ -87,8 +87,8 @@ It calls the model in process, through `mod oracle`.
 The extended cases add Ends of validity, Episode Retractions, merge rule changes in both directions
 and bound statements to the sequence. Before the first Erasure and after each, the test recomputes
 the whole timeline of every remaining Node and Edge and fails if that changes a Version (ADR-0055).
-After each Erasure they run the same no-residue checks as the cases of writes alone ([Erasure](erasure.md)). They run
-32 cases by default, and `GNOMON_ORACLE_CASES` sets that number:
+After each Erasure they run the same no-residue checks as the cases of writes alone
+([Erasure](erasure.md)). They run 32 cases by default, and `GNOMON_ORACLE_CASES` sets that number:
 
 ```sh
 GNOMON_ORACLE_CASES=300 cargo test -p gnomon --test erase_oracle \

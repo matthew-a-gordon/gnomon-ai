@@ -724,8 +724,9 @@ create table gnomon.contribution (
   -- The merge rule the Kind had when the write stored this row. The write
   -- reads it once and records it on every row of the call (ADR-0055). For
   -- each property at each instant, the merge chooses under the rule of the
-  -- latest recorded Contribution that counts there. The Store sets it: no caller role may insert a row, and no write function
-  -- takes a rule. It has no default.
+  -- latest recorded Contribution that counts there. The Store sets it: no
+  -- caller role may insert a row, and no write function takes a rule. It
+  -- has no default.
   merge_rule gnomon.merge_rule not null,
   primary key (tenant_id, id),
   foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id),

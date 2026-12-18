@@ -118,21 +118,21 @@
   every table for the Episodes, Nodes, Edges and Versions the Erasure removed and the token and
   name rows of the Versions it recomputed, and the stored BM25 counts must equal the counts the
   token rows give. A failing sequence shrinks to a short one; `PROPTEST_RNG_SEED` fixes the
-  sequences. A second test runs the extended cases, which add Ends of validity, Episode
-  Retractions, merge rule changes and bound statements to the sequence, and recomputes the whole
-  timeline of each Node and Edge to show it changes nothing, 32 by default or `GNOMON_ORACLE_CASES`, against the model with the
-  same no-residue checks after each Erasure. Its generator runs the model on the sequence before
-  each End of validity and aims four in five at a Node and day where a Version holds across the
-  day before. The rest go where none does, so the Store refuses them, and where there is no such
-  Node and day they fall back to one where a Version holds. An aimed statement cites an Episode not
-  yet retracted, where there is one, and an unaimed one may cite a retracted Episode. With
-  `GNOMON_ORACLE_CASES` set to 32 or more, the test fails unless at least half of its Ends of
-  validity were accepted and some were refused. A default run only prints the tally. Two tests
-  replay cases the sequences once shrank to: one where Erase Episode left a current Version
-  it never closed without its token and name rows, and one in which an Erasure adds texts to a
-  Scope's totals and removes words from them. The reproduction of #335 erases an Episode that
-  supplied part of a Version another Episode's End of validity names, and the no-residue checks
-  find no statement row still naming the deleted Version.
+  sequences. A second test runs the extended cases, 32 by default or `GNOMON_ORACLE_CASES`, against
+  the model with the same no-residue checks after each Erasure. They add Ends of validity, Episode
+  Retractions, merge rule changes and bound statements to the sequence, and the test recomputes the
+  whole timeline of each Node and Edge to show that this changes nothing. Its generator runs the
+  model on the sequence before each End of validity and aims four in five at a Node and day where a
+  Version holds across the day before. The rest go where none does, so the Store refuses them, and
+  where there is no such Node and day they fall back to one where a Version holds. An aimed
+  statement cites an Episode not yet retracted, where there is one, and an unaimed one may cite a
+  retracted Episode. With `GNOMON_ORACLE_CASES` set to 32 or more, the test fails unless at least
+  half of its Ends of validity were accepted and some were refused. A default run only prints the
+  tally. Two tests replay cases the sequences once shrank to: one where Erase Episode left a current
+  Version it never closed without its token and name rows, and one in which an Erasure adds texts to
+  a Scope's totals and removes words from them. The reproduction of #335 erases an Episode that
+  supplied part of a Version another Episode's End of validity names, and the no-residue checks find
+  no statement row still naming the deleted Version.
   `.config/nextest.toml` gives each test of this binary eight minutes instead of three.
 
 ## Erasure's locks and `max_locks_per_transaction`

@@ -151,8 +151,8 @@
   accepted, a write that takes away what an earlier write of the transaction put back is refused,
   and neither another Node's Versions nor closed history excuses a new Version. A write judges only
   the Versions it opens, and an open Version that only touches the written Valid time counts as held
-  before, because the merge joins it to the new Version. The Versions it opens are chosen under the rules
-  the Contributions recorded: a lower-Authority null written under ranked merge loses and is
+  before, because the merge joins it to the new Version. The Versions it opens are chosen under the
+  rules the Contributions recorded: a lower-Authority null written under ranked merge loses and is
   accepted, and after the Kind turns back to latest-wins a later null is refused (ADR-0055).
 - The Erasure oracle test checks how the merge rules combine Node writes, before its first Erasure
   and after each. On a case of writes alone it also checks the precision and `uncertain` marker of
