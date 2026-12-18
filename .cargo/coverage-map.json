@@ -4271,7 +4271,6 @@
     ],
     "gnomon.end_community": [
       "crates/gnomon/tests/communities.rs",
-      "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/scope_locks.rs",
       "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/summaries.rs"
@@ -7791,6 +7790,7 @@
       "crates/gnomon/tests/query_plans.rs",
       "crates/gnomon/tests/recorded_merge_rule.rs",
       "crates/gnomon/tests/reserved_edge_kinds.rs",
+      "crates/gnomon/tests/retract_episode.rs",
       "crates/gnomon/tests/scope_locks.rs",
       "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/statements.rs",
