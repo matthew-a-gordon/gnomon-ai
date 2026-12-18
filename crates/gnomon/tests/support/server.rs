@@ -475,12 +475,12 @@ async fn claim_container(
                     // No lease: it is stopping. No port: not a server of ours.
                     Some(_) => {}
                     None => {
-                        let _ = docker(&["rm", "--force", name]);
+                        let _ = docker(&["rm", "--force", "--volumes", name]);
                     }
                 },
                 // Left behind, with no auto-removal to come.
                 "exited" | "created" | "dead" => {
-                    let _ = docker(&["rm", "--force", name]);
+                    let _ = docker(&["rm", "--force", "--volumes", name]);
                 }
                 // Being removed, or neither usable nor leaving: wait.
                 _ => {}

@@ -45,7 +45,7 @@ impl Case {
     fn remove_all(&self) {
         let ids = docker(&["ps", "-aq", "--filter", &format!("name=^{}-", self.prefix)]);
         for id in ids.split_whitespace() {
-            let _ = Command::new("docker").args(["rm", "-f", id]).output();
+            let _ = Command::new("docker").args(["rm", "-f", "-v", id]).output();
         }
     }
 
@@ -99,12 +99,47 @@ fn docker(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// The anonymous volumes mounted in the container of this name.
+fn volumes_of(name: &str) -> Vec<String> {
+    docker(&[
+        "inspect",
+        "-f",
+        r#"{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}"#,
+        name,
+    ])
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect()
+}
+
+fn volume_exists(volume: &str) -> bool {
+    docker(&["volume", "ls", "-q"]).lines().any(|v| v == volume)
+}
+
+/// The image declares its data directory a volume, so a stub gets one, and
+/// removing the stub alone would leave it behind.
+#[test]
+fn a_case_removes_its_containers_volumes() {
+    let case = Case::new("volumes");
+    case.stub(&[], &["60"]);
+    let volumes = volumes_of(&case.name());
+    assert!(!volumes.is_empty(), "the stub has a volume");
+    drop(case);
+    for volume in volumes {
+        assert!(!volume_exists(&volume), "{volume} is left over");
+    }
+}
+
 #[tokio::test]
 async fn a_stopped_container_of_the_same_name_is_replaced() {
     let case = Case::new("stopped");
     case.stub(&[], &["0"]); // exits at once, and stays, as a container does without auto-remove
+    let volumes = volumes_of(&case.name());
     let server = case.server().await.expect("a working server");
     server.ping().await.expect("the server answers");
+    for volume in volumes {
+        assert!(!volume_exists(&volume), "{volume} is left over");
+    }
 }
 
 #[tokio::test]
