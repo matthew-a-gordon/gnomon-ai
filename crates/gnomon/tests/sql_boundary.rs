@@ -1672,6 +1672,48 @@ async fn history_rows(db: &TestDb) -> Vec<String> {
     rows
 }
 
+/// The merge's compute step is granted to the roles the merge is granted to,
+/// and to no other. It runs as the invoker, under the caller's row security,
+/// so it grants no right of its own, and it is `stable`, so PostgreSQL
+/// refuses any write it would make (ADR-0007, ADR-0009).
+#[tokio::test]
+async fn the_merge_candidates_are_granted_as_the_merge_is_and_run_as_the_invoker_writing_nothing() {
+    let w = world().await;
+    let admin = w.db.admin().await;
+    let rows = admin
+        .query_typed(
+            "select p.proname::text, p.prosecdef, p.provolatile::text,
+                    array(select coalesce(nullif(a.grantee, 0)::regrole::text, 'public')
+                          from aclexplode(p.proacl) a
+                          where a.grantee <> p.proowner and a.privilege_type = 'EXECUTE'
+                          order by 1)
+             from pg_proc p
+             where p.pronamespace = 'gnomon'::regnamespace
+               and p.proname in ('merge_versions', 'merge_candidates')
+             order by 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    let found: Vec<(String, bool, String, Vec<String>)> = rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect();
+    let grantees = vec!["gnomon_eraser".to_owned(), "gnomon_writer".to_owned()];
+    assert_eq!(
+        found,
+        [
+            (
+                "merge_candidates".into(),
+                false,
+                "s".into(),
+                grantees.clone()
+            ),
+            ("merge_versions".into(), false, "v".into(), grantees),
+        ]
+    );
+}
+
 /// The merge and an Erasure's replay take no rule, no function reads a
 /// Kind's rule at a past Recorded time, and a Version records no rule: each
 /// row records its own rule, and the merge reads only the rows (ADR-0055).
@@ -1691,13 +1733,14 @@ async fn the_merge_and_the_replay_take_no_rule_read_no_rule_history_and_record_n
                 .collect::<Vec<_>>()
         }
     };
-    // No argument of the merge, the write path's recompute or the replay is
-    // named like a rule or has the rule's type.
+    // No argument of the merge, its compute step, the write path's recompute
+    // or the replay is named like a rule or has the rule's type.
     let takes_a_rule = names(
         "select p.proname || ' ' || coalesce(a.name, '') from pg_proc p
          cross join lateral unnest(p.proargtypes::oid[], p.proargnames) a(type, name)
          where p.pronamespace = 'gnomon'::regnamespace
-           and p.proname in ('merge_versions', 'recompute_versions', 'replay_versions')
+           and p.proname in ('merge_versions', 'merge_candidates', 'recompute_versions',
+                             'replay_versions')
            and (a.name ~ 'rule' or a.type = 'gnomon.merge_rule'::regtype)",
     )
     .await;

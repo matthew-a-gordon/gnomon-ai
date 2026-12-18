@@ -1577,7 +1577,7 @@ function = "gnomon.held_bound_groups"
 operator = "drop term"
 original = "b.recorded_at <= p_at"
 replacement = "true"
-reason = "Equivalent: through the Store, one call writes every statement of a group in one transaction, so they share one recorded_at. Each caller (merge_versions, state_bound_of, contribution_bound) reads only the bound statements recorded by the instant it passes. A group recorded after that instant is one whose statements the caller leaves out already, held or not."
+reason = "Equivalent: through the Store, one call writes every statement of a group in one transaction, so they share one recorded_at. Each caller (merge_candidates, state_bound_of, contribution_bound) reads only the bound statements recorded by the instant it passes. A group recorded after that instant is one whose statements the caller leaves out already, held or not."
 
 [[accepted]]
 function = "gnomon.held_bound_groups"
@@ -2803,10 +2803,108 @@ reason = "Equivalent: row-level security on citation repeats the Tenant term, an
 
 [[accepted]]
 function = "gnomon.merge_versions"
+operator = "and"
+original = "v.tenant_id = p_tenant_id and v.scope = v_scope"
+replacement = "v.tenant_id = p_tenant_id or v.scope = v_scope"
+reason = "Equivalent in the Versions it writes, not in cost: it only widens the window, to Versions of other Nodes, Edges or Scopes of the Tenant, closed ones or ones away from the caller's window. A recompute over a wider window gives the same Versions, because each row records its own rule and the merge reads only the rows (ADR-0055), and the Erasure oracle checks that recomputing the whole timeline changes nothing. The policies keep other Tenants' Versions out."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "and"
+original = "v.scope = v_scope and v.versioned_id = p_id"
+replacement = "v.scope = v_scope or v.versioned_id = p_id"
+reason = "Equivalent in the Versions it writes, not in cost: it only widens the window, to Versions of other Nodes, Edges or Scopes of the Tenant, closed ones or ones away from the caller's window. A recompute over a wider window gives the same Versions, because each row records its own rule and the merge reads only the rows (ADR-0055), and the Erasure oracle checks that recomputing the whole timeline changes nothing. The policies keep other Tenants' Versions out."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "v.versioned_id = p_id"
+replacement = "true"
+reason = "Equivalent in the Versions it writes, not in cost: it only widens the window, to Versions of other Nodes, Edges or Scopes of the Tenant, closed ones or ones away from the caller's window. A recompute over a wider window gives the same Versions, because each row records its own rule and the merge reads only the rows (ADR-0055), and the Erasure oracle checks that recomputing the whole timeline changes nothing. The policies keep other Tenants' Versions out."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "and"
+original = "v.versioned_id = p_id and v.recorded_to = 'infinity'"
+replacement = "v.versioned_id = p_id or v.recorded_to = 'infinity'"
+reason = "Equivalent in the Versions it writes, not in cost: it only widens the window, to Versions of other Nodes, Edges or Scopes of the Tenant, closed ones or ones away from the caller's window. A recompute over a wider window gives the same Versions, because each row records its own rule and the merge reads only the rows (ADR-0055), and the Erasure oracle checks that recomputing the whole timeline changes nothing. The policies keep other Tenants' Versions out."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "v.recorded_to = 'infinity'"
+replacement = "true"
+reason = "Equivalent in the Versions it writes, not in cost: it only widens the window, to Versions of other Nodes, Edges or Scopes of the Tenant, closed ones or ones away from the caller's window. A recompute over a wider window gives the same Versions, because each row records its own rule and the merge reads only the rows (ADR-0055), and the Erasure oracle checks that recomputing the whole timeline changes nothing. The policies keep other Tenants' Versions out."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "and"
+original = "v.recorded_to = 'infinity' and v.valid_from <= p_to"
+replacement = "v.recorded_to = 'infinity' or v.valid_from <= p_to"
+reason = "Equivalent in the Versions it writes, not in cost: it only widens the window, to Versions of other Nodes, Edges or Scopes of the Tenant, closed ones or ones away from the caller's window. A recompute over a wider window gives the same Versions, because each row records its own rule and the merge reads only the rows (ADR-0055), and the Erasure oracle checks that recomputing the whole timeline changes nothing. The policies keep other Tenants' Versions out."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "v.valid_from <= p_to"
+replacement = "true"
+reason = "Equivalent in the Versions it writes, not in cost: it only widens the window, to Versions of other Nodes, Edges or Scopes of the Tenant, closed ones or ones away from the caller's window. A recompute over a wider window gives the same Versions, because each row records its own rule and the merge reads only the rows (ADR-0055), and the Erasure oracle checks that recomputing the whole timeline changes nothing. The policies keep other Tenants' Versions out."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "and"
+original = "v.valid_from <= p_to and v.valid_to >= p_from"
+replacement = "v.valid_from <= p_to or v.valid_to >= p_from"
+reason = "Equivalent in the Versions it writes, not in cost: it only widens the window, to Versions of other Nodes, Edges or Scopes of the Tenant, closed ones or ones away from the caller's window. A recompute over a wider window gives the same Versions, because each row records its own rule and the merge reads only the rows (ADR-0055), and the Erasure oracle checks that recomputing the whole timeline changes nothing. The policies keep other Tenants' Versions out."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "v.valid_to >= p_from"
+replacement = "true"
+reason = "Equivalent in the Versions it writes, not in cost: it only widens the window, to Versions of other Nodes, Edges or Scopes of the Tenant, closed ones or ones away from the caller's window. A recompute over a wider window gives the same Versions, because each row records its own rule and the merge reads only the rows (ADR-0055), and the Erasure oracle checks that recomputing the whole timeline changes nothing. The policies keep other Tenants' Versions out."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "="
+original = "c.valid_from = '-infinity'"
+replacement = "c.valid_from <> '-infinity'"
+reason = "Equivalent: the plain default is never reached. merge_candidates leaves a precision unstated only at an edge of the window. An edge the merge widened to is the bound of an open Version, which the lookup finds. An edge a caller gives is the bound of a Contribution the step records, which states it, or is infinite, and a Version bound at an infinite instant always takes the unknown precision a Contribution there states."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "="
+original = "c.valid_to = 'infinity'"
+replacement = "c.valid_to <> 'infinity'"
+reason = "Equivalent: the plain default is never reached. merge_candidates leaves a precision unstated only at an edge of the window. An edge the merge widened to is the bound of an open Version, which the lookup finds. An edge a caller gives is the bound of a Contribution the step records, which states it, or is infinite, and a Version bound at an infinite instant always takes the unknown precision a Contribution there states."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "c.valid_from_precision is null"
+replacement = "true"
+reason = "Equivalent in the rows it writes, not in cost: the term only spares the lookup where merge_candidates stated the precision, and the coalesce takes that precision first. The lookup finds at most one open Version, because open Versions of one Node or Edge do not overlap in Valid time."
+
+[[accepted]]
+function = "gnomon.merge_versions"
+operator = "drop term"
+original = "c.valid_to_precision is null"
+replacement = "true"
+reason = "Equivalent in the rows it writes, not in cost: the term only spares the lookup where merge_candidates stated the precision, and the coalesce takes that precision first. The lookup finds at most one open Version, because open Versions of one Node or Edge do not overlap in Valid time."
+
+[[accepted]]
+function = "gnomon.merge_versions"
 operator = "drop term"
 original = "c.tenant_id = p_tenant_id"
 replacement = "true"
-reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on contribution and citation."
+reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on citation."
+
+[[accepted]]
+function = "gnomon.merge_candidates"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the only roles granted the compute step, repeat the Tenant term on contribution."
 
 [[accepted]]
 function = "gnomon.merge_versions"
@@ -2820,7 +2918,14 @@ function = "gnomon.merge_versions"
 operator = "drop term"
 original = "c.scope = v_scope"
 replacement = "true"
-reason = "Equivalent: the Node or Edge ID beside it, or the Version ID of a Citation, picks rows of the merge's Scope only, because the foreign key that joins them includes the Scope."
+reason = "Equivalent: the Version ID of a Citation beside it picks Citations of the merge's Scope only, because the foreign key that joins them includes the Scope."
+
+[[accepted]]
+function = "gnomon.merge_candidates"
+operator = "drop term"
+original = "c.scope = v_scope"
+replacement = "true"
+reason = "Equivalent: the Node or Edge ID beside it picks Contributions of the merge's Scope only, because the foreign key that joins them includes the Scope."
 
 [[accepted]]
 function = "gnomon.merge_versions"
@@ -2837,35 +2942,35 @@ replacement = "true"
 reason = "Equivalent: an Edge's source_id and target_id are not null, so the unnest gives no null to skip."
 
 [[accepted]]
-function = "gnomon.merge_versions"
+function = "gnomon.merge_candidates"
 operator = "drop term"
 original = "b.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on bound_statement."
 
 [[accepted]]
-function = "gnomon.merge_versions"
+function = "gnomon.merge_candidates"
 operator = "drop term"
 original = "r.tenant_id = b.tenant_id"
 replacement = "true"
 reason = "Equivalent: the policies of gnomon_writer and gnomon_eraser, the roles that run the merge, repeat the Tenant term on episode_retraction."
 
 [[accepted]]
-function = "gnomon.merge_versions"
+function = "gnomon.merge_candidates"
 operator = "drop term"
 original = "b.scope = v_scope"
 replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it picks bound statements of the merge's Scope only, because the foreign key that joins them includes the Scope."
 
 [[accepted]]
-function = "gnomon.merge_versions"
+function = "gnomon.merge_candidates"
 operator = "drop term"
 original = "b.versioned_id = p_id"
 replacement = "true"
 reason = "Equivalent: the list of left-out bound statements filters only those about this Node's or Edge's Contributions, so the IDs of other bound statements match none."
 
 [[accepted]]
-function = "gnomon.merge_versions"
+function = "gnomon.merge_candidates"
 operator = "drop term"
 original = "b.recorded_at <= t"
 replacement = "true"
@@ -2886,88 +2991,26 @@ replacement = "true"
 reason = "Equivalent: the Node or Edge ID beside it picks Versions of the merge's Scope only, because the foreign key that joins them includes the Scope."
 
 [[accepted]]
-function = "gnomon.merge_versions"
+function = "gnomon.merge_candidates"
 operator = "drop term"
 original = "ce.tenant_id = c.tenant_id"
 replacement = "true"
 reason = "Equivalent: Episode IDs are unique across Tenants, and the policies of gnomon_writer and gnomon_eraser repeat the Tenant term on episode."
 
 [[accepted]]
-function = "gnomon.merge_versions"
+function = "gnomon.merge_candidates"
 operator = "drop term"
 original = "se.tenant_id = s.tenant_id"
 replacement = "true"
 reason = "Equivalent: Episode IDs are unique across Tenants, and the policies of gnomon_writer and gnomon_eraser repeat the Tenant term on episode."
 
 [[accepted]]
-function = "gnomon.merge_versions"
+function = "gnomon.merge_candidates"
 operator = "drop term"
 original = "s.tenant_id = c.tenant_id"
 replacement = "true"
 reason = "Equivalent: the Contribution ID beside it picks bound statements of the Contribution's Tenant only, and the policies repeat the Tenant term on bound_statement."
 
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "drop term"
-original = "e.vf < w1"
-replacement = "true"
-reason = "Equivalent: a Contribution that starts at or after the window's end is cut to an empty range that covers no segment, and where it starts at the end its precision there is the one the open Version that ends there already took from it."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "<"
-original = "e.vf < w1"
-replacement = "e.vf <= w1"
-reason = "Equivalent: a Contribution that starts at the window's end is cut to an empty range that covers no segment, and its precision there is the one the open Version that ends there already took from it."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "drop term"
-original = "e.vt > w0"
-replacement = "true"
-reason = "Equivalent: a Contribution that ends at or before the window's start is cut to an empty range that covers no segment, and where it ends at the start its precision there is the one the open Version that starts there already took from it."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = ">"
-original = "e.vt > w0"
-replacement = "e.vt >= w0"
-reason = "Equivalent: a Contribution that ends at the window's start is cut to an empty range that covers no segment, and its precision there is the one the open Version that starts there already took from it."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "drop term"
-original = "x.valid_from <= w1"
-replacement = "true"
-reason = "Equivalent: an open Version that starts after the window's end has no bound at an instant of the window, so the precisions it adds are left out with its instants."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "<="
-original = "x.valid_from <= w1"
-replacement = "x.valid_from < w1"
-reason = "Equivalent: an open Version that starts at the window's end gives a start precision there, which only a Version starting at the window's end would take, and the merge makes none past the window."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = "drop term"
-original = "x.valid_to >= w0"
-replacement = "true"
-reason = "Equivalent: an open Version that ends before the window's start has no bound at an instant of the window, so the precisions it adds are left out with its instants."
-
-[[accepted]]
-function = "gnomon.merge_versions"
-operator = ">="
-original = "x.valid_to >= w0"
-replacement = "x.valid_to > w0"
-reason = "Equivalent: an open Version that ends at the window's start gives an end precision there, which only a Version ending at the window's start would take, and the merge makes none before the window."
-
-# The stale deletes of step 4 find a Version or Citation the step wrote by its
-# start time `t` and, for the write path, by its mark `me` (#487). The mark is
-# the term the writer's delete policy repeats, beside the same start time, so
-# a row the policy would refuse is not reached either way: with the mark
-# dropped, the delete reaches the same rows. The replay path (`p_replay`) skips
-# the mark already.
 [[accepted]]
 function = "gnomon.merge_versions"
 operator = "drop term"
@@ -3074,7 +3117,7 @@ replacement = "true"
 reason = "Equivalent: the check never fails. Every Version the step opens holds a value, and the Contributions that state it are its Citations, so it cites an Episode whatever the check finds."
 
 [[accepted]]
-function = "gnomon.merge_versions"
+function = "gnomon.merge_candidates"
 operator = "drop term"
 original = "r.tenant_id = c.tenant_id"
 replacement = "true"
