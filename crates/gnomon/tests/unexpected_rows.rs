@@ -35,7 +35,6 @@ const READ_NODE_COLUMNS: &[(&str, &str)] = &[
     ("valid_to_precision", "gnomon.time_precision"),
     ("recorded_from", "timestamptz"),
     ("recorded_to", "timestamptz"),
-    ("merge_rule", "gnomon.merge_rule"),
     ("uncertain", "boolean"),
 ];
 
@@ -55,7 +54,6 @@ const TRAVERSE_COLUMNS: &[(&str, &str)] = &[
     ("valid_to_precision", "gnomon.time_precision"),
     ("recorded_from", "timestamptz"),
     ("recorded_to", "timestamptz"),
-    ("merge_rule", "gnomon.merge_rule"),
     ("uncertain", "boolean"),
     ("sentence", "text"),
     ("neighbour_id", "uuid"),
@@ -69,7 +67,6 @@ const TRAVERSE_COLUMNS: &[(&str, &str)] = &[
     ("neighbour_valid_to_precision", "gnomon.time_precision"),
     ("neighbour_recorded_from", "timestamptz"),
     ("neighbour_recorded_to", "timestamptz"),
-    ("neighbour_merge_rule", "gnomon.merge_rule"),
     ("neighbour_uncertain", "boolean"),
 ];
 
@@ -276,14 +273,17 @@ async fn a_read_node_that_returns_a_null_where_none_belongs_fails_the_read_namin
 }
 
 #[tokio::test]
-async fn a_read_node_that_returns_an_unknown_merge_rule_fails_the_read_naming_it() {
+async fn a_read_node_that_returns_an_unknown_precision_fails_the_read_naming_it() {
     let w = World::new().await;
     let ada = w.node("Ada").await;
     w.replace(
         "read_node",
         READ_NODE_ARGUMENTS,
-        &retyped(READ_NODE_COLUMNS, "merge_rule", "text"),
-        &select(READ_NODE_COLUMNS, &[("merge_rule", "'loudest'::text")]),
+        &retyped(READ_NODE_COLUMNS, "valid_to_precision", "text"),
+        &select(
+            READ_NODE_COLUMNS,
+            &[("valid_to_precision", "'decade'::text")],
+        ),
     )
     .await;
 
@@ -294,7 +294,7 @@ async fn a_read_node_that_returns_an_unknown_merge_rule_fails_the_read_naming_it
 
     assert_eq!(
         unexpected(read),
-        "gnomon.read_node, column merge_rule::text: no merge rule is named \"loudest\""
+        "gnomon.read_node, column valid_to_precision::text: no precision is named \"decade\""
     );
 }
 
@@ -326,44 +326,16 @@ async fn a_read_node_that_returns_a_column_fewer_fails_the_read_naming_the_colum
 }
 
 #[tokio::test]
-async fn a_traverse_that_returns_an_unknown_merge_rule_fails_the_traversal_naming_it() {
+async fn a_traverse_that_returns_an_unknown_precision_fails_the_traversal_naming_it() {
     let w = World::new().await;
     let ada = w.works_at().await;
     w.replace(
         "traverse",
         TRAVERSE_ARGUMENTS,
-        &retyped(TRAVERSE_COLUMNS, "merge_rule", "text"),
-        &select(TRAVERSE_COLUMNS, &[("merge_rule", "'loudest'::text")]),
-    )
-    .await;
-
-    let steps = w
-        .caller()
-        .traverse(
-            w.tenant,
-            ada,
-            AsOf::current(Timestamp::now()),
-            &Traversal::all(),
-        )
-        .await;
-
-    assert_eq!(
-        unexpected(steps),
-        "gnomon.traverse, column merge_rule::text: no merge rule is named \"loudest\""
-    );
-}
-
-#[tokio::test]
-async fn a_traverse_that_returns_an_unknown_merge_rule_of_the_neighbour_fails_naming_its_column() {
-    let w = World::new().await;
-    let ada = w.works_at().await;
-    w.replace(
-        "traverse",
-        TRAVERSE_ARGUMENTS,
-        &retyped(TRAVERSE_COLUMNS, "neighbour_merge_rule", "text"),
+        &retyped(TRAVERSE_COLUMNS, "valid_to_precision", "text"),
         &select(
             TRAVERSE_COLUMNS,
-            &[("neighbour_merge_rule", "'loudest'::text")],
+            &[("valid_to_precision", "'decade'::text")],
         ),
     )
     .await;
@@ -380,7 +352,38 @@ async fn a_traverse_that_returns_an_unknown_merge_rule_of_the_neighbour_fails_na
 
     assert_eq!(
         unexpected(steps),
-        "gnomon.traverse, column neighbour_merge_rule::text: no merge rule is named \"loudest\""
+        "gnomon.traverse, column valid_to_precision::text: no precision is named \"decade\""
+    );
+}
+
+#[tokio::test]
+async fn a_traverse_that_returns_an_unknown_precision_of_the_neighbour_fails_naming_its_column() {
+    let w = World::new().await;
+    let ada = w.works_at().await;
+    w.replace(
+        "traverse",
+        TRAVERSE_ARGUMENTS,
+        &retyped(TRAVERSE_COLUMNS, "neighbour_valid_to_precision", "text"),
+        &select(
+            TRAVERSE_COLUMNS,
+            &[("neighbour_valid_to_precision", "'decade'::text")],
+        ),
+    )
+    .await;
+
+    let steps = w
+        .caller()
+        .traverse(
+            w.tenant,
+            ada,
+            AsOf::current(Timestamp::now()),
+            &Traversal::all(),
+        )
+        .await;
+
+    assert_eq!(
+        unexpected(steps),
+        "gnomon.traverse, column neighbour_valid_to_precision::text: no precision is named \"decade\""
     );
 }
 

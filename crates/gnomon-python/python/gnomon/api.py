@@ -313,8 +313,6 @@ class EdgeVersionView(TypedDict):
     id: str
     # The Edge's Kind.
     kind: str
-    # The rule that chose the values.
-    merge_rule: MergeRuleView
     # When gnomon began to hold this Version as its belief.
     recorded_from: str
     # When it stopped, or `null` while it is current.
@@ -716,8 +714,6 @@ class NodeVersionView(TypedDict):
     id: str
     # The Node's Kind.
     kind: str
-    # The rule that chose the values.
-    merge_rule: MergeRuleView
     # The Node's ID.
     node: str
     # When gnomon began to hold this Version as its belief.
@@ -1147,10 +1143,6 @@ KindOfView: TypeAlias = KindOfViewNode | KindOfViewEdge
 
 # A step of `maintain` that can end early.
 MaintainStepView: TypeAlias = Literal["sentences"] | Literal["embeddings"]
-
-
-# The rule that chose a Version's values (ADR-0007).
-MergeRuleView: TypeAlias = Literal["recency"] | Literal["ranked"]
 
 
 # A bound's precision. `unknown` is a bound the source did not state, and

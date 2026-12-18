@@ -194,7 +194,6 @@ async fn a_higher_authority_contribution_wins_over_a_later_lower_authority_one_w
 
     let v = w.read(node, at(2024, 7, 1)).await.unwrap();
     assert_eq!(v.values["plan"], "gold");
-    assert_eq!(v.merge_rule, MergeRule::Ranked);
 }
 
 #[tokio::test]
@@ -263,7 +262,6 @@ async fn without_ranked_merge_the_later_reference_time_wins_whatever_the_authori
 
     let v = w.read(node, at(2024, 7, 1)).await.unwrap();
     assert_eq!(v.values["plan"], "basic");
-    assert_eq!(v.merge_rule, MergeRule::Recency);
 }
 
 #[tokio::test]
@@ -415,63 +413,52 @@ async fn a_child_kind_may_turn_ranked_merge_on_and_is_refused_when_it_tries_to_t
 }
 
 #[tokio::test]
-async fn each_version_records_the_rule_that_chose_it_and_a_rule_change_leaves_existing_versions_unchanged()
- {
+async fn a_rule_change_leaves_existing_versions_unchanged() {
     let w = World::new().await;
-    let a = w.episode(at(2024, 1, 1), Some(0)).await;
-    let b = w.episode(at(2024, 2, 1), Some(0)).await;
+    let higher = w.episode(at(2024, 1, 1), Some(5)).await;
+    let later = w.episode(at(2024, 2, 1), Some(0)).await;
     let jan = ValidTime::between(at(2024, 1, 1), at(2024, 2, 1));
-    let node = w.create("account", a, jan, json!({ "plan": "gold" })).await;
-    let before = w.read(node, at(2024, 1, 15)).await.unwrap();
-    assert_eq!(before.merge_rule, MergeRule::Recency);
+    let march = ValidTime::between(at(2024, 3, 1), at(2024, 4, 1));
+    let may = ValidTime::between(at(2024, 5, 1), at(2024, 6, 1));
+    // Under recency the later Episode's value wins.
+    let node = w
+        .create("account", higher, jan, json!({ "plan": "gold" }))
+        .await;
+    w.write(node, later, jan, json!({ "plan": "basic" })).await;
+    let in_january = w.read(node, at(2024, 1, 15)).await.unwrap();
+    assert_eq!(in_january.values["plan"], "basic");
 
     // The change itself touches no Version: it is the same row, same
     // Recorded time, same open belief.
     w.set_rule("account", MergeRule::Ranked).await.unwrap();
-    assert_eq!(w.read(node, at(2024, 1, 15)).await.unwrap(), before);
+    assert_eq!(w.read(node, at(2024, 1, 15)).await.unwrap(), in_january);
 
-    // A later write to another period records the new rule, and the earlier
-    // Version keeps the old one.
-    w.write(
-        node,
-        b,
-        ValidTime::between(at(2024, 3, 1), at(2024, 4, 1)),
-        json!({ "plan": "basic" }),
-    )
-    .await;
-    assert_eq!(w.read(node, at(2024, 1, 15)).await.unwrap(), before);
-    assert_eq!(
-        w.read(node, at(2024, 3, 15)).await.unwrap().merge_rule,
-        MergeRule::Ranked
-    );
+    // Later writes to another period are chosen under the new rule, where the
+    // higher Authority wins, and the earlier Version stays as it was.
+    w.write(node, higher, march, json!({ "plan": "gold" }))
+        .await;
+    w.write(node, later, march, json!({ "plan": "basic" }))
+        .await;
+    let in_march = w.read(node, at(2024, 3, 15)).await.unwrap();
+    assert_eq!(in_march.values["plan"], "gold");
+    assert_eq!(w.read(node, at(2024, 1, 15)).await.unwrap(), in_january);
 
     // Turning the rule off again leaves both as they were, and the next
-    // write records recency.
+    // writes are chosen under recency.
     w.set_rule("account", MergeRule::Recency).await.unwrap();
-    assert_eq!(w.read(node, at(2024, 1, 15)).await.unwrap(), before);
+    assert_eq!(w.read(node, at(2024, 1, 15)).await.unwrap(), in_january);
+    assert_eq!(w.read(node, at(2024, 3, 15)).await.unwrap(), in_march);
+    w.write(node, higher, may, json!({ "plan": "gold" })).await;
+    w.write(node, later, may, json!({ "plan": "basic" })).await;
     assert_eq!(
-        w.read(node, at(2024, 3, 15)).await.unwrap().merge_rule,
-        MergeRule::Ranked
+        w.plan(node, at(2024, 5, 15)).await.as_deref(),
+        Some("basic")
     );
-    w.write(
-        node,
-        b,
-        ValidTime::between(at(2024, 5, 1), at(2024, 6, 1)),
-        json!({ "plan": "free" }),
-    )
-    .await;
-    assert_eq!(
-        w.read(node, at(2024, 5, 15)).await.unwrap().merge_rule,
-        MergeRule::Recency
-    );
-    assert_eq!(
-        w.read(node, at(2024, 3, 15)).await.unwrap().merge_rule,
-        MergeRule::Ranked
-    );
+    assert_eq!(w.read(node, at(2024, 3, 15)).await.unwrap(), in_march);
 }
 
 #[tokio::test]
-async fn a_write_recomputes_only_the_versions_it_touches_so_the_others_keep_the_rule_that_chose_them()
+async fn a_write_recomputes_only_the_versions_it_touches_so_the_others_keep_the_values_the_old_rule_chose()
  {
     // Under recency the lower-Authority later value wins in January and in
     // May. After the rule change a write in March recomputes March alone,
@@ -515,7 +502,6 @@ async fn a_write_recomputes_only_the_versions_it_touches_so_the_others_keep_the_
     for month in [1, 5] {
         let version = w.read(node, at(2024, month, 15)).await.unwrap();
         assert_eq!(version.values["plan"], "silver", "month {month}");
-        assert_eq!(version.merge_rule, MergeRule::Recency, "month {month}");
     }
 }
 

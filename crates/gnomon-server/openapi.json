@@ -918,10 +918,6 @@
             "description": "The Edge's Kind.",
             "type": "string"
           },
-          "merge_rule": {
-            "$ref": "#/components/schemas/MergeRuleView",
-            "description": "The rule that chose the values."
-          },
           "recorded_from": {
             "description": "When gnomon began to hold this Version as its belief.",
             "format": "date-time",
@@ -980,8 +976,7 @@
           "values",
           "valid_time",
           "recorded_from",
-          "uncertain",
-          "merge_rule"
+          "uncertain"
         ],
         "type": "object"
       },
@@ -1981,21 +1976,6 @@
           }
         ]
       },
-      "MergeRuleView": {
-        "description": "The rule that chose a Version's values (ADR-0007).",
-        "oneOf": [
-          {
-            "const": "recency",
-            "description": "The latest Reference time wins, then the latest Recorded time.",
-            "type": "string"
-          },
-          {
-            "const": "ranked",
-            "description": "The highest Authority wins, then the latest Reference time, then the\nlatest Recorded time.",
-            "type": "string"
-          }
-        ]
-      },
       "NodeEpisodeView": {
         "description": "An Episode behind a Node, and its Scope.",
         "properties": {
@@ -2090,10 +2070,6 @@
             "description": "The Node's Kind.",
             "type": "string"
           },
-          "merge_rule": {
-            "$ref": "#/components/schemas/MergeRuleView",
-            "description": "The rule that chose the values."
-          },
           "node": {
             "description": "The Node's ID.",
             "format": "uuid",
@@ -2138,8 +2114,7 @@
           "values",
           "valid_time",
           "recorded_from",
-          "uncertain",
-          "merge_rule"
+          "uncertain"
         ],
         "type": "object"
       },

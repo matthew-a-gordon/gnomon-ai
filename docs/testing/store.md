@@ -25,8 +25,8 @@
   #278). Each test replaces a read function in its own database with a copy whose result no longer
   matches this build, as an operator might by hand, and the Store call fails with
   `Error::UnexpectedRow` naming the function and the column. A Node Version column of another type,
-  or a null where the column holds none, or an unknown merge rule, fails `read_node`. An unknown
-  merge rule, of the Edge Version or of the neighbour's Node Version, fails `traverse`. A null
+  or a null where the column holds none, or an unknown precision, fails `read_node`. An unknown
+  precision, of the Edge Version or of the neighbour's Node Version, fails `traverse`. A null
   content fails `read_episode`, an unknown kind of Kind `read_kind`, a content of another type
   `read_summaries`, an unknown stage status `stage_records`, an unknown gap kind `list_gaps`, an
   unknown result kind `search`, and no row at all `count_due`. A ledger version of another type,

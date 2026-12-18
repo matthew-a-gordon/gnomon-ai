@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::{EpisodeId, MergeRule, Scope, TenantId};
+use crate::{EpisodeId, Scope, TenantId};
 
 /// The ID of a Node, a UUID v7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -298,9 +298,6 @@ pub struct NodeVersion {
     /// Version's imprecise start bound, so that the Version may not yet have
     /// held (ADR-0008).
     pub uncertain: bool,
-    /// The rule that chose this Version's values. A change to a Kind's rule
-    /// leaves it as it was (ADR-0007).
-    pub merge_rule: MergeRule,
 }
 
 /// Which bound of a Version's Valid time a statement is about.

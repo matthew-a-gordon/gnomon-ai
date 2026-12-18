@@ -44,8 +44,8 @@ use uuid::Uuid;
 use super::{ApiError, parse_time};
 use crate::{
     AsOf, Bound, BranchRank, Caller, Direction, EdgeId, EdgeVersion, EpisodeId, Kind, KindOf,
-    MergeRule, NewKind, NodeId, NodeVersion, Precision, Scope, SearchHit, SearchWeights,
-    SignalRank, TenantId, Traversal, ValidTime, VersionId, Versioned,
+    NewKind, NodeId, NodeVersion, Precision, Scope, SearchHit, SearchWeights, SignalRank, TenantId,
+    Traversal, ValidTime, VersionId, Versioned,
 };
 
 /// The operation name of [`TraverseRequest`].
@@ -127,18 +127,6 @@ pub struct ValidTimeView {
     pub to: BoundView,
 }
 
-/// The rule that chose a Version's values (ADR-0007).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum MergeRuleView {
-    /// The latest Reference time wins, then the latest Recorded time.
-    Recency,
-    /// The highest Authority wins, then the latest Reference time, then the
-    /// latest Recorded time.
-    Ranked,
-}
-
 /// A Node's Version As-of the read's instants.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
@@ -164,8 +152,6 @@ pub struct NodeVersionView {
     /// Whether the read's valid-at instant falls inside an imprecise start
     /// bound.
     pub uncertain: bool,
-    /// The rule that chose the values.
-    pub merge_rule: MergeRuleView,
 }
 
 /// An Edge's Version As-of the read's instants.
@@ -198,8 +184,6 @@ pub struct EdgeVersionView {
     /// Whether the read's valid-at instant falls inside an imprecise start
     /// bound.
     pub uncertain: bool,
-    /// The rule that chose the values.
-    pub merge_rule: MergeRuleView,
     /// What the Version says in plain language, or `null` until the
     /// Pipeline stores it (ADR-0013).
     pub sentence: Option<String>,
@@ -239,13 +223,6 @@ fn valid_time_view(v: ValidTime) -> ValidTimeView {
     }
 }
 
-fn merge_rule_view(r: MergeRule) -> MergeRuleView {
-    match r {
-        MergeRule::Recency => MergeRuleView::Recency,
-        MergeRule::Ranked => MergeRuleView::Ranked,
-    }
-}
-
 pub(super) fn node_version_view(v: NodeVersion) -> NodeVersionView {
     NodeVersionView {
         id: v.id.0,
@@ -257,7 +234,6 @@ pub(super) fn node_version_view(v: NodeVersion) -> NodeVersionView {
         recorded_from: time(v.recorded_from),
         recorded_to: v.recorded_to.map(time),
         uncertain: v.uncertain,
-        merge_rule: merge_rule_view(v.merge_rule),
     }
 }
 
@@ -274,7 +250,6 @@ pub(super) fn edge_version_view(v: EdgeVersion) -> EdgeVersionView {
         recorded_from: time(v.recorded_from),
         recorded_to: v.recorded_to.map(time),
         uncertain: v.uncertain,
-        merge_rule: merge_rule_view(v.merge_rule),
         sentence: v.sentence,
     }
 }

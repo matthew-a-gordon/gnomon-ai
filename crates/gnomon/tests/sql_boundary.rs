@@ -3777,6 +3777,58 @@ async fn a_caller_cannot_write_the_merge_rule_table_directly() {
     assert_eq!(rows, 1, "only the definer function's row exists");
 }
 
+/// A Version no longer says how its values were chosen (ADR-0055): a Version
+/// can hold properties chosen under different rules. No function of the schema
+/// returns a Version's rule, from a read function to a traversal's neighbour.
+/// The one function that returns a merge rule is the write's own, which reads
+/// the Kind's rule once and records it on the rows the call stores.
+#[tokio::test]
+async fn no_read_function_returns_a_versions_merge_rule() {
+    let n = nodes().await;
+    let admin = n.w.db.admin().await;
+
+    // A column is a rule by its type, whatever it is called, or by its name,
+    // should it return the rule as text.
+    let returning_a_rule = admin
+        .query_typed(
+            "select p.proname::text, a.name
+             from pg_proc p
+             join pg_namespace s on s.oid = p.pronamespace
+             cross join lateral unnest(p.proargnames, p.proargmodes, p.proallargtypes)
+               as a(name, mode, type)
+             where s.nspname = 'gnomon' and a.mode in ('o', 'b', 't')
+               and (a.type = 'gnomon.merge_rule'::regtype or a.name ~ 'merge_rule$')
+             order by 1, 2",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        returning_a_rule,
+        [("admit_write".to_owned(), "merge_rule".to_owned())]
+    );
+
+    // A function that returns whole Version rows would carry the column too.
+    let returning_version_rows = admin
+        .query_typed(
+            "select p.proname::text
+             from pg_proc p
+             join pg_namespace s on s.oid = p.pronamespace
+             where s.nspname = 'gnomon' and p.prorettype = 'gnomon.version'::regtype
+             order by 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .collect::<Vec<_>>();
+    assert_eq!(returning_version_rows, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn a_caller_cannot_set_or_change_the_merge_rule_a_contribution_or_bound_statement_records() {
     let n = nodes().await;

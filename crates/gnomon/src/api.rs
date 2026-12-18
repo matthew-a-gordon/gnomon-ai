@@ -1090,7 +1090,8 @@ mod tests {
         for error in [
             ApiError::Store(Error::Database(a_postgres_error())),
             ApiError::Store(Error::UnexpectedRow(
-                "gnomon.read_node, column merge_rule::text: no merge rule is named \"x\"".into(),
+                "gnomon.read_node, column valid_to_precision::text: no precision is named \"x\""
+                    .into(),
             )),
             ApiError::Store(Error::Forbidden(a_postgres_error())),
             ApiError::Store(Error::Conflict(a_postgres_error())),
