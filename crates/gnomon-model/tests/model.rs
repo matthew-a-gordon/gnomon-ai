@@ -769,3 +769,46 @@ fn a_statement_of_a_bound_is_refused_where_it_would_leave_a_valid_time_empty() {
     assert_eq!(elaborate(&c).0, [true, true, false, false, true, false]);
     assert!(stored(&c).bounds.is_empty());
 }
+
+/// A statement of a Version's end moves its neighbour's start too, so it is
+/// refused where that would leave the neighbour empty, though the Version
+/// itself would not be.
+#[test]
+fn a_statement_of_a_bound_is_refused_where_it_would_leave_the_neighbour_empty() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), Some(5), &[(Name, Some("a"))])]),
+            Tx::Writes(vec![write(0, 1, Some(5), Some(7), &[(Name, Some("b"))])]),
+            // The end of [1, 5) at 8 would move b's start past its end.
+            state_end(2, 3, 8),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true, false]);
+    assert!(stored(&c).bounds.is_empty());
+    assert_eq!(read(&c, 3, 6), [(Name, "b")]);
+}
+
+/// The unknown start and the open end are different bounds: stating the
+/// start of a Version that has both moves its start and leaves its end open.
+#[test]
+fn a_statement_of_an_unknown_start_leaves_an_open_end_open() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, None, None, &[(Name, Some("a"))])]),
+            Tx::StateBound {
+                node: 0,
+                episode: 1,
+                day: 5,
+                side: Side::From,
+                at: 3,
+            },
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true]);
+    assert_eq!(stored(&c).bounds.len(), 1);
+    assert!(read(&c, 2, 2).is_empty());
+    assert_eq!(read(&c, 2, 3), [(Name, "a")]);
+    assert_eq!(read(&c, 2, 100), [(Name, "a")]);
+}
