@@ -4,7 +4,7 @@ status: accepted
 
 # An End of validity can name properties, and forget reads every Episode that stated them
 
-ADR-0038 left two points open: which call records that one property stopped being true, and which read returns the Episodes that forget erases. The Store can already end one property, with a null in a write or a Correction. `end_validity` takes every property of a Node's Version. A Citation covers only the Episodes behind the value that won.
+ADR-0038 left two points open: which call records that one property stopped being true, and which read returns the Episodes that forget erases. The Store can already end one property, with a null in a write or a Correction. `end_validity` takes every property of a Node's Version. A Citation covers only the Episodes that state a value the Version holds, so not one whose value lost to a different value.
 
 ## Ending a property
 

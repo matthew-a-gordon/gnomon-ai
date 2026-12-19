@@ -132,7 +132,9 @@
   Version it never closed without its token and name rows, and one in which an Erasure adds texts to
   a Scope's totals and removes words from them. The reproduction of #335 erases an Episode that
   supplied part of a Version another Episode's End of validity names, and the no-residue checks find
-  no statement row still naming the deleted Version.
+  no statement row still naming the deleted Version. A further property, which runs no Erasure,
+  compares the merge's compute step with the Versions the model gives ([The reference
+  model](reference-model.md#the-compute-step-against-the-model), #584).
   `.config/nextest.toml` gives each test of this binary eight minutes instead of three.
 
 ## Erasure's locks and `max_locks_per_transaction`

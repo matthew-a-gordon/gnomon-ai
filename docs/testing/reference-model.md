@@ -1,9 +1,9 @@
 # The reference model
 
 `crates/gnomon-model` is a Rust model of the merge and Erasure rules of ADR-0007. It is the only
-oracle the Erasure property test, `crates/gnomon/tests/erase_oracle.rs`, compares the database
-against. Property tests of the model state its rules. ADR-0031 records the decision and what the
-model covers.
+oracle the property tests of `crates/gnomon/tests/erase_oracle.rs` compare the database against.
+Property tests of the model state its rules. ADR-0031 records the decision and what the model
+covers.
 
 ## Running the model's tests
 
@@ -19,7 +19,7 @@ jobs of CI do ([What CI runs](ci.md)).
   tests here.
 - `crates/gnomon-model/tests/properties.rs` holds the property tests.
 
-Each of T1 to T6 and T1b takes 5,000 generated cases, on a new random seed each run.
+Each of T1 to T7 and T1b takes 5,000 generated cases, on a new random seed each run.
 `GNOMON_MODEL_CASES` sets that number. Run a long search with `cargo test`, because nextest ends a
 test after 180 s:
 
@@ -61,6 +61,11 @@ orders the values there, and each bound statement is judged under its own rule.
 - **T6** (`t6_the_latest_recorded_contribution_in_effect_chooses_the_rule`). The winner is the
   greatest under the rule in force when the latest recorded Contribution in effect was written,
   read from the sequence rather than from the stored row.
+- **T7** (`t7_the_versions_are_the_reads_grouped_and_cite_each_episode_that_states_their_value`).
+  `runs` agrees with the reads: every day with a value is in exactly one Version holding that read,
+  a day without one is in none, two Versions that meet hold different values, and a Version cites a
+  property and an Episode exactly when a Contribution of that Episode in effect on one of its days
+  states the Version's value for it. ADR-0007 records both rules.
 
 Two more tests assert that proptest finds a counter-example to T1b with fewer hypotheses:
 `never_existed_without_hypotheses_is_found_false` and
@@ -112,6 +117,64 @@ set to 32 or more fails unless at least half of the Ends of validity were accept
 refused. A default run, as in CI, only prints the tally, since at 32 cases the share would fall
 short by chance in about one run in ten thousand.
 
+## The compute step against the model
+
+`erase_oracle.rs` also holds the merge's compute step, `gnomon.merge_candidates`, against the model
+(`the_compute_step_gives_the_versions_the_model_gives_over_the_same_window`, #584). The model's
+`runs` groups the days of a window into Versions: days in a row on which a Node holds equal values
+share one, whichever Contributions give them, and a day with no value is in none. A Version cites
+every Episode whose Contribution in effect on one of its days states its value. T7 states the same
+of the model alone.
+
+ADR-0007 records both rules of `runs`: a current Version covers a run of instants on which a Node
+holds equal values, whichever Contributions give them, and it cites every Episode with a
+Contribution in effect over part of it that states a value it holds, whether that Contribution won
+or not. The model takes the winner of each day from its own point-wise merge, not from the SQL's
+segments, and groups and cites from there. The Store's stored Citations do not yet follow the rule
+in one case (#587): a Version kept current gains Citations only for the Contributions the current
+step records.
+
+The property claims that for each Node of an extended case, at every Recorded time the sequence
+produced and over each window, compute returns those Versions, with the same Valid times, values and
+Citations. Each case takes the whole timeline and three generated windows. It runs before any
+Erasure. It compares no precision, which the model does not have (#343), no Citation's place,
+`fresh` mark or the Episode times it carries, and no Edge. Citations are compared as a set of
+property and Episode, so one Episode that compute cites twice for one property, `fresh` and not,
+counts once. The property checks what compute returns, not the Citations the merge stores, which
+differ in the case of #587. The test creates each Edge once with no
+property and never writes it again, and the model holds no Edge Contribution, so comparing Edges
+would hold one constant Version of each.
+
+A property that reads each day finds a value on the wrong day. This one also compares where each
+bound falls, to the microsecond, and which Episodes are cited. The older two properties compare no
+Citation. They were not blind to a moved end either: with an end moved one microsecond early, the
+writes-only one failed through its precision check, which rebuilds each bound from whole days.
+
+A case takes about 0.3 s, so it runs 128 by default, in about 45 s alone on either image.
+`GNOMON_ORACLE_CASES` sets that number too. The test prints how many cases reach each shape it is
+there for, and a run of 128 or more fails when a share falls below a floor set from a run of 2,048
+(`Shapes::assert_reached`). That run of 2,048 made 100,932 comparisons in 608 s with no
+disagreement:
+
+| Shape | Cases of 2,048 |
+| --- | --- |
+| more than one Version | 1,523 |
+| two Versions that meet | 1,106 |
+| two Versions with days between them | 1,252 |
+| a Version citing two Episodes for one property | 245 |
+| a rule change | 917 |
+| a stored bound statement | 760 |
+| the state of #576 or of #577 | 0 |
+
+The generator reaches neither issue's state, so `compute_and_the_model_agree_on_the_sequence_of_576`
+and `..._577` run each issue's own sequence. Compute and the model agree on both, so the property
+holds what the Store does there, not what ADR-0008 intends, and a fix of either changes the model
+and those tests too.
+
+```sh
+GNOMON_ORACLE_CASES=2048 cargo test -p gnomon --test erase_oracle the_compute_step -- --nocapture
+```
+
 ## Changing the model
 
 A change to the merge or Erasure rules, in the SQL or in ADR-0007 or ADR-0008, updates the model and
@@ -119,10 +182,11 @@ its properties in the same pull request (`CODING_STANDARDS.md`). The oracle test
 and the model disagree.
 
 - `crates/gnomon-model/src/lib.rs` is the model: point-wise, for each property and valid-at day,
-  the winner among the Contributions in effect. Recorded time is the order of the transactions, and
-  every transaction has committed. Its only dependency is the standard library.
+  the winner among the Contributions in effect, and `runs` over those days. Recorded time is the
+  order of the transactions, and every transaction has committed. Its only dependency is the
+  standard library.
 - `mod oracle` in `erase_oracle.rs` turns the test's case into the model's `Case` and the model's
-  reads into the Store's shape. A change to the model's public types changes it.
+  reads and runs into the Store's shape. A change to the model's public types changes it.
 - A new rule goes into `properties.rs` as a function of a generated case, with a test that passes it
   to `holds`. A rule that needs input the generator does not make changes the generator there, which
   has the shape of the one in `erase_oracle.rs`.

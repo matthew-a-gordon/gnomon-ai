@@ -728,6 +728,65 @@ fn t6(g: &Generated) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// T7. ADR-0007: "A current Version covers a run of instants on which a Node
+/// or Edge holds equal values ..., whichever Contributions give them. It cites
+/// every Episode with a Contribution in effect over part of it that states a
+/// value it holds, ... whether that Contribution won or not."
+///
+/// Over the days of the axis, every day with a value lies in exactly one
+/// Version, whose values are the read of that day, and no day without one lies
+/// in any. Two Versions that meet hold different values. A Version cites
+/// `(property, Episode)` exactly when a Contribution of that Episode in effect
+/// on one of its days states the value the Version holds for that property,
+/// the winner or not.
+fn t7(g: &Generated) -> Result<(), TestCaseError> {
+    let c = &g.case;
+    let s = stored(c);
+    let window = 0..Day::from(LAST_DAY) + 1;
+    for er in g.steps() {
+        for k in 1..=c.sequence.len() {
+            for node in 0..c.node_scopes.len() {
+                let versions = runs(c, &s, &er, k, node, window.clone());
+                let at = |what: &str| format!("{what}: k={k} node={node} {er:?} {versions:?}");
+                for d in window.clone() {
+                    let read = read_at(c, &s, &er, k, node, d);
+                    let holding: Vec<&Run> = versions
+                        .iter()
+                        .filter(|v| v.start <= d && d < v.stop)
+                        .collect();
+                    match holding.as_slice() {
+                        [] => prop_assert!(read.is_empty(), "{}", at(&format!("day {d}"))),
+                        [v] => prop_assert_eq!(&v.values, &read, "{}", at(&format!("day {d}"))),
+                        _ => prop_assert!(false, "{}", at(&format!("day {d} in two"))),
+                    }
+                }
+                for pair in versions.windows(2) {
+                    prop_assert!(
+                        pair[0].stop < pair[1].start || pair[0].values != pair[1].values,
+                        "{}",
+                        at("equal Versions meet")
+                    );
+                }
+                let (s, er) = (&s, &er);
+                for v in &versions {
+                    let stating: std::collections::BTreeSet<(Property, usize)> = (v.start..v.stop)
+                        .flat_map(|d| {
+                            v.values.iter().flat_map(move |&(p, value)| {
+                                candidates(c, s, er, k, node, p, d)
+                                    .into_iter()
+                                    .filter(move |x| x.value == Some(value))
+                                    .map(move |x| (p, x.episode))
+                            })
+                        })
+                        .collect();
+                    prop_assert_eq!(&v.citations, &stating, "{}", at("Citations"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Running.
 
@@ -804,6 +863,11 @@ fn t5_a_rule_change_reaches_a_value_only_where_something_new_is_stated() {
 #[test]
 fn t6_the_latest_recorded_contribution_in_effect_chooses_the_rule() {
     holds(t6);
+}
+
+#[test]
+fn t7_the_versions_are_the_reads_grouped_and_cite_each_episode_that_states_their_value() {
+    holds(t7);
 }
 
 #[test]

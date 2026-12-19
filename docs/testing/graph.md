@@ -51,7 +51,9 @@
   Version a Refinement or a write closed, nor from another Node's Version at the same instant. With
   the Version table renamed in a new session, compute returns the same candidates while the merge
   fails, so compute reads no Version. A merge calls compute once: the planner does not run it a
-  second time to estimate rows, as it did when the merge read it through `unnest`.
+  second time to estimate rows, as it did when the merge read it through `unnest`. What
+  compute returns for generated cases is held against the reference model in `erase_oracle.rs`
+  ([The reference model](reference-model.md#the-compute-step-against-the-model), #584).
 - `crates/gnomon/tests/recorded_merge_rule.rs` is seam 1 for the merge rule each Contribution and
   bound statement records (ADR-0055): the rule its Kind had when the row was written, its own or an
   ancestor's, on Nodes and on Edges, kept when the rule changes later and when an Erasure replays the
