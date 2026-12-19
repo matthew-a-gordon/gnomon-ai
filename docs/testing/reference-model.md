@@ -1,8 +1,9 @@
 # The reference model
 
 `crates/gnomon-model` is a Rust model of the merge and Erasure rules of ADR-0007. It is the only
-oracle the property tests of `crates/gnomon/tests/erase_oracle.rs` compare the database against. Property tests of the model state its rules. ADR-0031 records the decision and what the
-model covers.
+oracle the property tests of `crates/gnomon/tests/erase_oracle.rs` compare the database against.
+Property tests of the model state its rules. ADR-0031 records the decision and what the model
+covers.
 
 ## Running the model's tests
 
@@ -18,7 +19,7 @@ jobs of CI do ([What CI runs](ci.md)).
   tests here.
 - `crates/gnomon-model/tests/properties.rs` holds the property tests.
 
-Each of T1 to T6 and T1b takes 5,000 generated cases, on a new random seed each run.
+Each of T1 to T7 and T1b takes 5,000 generated cases, on a new random seed each run.
 `GNOMON_MODEL_CASES` sets that number. Run a long search with `cargo test`, because nextest ends a
 test after 180 s:
 
@@ -60,6 +61,13 @@ orders the values there, and each bound statement is judged under its own rule.
 - **T6** (`t6_the_latest_recorded_contribution_in_effect_chooses_the_rule`). The winner is the
   greatest under the rule in force when the latest recorded Contribution in effect was written,
   read from the sequence rather than from the stored row.
+- **T7** (`t7_the_versions_are_the_reads_grouped_and_cite_each_episode_that_states_their_value`).
+  `runs` agrees with the reads: every day with a value is in exactly one Version holding that read,
+  a day without one is in none, two Versions that meet hold different values, and a Version cites a
+  property and an Episode exactly when a Contribution of that Episode in effect on one of its days
+  states the Version's value for it. Only part of this is in a record (ADR-0007's no-op write that
+  corroborates a Version). The rest follows `gnomon.merge_candidates`, and the property against the
+  database is what ties the two.
 
 Two more tests assert that proptest finds a counter-example to T1b with fewer hypotheses:
 `never_existed_without_hypotheses_is_found_false` and
@@ -117,22 +125,51 @@ short by chance in about one run in ten thousand.
 (`the_compute_step_gives_the_versions_the_model_gives_over_the_same_window`, #584). The model's
 `runs` groups the days of a window into Versions: days in a row on which a Node holds equal values
 share one, whichever Contributions give them, and a day with no value is in none. A Version cites
-every Episode whose Contribution in effect on one of its days states its value.
+every Episode whose Contribution in effect on one of its days states its value. T7 states the same
+of the model alone.
+
+No record states all of `runs`. ADR-0007 says a repeated statement corroborates the Version it
+matches, and its account of the merge query mentions "the Contributions that state its value". That
+equal values on days in a row make one Version, and that every Contribution stating the winning
+value is cited, the winner or not, is what `merge_candidates` does (its `islands` and `supporters`
+steps). The model takes those two rules from the SQL. It takes the winner of each day from its own
+point-wise merge, not from the SQL's segments.
 
 The property claims that for each Node of an extended case, at every Recorded time the sequence
 produced and over each window, compute returns those Versions, with the same Valid times, values and
 Citations. Each case takes the whole timeline and three generated windows. It runs before any
 Erasure. It compares no precision, which the model does not have (#343), no Citation's place,
-`fresh` mark or the Episode times it carries, and no Edge, whose Contributions the model does not
-hold.
+`fresh` mark or the Episode times it carries, and no Edge. Citations are compared as a set of
+property and Episode: the merge stores them with `on conflict do nothing`, so one Episode cited
+twice for one property, `fresh` and not, is one Citation. The test creates each Edge once with no
+property and never writes it again, and the model holds no Edge Contribution, so comparing Edges
+would hold one constant Version of each.
 
-It catches what a read of each day cannot: a bound off by less than a day, and a wrong Citation.
+A property that reads each day finds a value on the wrong day. This one also compares where each
+bound falls, to the microsecond, and which Episodes are cited. The older two properties compare no
+Citation. They were not blind to a moved end either: with an end moved one microsecond early, the
+writes-only one failed through its precision check, which rebuilds each bound from whole days.
 
-A case takes about 0.3 s, so it runs 128 by default. `GNOMON_ORACLE_CASES` sets that number too, and
-the test prints how often the cases reach more than one Version, a rule change, a stored bound
-statement, and the states of #576 and #577. No case of a run of 2,048 reached either state. On the
-sequences of those two issues compute and the model agree, so the property holds both as they are,
-and a fix of either changes the model too.
+A case takes about 0.3 s, so it runs 128 by default, in about 45 s alone on either image.
+`GNOMON_ORACLE_CASES` sets that number too. The test prints how many cases reach each shape it is
+there for, and a run of 128 or more fails when a share falls below a floor set from a run of 2,048
+(`Shapes::assert_reached`). That run of 2,048 made 100,932 comparisons in 608 s with no
+disagreement:
+
+| Shape | Cases of 2,048 |
+| --- | --- |
+| more than one Version | 1,523 |
+| two Versions that meet | 1,106 |
+| two Versions with days between them | 1,252 |
+| a Version citing two Episodes for one property | 245 |
+| a rule change | 917 |
+| a stored bound statement | 760 |
+| the state of #576 or of #577 | 0 |
+
+The generator reaches neither issue's state, so `compute_and_the_model_agree_on_the_sequence_of_576`
+and `..._577` run each issue's own sequence. Compute and the model agree on both, so the property
+holds what the Store does there, not what ADR-0008 intends, and a fix of either changes the model
+and those tests too.
 
 ```sh
 GNOMON_ORACLE_CASES=2048 cargo test -p gnomon --test erase_oracle the_compute_step -- --nocapture

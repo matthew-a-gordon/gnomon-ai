@@ -3,20 +3,20 @@
 //! which picks each property's winner from the Contributions in effect. It is
 //! called in process (`mod oracle`).
 //!
-//! Each case writes random sequences from a few Episodes, some batched in one
-//! transaction, to three Nodes in two Scopes, joined by three Edges, two of
-//! which cross from one Scope to the other. It then erases every Episode in
-//! turn, with up to three Erasures of a Node, an Edge or a Scope among them.
-//! Before the first Erasure and after each, the model is compared with As-of
-//! reads of every Node at every known-at instant the sequence produced and at
-//! points across the Valid-time axis, with which Edges exist, and with which
-//! transactions the Store accepted. The extended cases add Ends of validity,
-//! Episode Retractions, changes of the Nodes' merge rule and statements of a
-//! bound to the sequence. Each Contribution and bound statement is merged
-//! under the rule recorded on it (ADR-0055), so an Erasure's replay must give
-//! the Versions the writes gave, whatever rule the Kind has when it runs.
-//! Before the first Erasure and after each, recomputing the whole timeline of
-//! every Node and Edge that remains must change nothing.
+//! Each case of the first two properties writes random sequences from a few
+//! Episodes, some batched in one transaction, to three Nodes in two Scopes,
+//! joined by three Edges, two of which cross from one Scope to the other. It
+//! then erases every Episode in turn, with up to three Erasures of a Node, an
+//! Edge or a Scope among them. Before the first Erasure and after each, the
+//! model is compared with As-of reads of every Node at every known-at instant
+//! the sequence produced and at points across the Valid-time axis, with which
+//! Edges exist, and with which transactions the Store accepted. The extended
+//! cases add Ends of validity, Episode Retractions, changes of the Nodes' merge
+//! rule and statements of a bound to the sequence. Each Contribution and bound
+//! statement is merged under the rule recorded on it (ADR-0055), so an
+//! Erasure's replay must give the Versions the writes gave, whatever rule the
+//! Kind has when it runs. Before the first Erasure and after each, recomputing
+//! the whole timeline of every Node and Edge that remains must change nothing.
 //!
 //! Each write states each bound as an instant or as its day. Precision is
 //! outside the model, so on a case of writes alone `support/bounds.rs` gives
@@ -31,7 +31,8 @@
 //!
 //! A third property compares the merge's compute step on the extended cases,
 //! before any Erasure, with the Versions the model groups from the days of the
-//! same window (#584).
+//! same window (#584). Two tests run it on the sequences of #576 and #577,
+//! which the generator does not reach.
 
 #![allow(clippy::unwrap_used)]
 
@@ -651,7 +652,7 @@ fn day_text(d: u32) -> String {
 
 /// What the compute step gives for Node `n` over `window` at the Recorded time
 /// `known`, in order of Valid time.
-async fn candidates(
+async fn computed_versions(
     client: &tokio_postgres::Client,
     tenant: TenantId,
     written: &Written,
@@ -701,25 +702,54 @@ async fn candidates(
 }
 
 /// How often the cases of the property over the compute step reach the shapes
-/// it is there for.
+/// it is there for. Each count but `cases` and `comparisons` is of cases with
+/// at least one comparison of that shape, as the model gives it.
 #[derive(Debug, Default)]
 struct Shapes {
     cases: usize,
     comparisons: usize,
-    /// Comparisons with more than one Version, and with two that meet.
+    /// More than one Version.
     several: usize,
+    /// Two Versions that meet, and two with days between them.
     meeting: usize,
-    /// Cases with such a comparison, with a rule change, with a bound
-    /// statement stored, and with a comparison both of several Versions and
-    /// after a bound statement.
-    cases_several: usize,
-    cases_meeting: usize,
-    cases_rule_change: usize,
-    cases_bound: usize,
-    /// Cases that reach the state of #576, a statement group taken in part,
-    /// and of #577, a Contribution with an empty Valid time.
-    cases_576: usize,
-    cases_577: usize,
+    gap: usize,
+    /// A Version that cites two Episodes for one property.
+    corroborated: usize,
+    /// A rule change in the sequence, and a bound statement stored.
+    rule_change: usize,
+    bound: usize,
+    /// The state of #576, a statement group taken in part, and of #577, a
+    /// Contribution with an empty Valid time.
+    state_576: usize,
+    state_577: usize,
+}
+
+impl Shapes {
+    /// Fails when a run of at least [`VERSION_CASES`] cases reaches a shape the
+    /// property is there for in a smaller share of them than its floor, so that
+    /// a change to the generator cannot leave the property vacuous. A run of
+    /// 2,048 cases measured the shares 0.74, 0.54, 0.61, 0.12, 0.45 and 0.37 in
+    /// the order below. A run of 128 falls below any one floor by chance less
+    /// than once in ten million runs, and below that of `corroborated` only when
+    /// no case at all reaches it.
+    fn assert_reached(&self) {
+        if self.cases < VERSION_CASES as usize {
+            return;
+        }
+        let floors = [
+            ("several", self.several, 0.35),
+            ("meeting", self.meeting, 0.25),
+            ("gap", self.gap, 0.3),
+            ("corroborated", self.corroborated, 0.005),
+            ("rule_change", self.rule_change, 0.2),
+            ("bound", self.bound, 0.12),
+        ];
+        for (shape, count, floor) in floors {
+            #[allow(clippy::cast_precision_loss)]
+            let share = count as f64 / self.cases as f64;
+            assert!(share >= floor, "{shape}: {share:.2} of {self:#?}");
+        }
+    }
 }
 
 /// Writes the case and compares the compute step with the model for each Node,
@@ -743,22 +773,23 @@ async fn compare_versions(
         ));
     }
     let client = writer_session(db, tenant).await;
-    let (mut several, mut meeting) = (false, false);
+    let [mut several, mut meeting, mut gap, mut corroborated] = [false; 4];
     for (t, known) in written.instants.iter().enumerate() {
         let Some(known) = *known else { continue };
         for n in 0..NODE_SCOPES.len() {
             for &window in std::iter::once(&(None, None)).chain(windows) {
-                let got = candidates(&client, tenant, &written, n, window, known).await;
+                let got = computed_versions(&client, tenant, &written, n, window, known).await;
                 let want = model.over(t + 1, n, window);
                 shapes.comparisons += 1;
-                if want.len() > 1 {
-                    shapes.several += 1;
-                    several = true;
-                }
-                if want.windows(2).any(|w| w[0].to == w[1].from) {
-                    shapes.meeting += 1;
-                    meeting = true;
-                }
+                several |= want.len() > 1;
+                meeting |= want.windows(2).any(|w| w[0].to == w[1].from);
+                gap |= want.windows(2).any(|w| w[0].to != w[1].from);
+                corroborated |= want.iter().any(|v| {
+                    v.citations
+                        .iter()
+                        .zip(v.citations.iter().skip(1))
+                        .any(|(a, b)| a.0 == b.0)
+                });
                 if got != want {
                     wrong.push(format!(
                         "Node {n}, after transaction {}, over {window:?}:\n  compute {got:?}\n  \
@@ -771,13 +802,14 @@ async fn compare_versions(
     }
     client.batch_execute("rollback").await.unwrap();
     shapes.cases += 1;
-    shapes.cases_several += usize::from(several);
-    shapes.cases_meeting += usize::from(meeting);
-    shapes.cases_rule_change +=
-        usize::from(case.sequence.iter().any(|tx| matches!(tx, Tx::SetRule(_))));
-    shapes.cases_bound += usize::from(model.stores_a_bound_statement());
-    shapes.cases_576 += usize::from(model.takes_a_statement_group_in_part());
-    shapes.cases_577 += usize::from(model.leaves_a_valid_time_empty());
+    shapes.several += usize::from(several);
+    shapes.meeting += usize::from(meeting);
+    shapes.gap += usize::from(gap);
+    shapes.corroborated += usize::from(corroborated);
+    shapes.rule_change += usize::from(case.sequence.iter().any(|tx| matches!(tx, Tx::SetRule(_))));
+    shapes.bound += usize::from(model.stores_a_bound_statement());
+    shapes.state_576 += usize::from(model.takes_a_statement_group_in_part());
+    shapes.state_577 += usize::from(model.leaves_a_valid_time_empty());
     wrong
 }
 
@@ -813,7 +845,137 @@ fn the_compute_step_gives_the_versions_the_model_gives_over_the_same_window() {
     });
     drop(db);
     result.unwrap();
-    println!("{:#?}", shapes.borrow());
+    let shapes = shapes.into_inner();
+    println!("{shapes:#?}");
+    shapes.assert_reached();
+}
+
+/// A write to Node 0 over `[from, to)` in whole days, of a name or an Alias.
+fn write_of(
+    episode: usize,
+    from: u32,
+    to: Option<u32>,
+    name: Option<&'static str>,
+    alias: Option<&'static str>,
+) -> Write {
+    Write {
+        node: 0,
+        episode,
+        from: Some(from),
+        to,
+        from_day: false,
+        to_day: false,
+        name: name.map(Some),
+        aliases: alias.map(Some),
+    }
+}
+
+/// The sequence of #576, under ranked merge. Episode 1 (Authority 5) ends
+/// Episode 0's "gold" at day 10, Episode 2 writes "platinum" from day 10, and
+/// Episode 3 (Authority 1) moves the boundary to day 12. Its statement is
+/// taken for the start of "platinum" and loses to Episode 1's on the end of
+/// "gold", so no Version holds over `[10, 12)`. ADR-0008 says the two sides
+/// move together. Compute and the model both leave the gap: the property
+/// holds what the Store does here, and a fix of #576 changes the model too.
+#[tokio::test]
+async fn compute_and_the_model_agree_on_the_sequence_of_576() {
+    let (db, store, tenant) = setup().await;
+    let case = Case {
+        rule: Rule::Ranked,
+        episodes: vec![
+            traits(0, 1, 0),
+            traits(0, 1, 5),
+            traits(0, 1, 0),
+            traits(0, 1, 1),
+            // The Scope of Node 2 and its Edges needs an Episode.
+            traits(1, 1, 0),
+        ],
+        sequence: vec![
+            Tx::Writes(vec![write_of(0, 2, Some(14), Some("gold"), None)]),
+            Tx::StateBound {
+                node: 0,
+                episode: 1,
+                day: 5,
+                side: Side::To,
+                at: 10,
+            },
+            Tx::Writes(vec![write_of(2, 10, None, Some("platinum"), None)]),
+            Tx::StateBound {
+                node: 0,
+                episode: 3,
+                day: 5,
+                side: Side::To,
+                at: 12,
+            },
+        ],
+        erasures: vec![],
+    };
+    let mut shapes = Shapes::default();
+    let windows = [(Some(1), Some(20)), (Some(11), None)];
+    let wrong = compare_versions(&db, &store, tenant, &case, &windows, &mut shapes).await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(shapes.state_576, 1);
+    let model = oracle::Versions::of(&case);
+    assert_eq!(model.accepted, [true; 4]);
+    let gold_then_platinum: Vec<_> = model
+        .over(4, 0, (Some(1), Some(20)))
+        .into_iter()
+        .map(|v| (v.from, v.to))
+        .collect();
+    assert_eq!(
+        gold_then_platinum,
+        [(day_text(2), day_text(10)), (day_text(12), day_text(20))]
+    );
+}
+
+/// The sequence of #577, under ranked merge. Episode 2 (Authority 2) ends the
+/// Version of Episode 0's name and Episode 1's Alias at day 6, held because
+/// Episode 1 (Authority 3) outranks it. Episode 3 (Authority 3) starts it at
+/// day 8. Retracting Episode 1 releases the end, and the name's Contribution
+/// runs from day 8 to day 6, so no Version holds. ADR-0008 refuses an empty
+/// interval. Compute and the model both leave none: the property holds what
+/// the Store does here, and a fix of #577 changes the model too.
+#[tokio::test]
+async fn compute_and_the_model_agree_on_the_sequence_of_577() {
+    let (db, store, tenant) = setup().await;
+    let case = Case {
+        rule: Rule::Ranked,
+        episodes: vec![
+            traits(0, 1, 0),
+            traits(0, 1, 3),
+            traits(0, 1, 2),
+            traits(0, 1, 3),
+            traits(1, 1, 0),
+        ],
+        sequence: vec![
+            Tx::Writes(vec![write_of(0, 2, Some(14), Some("gold"), None)]),
+            Tx::Writes(vec![write_of(1, 2, Some(14), None, Some("five"))]),
+            Tx::StateBound {
+                node: 0,
+                episode: 2,
+                day: 3,
+                side: Side::To,
+                at: 6,
+            },
+            Tx::StateBound {
+                node: 0,
+                episode: 3,
+                day: 3,
+                side: Side::From,
+                at: 8,
+            },
+            Tx::EpisodeRetraction(1),
+        ],
+        erasures: vec![],
+    };
+    let mut shapes = Shapes::default();
+    let windows = [(Some(1), Some(20)), (Some(7), None)];
+    let wrong = compare_versions(&db, &store, tenant, &case, &windows, &mut shapes).await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(shapes.state_577, 1);
+    let model = oracle::Versions::of(&case);
+    assert_eq!(model.accepted, [true; 5]);
+    assert!(model.over(5, 0, (None, None)).is_empty());
 }
 
 /// The reproduction of #335. Episode 0 states a name and Episode 1 an Alias
