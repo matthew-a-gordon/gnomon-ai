@@ -122,6 +122,19 @@ create function gnomon.root_kinds()
       ('edge', 'edge', array['sentence'], array['node'], array['node'])
   $$;
 
+-- The properties a root Kind declares, each with its schema and compiled
+-- rule. The root Edge Kind declares `verb`, a short phrase that says how an
+-- Edge's source relates to its target (ADR-0048). Only an Edge of the Kind
+-- `edge` itself has it: no Kind below the root inherits it, registered or
+-- reserved. No Edge is required to state it.
+create function gnomon.root_properties()
+  returns table (kind text, property text, schema jsonb, rule jsonpath)
+  language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    values
+      ('edge', 'verb', '{"type": "string"}'::jsonb, 'strict $.type() == "string"'::jsonpath)
+  $$;
+
 -- The keywords of the JSON Schema profile a Kind's properties may use
 -- (ADR-0002). `format` is limited to date, date-time and uuid.
 create function gnomon.kind_profile_keywords()
@@ -907,7 +920,17 @@ create function gnomon.read_kind(p_tenant_id uuid, p_name text)
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
     select r.name, r.kind_of, null::text, '{}'::text[],
-           '{"type": "object", "properties": {}, "required": []}'::jsonb, '{}'::jsonb,
+           jsonb_build_object(
+             'type', 'object',
+             'properties', coalesce((
+               select jsonb_object_agg(p.property, p.schema)
+               from gnomon.root_properties() p where p.kind = r.name
+             ), '{}'::jsonb),
+             'required', '[]'::jsonb),
+           coalesce((
+             select jsonb_object_agg(p.property, p.rule::text)
+             from gnomon.root_properties() p where p.kind = r.name
+           ), '{}'::jsonb),
            r.search, r.source_kinds, r.target_kinds, false
     from gnomon.root_kinds() r
     where r.name = p_name and p_tenant_id = gnomon.tenant_id()

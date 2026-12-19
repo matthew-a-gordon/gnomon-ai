@@ -1,0 +1,522 @@
+[
+ {
+  "id": "rel-01",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Jo Marsh",
+   "verb": "works at",
+   "target": "Zenco",
+   "sentence": "Jo Marsh works at Zenco.",
+   "from": null
+  },
+  "text": "Jo Marsh is employed by Zenco.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-02",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Priya Nair",
+   "verb": "works at",
+   "target": "Vantage Co",
+   "sentence": "Priya Nair works at Vantage Co.",
+   "from": null
+  },
+  "text": "Priya Nair has a job with Vantage Co.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-03",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Wen Zhao",
+   "verb": "invested in",
+   "target": "Orlo Labs",
+   "sentence": "Wen Zhao invested in Orlo Labs.",
+   "from": null
+  },
+  "text": "Wen Zhao put money into Orlo Labs.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-04",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Alba Reyes",
+   "verb": "advises",
+   "target": "Kestrel Foods",
+   "sentence": "Alba Reyes advises Kestrel Foods.",
+   "from": null
+  },
+  "text": "Alba Reyes is an adviser to Kestrel Foods.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-05",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Sam Okafor",
+   "verb": "owns",
+   "target": "Brightwave",
+   "sentence": "Sam Okafor owns Brightwave.",
+   "from": null
+  },
+  "text": "Sam Okafor is the owner of Brightwave.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-06",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Lena Voss",
+   "verb": "lives in",
+   "target": "Leeds",
+   "sentence": "Lena Voss lives in Leeds.",
+   "from": null
+  },
+  "text": "Lena Voss has her home in Leeds.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-07",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Ana Silva",
+   "verb": "manages",
+   "target": "Ben Carter",
+   "sentence": "Ana Silva manages Ben Carter.",
+   "from": null
+  },
+  "text": "Ben Carter reports to Ana Silva.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-08",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Mia Chen",
+   "verb": "mentors",
+   "target": "Theo Grant",
+   "sentence": "Mia Chen mentors Theo Grant.",
+   "from": null
+  },
+  "text": "Theo Grant is being mentored by Mia Chen.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-09",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Noor Haddad",
+   "verb": "is married to",
+   "target": "Eli Stone",
+   "sentence": "Noor Haddad is married to Eli Stone.",
+   "from": null
+  },
+  "text": "Eli Stone and Noor Haddad are husband and wife.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-10",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Ravi Rao",
+   "verb": "employs",
+   "target": "Dana Fox",
+   "sentence": "Ravi Rao employs Dana Fox.",
+   "from": null
+  },
+  "text": "Dana Fox works for Ravi Rao.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-11",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Omar Reid",
+   "verb": "works at",
+   "target": "Zenco",
+   "sentence": "Omar Reid works at Zenco.",
+   "from": {
+    "at": "2020-01-01T00:00:00Z",
+    "precision": "month"
+   }
+  },
+  "text": "Omar Reid left Zenco in March 2024.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-02-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": false
+   }
+  ]
+ },
+ {
+  "id": "rel-12",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Ana Silva",
+   "verb": "manages",
+   "target": "Kofi Mensah",
+   "sentence": "Ana Silva manages Kofi Mensah.",
+   "from": {
+    "at": "2021-01-01T00:00:00Z",
+    "precision": "month"
+   }
+  },
+  "text": "Kofi Mensah stopped reporting to Ana Silva in April 2024.",
+  "expected": "repeat",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-03-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2024-05-15T00:00:00Z",
+    "holds": false
+   }
+  ]
+ },
+ {
+  "id": "rel-13",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Jo Marsh",
+   "verb": "works at",
+   "target": "Zenco",
+   "sentence": "Jo Marsh works at Zenco.",
+   "from": null
+  },
+  "text": "Jo Marsh owns Zenco.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-14",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Priya Nair",
+   "verb": "founded",
+   "target": "Vantage Co",
+   "sentence": "Priya Nair founded Vantage Co.",
+   "from": null
+  },
+  "text": "Priya Nair sits on the board of Vantage Co.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-15",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Wen Zhao",
+   "verb": "advises",
+   "target": "Orlo Labs",
+   "sentence": "Wen Zhao advises Orlo Labs.",
+   "from": null
+  },
+  "text": "Wen Zhao is a customer of Orlo Labs.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-16",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Alba Reyes",
+   "verb": "likes",
+   "target": "Kestrel Foods",
+   "sentence": "Alba Reyes likes Kestrel Foods.",
+   "from": null
+  },
+  "text": "Alba Reyes dislikes Kestrel Foods.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-17",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Noor Haddad",
+   "verb": "is engaged to",
+   "target": "Eli Stone",
+   "sentence": "Noor Haddad is engaged to Eli Stone.",
+   "from": null
+  },
+  "text": "Noor Haddad is a business partner of Eli Stone.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-18",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Lena Voss",
+   "verb": "lives in",
+   "target": "Leeds",
+   "sentence": "Lena Voss lives in Leeds.",
+   "from": null
+  },
+  "text": "Lena Voss was born in Leeds.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-19",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Sam Okafor",
+   "verb": "interviewed at",
+   "target": "Brightwave",
+   "sentence": "Sam Okafor interviewed at Brightwave.",
+   "from": null
+  },
+  "text": "Sam Okafor turned down an offer from Brightwave.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-20",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Ana Silva",
+   "verb": "manages",
+   "target": "Ben Carter",
+   "sentence": "Ana Silva manages Ben Carter.",
+   "from": null
+  },
+  "text": "Ben Carter is the manager of Ana Silva.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-21",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Mia Chen",
+   "verb": "owes money to",
+   "target": "Theo Grant",
+   "sentence": "Mia Chen owes money to Theo Grant.",
+   "from": null
+  },
+  "text": "Theo Grant is in debt to Mia Chen.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": true
+   }
+  ]
+ },
+ {
+  "id": "rel-22",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Jo Marsh",
+   "verb": "is an engineer at",
+   "target": "Zenco",
+   "sentence": "Jo Marsh is an engineer at Zenco.",
+   "from": {
+    "at": "2021-01-01T00:00:00Z",
+    "precision": "month"
+   }
+  },
+  "text": "Jo Marsh was promoted to senior engineer at Zenco in March 2024.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-02-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2024-05-01T00:00:00Z",
+    "holds": false
+   }
+  ]
+ },
+ {
+  "id": "rel-23",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Dana Fox",
+   "verb": "is an intern at",
+   "target": "Orlo Labs",
+   "sentence": "Dana Fox is an intern at Orlo Labs.",
+   "from": {
+    "at": "2023-06-01T00:00:00Z",
+    "precision": "month"
+   }
+  },
+  "text": "Dana Fox became a full-time analyst at Orlo Labs in January 2024.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2023-12-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2024-03-01T00:00:00Z",
+    "holds": false
+   }
+  ]
+ },
+ {
+  "id": "rel-24",
+  "reference_time": "2024-06-01T12:00:00Z",
+  "seeded": {
+   "source": "Ravi Rao",
+   "verb": "rents",
+   "target": "Harbour House",
+   "sentence": "Ravi Rao rents Harbour House.",
+   "from": {
+    "at": "2022-01-01T00:00:00Z",
+    "precision": "month"
+   }
+  },
+  "text": "Ravi Rao bought Harbour House in February 2024.",
+  "expected": "new",
+  "probes": [
+   {
+    "edge": "old",
+    "at": "2024-01-01T00:00:00Z",
+    "holds": true
+   },
+   {
+    "edge": "old",
+    "at": "2024-04-01T00:00:00Z",
+    "holds": false
+   }
+  ]
+ }
+]

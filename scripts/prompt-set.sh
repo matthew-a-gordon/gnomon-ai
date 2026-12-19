@@ -5,7 +5,7 @@
 # .env) inside this script's own shell, so the caller's environment and shell
 # history never hold it, and nothing here prints it.
 #
-#   scripts/prompt-set.sh                 # run the three sections, then report
+#   scripts/prompt-set.sh                 # run the four sections, then report
 #   scripts/prompt-set.sh section valid_time
 #
 # Docker is needed, as for the other database suites.
@@ -29,6 +29,6 @@ run() {
 if [ "${1:-}" = "section" ]; then
     run -E "test($2)"
 else
-    run -E 'test(valid_time) | test(resolution) | test(contradiction)'
+    run -E 'test(valid_time) | test(resolution) | test(contradiction) | test(relation)'
     run -E 'test(report)'
 fi

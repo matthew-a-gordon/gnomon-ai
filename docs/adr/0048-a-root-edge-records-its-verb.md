@@ -14,7 +14,7 @@ Memory has to work with no registered Kinds (ADR-0046), where every Edge has the
 
 ## Telling root Edges apart
 
-- Extraction looks at the current root Edges between the same two Nodes, in both directions. Code matches an identical verb in the same direction, ignoring case and spacing. Otherwise the model says which Edge the statement repeats, or none.
+- Extraction looks at the current root Edges between the same two Nodes, in both directions. Code matches an identical verb in the same direction, ignoring case and spacing. Otherwise the model says which Edge the statement repeats, or none. Code does not match an identical verb in reverse, because direction carries meaning: "Ben manages Ana" is not a repeat of "Ana manages Ben", and matching it would cite it on that Edge and lose what it said. The model judges a reversed statement, so it can still match one that does say the same, as with "is married to".
 - A repeat, including one in reverse ("Ben reports to Ana" for "Ana manages Ben"), counts as stating the stored verb. There is no new Version, the Episode is cited, and the Edge keeps its direction and verb.
 - A changed relation, such as "engineer at" to "senior engineer at", is a new Edge, and the old one ends when the Episode states when. Extraction never rewrites a verb. Only a Correction does. As today, a change with no stated time ends nothing.
 - Extraction always gives a verb. The Store allows a root Edge without one, which the model judges from its Sentence.
@@ -27,6 +27,7 @@ Memory has to work with no registered Kinds (ADR-0046), where every Edge has the
 - A similarity threshold on embeddings. "Likes" and "dislikes" can score close together.
 - The latest wording winning. Erasure would be exact, but every paraphrase would make a new Version, Sentence and embeddings, and history would show a change that never happened.
 - Matching in one direction only. "Ben no longer reports to Ana" would leave "Ana manages Ben" current.
+- Code matching an identical verb in either direction. It would cost no model call for "is married to", but "Ana manages Ben" and "Ben manages Ana" would become one Edge.
 
 ## Consequences
 

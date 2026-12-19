@@ -61,12 +61,25 @@ pub struct ContradictionRecord {
     pub effect_ok: bool,
 }
 
+/// `expected` and `actual` are `repeat`, the statement was cited on the
+/// seeded root Edge and on no other, or `new`, it wrote another Edge.
+/// `actual` is `none` when it wrote no Edge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationRecord {
+    pub id: String,
+    pub expected: String,
+    pub actual: String,
+    /// Whether the seeded Edge holds as the case says after the call.
+    pub effect_ok: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "section", rename_all = "snake_case")]
 pub enum Record {
     ValidTime(ValidTimeRecord),
     Resolution(ResolutionRecord),
     Contradiction(ContradictionRecord),
+    Relation(RelationRecord),
 }
 
 impl Record {
@@ -75,6 +88,7 @@ impl Record {
             Record::ValidTime(r) => &r.id,
             Record::Resolution(r) => &r.id,
             Record::Contradiction(r) => &r.id,
+            Record::Relation(r) => &r.id,
         }
     }
 }
@@ -177,6 +191,29 @@ pub fn score_contradiction(records: &[ContradictionRecord]) -> ContradictionScor
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RelationScore {
+    pub total: usize,
+    pub correct: usize,
+    /// A new relation cited as a repeat, which loses what it said.
+    pub wrong_repeats: usize,
+    /// A repeat that made a second Edge.
+    pub wrong_splits: usize,
+    pub effects_ok: usize,
+}
+
+pub fn score_relation(records: &[RelationRecord]) -> RelationScore {
+    let count =
+        |wanted: &dyn Fn(&RelationRecord) -> bool| records.iter().filter(|r| wanted(r)).count();
+    RelationScore {
+        total: records.len(),
+        correct: count(&|r| r.expected == r.actual),
+        wrong_repeats: count(&|r| r.expected == "new" && r.actual == "repeat"),
+        wrong_splits: count(&|r| r.expected == "repeat" && r.actual == "new"),
+        effects_ok: count(&|r| r.effect_ok),
+    }
+}
+
 /// The least rate each score may have, and the most wrong merges.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Thresholds {
@@ -186,9 +223,12 @@ pub struct Thresholds {
     pub max_wrong_merge_rate: f64,
     pub contradiction: f64,
     pub effects: f64,
+    pub relation: f64,
+    pub max_wrong_repeat_rate: f64,
+    pub relation_effects: f64,
 }
 
-/// The thresholds #47 sets.
+/// The thresholds #47 sets, and those of the relation section (#434).
 pub const THRESHOLDS: Thresholds = Thresholds {
     bounds: 0.90,
     precisions: 0.90,
@@ -196,6 +236,9 @@ pub const THRESHOLDS: Thresholds = Thresholds {
     max_wrong_merge_rate: 0.05,
     contradiction: 0.85,
     effects: 0.85,
+    relation: 0.90,
+    max_wrong_repeat_rate: 0.05,
+    relation_effects: 0.85,
 };
 
 #[derive(Debug, PartialEq)]
@@ -234,6 +277,13 @@ pub fn verdict(records: &[Record], t: &Thresholds) -> Vec<Verdict> {
         .iter()
         .filter_map(|r| match r {
             Record::Contradiction(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    let rel: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Relation(r) => Some(r.clone()),
             _ => None,
         })
         .collect();
@@ -298,6 +348,28 @@ pub fn verdict(records: &[Record], t: &Thresholds) -> Vec<Verdict> {
         t.effects,
         true,
         con.len(),
+    );
+    let l = score_relation(&rel);
+    push(
+        "relation_decisions",
+        rate(l.correct, l.total),
+        t.relation,
+        true,
+        rel.len(),
+    );
+    push(
+        "wrong_repeat_rate",
+        rate(l.wrong_repeats, l.total),
+        t.max_wrong_repeat_rate,
+        false,
+        rel.len(),
+    );
+    push(
+        "relation_effects",
+        rate(l.effects_ok, l.total),
+        t.relation_effects,
+        true,
+        rel.len(),
     );
     out
 }
@@ -366,10 +438,34 @@ pub struct ContradictionCase {
     pub rule: Option<String>,
 }
 
+/// The root Edge a relation case starts from.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SeededRelation {
+    pub source: String,
+    pub verb: String,
+    pub target: String,
+    pub sentence: String,
+    pub from: Option<Bound>,
+}
+
+/// `text` states a relation between the two Nodes of the seeded Edge.
+/// `expected` is `repeat` or `new`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RelationCase {
+    pub id: String,
+    pub reference_time: String,
+    pub seeded: SeededRelation,
+    pub text: String,
+    pub expected: String,
+    /// Probes of the seeded Edge, which is `old`.
+    pub probes: Vec<Probe>,
+}
+
 pub struct Cases {
     pub valid_time: Vec<ValidTimeCase>,
     pub resolution: Vec<ResolutionCase>,
     pub contradiction: Vec<ContradictionCase>,
+    pub relation: Vec<RelationCase>,
 }
 
 fn read<T: for<'de> Deserialize<'de>>(file: &str) -> Vec<T> {
@@ -386,5 +482,6 @@ pub fn load_cases() -> Cases {
         valid_time: read("valid_time.json"),
         resolution: read("resolution.json"),
         contradiction: read("contradiction.json"),
+        relation: read("relation.json"),
     }
 }

@@ -2,7 +2,8 @@
 
 The prompt set (#47) measures whether the Pipeline's prompts work, which the recorded tests cannot.
 It runs hand-labelled cases through the real Pipeline against live models on OpenRouter and scores
-three things: Valid-time bounds and precision, Resolution decisions and contradiction labels. It is
+four things: Valid-time bounds and precision, Resolution decisions, contradiction labels and whether
+a statement repeats a root Edge. It is
 on demand and never runs in `cargo test` or in CI.
 
 | File | What it is |
@@ -11,8 +12,8 @@ on demand and never runs in `cargo test` or in CI.
 | `crates/gnomon/tests/prompt_set/grade.rs` | The records, the scores and the thresholds. No model, no database. |
 | `crates/gnomon/tests/prompt_set_grading.rs` | The offline tests of the grading code, and a check that the case files are well formed. They run in `cargo test`. |
 | `crates/gnomon/tests/prompt_set/cases/*.json` | The hand-labelled cases. |
-| `scripts/prompt-set.sh` | Reads the key from a file inside the script's own shell, runs the three sections and the report. |
-| `docs/prompt-set/runs/<date>/` | A recorded run: `valid_time.jsonl`, `resolution.jsonl`, `contradiction.jsonl`, `calls.jsonl` and `report.md`. |
+| `scripts/prompt-set.sh` | Reads the key from a file inside the script's own shell, runs the four sections and the report. |
+| `docs/prompt-set/runs/<date>/` | A recorded run: `valid_time.jsonl`, `resolution.jsonl`, `contradiction.jsonl`, `relation.jsonl`, `calls.jsonl` and `report.md`. The runs so far predate the relation section. |
 
 The shape follows prototype 3 (`prototype/llm-formatters`): one run script that appends a record per
 case and skips a case it already holds, one grading step over the records, usage and cost taken from
@@ -51,6 +52,14 @@ All people, companies and cities are made up. The Ontology is three Node Kinds (
   probes whether the old and the new Edge hold at given instants, which checks what the code did with
   the label. Cases 16 to 25 test the starts-before rules of `contradict.rs`.
 
+- Relation (24 cases, `relation.json`, #434): a seeded root Edge with a verb and a Sentence, then
+  an Episode that states a relation between the same two Nodes, run with no registered Kinds, so both
+  Node names and the Edge are of the root Kinds. The label is `repeat` or `new`, and no case's text
+  holds the seeded verb, so the model and not the code decides. The cases cover paraphrases, the same
+  relation from the other side, endings, other relations between the same two, the same words the
+  other way round and a changed relation with a date. Probes check whether the seeded Edge still
+  holds. No run has been recorded for this section.
+
 The labels are one author's judgement and need a maintainer's review.
 
 ## Thresholds
@@ -65,6 +74,12 @@ Set with this ticket, before the first run. A section's score is over its cases.
 | Wrong merges, as a share of cases | at most 0.05 |
 | Contradiction labels | at least 0.85 |
 | Contradiction effects (every probe holds as labelled) | at least 0.85 |
+| Relation decisions (`repeat` or `new`) | at least 0.90 |
+| Wrong repeats, as a share of cases | at most 0.05 |
+| Relation effects (every probe holds as labelled) | at least 0.85 |
+
+The last three are the relation section's, set with #434 before its first run. A wrong repeat cites a
+new relation on the old Edge and loses what it said, so it has its own tight limit.
 
 A wrong merge is a mention that went to an existing Node when the label says new, or to another Node.
 A wrong split is a mention that made a new Node when the label names an existing one. The wrong merge

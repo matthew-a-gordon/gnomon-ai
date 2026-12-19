@@ -800,6 +800,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.resolve_full_text(uuid,text,timestamp with time zone,integer)",
     "gnomon.resolve_vector(uuid,real[],timestamp with time zone,integer)",
     "gnomon.root_kinds()",
+    "gnomon.root_properties()",
     "gnomon.search(uuid,text,real[],timestamp with time zone,timestamp with time zone,uuid[],integer,double precision,double precision,double precision,double precision,double precision,integer)",
     "gnomon.search_connectedness(uuid,uuid[],uuid[],uuid[],timestamp with time zone,timestamp with time zone)",
     "gnomon.search_full_text(uuid,text,timestamp with time zone,timestamp with time zone,integer)",

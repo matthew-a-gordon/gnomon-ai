@@ -1,0 +1,414 @@
+{
+  "name": "a root Edge records a verb, and a repeated relation is cited on it",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "grants": [
+    "erasure"
+  ],
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ana] works at [Acme].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      },
+      "save": {
+        "first": "/episode_id"
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Ana",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              }
+            }
+          ]
+        }
+      },
+      "save": {
+        "ana": "/results/0/hit/id"
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "works at"
+                },
+                "source": "${ana}"
+              }
+            }
+          ]
+        }
+      },
+      "save": {
+        "works": "/steps/0/edge/edge",
+        "version": "/steps/0/edge/id",
+        "acme": "/steps/0/neighbour"
+      }
+    },
+    {
+      "operation": "context",
+      "input": {
+        "tenant": "${tenant}",
+        "query": "Ana",
+        "format": "json_compact"
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "type": "node",
+              "name": "Ana"
+            },
+            {
+              "type": "node",
+              "name": "Acme"
+            },
+            {
+              "type": "edge",
+              "kind": "edge",
+              "source_name": "Ana",
+              "target_name": "Acme",
+              "properties": {
+                "verb": "works at"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ana]   Works  AT [Acme].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      },
+      "save": {
+        "spaced": "/episode_id"
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "works at"
+                },
+                "edge": "${works}",
+                "id": "${version}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ana] is employed by [Acme] again.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      },
+      "save": {
+        "paraphrase": "/episode_id"
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "works at"
+                },
+                "edge": "${works}",
+                "id": "${version}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Acme] employs [Ana] again.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      },
+      "save": {
+        "reversed": "/episode_id"
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "works at"
+                },
+                "edge": "${works}",
+                "id": "${version}",
+                "source": "${ana}",
+                "target": "${acme}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "citations",
+      "input": {
+        "tenant": "${tenant}",
+        "version_id": "${version}"
+      },
+      "expect": {
+        "ok": {
+          "citations": [
+            {
+              "episode": "${first}",
+              "property": "holds"
+            },
+            {
+              "episode": "${spaced}",
+              "property": "holds"
+            },
+            {
+              "episode": "${paraphrase}",
+              "property": "holds"
+            },
+            {
+              "episode": "${reversed}",
+              "property": "holds"
+            },
+            {
+              "episode": "${first}",
+              "property": "verb"
+            },
+            {
+              "episode": "${spaced}",
+              "property": "verb"
+            },
+            {
+              "episode": "${paraphrase}",
+              "property": "verb"
+            },
+            {
+              "episode": "${reversed}",
+              "property": "verb"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ana] owns [Acme].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      },
+      "save": {
+        "owns": "/episode_id"
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "works at"
+                },
+                "edge": "${works}"
+              }
+            },
+            {
+              "edge": {
+                "values": {
+                  "verb": "owns"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "save": {
+        "owned": "/steps/1/edge/edge"
+      }
+    },
+    {
+      "operation": "erase_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "episode_id": "${first}"
+      },
+      "expect": {
+        "ok": {}
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "works at"
+                },
+                "edge": "${works}"
+              }
+            },
+            {
+              "edge": {
+                "values": {
+                  "verb": "owns"
+                },
+                "edge": "${owned}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "erase_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "episode_id": "${spaced}"
+      },
+      "expect": {
+        "ok": {}
+      }
+    },
+    {
+      "operation": "erase_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "episode_id": "${paraphrase}"
+      },
+      "expect": {
+        "ok": {}
+      }
+    },
+    {
+      "operation": "erase_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "episode_id": "${reversed}"
+      },
+      "expect": {
+        "ok": {}
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "owns"
+                },
+                "edge": "${owned}"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

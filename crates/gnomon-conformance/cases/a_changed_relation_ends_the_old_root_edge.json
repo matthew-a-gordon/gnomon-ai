@@ -1,0 +1,169 @@
+{
+  "name": "a changed relation is a new root Edge, and the old one ends when the Episode says when",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ana] is an engineer at [Acme] since 2023-01.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Ana",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              }
+            }
+          ]
+        }
+      },
+      "save": {
+        "ana": "/results/0/hit/id"
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "is an engineer at"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "save": {
+        "engineer": "/steps/0/edge/edge"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ana] is a senior engineer at [Acme] since 2024-03, and is no longer an engineer.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "is a senior engineer at"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}",
+        "valid_at": "2024-02-01T00:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "is an engineer at"
+                },
+                "edge": "${engineer}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ana] advises [Acme].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "traverse",
+      "input": {
+        "tenant": "${tenant}",
+        "node_id": "${ana}"
+      },
+      "expect": {
+        "ok": {
+          "steps": [
+            {
+              "edge": {
+                "values": {
+                  "verb": "is a senior engineer at"
+                }
+              }
+            },
+            {
+              "edge": {
+                "values": {
+                  "verb": "advises"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

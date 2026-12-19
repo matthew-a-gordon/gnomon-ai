@@ -996,6 +996,8 @@ create function gnomon.check_edge_value(p_tenant_id uuid, p_kind text, p_propert
   declare
     rule jsonpath := coalesce(
       (select b.rule from gnomon.edge_builtin_rules() b where b.property = p_property),
+      (select r.rule from gnomon.root_properties() r
+       where r.kind = p_kind and r.property = p_property),
       (select x.rule from gnomon.kind_rule x
        where x.tenant_id = p_tenant_id and x.kind = p_kind and x.property = p_property)
     );

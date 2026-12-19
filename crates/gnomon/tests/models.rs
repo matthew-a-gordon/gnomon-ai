@@ -332,6 +332,7 @@ async fn each_call_goes_to_its_role_unless_the_configuration_names_another() {
         (Call::ResolutionJudgement, Main),
         (Call::NodePropertyExtraction, Small),
         (Call::EdgeExtraction, Main),
+        (Call::RepeatJudgement, Main),
         (Call::ContradictionLabelling, Main),
         (Call::Sentence, Small),
         (Call::NodeSummary, Small),
