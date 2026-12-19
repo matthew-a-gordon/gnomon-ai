@@ -2,7 +2,7 @@
 
 Reads and Search report an Edge only to a caller who can see both of its Nodes. Row-level security does not enforce this: an Edge, its Versions and its Sentences belong to the Edge's Scope, and a caller of that Scope can select them with plain SQL, endpoint IDs included, while the hidden Node's own rows stay hidden. We chose this because whoever wrote the Edge into the Scope could see both Nodes, so its rows are that Scope's data, and ADR-0024's isolation is between the rows of Tenants and Scopes. A call that breaks the rule is a correctness bug, not a vulnerability.
 
-The rule covers Edge reads, traversal and Search, and it is about Edges only. Lookups by an ID the caller already holds (`list_citations`, `list_statements`, `search_texts`) and the gap listings follow row-level security alone. Search still returns a Summary that describes a Node the caller cannot see, because the Summary is text in the caller's own Scope. Search's word counts still include the Sentences of Edges it leaves out, because the counts are kept per Scope.
+The rule covers Edge reads, traversal and Search, and it is about Edges only. Lookups by an ID the caller already holds (`list_citations`, `list_statements`, `search_texts`) and the gap listings follow row-level security alone, with one exception: they leave out the Sentence gap of an Edge whose two Nodes the caller does not both see, because that caller cannot read the Version and so cannot repair the gap. (The listings do not yet leave it out: #553.) Search still returns a Summary that describes a Node the caller cannot see, because the Summary is text in the caller's own Scope. Search's word counts still include the Sentences of Edges it leaves out, because the counts are kept per Scope.
 
 ## Considered Options
 

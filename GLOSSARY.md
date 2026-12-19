@@ -115,7 +115,7 @@ The link from a Version, Summary or Community to an Episode it was derived from,
 _Avoid_: support, cites edge, provenance link, reference
 
 **Erasure**:
-Physical deletion of an Episode, Node, Edge or Scope, of every Version derived from it alone, of every value it alone supplied to a Version that survives, and of every Sentence, Summary or Community that drew on anything it removes, leaving no tombstone. A text drew on whatever its writer was given, whether or not it cites it. The same request always removes the same rows. Erasing a Scope removes everything written to it before the Erasure completes, and does not close the Scope: a later write lands in it.
+Physical deletion of an Episode, Node, Edge or Scope, of every Version derived from it alone, of every value and Valid-time bound it alone supplied to a Version that survives, and of every Sentence, Summary or Community that drew on anything it removes, leaving no tombstone. A text drew on whatever its writer was given, whether or not it cites it. The same request always removes the same rows. Erasing a Scope removes everything written to it before the Erasure completes, and does not close the Scope: a later write lands in it.
 _Avoid_: delete, purge, hard delete
 
 ### Derived content
@@ -147,7 +147,7 @@ A plain-language sentence stating what one Edge Version says, written by the Pip
 _Avoid_: Fact, gloss, description
 
 **Alias**:
-A name a Node is known by, used in Resolution.
+A name a Node is known by, used in **Resolution**. A Node is known by every Alias its **Episodes** state, until a **Correction** removes one.
 _Avoid_: synonym, label, handle
 
 **Resolution**:
