@@ -728,12 +728,10 @@ fn t6(g: &Generated) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// T7. The Versions are the point-wise reads grouped. ADR-0007 states part of
-/// it: "A no-op write creates no Version but adds the new Episode's Citation,
-/// so a repeated statement corroborates the Version it matches." No document
-/// states the rest. It follows what `gnomon.merge_candidates` does, its
-/// islands and its supporters, and the property against the database holds
-/// the two together (`erase_oracle.rs`, #584).
+/// T7. ADR-0007: "A current Version covers a run of instants on which a Node
+/// or Edge holds equal values ..., whichever Contributions give them. It cites
+/// every Episode with a Contribution in effect over part of it that states a
+/// value it holds, ... whether that Contribution won or not."
 ///
 /// Over the days of the axis, every day with a value lies in exactly one
 /// Version, whose values are the read of that day, and no day without one lies

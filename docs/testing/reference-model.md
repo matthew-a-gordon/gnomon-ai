@@ -65,9 +65,7 @@ orders the values there, and each bound statement is judged under its own rule.
   `runs` agrees with the reads: every day with a value is in exactly one Version holding that read,
   a day without one is in none, two Versions that meet hold different values, and a Version cites a
   property and an Episode exactly when a Contribution of that Episode in effect on one of its days
-  states the Version's value for it. Only part of this is in a record (ADR-0007's no-op write that
-  corroborates a Version). The rest follows `gnomon.merge_candidates`, and the property against the
-  database is what ties the two.
+  states the Version's value for it. ADR-0007 records both rules.
 
 Two more tests assert that proptest finds a counter-example to T1b with fewer hypotheses:
 `never_existed_without_hypotheses_is_found_false` and
@@ -128,20 +126,22 @@ share one, whichever Contributions give them, and a day with no value is in none
 every Episode whose Contribution in effect on one of its days states its value. T7 states the same
 of the model alone.
 
-No record states all of `runs`. ADR-0007 says a repeated statement corroborates the Version it
-matches, and its account of the merge query mentions "the Contributions that state its value". That
-equal values on days in a row make one Version, and that every Contribution stating the winning
-value is cited, the winner or not, is what `merge_candidates` does (its `islands` and `supporters`
-steps). The model takes those two rules from the SQL. It takes the winner of each day from its own
-point-wise merge, not from the SQL's segments.
+ADR-0007 records both rules of `runs`: a current Version covers a run of instants on which a Node
+holds equal values, whichever Contributions give them, and it cites every Episode with a
+Contribution in effect over part of it that states a value it holds, whether that Contribution won
+or not. The model takes the winner of each day from its own point-wise merge, not from the SQL's
+segments, and groups and cites from there. The Store's stored Citations do not yet follow the rule
+in one case (#587): a Version kept current gains Citations only for the Contributions the current
+step records.
 
 The property claims that for each Node of an extended case, at every Recorded time the sequence
 produced and over each window, compute returns those Versions, with the same Valid times, values and
 Citations. Each case takes the whole timeline and three generated windows. It runs before any
 Erasure. It compares no precision, which the model does not have (#343), no Citation's place,
 `fresh` mark or the Episode times it carries, and no Edge. Citations are compared as a set of
-property and Episode: the merge stores them with `on conflict do nothing`, so one Episode cited
-twice for one property, `fresh` and not, is one Citation. The test creates each Edge once with no
+property and Episode, so one Episode that compute cites twice for one property, `fresh` and not,
+counts once. The property checks what compute returns, not the Citations the merge stores, which
+differ in the case of #587. The test creates each Edge once with no
 property and never writes it again, and the model holds no Edge Contribution, so comparing Edges
 would hold one constant Version of each.
 
