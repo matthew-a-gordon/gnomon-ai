@@ -659,8 +659,9 @@ reason = "Equivalent: a Node, Edge or Summary ID is never a Community's, since e
 # gnomon.index_changed_search_texts groups the changed rows of one statement by
 # Tenant. Every row a statement writes has the caller's Tenant (each write
 # checks it, and each role's policy holds rows to it), so the loop runs once
-# and `changed` holds that Tenant's rows alone. The caller's policy on
-# search_text repeats the term in the check that follows.
+# and `changed` holds that Tenant's rows alone. The definer's read policy
+# on search_text, which checks the caller's Tenant claim, repeats the term in
+# the check that follows.
 [[accepted]]
 function = "gnomon.index_changed_search_texts"
 operator = "drop term"
@@ -673,7 +674,7 @@ function = "gnomon.index_changed_search_texts"
 operator = "drop term"
 original = "y.tenant_id = t"
 replacement = "true"
-reason = "Equivalent: the caller's policy on search_text repeats the Tenant term, and the search text is read by its source's ID."
+reason = "Equivalent: the definer's read policy on search_text checks the caller's Tenant claim, which repeats the Tenant term, and the search text is read by its source's ID."
 
 # The Episode join in gnomon.search_mentions checks that a cited Episode was
 # recorded by the known-at. The caller's policy on episode repeats the
