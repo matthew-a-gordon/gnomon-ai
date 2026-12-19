@@ -2122,6 +2122,53 @@ async fn a_transaction_that_states_a_bound_citing_an_episode_and_then_retracts_i
     );
 }
 
+#[tokio::test]
+async fn retract_episode_leaves_out_a_bound_its_own_transaction_stated_before_the_commit_refuses_it()
+ {
+    // The bound statement and the Episode Retraction are both recorded at
+    // the start of the transaction, so the recompute of Retract Episode
+    // leaves out a bound recorded at its own Recorded time, and gives the
+    // Version back its open end before the commit refuses the transaction.
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .account(first, ValidTime::since(at(2024, 1, 1)), "gold")
+        .await;
+    let version = w.read(node, at(2024, 3, 1)).await.unwrap().id;
+    let bounding = w.episode(at(2024, 2, 1), None).await;
+
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    tx.state_bound(node, &end_at(bounding, version, at(2024, 6, 1)))
+        .await
+        .unwrap();
+    let bounded = tx
+        .read_node(node, AsOf::current(at(2024, 3, 1)))
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    assert_ne!(bounded, version, "the bound statement ends the Version");
+    assert_eq!(
+        tx.read_node(node, AsOf::current(at(2024, 7, 1)))
+            .await
+            .unwrap(),
+        None
+    );
+
+    tx.retract_episode(bounding).await.unwrap();
+    assert_eq!(
+        tx.read_node(node, AsOf::current(at(2024, 7, 1)))
+            .await
+            .unwrap()
+            .map(|v| v.id),
+        Some(version),
+        "the Version the bound statement closed is open again"
+    );
+
+    assert_retracted(tx.commit().await);
+}
+
 /// Every table that names an Episode, and whether a row of it is refused at
 /// commit when that Episode is retracted (ADR-0028). A table this list leaves
 /// out fails the test: decide whether its rows draw on the Episode, and, if

@@ -16,7 +16,7 @@ only on demand: see [The performance suite](testing/performance.md).
 | [The conformance suite](testing/conformance.md) | The cases as data, the shared types and error codes, and the runner for each surface. |
 | [Applying the migration files](testing/migrations.md) | `alembic.rs`, `supabase_cli.rs`, `install.rs` and `upgrade.rs`. |
 | [The Store API and its connections](testing/store.md) | `store_api.rs`, `times.rs`, `unexpected_rows.rs`, `connect.rs`, `pool.rs`, `database_limits.rs`, `long_statement_timeout.rs`, `read_committed.rs` and `concurrency.rs`. |
-| [Kinds, Nodes, Edges and statements](testing/graph.md) | `kinds.rs`, `nodes.rs`, `precision.rs`, `ranked_merge.rs`, `recorded_merge_rule.rs`, `edges.rs`, `reserved_edge_kinds.rs`, `statements.rs` and `retract_episode.rs`. |
+| [Kinds, Nodes, Edges and statements](testing/graph.md) | `kinds.rs`, `nodes.rs`, `precision.rs`, `ranked_merge.rs`, `merge_candidates.rs`, `recorded_merge_rule.rs`, `edges.rs`, `reserved_edge_kinds.rs`, `statements.rs` and `retract_episode.rs`. |
 | [The reference model](testing/reference-model.md) | The model in `crates/gnomon-model` and its property tests, `GNOMON_MODEL_CASES`, the oracle test and `GNOMON_ORACLE_CASES`, and changing the model and its properties (ADR-0031). |
 | [Erasure](testing/erasure.md) | `erase_episode.rs`, `erase_graph.rs`, `erase_oracle.rs`, `scope_locks.rs`, Erasure's locks and `max_locks_per_transaction`. |
 | [Stage records, derived text and the gap listing](testing/stages-and-derived-text.md) | `stages.rs`, `summaries.rs`, `sentences.rs` and `gaps.rs`. |

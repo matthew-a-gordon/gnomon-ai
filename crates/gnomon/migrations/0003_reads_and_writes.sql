@@ -1299,7 +1299,7 @@ create function gnomon.admit_write(
 -- Contributions, so the group loses that row and is judged again at the
 -- replay. Like the merge, this reads only the rows recorded by `p_at`.
 --
--- `gnomon.merge_versions`, `gnomon.contribution_bound` and
+-- `gnomon.merge_candidates`, `gnomon.contribution_bound` and
 -- `gnomon.state_bound_of` apply it to the statements recorded under ranked
 -- merge, so they read a bound the same way. One recorded under recency merge
 -- ignores Authority and is never held, and the statements of one group all
@@ -1351,7 +1351,7 @@ create function gnomon.held_bound_groups(
 -- and the groups `gnomon.held_bound_groups` holds (#182). Each statement is
 -- judged under the rule it recorded, and the latest recorded one that counts
 -- orders them (ADR-0055). The order of the bound statements is the merge's:
--- keep it in step with `gnomon.merge_versions` and `gnomon.state_bound_of`.
+-- keep it in step with `gnomon.merge_candidates` and `gnomon.state_bound_of`.
 create function gnomon.contribution_bound(
   p_tenant_id uuid,
   p_contribution_id bigint,
@@ -1628,7 +1628,7 @@ create function gnomon.state_bound_of(
     -- the groups `gnomon.held_bound_groups` holds, as the merge does (#182),
     -- and judges each statement under the rule it recorded (ADR-0055). The
     -- order of the bound statements is the merge's: keep it in step with
-    -- `gnomon.merge_versions` and `gnomon.contribution_bound`.
+    -- `gnomon.merge_candidates` and `gnomon.contribution_bound`.
     --
     -- The statements this call writes form one group and record one rule, so
     -- under ranked merge they take effect on every Contribution stated here
@@ -2796,83 +2796,46 @@ create type gnomon.merge_candidate as (
   citations gnomon.merge_citation[]
 );
 
--- The merge, at a chosen Recorded time, so that the write path and Erasure
--- share it (ADR-0007). It reads only the Contributions, bound statements and
--- Episode Retractions recorded by `p_at`, and recomputes the open Versions of
--- a Node or an Edge over a Valid-time window. It takes no rule: each row
--- records the rule it was written under (ADR-0055), so a write and its replay
--- choose the same.
+-- The compute step of the merge (ADR-0007): the Versions a Node or an Edge
+-- holds over a Valid-time window at a chosen Recorded time, each with its
+-- Citations. `gnomon.merge_versions` calls it for the write path and for an
+-- Erasure's replay alike, and writes what it returns. It reads only the
+-- Contributions, bound statements and Episode Retractions recorded by `p_at`,
+-- and no Version, so it can be called on its own and writes no row. It takes
+-- no rule: each row records the rule it was written under (ADR-0055).
 --
---   p_at      the step's Recorded time. The write path passes the start of
---             its transaction; an Erasure passes the step it replays.
---   p_replay  false for the write path. A Version or Citation the current
---             step wrote is one its transaction wrote, and a Version the step
---             closed is one its transaction closed, as before. Every Version
---             it opens must cite an Episode.
---             true for an Erasure's replay, which runs as `gnomon_eraser`
---             past the triggers: the step wrote what was recorded at `p_at`
---             and closed what it closed at `p_at`, and what it writes is
---             recorded at `p_at` and marked written by no transaction.
+--   p_from, p_to  the window, which the caller has already widened to the
+--                 open Versions it overlaps or touches. The candidates cover
+--                 it and nothing outside it.
+--   p_at          the step's Recorded time.
 --
--- A write takes the Node's or Edge's lock here, and is refused when
--- another transaction's write to the Node or Edge overtook it
--- (`gnomon.refuse_overtaken_write`), so a caller that calls the merge
--- directly gets the write path's guarantees. An Erasure has taken its locks
--- already, and its replay skips that refusal.
-create function gnomon.merge_versions(
+-- A candidate's bound has a precision only where a Contribution, or a bound
+-- statement taken for one, states it there. Where none does, which happens
+-- only at the window's edges, the precision is null, and the caller fills it.
+create function gnomon.merge_candidates(
   p_tenant_id uuid,
   p_scope text,
   p_id uuid,
   p_is_edge boolean,
   p_from timestamptz,
   p_to timestamptz,
-  p_at timestamptz,
-  p_replay boolean,
-  out changed boolean,
-  out opened uuid[]
-)
-  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  p_at timestamptz
+) returns gnomon.merge_candidate[]
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
   declare
     t constant timestamptz := p_at;
-    me constant xid8 := pg_current_xact_id();
     v_scope constant text := p_scope;
-    w0 timestamptz;
-    w1 timestamptz;
-    candidates gnomon.merge_candidate[];
-    -- What step 4 finds: the candidates to insert, those that open a Version
-    -- (inserted or reopened), those an open Version already holds, and the
-    -- closed Versions to reopen.
-    v_fresh gnomon.merge_candidate[];
-    v_opening gnomon.merge_candidate[];
-    v_kept gnomon.merge_candidate[];
-    v_reopen uuid[];
-    stale uuid[];
+    w0 constant timestamptz := p_from;
+    w1 constant timestamptz := p_to;
     -- The bound statements of this Node or Edge that belong to an Episode
     -- retracted by `p_at`, which the merge leaves out.
     ignored_bounds bigint[];
     -- The groups of bound statements recorded under ranked merge that it
     -- holds whole (`gnomon.held_bound_groups`, #182).
     held_groups uuid[];
-    v_uncited uuid;
+    candidates gnomon.merge_candidate[];
   begin
-    if p_replay and not gnomon.running_as_eraser() then
-      raise exception using errcode = 'insufficient_privilege',
-        message = 'only Erasure replays history';
-    end if;
-    if not p_replay then
-      if p_at is distinct from transaction_timestamp() then
-        raise exception using errcode = 'insufficient_privilege',
-          message = 'a write merges at the start of its own transaction';
-      end if;
-      if (select l.scope from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l)
-           is distinct from p_scope then
-        raise exception using errcode = '9GW01',
-          message = format('%s %s is not in Scope %s',
-                           case when p_is_edge then 'Edge' else 'Node' end, p_id, p_scope);
-      end if;
-      perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
-    end if;
     select coalesce(array_agg(b.id), '{}') into ignored_bounds
       from gnomon.bound_statement b
       where b.tenant_id = p_tenant_id and b.scope = v_scope and b.versioned_id = p_id
@@ -2882,14 +2845,7 @@ create function gnomon.merge_versions(
                       and r.recorded_at <= t);
     held_groups := gnomon.held_bound_groups(p_tenant_id, v_scope, p_id, t);
 
-    -- 1. The window.
-    select least(p_from, min(v.valid_from)), greatest(p_to, max(v.valid_to)) into w0, w1
-      from gnomon.version v
-      where v.tenant_id = p_tenant_id and v.scope = v_scope and v.versioned_id = p_id
-        and v.recorded_to = 'infinity'
-        and v.valid_from <= p_to and v.valid_to >= p_from;
-
-    -- 2 and 3. The new Versions over the window, each with its Citations.
+    -- The Versions over the window, each with its Citations.
     --
     -- Every step is materialized, so each runs once whatever PostgreSQL
     -- estimates, and no step joins two sets of rows on a condition a
@@ -3005,38 +2961,23 @@ create function gnomon.merge_versions(
       -- keep their own side's precision, and a Version that an End of
       -- validity or a later value cuts takes the precision of the cut. Where
       -- no Contribution in the window starts or ends there, which happens
-      -- only at the window's edges, the open Version's precision holds, else
-      -- instant or unknown. An open Version's bounds give a precision and no
-      -- instant.
+      -- only at the window's edges, the precision is null.
       select array_agg(p.at order by p.at) as at,
-             array_agg(coalesce(p.fp, p.tp, p.version_fp, p.plain) order by p.at) as fp,
-             array_agg(coalesce(p.tp, p.fp, p.version_tp, p.plain) order by p.at) as tp
+             array_agg(coalesce(p.fp, p.tp) order by p.at) as fp,
+             array_agg(coalesce(p.tp, p.fp) order by p.at) as tp
       from (
-        select b.at, max(b.fp) as fp, max(b.tp) as tp,
-               max(b.version_fp) as version_fp, max(b.version_tp) as version_tp,
-               case when b.at in ('-infinity', 'infinity') then 'unknown'
-                    else 'instant' end::gnomon.time_precision as plain
+        select b.at, max(b.fp) as fp, max(b.tp) as tp
         from (
-          select c.vf as at, c.vfp as fp, null::gnomon.time_precision as tp,
-                 null::gnomon.time_precision as version_fp,
-                 null::gnomon.time_precision as version_tp, true as bound
+          select c.vf as at, c.vfp as fp, null::gnomon.time_precision as tp
             from contributions c
           union all
-          select c.vt, null, c.vtp, null, null, true from contributions c
+          select c.vt, null, c.vtp from contributions c
           union all
-          select w0, null, null, null, null, true
+          select w0, null, null
           union all
-          select w1, null, null, null, null, true
-          union all
-          select e.at, null, null, e.fp, e.tp, false
-            from gnomon.version x
-            cross join lateral (values (x.valid_from, x.valid_from_precision, null),
-                                       (x.valid_to, null, x.valid_to_precision)) e(at, fp, tp)
-            where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
-              and x.recorded_to = 'infinity' and x.valid_from <= w1 and x.valid_to >= w0
+          select w1, null, null
         ) b
         group by b.at
-        having bool_or(b.bound)
       ) p
     ), cover as materialized (
       -- Each Contribution with each segment it covers, and the rule of the
@@ -3120,6 +3061,140 @@ create function gnomon.merge_versions(
              '{}')
       into candidates
       from merged m cross join instants n;
+    return candidates;
+  end
+  $$;
+
+-- The merge, at a chosen Recorded time, so that the write path and Erasure
+-- share it (ADR-0007). It recomputes the open Versions of a Node or an Edge
+-- over a Valid-time window: it widens the window, has
+-- `gnomon.merge_candidates` compute the Versions over it, and writes the
+-- difference. It takes no rule: each row records the rule it was written
+-- under (ADR-0055), so a write and its replay choose the same.
+--
+--   p_at      the step's Recorded time. The write path passes the start of
+--             its transaction; an Erasure passes the step it replays.
+--   p_replay  false for the write path. A Version or Citation the current
+--             step wrote is one its transaction wrote, and a Version the step
+--             closed is one its transaction closed, as before. Every Version
+--             it opens must cite an Episode.
+--             true for an Erasure's replay, which runs as `gnomon_eraser`
+--             past the triggers: the step wrote what was recorded at `p_at`
+--             and closed what it closed at `p_at`, and what it writes is
+--             recorded at `p_at` and marked written by no transaction.
+--
+-- A write takes the Node's or Edge's lock here, and is refused when
+-- another transaction's write to the Node or Edge overtook it
+-- (`gnomon.refuse_overtaken_write`), so a caller that calls the merge
+-- directly gets the write path's guarantees. An Erasure has taken its locks
+-- already, and its replay skips that refusal.
+create function gnomon.merge_versions(
+  p_tenant_id uuid,
+  p_scope text,
+  p_id uuid,
+  p_is_edge boolean,
+  p_from timestamptz,
+  p_to timestamptz,
+  p_at timestamptz,
+  p_replay boolean,
+  out changed boolean,
+  out opened uuid[]
+)
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    t constant timestamptz := p_at;
+    me constant xid8 := pg_current_xact_id();
+    v_scope constant text := p_scope;
+    w0 timestamptz;
+    w1 timestamptz;
+    -- What `gnomon.merge_candidates` returns, before step 3 fills the
+    -- precisions it leaves unstated.
+    computed gnomon.merge_candidate[];
+    candidates gnomon.merge_candidate[];
+    -- What step 4 finds: the candidates to insert, those that open a Version
+    -- (inserted or reopened), those an open Version already holds, and the
+    -- closed Versions to reopen.
+    v_fresh gnomon.merge_candidate[];
+    v_opening gnomon.merge_candidate[];
+    v_kept gnomon.merge_candidate[];
+    v_reopen uuid[];
+    stale uuid[];
+    v_uncited uuid;
+  begin
+    if p_replay and not gnomon.running_as_eraser() then
+      raise exception using errcode = 'insufficient_privilege',
+        message = 'only Erasure replays history';
+    end if;
+    if not p_replay then
+      if p_at is distinct from transaction_timestamp() then
+        raise exception using errcode = 'insufficient_privilege',
+          message = 'a write merges at the start of its own transaction';
+      end if;
+      if (select l.scope from gnomon.lock_for_write(p_tenant_id, p_id, p_is_edge) l)
+           is distinct from p_scope then
+        raise exception using errcode = '9GW01',
+          message = format('%s %s is not in Scope %s',
+                           case when p_is_edge then 'Edge' else 'Node' end, p_id, p_scope);
+      end if;
+      perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, p_id, p_is_edge);
+    end if;
+    -- 1. The window: the caller's, widened to every open Version that
+    -- overlaps or touches it, so the merge recomputes the whole of each
+    -- (ADR-0007).
+    select least(p_from, min(v.valid_from)), greatest(p_to, max(v.valid_to)) into w0, w1
+      from gnomon.version v
+      where v.tenant_id = p_tenant_id and v.scope = v_scope and v.versioned_id = p_id
+        and v.recorded_to = 'infinity'
+        and v.valid_from <= p_to and v.valid_to >= p_from;
+
+    -- 2 and 3. The new Versions over the window, each with its Citations
+    -- (`gnomon.merge_candidates`). Where no Contribution states a bound's
+    -- precision, which happens only at the window's edges, the open
+    -- Version's bound there gives it, else it is instant, or unknown at an
+    -- infinite bound. Open Versions do not overlap in Valid time, so at most
+    -- one starts and one ends at an instant, and each lookup runs only for
+    -- a bound left without a precision.
+    --
+    -- The compute step runs in an assignment of its own, never as the
+    -- argument of `unnest` in the query below. To estimate how many rows
+    -- `unnest` returns, the planner evaluates a stable function whose
+    -- arguments are known, and in a custom plan the arguments here are, so
+    -- that query would run the compute step once to plan and again to
+    -- execute (#583).
+    computed := gnomon.merge_candidates(p_tenant_id, v_scope, p_id, p_is_edge, w0, w1, t);
+    select coalesce(
+             array_agg(row(c.valid_from,
+                           coalesce(c.valid_from_precision, f.bound_precision,
+                                    case when c.valid_from = '-infinity' then 'unknown'
+                                         else 'instant' end::gnomon.time_precision),
+                           c.valid_to,
+                           coalesce(c.valid_to_precision, u.bound_precision,
+                                    case when c.valid_to = 'infinity' then 'unknown'
+                                         else 'instant' end::gnomon.time_precision),
+                           c.props, c.citations)::gnomon.merge_candidate
+                       order by c.ord),
+             '{}')
+      into candidates
+      from unnest(computed)
+             with ordinality c(valid_from, valid_from_precision, valid_to, valid_to_precision,
+                               props, citations, ord)
+      left join lateral (
+        select x.valid_from_precision as bound_precision
+        from gnomon.version x
+        where c.valid_from_precision is null
+          and x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
+          and x.recorded_to = 'infinity' and x.valid_from = c.valid_from
+        offset 0
+      ) f on true
+      left join lateral (
+        select x.valid_to_precision as bound_precision
+        from gnomon.version x
+        where c.valid_to_precision is null
+          and x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
+          and x.recorded_to = 'infinity' and x.valid_to = c.valid_to
+        offset 0
+      ) u on true;
 
     -- 4. Each candidate, by its Valid time, precisions and values, against the
     -- Versions that hold the same: the open Versions in the window, and the

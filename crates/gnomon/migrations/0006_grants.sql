@@ -521,6 +521,8 @@ grant execute on function gnomon.retract_episode(uuid, uuid)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.merge_versions(uuid, text, uuid, boolean, timestamptz, timestamptz, timestamptz, boolean)
   to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.merge_candidates(uuid, text, uuid, boolean, timestamptz, timestamptz, timestamptz)
+  to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.stage_pending(uuid, uuid, text)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.claim_stage(uuid, uuid, interval)

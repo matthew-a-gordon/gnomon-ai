@@ -43,6 +43,15 @@
   the Node or Edge as a conflict, although it opens no Version (#551). The patch run again leaves the
   Version whole (#259). A bound statement is held only by the Contributions it states: a
   higher-Authority Contribution of another Node does not hold it.
+- `crates/gnomon/tests/merge_candidates.rs` is seam 1 for the merge's compute step,
+  `gnomon.merge_candidates` (ADR-0007, #583). Called on its own as `gnomon_writer`, over the whole
+  timeline, it returns the Versions the merge wrote and writes no row. Over a narrower window it
+  does not widen, and it states no precision at a bound no Contribution in the window states. The
+  merge fills such a bound's precision from the open Version that starts or ends there, not from a
+  Version a Refinement or a write closed, nor from another Node's Version at the same instant. With
+  the Version table renamed in a new session, compute returns the same candidates while the merge
+  fails, so compute reads no Version. A merge calls compute once: the planner does not run it a
+  second time to estimate rows, as it did when the merge read it through `unnest`.
 - `crates/gnomon/tests/recorded_merge_rule.rs` is seam 1 for the merge rule each Contribution and
   bound statement records (ADR-0055): the rule its Kind had when the row was written, its own or an
   ancestor's, on Nodes and on Edges, kept when the rule changes later and when an Erasure replays the
@@ -126,6 +135,8 @@
   retracts it is refused, in either order. A bound statement takes the same commit-time check: one
   that cites a retracted Episode is refused, on a Node and on an Edge, and so is one followed by the Episode
   Retraction in its own transaction, while a call that changes no bound stores nothing and succeeds.
+  Before that commit, the Retract Episode's recompute already leaves out the bound its own
+  transaction stated, which is recorded at the same instant as the Episode Retraction.
   A catalog test lists every table with an `episode_id` column and whether it takes the check, so a
   new table fails it (#550). Eight cases run the same setup and a later write twice,
   once with Retract Episode and once with Erase Episode, and compare the Versions on a ranked Node
