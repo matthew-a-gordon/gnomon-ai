@@ -405,6 +405,8 @@ grant execute on function gnomon.call_tenant(uuid)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.root_kinds()
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer;
+grant execute on function gnomon.root_properties()
+  to authenticated, gnomon_worker, gnomon_writer;
 grant execute on function gnomon.kind_profile_keywords()
   to gnomon_definer;
 grant execute on function gnomon.json_pointer_token(text)

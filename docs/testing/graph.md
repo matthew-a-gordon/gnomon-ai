@@ -2,6 +2,15 @@
 
 `erase_episode.rs` is described in [Erasure](erasure.md).
 
+- `crates/gnomon/tests/add_episode_verb.rs` is seam 1 for the verb of a root Edge (#434, ADR-0048),
+  through `add_episode` with a scripted model. An identical verb, ignoring case and spacing, is cited
+  on the held Edge with no model call. A paraphrase or a reversed statement is that Edge when the
+  model names it, and keeps its direction and verb. Two verbs between the same Nodes are two Edges,
+  also within one Episode. A changed relation ends the old Edge only when the Episode states when.
+  The verb is recomputed on Erasure, only an Edge of the Episode's Scope can match, no other Edge
+  Kind takes a verb, and `context` returns it. A restatement is kept when the same Episode ends the
+  Edge it restates, two statements of one held Edge list it once, and a blank verb keeps the Edge
+  without one.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an

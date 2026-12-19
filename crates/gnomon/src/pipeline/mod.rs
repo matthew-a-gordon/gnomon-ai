@@ -35,6 +35,7 @@ mod graph;
 mod maintain;
 mod properties;
 mod queue;
+mod repeats;
 mod rerun;
 mod resolve;
 mod roles;

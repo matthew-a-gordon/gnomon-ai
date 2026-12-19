@@ -68,7 +68,10 @@
       "input": { "tenant": "${tenant}", "version_id": "${edge}" },
       "expect": {
         "ok": {
-          "citations": [{ "episode": "${episode}", "property": "holds", "place": null }],
+          "citations": [
+            { "episode": "${episode}", "property": "holds", "place": null },
+            { "episode": "${episode}", "property": "verb", "place": null }
+          ],
           "next_cursor": null
         }
       }

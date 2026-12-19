@@ -35,6 +35,8 @@ pub enum Call {
     NodePropertyExtraction,
     /// Edges, with their Valid time.
     EdgeExtraction,
+    /// Names the root Edge each new statement repeats, if any.
+    RepeatJudgement,
     /// Labels how new Edges stand against the current ones.
     ContradictionLabelling,
     /// Writes the Sentences of Edge Versions.
@@ -52,6 +54,7 @@ impl Call {
             Call::MentionExtraction
             | Call::ResolutionJudgement
             | Call::EdgeExtraction
+            | Call::RepeatJudgement
             | Call::ContradictionLabelling
             | Call::CommunitySummary => ModelRole::Main,
             Call::NodePropertyExtraction | Call::Sentence | Call::NodeSummary => ModelRole::Small,

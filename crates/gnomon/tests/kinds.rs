@@ -107,6 +107,15 @@ async fn every_ontology_has_a_root_node_kind_and_a_root_edge_kind() {
             "the root Edge Kind joins any Node to any Node"
         );
         assert_eq!(edge.search, strings(&["sentence"]));
+        assert_eq!(
+            edge.properties,
+            json!({
+                "type": "object",
+                "properties": { "verb": { "type": "string" } },
+                "required": []
+            })
+        );
+        assert_eq!(edge.rules.keys().collect::<Vec<_>>(), ["verb"]);
     }
 }
 

@@ -1,6 +1,7 @@
 //! The prompt set (#47): hand-labelled cases run through the real Pipeline
 //! against real models, scored for Valid-time bounds and precision,
-//! Resolution decisions and contradiction labels.
+//! Resolution decisions, contradiction labels and whether a statement
+//! repeats a root Edge.
 //!
 //! It is on demand. The `prompt-set` feature builds it, and `scripts/prompt-set.sh`
 //! runs it with the key in the environment. See `docs/testing/prompt-set.md`.
@@ -51,8 +52,8 @@ use gnomon::{
     AsOf, Bound, EdgeId, KindOf, NewEdge, NewKind, NodeId, Patch, Precision, Scope, ValidTime,
 };
 use grade::{
-    ContradictionCase, ContradictionRecord, Record, ResolutionCase, ResolutionRecord,
-    ValidTimeCase, ValidTimeRecord,
+    ContradictionCase, ContradictionRecord, Record, RelationCase, RelationRecord, ResolutionCase,
+    ResolutionRecord, ValidTimeCase, ValidTimeRecord,
 };
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -115,6 +116,7 @@ impl ModelClient for Tap {
                 "judgements",
                 "nodes",
                 "edges",
+                "repeats",
                 "labels",
                 "sentences",
             ]
@@ -581,13 +583,101 @@ async fn run_contradiction(live: &Arc<Models>, case: &ContradictionCase) -> Cont
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn relation() {
+    let live = live_models();
+    for case in selected(grade::load_cases().relation, |c| &c.id, "relation") {
+        let record = run_relation(&live, &case).await;
+        append("relation.jsonl", &grade::to_line(&Record::Relation(record)));
+    }
+}
+
+/// Runs the Episode with no registered Kinds, over one seeded root Edge.
+async fn run_relation(live: &Arc<Models>, case: &RelationCase) -> RelationRecord {
+    let w = world().await;
+    let s = &case.seeded;
+    let old_episode = w.episode(ts("2020-01-01T00:00:00Z"), None).await;
+    let mut ends = Vec::new();
+    for name in [&s.source, &s.target] {
+        let node = w
+            .node(
+                "node",
+                old_episode,
+                ValidTime::UNKNOWN,
+                json!({ "name": name }),
+            )
+            .await;
+        ends.push(node);
+    }
+    let valid_time = ValidTime {
+        from: to_bound(&s.from),
+        to: Bound::Unknown,
+    };
+    let (old, _) = w
+        .caller()
+        .create_edge(
+            &NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "edge".into(),
+                source: ends[0],
+                target: ends[1],
+            },
+            &Patch::new(
+                old_episode,
+                valid_time,
+                support::erasure::values(json!({ "verb": s.verb })),
+            ),
+        )
+        .await
+        .unwrap();
+    let held_at = s
+        .from
+        .as_ref()
+        .map_or(ts(&case.reference_time), |b| ts(&b.at));
+    let version = w.current_edge_version(old, held_at).await;
+    w.store_sentence(version, &s.sentence).await;
+
+    let tap = tap(live, &case.id);
+    let mut request = AddEpisode::new(Scope::new(SCOPE), &case.text, ts(&case.reference_time));
+    request.tenant = Some(w.tenant);
+    let models = Models::new(tap.clone(), tap.clone());
+    let result = Pipeline::new(models, Ontology::default())
+        .add_episode(&w.caller(), request)
+        .await;
+    let written = result.as_ref().map(written_edges).unwrap_or_default();
+    let actual = if written.iter().any(|e| *e != old) {
+        "new"
+    } else if written.contains(&old) {
+        "repeat"
+    } else {
+        "none"
+    };
+    let mut effect_ok = result.is_ok();
+    for probe in &case.probes {
+        let holds = w
+            .caller()
+            .read_edge(w.tenant, old, AsOf::current(ts(&probe.at)))
+            .await
+            .unwrap()
+            .is_some();
+        effect_ok &= holds == probe.holds;
+    }
+    RelationRecord {
+        id: case.id.clone(),
+        expected: case.expected.clone(),
+        actual: actual.into(),
+        effect_ok,
+    }
+}
+
 /// Scores every record in the output directory, prints the verdicts and
-/// writes `report.md` beside them. Run it after the three sections.
+/// writes `report.md` beside them. Run it after the four sections.
 #[test]
 fn report() {
     let dir = out_dir();
     let mut records = Vec::new();
-    for section in ["valid_time", "resolution", "contradiction"] {
+    for section in ["valid_time", "resolution", "contradiction", "relation"] {
         let text =
             std::fs::read_to_string(dir.join(format!("{section}.jsonl"))).unwrap_or_default();
         records.extend(text.lines().map(|l| grade::from_line(l).unwrap()));

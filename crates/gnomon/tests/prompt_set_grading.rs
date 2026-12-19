@@ -5,7 +5,9 @@
 #[path = "prompt_set/grade.rs"]
 mod grade;
 
-use grade::{Bound, ContradictionRecord, Record, ResolutionRecord, ValidTimeRecord};
+use grade::{
+    Bound, ContradictionRecord, Record, RelationRecord, ResolutionRecord, ValidTimeRecord,
+};
 
 fn bound(at: &str, precision: &str) -> Option<Bound> {
     Some(Bound {
@@ -126,6 +128,30 @@ fn contradiction_scores_labels_and_effects_separately() {
     assert_eq!(s.effects_ok, 1);
 }
 
+fn rel(expected: &str, actual: &str, effect_ok: bool) -> RelationRecord {
+    RelationRecord {
+        id: "c".into(),
+        expected: expected.into(),
+        actual: actual.into(),
+        effect_ok,
+    }
+}
+
+#[test]
+fn a_wrong_repeat_and_a_wrong_split_of_a_relation_are_counted_apart() {
+    let s = grade::score_relation(&[
+        rel("repeat", "repeat", true),
+        rel("new", "new", false),
+        rel("new", "repeat", true),
+        rel("repeat", "new", false),
+        rel("repeat", "none", false),
+    ]);
+    assert_eq!((s.correct, s.total), (2, 5));
+    assert_eq!(s.wrong_repeats, 1);
+    assert_eq!(s.wrong_splits, 1);
+    assert_eq!(s.effects_ok, 2);
+}
+
 #[test]
 fn a_run_passes_only_when_every_threshold_is_met() {
     let t = grade::Thresholds {
@@ -135,11 +161,15 @@ fn a_run_passes_only_when_every_threshold_is_met() {
         max_wrong_merge_rate: 0.1,
         contradiction: 0.8,
         effects: 0.8,
+        relation: 0.8,
+        max_wrong_repeat_rate: 0.1,
+        relation_effects: 0.8,
     };
     let good = vec![
         Record::ValidTime(vt(None, None, None, None)),
         Record::Resolution(res("a", "n1", "n1")),
         Record::Contradiction(con("a", "unrelated", "unrelated", true)),
+        Record::Relation(rel("repeat", "repeat", true)),
     ];
     let verdict = grade::verdict(&good, &t);
     assert!(verdict.iter().all(|v| v.met), "{verdict:?}");
@@ -151,6 +181,15 @@ fn a_run_passes_only_when_every_threshold_is_met() {
         verdict
             .iter()
             .any(|v| v.name == "wrong_merge_rate" && !v.met)
+    );
+
+    let mut bad = good.clone();
+    bad.push(Record::Relation(rel("new", "repeat", true)));
+    let verdict = grade::verdict(&bad, &t);
+    assert!(
+        verdict
+            .iter()
+            .any(|v| v.name == "wrong_repeat_rate" && !v.met)
     );
 }
 
@@ -168,12 +207,14 @@ fn the_case_files_are_well_formed() {
     assert!(c.valid_time.len() >= 20, "{}", c.valid_time.len());
     assert!(c.resolution.len() >= 20, "{}", c.resolution.len());
     assert!(c.contradiction.len() >= 20, "{}", c.contradiction.len());
+    assert!(c.relation.len() >= 20, "{}", c.relation.len());
     let mut ids: Vec<&str> = c
         .valid_time
         .iter()
         .map(|c| c.id.as_str())
         .chain(c.resolution.iter().map(|c| c.id.as_str()))
         .chain(c.contradiction.iter().map(|c| c.id.as_str()))
+        .chain(c.relation.iter().map(|c| c.id.as_str()))
         .collect();
     let n = ids.len();
     ids.sort();
@@ -192,5 +233,15 @@ fn the_case_files_are_well_formed() {
             "{}",
             case.id
         );
+    }
+    for case in &c.relation {
+        assert!(
+            ["repeat", "new"].contains(&case.expected.as_str()),
+            "{}",
+            case.id
+        );
+        // The case tests the model's judgement, not the code's match.
+        let verb = format!(" {} ", case.seeded.verb);
+        assert!(!case.text.contains(&verb), "{}", case.id);
     }
 }

@@ -5,15 +5,22 @@
 //! `[Ada] met [Babbage] and [Lovelace].` mentions three Nodes, named `Ada`,
 //! `Babbage` and `Lovelace`, of the first Node Kind the request offers. The
 //! first Node mentioned gets an Edge to each of the others, of the first
-//! Edge Kind offered, with no Valid time. Content with no brackets mentions
-//! nothing, so such an Episode writes no Node.
+//! Edge Kind offered. Content with no brackets mentions nothing, so such an
+//! Episode writes no Node.
+//!
+//! When a verb is asked for, it is the words between the first two names, or
+//! [`VERB`] when there are none. An Edge has no Valid time unless the content
+//! says `since` and a month, as in `since 2024-03`, which is then its start.
+//! A content with the word `again` repeats the first Edge each statement is
+//! offered, and otherwise none. A content with `no longer` ends whatever it
+//! is compared with.
 //!
 //! Each Edge Version gets the Sentence [`SENTENCE`], which names no Node, so
 //! a Search for a Node's name finds the Node alone. Every Node Summary and
 //! Community Summary is [`SUMMARY`], which names no Node either. Every other
 //! step gets the empty answer: no property value and no Resolution
-//! judgement. A contradiction check labels every pair `unrelated`. A runner
-//! in another language reaches the same rules through
+//! judgement. A contradiction check labels every other pair `unrelated`. A
+//! runner in another language reaches the same rules through
 //! [`crate::endpoint::ScriptedEndpoint`].
 
 use serde_json::{Value, json};
@@ -23,6 +30,9 @@ pub const SENTENCE: &str = "The two are joined.";
 
 /// The text of every Node Summary and Community Summary.
 pub const SUMMARY: &str = "Known from the Episodes.";
+
+/// The verb of an Edge whose Episode has no words between its names.
+pub const VERB: &str = "knows";
 
 /// The reply to one model request, from the request's JSON Schema and the
 /// text of its user turn.
@@ -40,16 +50,38 @@ pub fn scripted_reply(schema: &Value, prompt: &str) -> Value {
         let kind = first_enum(&properties["edges"]["items"]["properties"]["kind"]);
         let nodes =
             json_after(prompt, "The Nodes:\n").map_or(0, |n| n.as_array().map_or(0, Vec::len));
+        let content = episode_content(prompt);
         let unknown = json!({ "value": "", "precision": "unknown" });
+        let from = since(&content).map_or_else(
+            || unknown.clone(),
+            |month| json!({ "value": month, "precision": "month" }),
+        );
+        let asks_verb = properties["edges"]["items"]["properties"]
+            .get("verb")
+            .is_some();
         let edges: Vec<Value> = (1..nodes)
             .map(|target| {
-                json!({
+                let mut edge = json!({
                     "source": 0, "target": target, "kind": kind,
-                    "valid_from": unknown, "valid_to": unknown
-                })
+                    "valid_from": from, "valid_to": unknown
+                });
+                if asks_verb {
+                    edge["verb"] = json!(verb(&content));
+                }
+                edge
             })
             .collect();
         json!({ "edges": edges })
+    } else if has("repeats") {
+        let statements = json_after(prompt, "The statements:\n").unwrap_or_default();
+        let repeats: Vec<Value> = statements
+            .as_array()
+            .filter(|_| says(&episode_content(prompt), "again"))
+            .into_iter()
+            .flatten()
+            .map(|s| json!({ "statement": s["statement"], "edge": s["edges"][0]["edge"] }))
+            .collect();
+        json!({ "repeats": repeats })
     } else if has("sentences") {
         let versions = json_after(prompt, "The Edge Versions, as JSON:\n")
             .and_then(|v| v.as_array().map(Vec::len))
@@ -64,8 +96,13 @@ pub fn scripted_reply(schema: &Value, prompt: &str) -> Value {
         let pairs = json_after(prompt, "The pairs:\n")
             .and_then(|p| p.as_array().map(Vec::len))
             .unwrap_or(0);
+        let label = if says(&episode_content(prompt), "no longer") {
+            "contradicts_and_ended"
+        } else {
+            "unrelated"
+        };
         let labels: Vec<Value> = (0..pairs)
-            .map(|pair| json!({ "pair": pair, "label": "unrelated" }))
+            .map(|pair| json!({ "pair": pair, "label": label }))
             .collect();
         json!({ "labels": labels })
     } else {
@@ -82,10 +119,11 @@ fn first_enum(schema: &Value) -> Value {
 }
 
 /// The Episode's content: the JSON string on the line after the header the
-/// Pipeline writes before it.
+/// Pipeline writes before it. Some steps write the header twice, so the last
+/// one is read. The header ends a line, which no Episode's JSON string can.
 fn episode_content(prompt: &str) -> String {
     prompt
-        .split_once("The Episode, as a JSON string:\n")
+        .rsplit_once("The Episode, as a JSON string:\n")
         .and_then(|(_, rest)| rest.lines().next())
         .and_then(|line| serde_json::from_str(line).ok())
         .unwrap_or_default()
@@ -111,6 +149,35 @@ fn bracketed(text: &str) -> Vec<String> {
         rest = &after[close + 1..];
     }
     names
+}
+
+/// Whether `text` holds `words` as whole words, ignoring punctuation.
+fn says(text: &str, words: &str) -> bool {
+    let plain: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    format!(" {} ", plain.join(" ")).contains(&format!(" {words} "))
+}
+
+/// The words between the first name in brackets and the second, spaced as
+/// written, or [`VERB`] when there are none.
+fn verb(content: &str) -> &str {
+    content
+        .split_once(']')
+        .and_then(|(_, rest)| rest.split_once('['))
+        .map(|(between, _)| between.trim())
+        .filter(|between| !between.is_empty())
+        .unwrap_or(VERB)
+}
+
+/// The month after the word `since`, as in `since 2024-03`.
+fn since(content: &str) -> Option<&str> {
+    let (_, rest) = content.split_once("since ")?;
+    let month = rest.get(..7)?;
+    let bytes = month.as_bytes();
+    let digits = [0, 1, 2, 3, 5, 6];
+    (bytes[4] == b'-' && digits.iter().all(|&i| bytes[i].is_ascii_digit())).then_some(month)
 }
 
 #[cfg(test)]
@@ -159,6 +226,46 @@ mod tests {
         assert_eq!(pairs, [(0, 1), (0, 2)]);
         assert_eq!(reply["edges"][0]["kind"], "edge");
         assert_eq!(reply["edges"][0]["valid_from"]["precision"], "unknown");
+    }
+
+    #[test]
+    fn a_verb_is_the_words_between_the_first_two_names() {
+        let mut asked = schema("edges", Some("edge"));
+        asked["properties"]["edges"]["items"]["properties"]["verb"] = json!({});
+        let reply = |content: &str| {
+            let prompt = format!(
+                "The Episode, as a JSON string:\n{}\n\nThe Nodes:\n[{{}},{{}}]",
+                json!(content)
+            );
+            scripted_reply(&asked, &prompt)["edges"][0].clone()
+        };
+        assert_eq!(reply("[Ada] works at [Acme].")["verb"], "works at");
+        assert_eq!(reply("[Ada][Acme]")["verb"], VERB);
+        assert_eq!(
+            reply("[Ada] met [Acme].")["valid_from"]["precision"],
+            "unknown"
+        );
+        assert_eq!(
+            reply("[Ada] met [Acme] since 2024-03.")["valid_from"],
+            json!({ "value": "2024-03", "precision": "month" })
+        );
+    }
+
+    #[test]
+    fn only_an_episode_that_says_again_repeats_an_edge() {
+        let prompt = |content: &str| {
+            format!(
+                "The Episode, as a JSON string:\n{}\n\nThe statements:\n{}",
+                json!(content),
+                json!([{ "statement": 0, "edges": [{ "edge": 3 }, { "edge": 4 }] }])
+            )
+        };
+        let repeats = |content| scripted_reply(&schema("repeats", None), &prompt(content));
+        assert_eq!(repeats("[A] hires [B]."), json!({ "repeats": [] }));
+        assert_eq!(
+            repeats("[A] hires [B] again."),
+            json!({ "repeats": [{ "statement": 0, "edge": 3 }] })
+        );
     }
 
     #[test]
