@@ -46,7 +46,10 @@
   from an all-visible page, so all but the first test count the index entries read, and a scan of a
   whole index fails them too. Each fails when its lookup is turned back into a plain join. No test
   asserts timing. Another plan test (#86) gives the caller's transaction 5,000 count changes, and
-  the branch must read only those of its Scope and its two query words, by key.
+  the branch must read only those of its Scope and its two query words, by key. Two plan tests
+  (#561) do the same for the full-text half of Resolution, `gnomon.resolve_full_text`: it reads
+  only its transaction's count changes of its Scope and its two mention words, and only the counts
+  of those two words, by key.
 - The same file tests the full-text branch against unpruned BM25 (#87), a function kept for tests
   only: `crates/gnomon/tests/support/bm25.sql`, which `support::bm25` creates in a schema of its
   own, so no migration ships it. It scores every text that holds a query word from all its words,
@@ -64,11 +67,15 @@
 
 ## Full-text Search's counts and the Sentences tests store
 
-The search texts, token rows and BM25 counts are written by one trigger function, a definer that no
-role may execute (ADR-0009). It reads each source under the caller's claims, so it refuses one those
-claims do not show rather than index nothing. Where a test inserts sources with triggers off,
-`support::vectors::index` then writes their search texts through `gnomon.index_search_text`, the
-function the trigger calls, with the claims of the Scope's worker. Tests store Sentences through
+Four trigger functions maintain the search tables, each a definer that no role may execute
+(ADR-0009). `gnomon.index_changed_search_texts` writes the search texts and token rows. It reads
+each source under the caller's claims, so it refuses one those claims do not show rather than index
+nothing. `gnomon.record_search_count_delta` records what a change to the token rows does to the BM25
+counts, `gnomon.apply_search_count_delta` applies those records to the counts, and
+`gnomon.delete_unused_vector` deletes a full vector that nothing uses. Where a test inserts sources
+with triggers off, `support::vectors::index` then writes their search texts through
+`gnomon.index_search_text`, the function the index trigger calls, with the claims of the Scope's
+worker. Tests store Sentences through
 `gnomon.store_sentence`, as the Scope's worker with `World::store_sentence_in` or as an end user of
 the Scope with `support::store_sentence`.
 
