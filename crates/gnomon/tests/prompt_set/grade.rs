@@ -440,7 +440,7 @@ pub struct ContradictionCase {
 
 /// The root Edge a relation case starts from.
 #[derive(Debug, Clone, Deserialize)]
-pub struct SeededRelation {
+pub struct SeededRootEdge {
     pub source: String,
     pub verb: String,
     pub target: String,
@@ -454,7 +454,7 @@ pub struct SeededRelation {
 pub struct RelationCase {
     pub id: String,
     pub reference_time: String,
-    pub seeded: SeededRelation,
+    pub seeded: SeededRootEdge,
     pub text: String,
     pub expected: String,
     /// Probes of the seeded Edge, which is `old`.

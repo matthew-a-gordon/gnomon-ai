@@ -237,17 +237,32 @@ pub(super) struct ExtractedEdge {
     pub source: usize,
     pub target: usize,
     pub kind: String,
-    /// The phrase that names the relation. A root Edge has one, and an Edge
-    /// of any other Kind has none.
+    /// The phrase that names the relation: `Some` for a root Edge and `None`
+    /// for an Edge of any other Kind. It is empty when the model gave a
+    /// blank one.
     pub verb: Option<String>,
     pub valid_time: ValidTime,
+}
+
+impl ExtractedEdge {
+    /// The verb the Edge is written with, if it has one.
+    pub fn named_verb(&self) -> Option<&str> {
+        self.verb.as_deref().filter(|v| !v.is_empty())
+    }
+}
+
+/// The values a root Edge's write states.
+pub(super) fn verb_values(verb: Option<&str>) -> Map<String, Value> {
+    verb.map(|v| (VERB.to_owned(), Value::String(v.to_owned())))
+        .into_iter()
+        .collect()
 }
 
 /// The property of a root Edge that names its relation (ADR-0048).
 pub(super) const VERB: &str = "verb";
 
 /// The most characters Extraction takes of a verb, which is a short phrase.
-const MOST_VERB: usize = 100;
+const MAX_VERB_CHARS: usize = 100;
 
 /// What the model is told about the verb of a root Edge.
 const VERB_RULES: &str = "For an Edge of Kind edge, also give verb: a short phrase that says how \
@@ -727,7 +742,7 @@ async fn extract_edges(
     });
     if verbs {
         let edge = &mut schema["properties"]["edges"]["items"];
-        edge["properties"][VERB] = json!({ "type": "string", "maxLength": MOST_VERB });
+        edge["properties"][VERB] = json!({ "type": "string", "maxLength": MAX_VERB_CHARS });
         // With no other Kind to give an empty verb for, a reply that leaves
         // one blank is refused.
         if !others {
@@ -774,8 +789,6 @@ async fn extract_edges(
                 ),
             }
         })
-        // A root Edge with no verb names no relation.
-        .filter(|e| e.verb.as_deref() != Some(""))
         .filter(|e| {
             let verb = e.verb.as_deref().map(str::to_lowercase);
             seen.insert((e.source, e.target, e.kind.clone(), verb))
@@ -908,27 +921,42 @@ async fn write(
         }
     }
     hold.mark(|h| &mut h.nodes);
+    // Every restatement is written before any label is applied: a label may
+    // end the Edge the Episode states again, and an ended Edge takes no
+    // Citation at the Reference time.
+    let joins = |e: &ExtractedEdge| ids[e.source] != ids[e.target];
+    // The held Edges the Episode states again, each with the Valid time of
+    // every statement of it.
+    let mut restated: Vec<(crate::EdgeId, Vec<ValidTime>)> = Vec::new();
     for (e, plan) in edges.iter().zip(plans) {
-        if ids[e.source] == ids[e.target] {
+        let Some(matched) = plan.same.filter(|_| joins(e)) else {
+            continue;
+        };
+        let valid_time = contradict::sooner_end(&mut tx, plan, e.valid_time, episode_row).await?;
+        match restated.iter_mut().find(|(edge, _)| *edge == matched) {
+            Some((_, stated)) => stated.push(valid_time),
+            None => restated.push((matched, vec![valid_time])),
+        }
+    }
+    for (edge, stated) in &restated {
+        let status = contradict::restate(&mut tx, *edge, stated, episode_row).await?;
+        out.edges.push((*edge, status));
+    }
+    for (e, plan) in edges.iter().zip(plans) {
+        if !joins(e) {
             continue;
         }
-        let mut valid_time = e.valid_time;
+        let valid_time = contradict::sooner_end(&mut tx, plan, e.valid_time, episode_row).await?;
         contradict::apply(
             &mut tx,
             plan,
-            &mut valid_time,
+            valid_time,
             episode_row,
             allow_source_retractions,
         )
         .await?;
-        if let Some(matched) = plan.same {
-            let status = contradict::restate(&mut tx, matched, valid_time, episode_row).await?;
-            out.edges.push((matched, status));
+        if plan.same.is_some() {
             continue;
-        }
-        let mut values = Map::new();
-        if let Some(verb) = &e.verb {
-            values.insert(VERB.into(), Value::String(verb.clone()));
         }
         let (id, outcome) = tx
             .create_edge(
@@ -939,7 +967,7 @@ async fn write(
                     source: ids[e.source],
                     target: ids[e.target],
                 },
-                &Patch::new(episode, valid_time, values),
+                &Patch::new(episode, valid_time, verb_values(e.named_verb())),
             )
             .await?;
         out.edges.push((id, outcome.status));

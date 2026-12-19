@@ -17,7 +17,7 @@ Memory has to work with no registered Kinds (ADR-0046), where every Edge has the
 - Extraction looks at the current root Edges between the same two Nodes, in both directions. Code matches an identical verb in the same direction, ignoring case and spacing. Otherwise the model says which Edge the statement repeats, or none. Code does not match an identical verb in reverse, because direction carries meaning: "Ben manages Ana" is not a repeat of "Ana manages Ben", and matching it would cite it on that Edge and lose what it said. The model judges a reversed statement, so it can still match one that does say the same, as with "is married to".
 - A repeat, including one in reverse ("Ben reports to Ana" for "Ana manages Ben"), counts as stating the stored verb. There is no new Version, the Episode is cited, and the Edge keeps its direction and verb.
 - A changed relation, such as "engineer at" to "senior engineer at", is a new Edge, and the old one ends when the Episode states when. Extraction never rewrites a verb. Only a Correction does. As today, a change with no stated time ends nothing.
-- Extraction always gives a verb. The Store allows a root Edge without one, which the model judges from its Sentence.
+- Extraction always gives a verb. The Store allows a root Edge without one, which the model judges from its Sentence. When the model gives a blank one, the Edge is written without a verb, so the statement is not lost.
 
 ## Considered options
 
@@ -31,11 +31,11 @@ Memory has to work with no registered Kinds (ADR-0046), where every Edge has the
 
 ## Consequences
 
-None of this is built. Nothing is released, so no stored Edge is converted.
+Nothing is released, so no stored Edge is converted.
 
 - If the Episode that first stated a verb is erased, the verb stays while another Episode's repeat backs it.
-- The comparison has to run even when the new statement has no start. Today the model sees candidates only when it has one.
-- Two verbs between the same two Nodes in one Episode are both kept. Today the second is dropped as a repeat.
-- Only Edges in the Episode's Scope can match, because the Store refuses a write that cites an Episode from another Scope. Today's matching does not filter by Scope. This was read in the code and not run.
+- The comparison runs even when the new statement has no start, although the model labels contradictions only when it has one.
+- Two verbs between the same two Nodes in one Episode are both kept.
+- Only Edges in the Episode's Scope can match, because the Store refuses a write that cites an Episode from another Scope. Contradiction compares only those too, for every Edge Kind.
 - An extra model call happens where the two Nodes already have a root Edge that code does not match.
 - How reliably the model judges two verbs as the same is not measured (#396).

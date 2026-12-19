@@ -8,8 +8,9 @@
 //! An extracted Edge with the same source, Edge Kind and target as a current
 //! Edge is that Edge: the code finds it without the model, adds the Episode's
 //! Citation and states any bound the Episode gives. A root Edge must also
-//! have the same verb, and the model may name one as a repeat of another
-//! verb (`repeats`, ADR-0048). Only Edges of the Episode's Scope count.
+//! have the same verb. Otherwise the model may name a root Edge between the
+//! same two Nodes, in either direction, as the one the statement repeats
+//! (`repeats`, ADR-0048). Only Edges of the Episode's Scope count.
 //!
 //! The rules for Valid time, with `T` the new Edge's start, `F` the start of
 //! the candidate's Version at the Reference time and `E` its end:
@@ -25,14 +26,13 @@
 //! - `retracted_by_source` is a Retraction of the candidate's Version. It
 //!   is not written when the deployment sets `allow_source_retractions` to
 //!   false.
-//! - `same` on a candidate with other ends is treated as `unrelated`: only
-//!   the code's match on identical ends may cite an Edge and state bounds on
-//!   it.
+//! - `same` on a candidate is treated as `unrelated`: only the code's match
+//!   and the repeat judgement may cite an Edge and state bounds on it.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::graph::{Context, Extracted, Failure, Reads, VERB, same_verb};
+use super::graph::{Context, Extracted, Failure, Reads, VERB, same_verb, verb_values};
 use super::repeats::{self, Held, Relation, Statement};
 use super::valid_time::start;
 use crate::model::{Call, ChatRequest};
@@ -155,7 +155,7 @@ pub(super) async fn plan(
                 }
             }
         }
-        let mut sorted = Compared::default();
+        let mut split = Compared::default();
         for v in found {
             let same_ends = Some(v.source) == source && Some(v.target) == target;
             let reversed = Some(v.source) == target && Some(v.target) == source;
@@ -166,11 +166,11 @@ pub(super) async fn plan(
                 Some(verb) if same_ends && verb_of(&v).is_some_and(|h| same_verb(verb, h)) => {
                     plans[i].same = Some(v.edge);
                 }
-                Some(_) if same_ends || reversed => sorted.between.push(v),
-                _ => sorted.sharing.push(v),
+                Some(_) if same_ends || reversed => split.between.push(v),
+                _ => split.sharing.push(v),
             }
         }
-        compared.push(sorted);
+        compared.push(split);
     }
 
     // The names of the Nodes the held Edges join.
@@ -207,7 +207,7 @@ pub(super) async fn plan(
             edge: i,
             relation: Relation {
                 source: mentions[e.source].name.clone(),
-                verb: e.verb.clone(),
+                verb: e.named_verb().map(str::to_owned),
                 target: mentions[e.target].name.clone(),
             },
             held: c
@@ -259,7 +259,7 @@ pub(super) async fn plan(
                 new: format!(
                     "{} {} {}",
                     mentions[e.source].name,
-                    e.verb.as_deref().unwrap_or(&e.kind),
+                    e.named_verb().unwrap_or(&e.kind),
                     mentions[e.target].name
                 ),
                 existing: v.sentence.clone().unwrap_or_else(|| {
@@ -332,10 +332,9 @@ pub(super) async fn plan(
         }
         let plan = &mut plans[pair.edge];
         match r.label {
-            // A candidate never has the new Edge's ends, because the code
-            // matches those itself. So a `same` here names an Edge with
-            // other ends, and the model may not choose which Edge cites the
-            // Episode or takes its bounds.
+            // The code's match and the repeat judgement have already said
+            // which Edge the statement is, if any. A `same` here does not
+            // choose which Edge cites the Episode or takes its bounds.
             Label::Unrelated | Label::Same => {}
             label => plan.labelled.push((pair.candidate, label)),
         }
@@ -343,12 +342,41 @@ pub(super) async fn plan(
     Ok(plans)
 }
 
+/// The Valid time of one extracted Edge, which ends sooner when it is the
+/// older of two Edges that cannot both be true. It writes nothing.
+pub(super) async fn sooner_end(
+    tx: &mut crate::Transaction,
+    plan: &EdgePlan,
+    mut valid_time: ValidTime,
+    episode: &Episode,
+) -> Result<ValidTime, Error> {
+    let Some(t) = start(valid_time.from) else {
+        return Ok(valid_time);
+    };
+    for (edge, label) in &plan.labelled {
+        if *label != Label::ContradictsAndEnded {
+            continue;
+        }
+        let Some(v) = tx
+            .read_edge(*edge, AsOf::current(episode.reference_time))
+            .await?
+        else {
+            continue;
+        };
+        let from = start(v.valid_time.from);
+        if from.is_some_and(|f| t < f && start(valid_time.to).is_none_or(|to| f < to)) {
+            valid_time.to = v.valid_time.from;
+        }
+    }
+    Ok(valid_time)
+}
+
 /// Applies the labelled candidates of one extracted Edge in the write's
-/// transaction. It may end the new Edge sooner, which is `valid_time`.
+/// transaction. `valid_time` is the one [`sooner_end`] gave.
 pub(super) async fn apply(
     tx: &mut crate::Transaction,
     plan: &EdgePlan,
-    valid_time: &mut ValidTime,
+    valid_time: ValidTime,
     episode: &Episode,
     allow_source_retractions: bool,
 ) -> Result<(), Error> {
@@ -368,14 +396,9 @@ pub(super) async fn apply(
         let end = start(v.valid_time.to);
         match label {
             Label::ContradictsAndEnded => {
-                if from.is_some_and(|f| t < f) {
-                    let sooner = start(valid_time.to).is_none_or(|to| from.is_some_and(|f| f < to));
-                    if sooner {
-                        valid_time.to = v.valid_time.from;
-                    }
-                } else if from.is_some_and(|f| t == f) || end.is_some_and(|e| t >= e) {
-                    // Nothing to end.
-                } else {
+                // A candidate that starts at or after `T`, or has ended by
+                // then, has nothing to end.
+                if !(from.is_some_and(|f| t <= f) || end.is_some_and(|e| t >= e)) {
                     tx.end_edge_validity(
                         *edge,
                         &EndOfValidity {
@@ -430,12 +453,13 @@ pub(super) async fn apply(
 }
 
 /// Cites the Episode from the Edge it states again, and states the bounds
-/// it gives. The Edge's Valid time is not widened: the Citation is written
-/// over the Version the Edge holds at the Reference time.
+/// its statements of that Edge give, every start before any end. The Edge's
+/// Valid time is not widened: the Citation is written over the Version the
+/// Edge holds at the Reference time.
 pub(super) async fn restate(
     tx: &mut crate::Transaction,
     edge: EdgeId,
-    valid_time: ValidTime,
+    stated_times: &[ValidTime],
     episode: &Episode,
 ) -> Result<WriteStatus, Error> {
     let as_of = AsOf::current(episode.reference_time);
@@ -444,18 +468,14 @@ pub(super) async fn restate(
     };
     // A repeat states the verb the Edge holds, whatever words it used, so
     // the verb stays while any Episode that stated the relation does.
-    let mut values = Map::new();
-    if let Some(verb) = verb_of(&v) {
-        values.insert(VERB.into(), Value::String(verb.to_owned()));
-    }
+    let values = verb_values(verb_of(&v));
     let mut status = tx
         .write_edge(edge, &Patch::new(episode.id, v.valid_time, values))
         .await?
         .status;
-    for (side, bound) in [
-        (BoundSide::Start, valid_time.from),
-        (BoundSide::End, valid_time.to),
-    ] {
+    let starts = stated_times.iter().map(|t| (BoundSide::Start, t.from));
+    let ends = stated_times.iter().map(|t| (BoundSide::End, t.to));
+    for (side, bound) in starts.chain(ends) {
         let Some(stated) = start(bound) else {
             continue;
         };

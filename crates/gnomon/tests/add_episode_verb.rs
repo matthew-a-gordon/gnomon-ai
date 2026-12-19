@@ -46,6 +46,15 @@ fn ana(verb: &'static str) -> Stated {
     }
 }
 
+/// From Acme to Ana.
+fn acme(verb: &'static str) -> Stated {
+    Stated {
+        source: 1,
+        target: 0,
+        ..ana(verb)
+    }
+}
+
 /// Answers the model calls from what a test sets.
 struct Script {
     requests: Mutex<Vec<ModelRequest>>,
@@ -286,45 +295,42 @@ async fn a_paraphrase_the_model_names_counts_as_the_stored_verb() {
 #[tokio::test]
 async fn a_reversed_statement_is_the_held_edge_only_when_the_model_says_so() {
     let w = World::new().await;
-    let managed_by = Stated {
-        source: 1,
-        target: 0,
-        verb: "manages",
-        from: "",
-        to: "",
-    };
     let first = add(&w, &says(&[ana("manages")]), "Ana manages Acme.").await;
     let edge = edges_of(&first)[0];
-
-    // The same verb the other way round is another relation.
-    let model = says(&[managed_by]);
-    let second = add(&w, &model, "Acme manages Ana.").await;
-    let other = edges_of(&second)[0];
-    assert_ne!(other, edge);
-    assert_eq!(repeat_calls(&model), 1);
-
     let held = read(&w, edge).await;
-    let reports = Stated {
-        source: 1,
-        target: 0,
-        verb: "reports to",
-        from: "",
-        to: "",
-    };
-    let third = add(
-        &w,
-        &repeating(&[reports], Some("manages")),
-        "Acme reports to Ana.",
-    )
-    .await;
-    let named = edges_of(&third)[0];
-    assert!(named == edge || named == other);
+
+    let model = repeating(&[acme("reports to")], Some("manages"));
+    let second = add(&w, &model, "Acme reports to Ana.").await;
+    assert_eq!(edges_of(&second), [edge]);
     let after = read(&w, edge).await;
     assert_eq!(
         (after.source, after.target, &after.values["verb"]),
         (held.source, held.target, &held.values["verb"]),
         "the Edge keeps its direction and verb"
     );
+
+    // The same verb the other way round is another relation.
+    let model = says(&[acme("manages")]);
+    let third = add(&w, &model, "Acme manages Ana.").await;
+    assert_ne!(edges_of(&third)[0], edge);
+    assert_eq!(repeat_calls(&model), 1);
+}
+
+#[tokio::test]
+async fn a_statement_with_a_blank_verb_is_kept_without_one() {
+    let w = World::new().await;
+    let first = add(&w, &says(&[ana("works at")]), "Ana works at Acme.").await;
+    let edge = edges_of(&first)[0];
+
+    // It is judged as any other statement, and is not the held Edge for
+    // having the same ends.
+    let model = says(&[ana("  ")]);
+    let second = add(&w, &model, "Ana and Acme.").await;
+    let unnamed = edges_of(&second)[0];
+
+    assert_ne!(unnamed, edge);
+    assert_eq!(repeat_calls(&model), 1);
+    assert!(!read(&w, unnamed).await.values.contains_key("verb"));
 }
 
 #[tokio::test]
@@ -653,4 +659,87 @@ async fn a_root_edge_written_without_a_verb_is_judged_and_gains_none() {
 
     assert_eq!(edges_of(&second), [bare]);
     assert_eq!(read(&w, bare).await.values, Map::new());
+}
+
+#[tokio::test]
+async fn a_restated_relation_keeps_its_citation_when_the_episode_also_ends_it() {
+    let w = World::new().await;
+    let first = add(
+        &w,
+        &says(&[ana("engineer at")]),
+        "Ana is an engineer at Acme.",
+    )
+    .await;
+    let old = edges_of(&first)[0];
+    // The changed relation is listed first, so its labels are applied before
+    // the old one is restated unless the write restates first.
+    let model = Arc::new(Script {
+        requests: Mutex::default(),
+        edges: vec![
+            Stated {
+                from: "2024-03",
+                ..ana("senior engineer at")
+            },
+            Stated {
+                from: "2020-01",
+                ..ana("engineer at")
+            },
+        ],
+        repeats: None,
+        label: "contradicts_and_ended",
+    });
+    let second = add(
+        &w,
+        &model,
+        "Ana, an engineer at Acme since 2020, is a senior engineer since March 2024.",
+    )
+    .await;
+
+    assert!(edges_of(&second).contains(&old));
+    assert!(!holds(&w, old, at(2024, 3, 2)).await);
+    let held = w
+        .caller()
+        .read_edge(w.tenant, old, AsOf::current(at(2021, 1, 1)))
+        .await
+        .unwrap()
+        .expect("the stated start reaches back to 2020");
+    let citations = w.caller().list_citations(w.tenant, held.id).await.unwrap();
+    assert!(citations.iter().any(|c| c.episode == second.episode));
+}
+
+#[tokio::test]
+async fn two_statements_of_one_held_edge_list_it_once() {
+    let w = World::new().await;
+    let first = add(&w, &says(&[ana("works at")]), "Ana works at Acme.").await;
+    let edge = edges_of(&first)[0];
+    let model = repeating(&[ana("works at"), ana("is employed by")], Some("works at"));
+    let second = add(&w, &model, "Ana works at Acme and is employed by it.").await;
+
+    assert_eq!(edges_of(&second), [edge]);
+    assert_eq!(cited(&w, edge).await, [first.episode, second.episode]);
+}
+
+#[tokio::test]
+async fn a_restatement_older_than_a_contradicting_edge_ends_where_that_edge_starts() {
+    let w = World::new().await;
+    let senior = Stated {
+        from: "2024-01",
+        ..ana("senior engineer at")
+    };
+    add(&w, &says(&[senior]), "Ana is a senior engineer.").await;
+    let first = add(&w, &says(&[ana("engineer at")]), "Ana is an engineer.").await;
+    let engineer = edges_of(&first)[0];
+    let model = Arc::new(Script {
+        requests: Mutex::default(),
+        edges: vec![Stated {
+            from: "2020-01",
+            ..ana("engineer at")
+        }],
+        repeats: None,
+        label: "contradicts_and_ended",
+    });
+    add(&w, &model, "Ana has been an engineer since 2020.").await;
+
+    assert!(holds(&w, engineer, at(2022, 1, 1)).await);
+    assert!(!holds(&w, engineer, at(2024, 2, 1)).await);
 }
