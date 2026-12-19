@@ -1,8 +1,7 @@
 # The reference model
 
 `crates/gnomon-model` is a Rust model of the merge and Erasure rules of ADR-0007. It is the only
-oracle the Erasure property test, `crates/gnomon/tests/erase_oracle.rs`, compares the database
-against. Property tests of the model state its rules. ADR-0031 records the decision and what the
+oracle the property tests of `crates/gnomon/tests/erase_oracle.rs` compare the database against. Property tests of the model state its rules. ADR-0031 records the decision and what the
 model covers.
 
 ## Running the model's tests
@@ -112,6 +111,33 @@ set to 32 or more fails unless at least half of the Ends of validity were accept
 refused. A default run, as in CI, only prints the tally, since at 32 cases the share would fall
 short by chance in about one run in ten thousand.
 
+## The compute step against the model
+
+`erase_oracle.rs` also holds the merge's compute step, `gnomon.merge_candidates`, against the model
+(`the_compute_step_gives_the_versions_the_model_gives_over_the_same_window`, #584). The model's
+`runs` groups the days of a window into Versions: days in a row on which a Node holds equal values
+share one, whichever Contributions give them, and a day with no value is in none. A Version cites
+every Episode whose Contribution in effect on one of its days states its value.
+
+The property claims that for each Node of an extended case, at every Recorded time the sequence
+produced and over each window, compute returns those Versions, with the same Valid times, values and
+Citations. Each case takes the whole timeline and three generated windows. It runs before any
+Erasure. It compares no precision, which the model does not have (#343), no Citation's place,
+`fresh` mark or the Episode times it carries, and no Edge, whose Contributions the model does not
+hold.
+
+It catches what a read of each day cannot: a bound off by less than a day, and a wrong Citation.
+
+A case takes about 0.3 s, so it runs 128 by default. `GNOMON_ORACLE_CASES` sets that number too, and
+the test prints how often the cases reach more than one Version, a rule change, a stored bound
+statement, and the states of #576 and #577. No case of a run of 2,048 reached either state. On the
+sequences of those two issues compute and the model agree, so the property holds both as they are,
+and a fix of either changes the model too.
+
+```sh
+GNOMON_ORACLE_CASES=2048 cargo test -p gnomon --test erase_oracle the_compute_step -- --nocapture
+```
+
 ## Changing the model
 
 A change to the merge or Erasure rules, in the SQL or in ADR-0007 or ADR-0008, updates the model and
@@ -119,10 +145,11 @@ its properties in the same pull request (`CODING_STANDARDS.md`). The oracle test
 and the model disagree.
 
 - `crates/gnomon-model/src/lib.rs` is the model: point-wise, for each property and valid-at day,
-  the winner among the Contributions in effect. Recorded time is the order of the transactions, and
-  every transaction has committed. Its only dependency is the standard library.
+  the winner among the Contributions in effect, and `runs` over those days. Recorded time is the
+  order of the transactions, and every transaction has committed. Its only dependency is the
+  standard library.
 - `mod oracle` in `erase_oracle.rs` turns the test's case into the model's `Case` and the model's
-  reads into the Store's shape. A change to the model's public types changes it.
+  reads and runs into the Store's shape. A change to the model's public types changes it.
 - A new rule goes into `properties.rs` as a function of a generated case, with a test that passes it
   to `holds`. A rule that needs input the generator does not make changes the generator there, which
   has the shape of the one in `erase_oracle.rs`.

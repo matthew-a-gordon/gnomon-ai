@@ -15,8 +15,12 @@
 //! transaction stored it, and the merge reads only those recorded rules
 //! (ADR-0055).
 //!
-//! [`run`] is what the Erasure property test compares the database with. The
-//! rest is public for the property tests of the model, `tests/properties.rs`.
+//! The database is compared with [`run`], its As-of reads, and with [`runs`],
+//! the Versions its merge computes. The rest is public for the property tests
+//! of the model, `tests/properties.rs`.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
 
 /// A day of the Valid-time axis.
 pub type Day = i64;
@@ -51,7 +55,7 @@ pub enum Side {
     To,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Property {
     Name,
     Aliases,
@@ -419,6 +423,59 @@ pub fn read_at(c: &Case, s: &Stored, er: &Erased, k: usize, node: usize, d: Day)
         .iter()
         .filter_map(|&p| value_at(c, s, er, k, node, p, d).map(|v| (p, v)))
         .collect()
+}
+
+/// A Version of a Node the merge should hold: the days `[start, stop)`, the
+/// values it holds over them, and the Episodes it cites, each with the
+/// property.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub start: Day,
+    pub stop: Day,
+    pub values: Read,
+    pub citations: BTreeSet<(Property, usize)>,
+}
+
+/// The Versions of Node `node` over the days of `window`, in a read after `k`
+/// transactions, in order of their days. Days in a row on which the Node holds
+/// equal values share one Version, whichever Contributions give them, and a
+/// day on which it holds none is in no Version. A Version cites, for each
+/// value it holds, every Episode with a Contribution in effect on one of its
+/// days that states that value.
+pub fn runs(
+    c: &Case,
+    s: &Stored,
+    er: &Erased,
+    k: usize,
+    node: usize,
+    window: Range<Day>,
+) -> Vec<Run> {
+    let mut runs: Vec<Run> = vec![];
+    for d in window {
+        let values = read_at(c, s, er, k, node, d);
+        if values.is_empty() {
+            continue;
+        }
+        let citations = values.iter().flat_map(|&(p, v)| {
+            candidates(c, s, er, k, node, p, d)
+                .into_iter()
+                .filter(move |x| x.value == Some(v))
+                .map(move |x| (p, x.episode))
+        });
+        match runs.last_mut() {
+            Some(run) if run.stop == d && run.values == values => {
+                run.citations.extend(citations);
+                run.stop = d + 1;
+            }
+            _ => runs.push(Run {
+                start: d,
+                stop: d + 1,
+                citations: citations.collect(),
+                values,
+            }),
+        }
+    }
+    runs
 }
 
 /// Whether Edge `i` remains: not erased, nor its Scope, an endpoint, or the

@@ -812,3 +812,123 @@ fn a_statement_of_an_unknown_start_leaves_an_open_end_open() {
     assert_eq!(read(&c, 2, 3), [(Name, "a")]);
     assert_eq!(read(&c, 2, 100), [(Name, "a")]);
 }
+
+/// The Versions of Node 0 over `window` after `k` transactions, nothing
+/// erased.
+fn versions(c: &Case, k: usize, window: std::ops::Range<Day>) -> Vec<Run> {
+    runs(c, &stored(c), &Erased::default(), k, 0, window)
+}
+
+/// A Version over `[start, stop)` with `values`, citing each property's
+/// Episodes.
+fn run_of(
+    start: Day,
+    stop: Day,
+    values: &[(Property, &'static str)],
+    cites: &[(Property, usize)],
+) -> Run {
+    Run {
+        start,
+        stop,
+        values: values.to_vec(),
+        citations: cites.iter().copied().collect(),
+    }
+}
+
+#[test]
+fn days_in_a_row_with_equal_values_share_a_version_whichever_episodes_give_them() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(2), Some(5), &[(Name, Some("a"))])]),
+            Tx::Writes(vec![write(0, 1, Some(5), Some(8), &[(Name, Some("a"))])]),
+        ],
+    );
+    assert_eq!(
+        versions(&c, 2, 0..10),
+        [run_of(2, 8, &[(Name, "a")], &[(Name, 0), (Name, 1)])]
+    );
+}
+
+#[test]
+fn a_version_ends_where_a_value_changes_and_a_day_with_none_is_in_no_version() {
+    let c = case(
+        vec![episode(0, 1, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), Some(3), &[(Name, Some("a"))])]),
+            Tx::Writes(vec![write(0, 0, Some(3), Some(4), &[(Name, Some("b"))])]),
+            Tx::Writes(vec![write(0, 0, Some(6), Some(8), &[(Name, Some("b"))])]),
+        ],
+    );
+    let by_name = [(Name, 0)];
+    assert_eq!(
+        versions(&c, 3, 0..10),
+        [
+            run_of(1, 3, &[(Name, "a")], &by_name),
+            run_of(3, 4, &[(Name, "b")], &by_name),
+            run_of(6, 8, &[(Name, "b")], &by_name),
+        ]
+    );
+}
+
+/// A property that only one side states still ends the Version there.
+#[test]
+fn a_version_ends_where_a_property_starts_to_hold() {
+    let c = case(
+        vec![episode(0, 1, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), Some(6), &[(Name, Some("a"))])]),
+            Tx::Writes(vec![write(0, 0, Some(3), Some(6), &[(Aliases, Some("x"))])]),
+        ],
+    );
+    assert_eq!(
+        versions(&c, 2, 0..10),
+        [
+            run_of(1, 3, &[(Name, "a")], &[(Name, 0)]),
+            run_of(
+                3,
+                6,
+                &[(Name, "a"), (Aliases, "x")],
+                &[(Name, 0), (Aliases, 0)]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn the_versions_cover_the_days_of_the_window_given_and_no_others() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, None, None, &[(Name, Some("a"))])]),
+            // Outside the window below, so it is not cited there.
+            Tx::Writes(vec![write(0, 1, Some(7), Some(9), &[(Name, Some("a"))])]),
+        ],
+    );
+    assert_eq!(
+        versions(&c, 2, 2..7),
+        [run_of(2, 7, &[(Name, "a")], &[(Name, 0)])]
+    );
+}
+
+/// A Version cites every Episode that states its value on one of its days,
+/// the winner or not, and none that states another value.
+#[test]
+fn a_version_cites_each_episode_that_states_its_value_and_no_other() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, None, None, &[(Name, Some("a"))])]),
+            Tx::Writes(vec![write(0, 1, None, None, &[(Name, Some("b"))])]),
+            Tx::Writes(vec![write(0, 2, Some(3), Some(5), &[(Name, Some("a"))])]),
+        ],
+    );
+    assert_eq!(
+        versions(&c, 3, 0..7),
+        [
+            run_of(0, 3, &[(Name, "b")], &[(Name, 1)]),
+            run_of(3, 5, &[(Name, "a")], &[(Name, 0), (Name, 2)]),
+            run_of(5, 7, &[(Name, "b")], &[(Name, 1)]),
+        ]
+    );
+}
